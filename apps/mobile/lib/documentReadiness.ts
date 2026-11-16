@@ -95,11 +95,17 @@ export const readinessLabels: Record<ReadinessStatus, string> = {
   have: '보관함에 있어요', stale: '다시 발급이 필요해 보여요', check_date: '보관함에 있어요 · 발급 기한 확인', missing: '보관함에 없어요',
 };
 
+/** "2026.08.08": the Korean calendar day of a stored date (발급일 is saved as 00:00 KST, the previous day in UTC). */
+function koreanDay(iso: string): string {
+  const t = Date.parse(iso);
+  return (Number.isFinite(t) ? new Date(t + 9 * 3600_000).toISOString() : iso).slice(0, 10).replace(/-/g, '.');
+}
+
 /** One line under a document: issue date, age and the notice's window. */
 export function readinessNote(row: ReadinessRow): string {
   const parts: string[] = [];
   if (row.document) {
-    parts.push(`${row.document.issuedAt.slice(0, 10).replace(/-/g, '.')} 발급${row.document.ageDays !== null ? `(${row.document.ageDays}일 전)` : ''}`);
+    parts.push(`${koreanDay(row.document.issuedAt)} 발급${row.document.ageDays !== null ? `(${row.document.ageDays}일 전)` : ''}`);
   }
   if (row.windowDays !== null) parts.push(`공고 기준 ${row.windowDays}일 이내`);
   else if (row.document) parts.push('공고의 발급 기한을 확인해 주세요');

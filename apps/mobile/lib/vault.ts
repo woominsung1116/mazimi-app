@@ -46,6 +46,8 @@ async function clearAccountFiles(userId: string): Promise<void> {
   // 서류 작성 도우미: opt-in remembered contact details and the fill history.
   const { clearFormFillData } = await import("./formFill/device");
   await clearFormFillData(userId);
+  // 유효기간 알림: best effort, the account's files are already gone.
+  if (Platform.OS !== "web") await import("./vaultReminders").then(m => m.syncVaultReminders(null)).catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -169,6 +171,23 @@ export function vaultFilesSupported(): boolean {
 }
 
 const vaultDir = (userId: string) => `${FileSystem.documentDirectory}vault/${userId}`;
+
+/** A file name the vault itself wrote: `<id>.<ext>.enc` or an old plaintext `<id>.<ext>`. */
+const VAULT_FILE_NAME = /^[A-Za-z0-9_-]+(\.[A-Za-z0-9]+){1,2}$/;
+const fileNameOf = (uri: string) => uri.slice(uri.lastIndexOf("/") + 1);
+
+/**
+ * Where an entry's file is on this device now. iOS can move the app's container
+ * (a new path after an app update), so the stored absolute `fileUri` is read
+ * only for its file name, which is resolved under the current account's vault
+ * folder. A name the vault never writes resolves to null: the app never opens
+ * or deletes a path outside that folder.
+ */
+export function vaultFileUri(userId: string, doc: Pick<StoredDocument, "fileUri">): string | null {
+  if (!doc.fileUri) return null;
+  const name = fileNameOf(doc.fileUri);
+  return VAULT_FILE_NAME.test(name) && ACCOUNT_ID.test(userId) && FileSystem.documentDirectory ? `${vaultDir(userId)}/${name}` : null;
+}
 async function ensureVaultDir(userId: string): Promise<string> {
   if (!vaultFilesSupported()) throw new Error("File storage unavailable");
   if (!ACCOUNT_ID.test(userId)) throw new Error("Invalid account");
@@ -183,7 +202,7 @@ export function newDocumentId(): string {
 }
 
 /** What a new entry says about itself; the file fields are filled in by storeVaultFile. */
-export interface VaultEntry { type: DocumentType; name: string; issuedAt?: string; mimeType?: string | null; source?: VaultSource }
+export interface VaultEntry { type: DocumentType; name: string; issuedAt?: string; expiresAt?: string | null; mimeType?: string | null; source?: VaultSource }
 /** The file: bytes the app holds (official form, filled PDF) or a picked file's URI. */
 export type VaultFileInput = { bytes: Uint8Array } | { sourceUri: string };
 /** Thrown by a caller's `refuse` check (duplicate) inside the queue; passes through unchanged. */
@@ -191,7 +210,7 @@ export interface StoreOptions { extension: string; started?: number; refuse?: (d
 
 const newEntry = (id: string, entry: VaultEntry, fileUri: string | null, now: string): StoredDocument => ({
   id, type: entry.type, name: cleanDocumentName(entry.name), fileUri, mimeType: fileUri ? entry.mimeType ?? null : null,
-  issuedAt: entry.issuedAt ?? now, expiresAt: null, addedAt: now, note: null, encrypted: !!fileUri,
+  issuedAt: entry.issuedAt ?? now, expiresAt: entry.expiresAt ?? null, addedAt: now, note: null, encrypted: !!fileUri,
   ...(entry.source ? { source: entry.source } : {}),
 });
 
@@ -259,13 +278,73 @@ export class VaultFileMissingError extends Error {
  */
 export async function decryptVaultFile(userId: string, doc: StoredDocument): Promise<string> {
   if (!doc.fileUri || !doc.encrypted) throw new Error("Legacy unencrypted file");
-  if (!(await FileSystem.getInfoAsync(doc.fileUri)).exists) throw new VaultFileMissingError();
-  return decryptFile(doc.fileUri, await generateEncryptionKey(userId), shareName(doc));
+  const uri = vaultFileUri(userId, doc);
+  if (!uri || !(await FileSystem.getInfoAsync(uri)).exists) throw new VaultFileMissingError();
+  return decryptFile(uri, await generateEncryptionKey(userId), shareName(doc));
+}
+
+/** The entry lists a file and this device certainly does not have it. A failed lookup is not "missing". */
+async function fileIsMissing(userId: string, doc: StoredDocument): Promise<boolean> {
+  if (!doc.fileUri) return false;
+  const uri = vaultFileUri(userId, doc);
+  if (!uri) return true;
+  const info = await FileSystem.getInfoAsync(uri).catch(() => null);
+  return !!info && !info.exists;
+}
+
+/** Ids of entries that list a file this device does not have (restored from a backup of another device). */
+export async function missingVaultFiles(userId: string, docs: StoredDocument[]): Promise<Set<string>> {
+  const missing = new Set<string>();
+  if (!vaultFilesSupported()) return missing;
+  for (const doc of docs) if (await fileIsMissing(userId, doc)) missing.add(doc.id);
+  return missing;
+}
+
+/** What the edit sheet changes. Dates are ISO strings (lib/vaultDates.ts). */
+export interface VaultEntryPatch { type: DocumentType; name: string; issuedAt: string; expiresAt: string | null }
+
+/** Changes an entry's name, type and dates. The file and its source stay as they are. */
+export function updateVaultEntry(userId: string, id: string, patch: VaultEntryPatch): Promise<StoredDocument[]> {
+  const name = cleanDocumentName(patch.name);
+  if (!name) return Promise.reject(new Error("Empty name"));
+  if (!Number.isFinite(Date.parse(patch.issuedAt)) || (patch.expiresAt !== null && !Number.isFinite(Date.parse(patch.expiresAt)))) return Promise.reject(new Error("Invalid date"));
+  return updateVault(userId, async docs => {
+    if (!docs.some(d => d.id === id)) throw new Error("Entry not found");
+    const next = docs.map(d => d.id === id ? { ...d, type: patch.type, name, issuedAt: patch.issuedAt, expiresAt: patch.expiresAt } : d);
+    return { docs: next, result: next };
+  });
+}
+
+/**
+ * Removes entries and then their files, inside the one queue: the list is
+ * written first, so a failed file delete leaves an unlisted .enc that the
+ * startup sweep removes, never an entry without its file. `onlyMissing` (the
+ * restored-entry cleanup) re-checks each file inside the queue and keeps any
+ * entry whose file is there after all.
+ */
+export function removeVaultEntries(userId: string, ids: string[], options: { onlyMissing?: boolean } = {}): Promise<StoredDocument[]> {
+  const started = vaultGeneration(userId);
+  return runVault(async state => {
+    if (vaultGeneration(userId) !== started) throw new Error("Account cleared");
+    const docs = await readVaultStrict(userId);
+    const drop = new Set<string>();
+    for (const doc of docs) if (ids.includes(doc.id) && (!options.onlyMissing || await fileIsMissing(userId, doc))) drop.add(doc.id);
+    const kept = docs.filter(d => !drop.has(d.id));
+    if (state.cancelled) throw new VaultTimeoutError(false);
+    state.writeStarted = true;
+    await AsyncStorage.setItem(vaultStorageKey(userId), JSON.stringify(kept));
+    for (const doc of docs) {
+      const uri = drop.has(doc.id) ? vaultFileUri(userId, doc) : null;
+      if (uri && vaultFilesSupported()) await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+    }
+    return kept;
+  });
 }
 /** The document's own name for the decrypted copy (what 저장·공유 shows), never the storage id. */
 export function shareName(doc: Pick<StoredDocument, "name" | "fileUri">): string {
   const ext = doc.fileUri?.replace(/\.enc$/, "").match(/\.([A-Za-z0-9]{1,5})$/)?.[1] ?? "";
-  const base = cleanDocumentName(doc.name.replace(/[\\/:*?"<>|]/g, " "), 80) || "서류";
+  // % and # would be read as URI syntax in the temp copy's path; a leading dot hides the file.
+  const base = cleanDocumentName(doc.name.replace(/[\\/:*?"<>|%#]/g, " "), 80).replace(/^\.+/, "").trim() || "서류";
   return ext ? `${base}.${ext}` : base;
 }
 
@@ -279,9 +358,12 @@ export function addVaultEntry(userId: string, entry: VaultEntry): Promise<Stored
 
 /**
  * Startup sweep: decrypted copies left in cache/vault_tmp/ (app killed while a
- * file was open) and any non-.enc file under vault/<account>/ (a plaintext copy
- * from the old copy-then-encrypt path). A file a list entry still points to is
- * kept: that is the user's document, never deleted automatically.
+ * file was open), any non-.enc file under vault/<account>/ (a plaintext copy
+ * from the old copy-then-encrypt path), and an .enc file no entry lists (its
+ * entry was deleted but the file delete failed). Files are matched by name, as
+ * vaultFileUri resolves them. A file a list entry points to is kept: that is
+ * the user's document, never deleted automatically. When an account's list is
+ * missing or unreadable, its .enc files are left alone.
  */
 export function sweepVaultLeftovers(): Promise<void> {
   if (!vaultFilesSupported()) return Promise.resolve();
@@ -293,12 +375,13 @@ export function sweepVaultLeftovers(): Promise<void> {
     for (const account of await FileSystem.readDirectoryAsync(root)) {
       if (!ACCOUNT_ID.test(account)) continue;
       const dir = `${root}/${account}`;
-      const referenced = new Set((await loadVaultDocuments(account)).map(d => d.fileUri).filter(Boolean));
+      const list = await AsyncStorage.getItem(vaultStorageKey(account)).then(raw => raw === null ? null : readVaultStrict(account)).catch(() => undefined);
+      if (list === undefined) continue;
+      const referenced = new Set((list ?? []).flatMap(d => d.fileUri ? [fileNameOf(d.fileUri)] : []));
       const names = await FileSystem.readDirectoryAsync(dir).catch(() => [] as string[]);
       for (const name of names) {
-        const uri = `${dir}/${name}`;
-        if (name.endsWith(".enc") || referenced.has(uri)) continue;
-        await FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {});
+        if (referenced.has(name) || (name.endsWith(".enc") && list === null)) continue;
+        await FileSystem.deleteAsync(`${dir}/${name}`, { idempotent: true }).catch(() => {});
       }
     }
   });
@@ -308,13 +391,21 @@ export function sweepVaultLeftovers(): Promise<void> {
 // Hook
 // ---------------------------------------------------------------------------
 
-/** 보관함 서류 목록을 TanStack Query로 캐싱하여 반환한다. */
+/**
+ * 보관함 서류 목록을 TanStack Query로 캐싱하여 반환한다. 이 기기에 파일이 없는
+ * 항목(다른 기기 백업에서 목록만 복원)은 파일 없는 항목(fileUri null)으로 돌려서
+ * 준비 상태 비교가 가진 서류로 세지 않게 한다.
+ */
 export function useVaultDocuments(): StoredDocument[] {
   const userId = useAuthStore(s => s.user?.id);
   const { data = [] } = useQuery({
     queryKey: ["vault-documents", userId],
     enabled: !!userId,
-    queryFn: () => loadVaultDocuments(userId!),
+    queryFn: async () => {
+      const docs = await loadVaultDocuments(userId!);
+      const missing = await missingVaultFiles(userId!, docs);
+      return missing.size ? docs.map(d => missing.has(d.id) ? { ...d, fileUri: null } : d) : docs;
+    },
     staleTime: 30_000,
   });
   return data;

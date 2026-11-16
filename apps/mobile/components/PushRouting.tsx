@@ -4,6 +4,8 @@ import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
 import { setupNotificationHandlers, syncPushIfGranted } from "@/lib/notifications";
 import { useAuthStore } from "@/store/auth";
+import { VAULT_REMINDER_TYPE } from "@/lib/vaultDates";
+import { syncVaultReminders } from "@/lib/vaultReminders";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -12,6 +14,8 @@ export default function PushRouting() {
   const router = useRouter();
   const userId = useAuthStore(s => s.user?.id);
   useEffect(() => { if (userId) void syncPushIfGranted(); }, [userId]);
+  // 보관함 유효기간 알림은 로그인한 계정 것만 남긴다 (로그아웃하면 모두 취소)
+  useEffect(() => { void syncVaultReminders(userId ?? null).catch(() => {}); }, [userId]);
   useEffect(() => {
     if (Platform.OS === "web") return;
     // 같은 알림이 리스너와 마지막 응답 양쪽으로 들어와도 한 번만 연다
@@ -21,7 +25,10 @@ export default function PushRouting() {
       if (handled.has(key)) return;
       handled.add(key);
       void Notifications.clearLastNotificationResponseAsync().catch(() => {});
-      const id = response.notification.request.content.data?.programId;
+      const data = response.notification.request.content.data;
+      // 보관함 유효기간 알림 (lib/vaultReminders.ts)
+      if (data?.type === VAULT_REMINDER_TYPE) { router.push("/vault"); return; }
+      const id = data?.programId;
       if (typeof id === "string" && UUID.test(id)) router.push(`/programs/${id}`);
     };
     // 앱이 꺼진 상태에서 알림을 눌러 켠 경우
