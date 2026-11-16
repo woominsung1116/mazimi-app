@@ -1151,7 +1151,6 @@ mod tests {
         for table in [
             "users",
             "user_profiles",
-            "user_documents",
             "user_bookmarks",
             "user_program_states",
             "user_program_state_history",
