@@ -345,7 +345,7 @@ test('detail card: refetches the programme first, offers 공식 양식 받기 on
 
 test('vault screen: one save path, re-read on focus, and every change is a read-modify-write', () => {
   const vault = read('app/document-vault.tsx');
-  assert.match(vault, /import \{ addVaultEntry, decryptVaultFile, loadVaultDocuments, missingVaultFiles, removeVaultEntries, storeVaultFile, updateVaultEntry, vaultGeneration, VaultFileMissingError, type DocumentType, type StoredDocument, type VaultEntry, type VaultEntryPatch \} from "@\/lib\/vault";/);
+  assert.match(vault, /import \{ addVaultEntry, decryptVaultFile, inVaultTab, loadVaultDocuments, missingVaultFiles, removeVaultEntries, storeVaultFile, updateVaultEntry, VAULT_TABS, vaultGeneration, VaultFileMissingError, type DocumentType, type StoredDocument, type VaultEntry, type VaultEntryPatch \} from "@\/lib\/vault";/);
   assert.doesNotMatch(vault, /persistFile|persistBytes|async function saveDocuments\(|encryptFile|interface StoredDocument|copyAsync/, 'no second copy of the save path or the type');
   // One write path: the picked file goes through storeVaultFile with the generation taken at the start of the save.
   assert.match(vault, /const started=vaultGeneration\(owner\);if\(file\)await storeVaultFile\(owner,\{sourceUri:file\.sourceUri\},\{\.\.\.entry,mimeType:file\.mimeType\},\{extension:file\.extension,started\}\);else await addVaultEntry\(owner,entry\);/);
@@ -360,8 +360,9 @@ test('vault screen: one save path, re-read on focus, and every change is a read-
   // Every list the screen shows goes through show(), which drops it when another account signed in meanwhile.
   assert.match(vault, /const show=useCallback\(async\(owner:string,docs:StoredDocument\[\]\)=>\{if\(useAuthStore\.getState\(\)\.user\?\.id!==owner\)return;setDocuments\(docs\)/, 'a late save never shows another account the old list');
   assert.equal((vault.match(/setDocuments\(/g) ?? []).length, 2, 'only show() and the account reset set the list');
-  const tabs = vault.match(/const tabs=\[(.*?)\];/)[1];
-  assert.equal(tabs, '["","전체"],["resident_register","주민등록"],["enrollment_cert","재학증명"],["income_proof","소득증빙"],["other","기타"]', 'the Figma tabs are unchanged');
+  // Tabs by what the paper is for (user decision 2026-11-17, replaces the Figma tabs): every type has one home.
+  assert.match(vault, /\{VAULT_TABS\.map\(\(\{id,label\}\)=>/);
+  assert.match(vault, /const filtered=documents\.filter\(d=>inVaultTab\(d,category\)/);
 });
 
 test('no upload, no new route, no logging in the new path', () => {
@@ -865,4 +866,17 @@ test('vault screen: edit sheet, reminder sync and permission ask, restored-entry
   assert.match(routing, /if \(data\?\.type === VAULT_REMINDER_TYPE\) \{ router\.push\("\/vault"\); return; \}/);
   assert.match(routing, /useEffect\(\(\) => \{ void syncVaultReminders\(userId \?\? null\)\.catch\(\(\) => \{\}\); \}, \[userId\]\);/, 'login, logout and app start re-plan the reminders');
   assert.doesNotMatch(read('lib/vaultReminders.ts') + read('lib/vaultDates.ts'), /fetch\(|api\.|console\./, 'reminders stay on the device and log nothing');
+});
+
+test('tabs: every document type has exactly one tab besides 전체, and app-saved forms sit under 신청서', () => {
+  const types = ['resident_register', 'income_proof', 'enrollment_cert', 'leave_cert', 'graduation_cert', 'health_insurance', 'family_relation', 'bank_statement', 'disability_cert', 'other'];
+  const tabs = V.VAULT_TABS.filter(t => t.id);
+  for (const type of types) {
+    assert.deepEqual(tabs.filter(t => V.inVaultTab({ type }, t.id)).map(t => t.id).length, 1, type);
+    assert.ok(V.inVaultTab({ type }, ''), '전체');
+  }
+  const form = { type: 'other', source: { kind: 'official_form', programId: 'p', resourceId: 'r', contentHash: 'h' } };
+  assert.deepEqual(tabs.filter(t => V.inVaultTab(form, t.id)).map(t => t.label), ['신청서']);
+  assert.deepEqual(tabs.filter(t => V.inVaultTab({ type: 'income_proof', source: { kind: 'filled_form' } }, t.id)).map(t => t.label), ['신청서']);
+  assert.deepEqual(V.VAULT_TABS.map(t => t.label), ['전체', '주민·가족', '학교', '소득·보험', '신청서', '기타']);
 });

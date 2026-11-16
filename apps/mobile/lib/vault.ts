@@ -92,6 +92,21 @@ export interface StoredDocument {
   source?: VaultSource;
 }
 
+/** List tabs by what the paper is for. Files the app saved (공식 양식, 작성본) have their own tab whatever their type. */
+export const VAULT_TABS: { id: string; label: string; types: DocumentType[] }[] = [
+  { id: "", label: "전체", types: [] },
+  { id: "identity", label: "주민·가족", types: ["resident_register", "family_relation"] },
+  { id: "school", label: "학교", types: ["enrollment_cert", "leave_cert", "graduation_cert"] },
+  { id: "income", label: "소득·보험", types: ["income_proof", "health_insurance"] },
+  { id: "forms", label: "신청서", types: [] },
+  { id: "other", label: "기타", types: ["bank_statement", "disability_cert", "other"] },
+];
+export function inVaultTab(doc: Pick<StoredDocument, "type" | "source">, tab: string): boolean {
+  if (!tab) return true;
+  if (tab === "forms") return !!doc.source;
+  return !doc.source && !!VAULT_TABS.find(t => t.id === tab)?.types.includes(doc.type);
+}
+
 // ---------------------------------------------------------------------------
 // Storage
 // ---------------------------------------------------------------------------
