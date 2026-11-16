@@ -1045,3 +1045,17 @@ test('issuer links: one catalog, the official issuance page of each paper, match
   assert.doesNotMatch(screen, /issuerUrl/, 'the vault screen keeps no second list of links');
   assert.match(screen, /const entry = DOCUMENT_CATALOG\.find\(e => e\.type === type\);/);
 });
+
+test('date pickers: one DateSelect for 발급일·유효기간 and 생년월일; values read as values; errors announced; reminders in the app channel', () => {
+  const birth = read('components/BirthDatePicker.tsx');
+  assert.match(birth, /<DateSelect\r?\n\s*label="생년월일"/, 'the birth date picker renders DateSelect');
+  assert.doesNotMatch(birth, /<Dropdown/, 'no second copy of the three dropdowns');
+  const select = read('components/DateSelect.tsx');
+  // The button name stays "<label> 연도 선택" (tools/design/check-ui.mjs finds it by that exact name); the choice is its value.
+  assert.match(select, /accessibilityLabel=\{`\$\{label\} \$\{name\} 선택`\} accessibilityValue=\{\{ text: `\$\{current \? `\$\{current\}\$\{unit\}` : "선택 안 함"\}\$\{bad \? ", 확인 필요" : ""\}` \}\}/);
+  assert.match(read('components/FigmaUI.tsx'), /accessibilityLabel=\{accessibilityLabel\} accessibilityValue=\{accessibilityValue\}/);
+  assert.match(read('app/document-vault.tsx'), /AccessibilityInfo\.announceForAccessibility\(VAULT_DATE_MESSAGES\[dateProblem\]\);/);
+  const n = read('lib/notifications.ts');
+  assert.match(n, /await ensureAndroidChannel\(\);\r?\n\r?\n\s*const id = await Notifications\.scheduleNotificationAsync/);
+  assert.match(n, /date: fireAt,\r?\n\s*channelId: ANDROID_CHANNEL_ID,/);
+});

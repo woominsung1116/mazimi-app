@@ -239,6 +239,8 @@ export async function scheduleLocalNotification(
   triggerDate?: Date
 ): Promise<string> {
   const fireAt = triggerDate ?? new Date(Date.now() + 60 * 60 * 1000);
+  // The channel must exist before a notification names it (Android 8+).
+  await ensureAndroidChannel();
 
   const id = await Notifications.scheduleNotificationAsync({
     content: {
@@ -250,6 +252,7 @@ export async function scheduleLocalNotification(
     trigger: {
       type: Notifications.SchedulableTriggerInputTypes.DATE,
       date: fireAt,
+      channelId: ANDROID_CHANNEL_ID,
     },
   });
 

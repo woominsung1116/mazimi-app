@@ -30,6 +30,7 @@ import { useMemberAction } from "@/components/MemberAction";
 import { useQueryClient } from "@tanstack/react-query";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AccessibilityInfo,
   ActionSheetIOS,
   ActivityIndicator,
   Alert,
@@ -1017,6 +1018,8 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit }: AddDocModalPr
 
     if (dateProblem) {
       setShowDateError(true);
+      // The message appears under the dates; a screen reader hears it now (iOS does not read a new alert by itself).
+      AccessibilityInfo.announceForAccessibility(VAULT_DATE_MESSAGES[dateProblem]);
       return;
     }
 
@@ -1157,7 +1160,7 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit }: AddDocModalPr
                 onChange={setIssuedDate}
                 fromYear={VAULT_MIN_YEAR}
                 toYear={todayYear}
-                invalid={showDateError && !!dateProblem && dateProblem.startsWith("issued")}
+                invalid={showDateError && !!dateProblem && dateProblem.startsWith("issued") && "all"}
               />
 
               <Text style={modalStyles.fieldLabel}>유효기간 (선택)</Text>
@@ -1167,7 +1170,7 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit }: AddDocModalPr
                 onChange={setExpiresDate}
                 fromYear={todayYear - 1}
                 toYear={todayYear + VAULT_EXPIRY_YEARS_AHEAD}
-                invalid={showDateError && !!dateProblem && dateProblem.startsWith("expires")}
+                invalid={showDateError && !!dateProblem && dateProblem.startsWith("expires") && "all"}
                 onClear={() => setExpiresDate("")}
               />
               {Platform.OS !== "web" && <Text style={modalStyles.fieldHint}>7일 전과 마지막 날에 알려 드려요.</Text>}

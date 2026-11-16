@@ -188,7 +188,7 @@ export function EmptyState({ title, description, action, onAction, loading = fal
 
 export type MenuOption = { label: string; value: string; description?: string };
 
-export function Dropdown({ options, value, onSelect, children, accessibilityLabel, style }: { options: MenuOption[]; value: string; onSelect: (value: string) => void; children: React.ReactNode; accessibilityLabel: string; style?: StyleProp<ViewStyle> }) {
+export function Dropdown({ options, value, onSelect, children, accessibilityLabel, accessibilityValue, style }: { options: MenuOption[]; value: string; onSelect: (value: string) => void; children: React.ReactNode; accessibilityLabel: string; /** What is chosen, read after the name (the label hides the button text). */ accessibilityValue?: { text: string }; style?: StyleProp<ViewStyle> }) {
   const anchor = useRef<View>(null);
   const picked = useRef<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; top: number; bottom: number; width: number } | null>(null);
@@ -203,7 +203,7 @@ export function Dropdown({ options, value, onSelect, children, accessibilityLabe
   const up = below < 240 && above > below;
   const place = menu && (up ? { bottom: screen.height - menu.top + 4, maxHeight: above } : { top: menu.bottom + 4, maxHeight: below });
   return <>
-    <Tappable ref={anchor} accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ expanded: !!menu }} onPress={open} style={style}>{children}</Tappable>
+    <Tappable ref={anchor} accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityValue={accessibilityValue} accessibilityState={{ expanded: !!menu }} onPress={open} style={style}>{children}</Tappable>
     <Modal visible={!!menu} transparent animationType="none" onRequestClose={() => setMenu(null)} onDismiss={flush} statusBarTranslucent>
       <Pressable style={StyleSheet.absoluteFill} onPress={() => setMenu(null)} accessibilityLabel="닫기" />
       {menu && <View style={[ui.menu, place, { left: Math.min(menu.x, screen.width - width - 16), width }]}>
