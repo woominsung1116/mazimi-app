@@ -32,13 +32,15 @@ interface CatalogEntry { type: DocumentType; pattern: RegExp; issuer: Issuer }
 
 /** Document names in notices → vault types, with where to get each one.
  * Order matters (the first match wins): 가족관계 before 주민등록, 휴학 and
- * 졸업 before 재학. Issuer links are official HTTPS home pages only. */
+ * 졸업 before 재학. Issuer links are the official issuance page of each paper
+ * (titles checked 2026-11-17), the same as crates/api/src/agent/documents.rs;
+ * the vault screen links through this list too. */
 export const DOCUMENT_CATALOG: readonly CatalogEntry[] = [
-  { type: 'family_relation', pattern: /가족관계/, issuer: { name: '대법원 전자가족관계등록시스템', url: 'https://efamily.scourt.go.kr' } },
-  { type: 'resident_register', pattern: /주민등록\s*(등|초)본|^(등|초)본|주민등록표/, issuer: { name: '정부24', url: 'https://www.gov.kr' } },
-  { type: 'health_insurance', pattern: /건강\s*보험/, issuer: { name: '국민건강보험공단', url: 'https://www.nhis.or.kr' } },
-  { type: 'income_proof', pattern: /소득(금액)?\s*(증명|확인)|원천징수/, issuer: { name: '홈택스', url: 'https://www.hometax.go.kr' } },
-  { type: 'disability_cert', pattern: /장애(인)?\s*(증명|확인)/, issuer: { name: '정부24', url: 'https://www.gov.kr' } },
+  { type: 'family_relation', pattern: /가족관계/, issuer: { name: '대법원 전자가족관계등록시스템', url: 'https://efamily.scourt.go.kr/pt/PtFrrpApplrInfoInqW.do?menuFg=02' } },
+  { type: 'resident_register', pattern: /주민등록\s*(등|초)본|^(등|초)본|주민등록표/, issuer: { name: '정부24', url: 'https://www.gov.kr/mw/AA020InfoCappView.do?HighCtgCD=A01010001&CappBizCD=13100000015' } },
+  { type: 'health_insurance', pattern: /건강\s*보험/, issuer: { name: '정부24', url: 'https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=SG4CADM2017' } },
+  { type: 'income_proof', pattern: /소득(금액)?\s*(증명|확인)|원천징수/, issuer: { name: '정부24', url: 'https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=12100000021' } },
+  { type: 'disability_cert', pattern: /장애(인)?\s*(증명|확인)/, issuer: { name: '정부24', url: 'https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=14600000273' } },
   { type: 'leave_cert', pattern: /휴학\s*(증명|확인)/, issuer: { name: '다니는 학교(학교 증명서 발급)', url: null } },
   { type: 'graduation_cert', pattern: /졸업(예정)?\s*(증명|확인)/, issuer: { name: '졸업한 학교(학교 증명서 발급)', url: null } },
   { type: 'enrollment_cert', pattern: /재학\s*(증명|확인)/, issuer: { name: '다니는 학교(학교 증명서 발급)', url: null } },

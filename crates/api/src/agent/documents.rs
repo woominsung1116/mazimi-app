@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-pub const CATALOG_VERSION: &str = "document-issuers-2026-10-16";
+pub const CATALOG_VERSION: &str = "document-issuers-2026-11-17";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Issuer {
@@ -61,9 +61,9 @@ pub const CATALOG: &[Issuer] = &[
         id: "family_relation",
         document: "가족관계증명서",
         issuer: "대법원 전자가족관계등록시스템",
-        url: Some("https://efamily.scourt.go.kr/index.jsp"),
-        guidance: "전자가족관계등록시스템에서 본인 인증 후 ‘증명서 발급’으로 들어가세요.",
-        verified_on: Some("2026-10-16"),
+        url: Some("https://efamily.scourt.go.kr/pt/PtFrrpApplrInfoInqW.do?menuFg=02"),
+        guidance: "전자가족관계등록시스템의 가족관계증명서 발급 화면이 열려요. 본인 인증 후 발급하세요. 정부24에서는 발급되지 않아요.",
+        verified_on: Some("2026-11-17"),
     },
     Issuer {
         id: "basic_certificate",
@@ -76,34 +76,34 @@ pub const CATALOG: &[Issuer] = &[
     Issuer {
         id: "health_insurance_eligibility",
         document: "건강보험 자격득실확인서",
-        issuer: "국민건강보험공단",
-        url: Some("https://www.nhis.or.kr/"),
-        guidance: "국민건강보험공단 누리집에 로그인한 뒤 증명서 발급 메뉴에서 ‘자격득실확인서’를 찾으세요.",
-        verified_on: Some("2026-10-16"),
+        issuer: "정부24",
+        url: Some("https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=PG4CADM0107"),
+        guidance: "정부24에 로그인한 뒤 ‘건강보험 자격득실 확인서’에서 신청하세요. 국민건강보험공단 누리집이나 앱에서도 발급할 수 있어요.",
+        verified_on: Some("2026-11-17"),
     },
     Issuer {
         id: "health_insurance_status",
         document: "건강보험 자격확인서",
-        issuer: "국민건강보험공단",
-        url: Some("https://www.nhis.or.kr/"),
-        guidance: "국민건강보험공단 누리집에 로그인한 뒤 증명서 발급 메뉴에서 ‘자격확인서’를 찾으세요. 가입 이력이 필요하면 ‘자격득실확인서’를 따로 발급해야 해요.",
-        verified_on: Some("2026-10-16"),
+        issuer: "정부24",
+        url: Some("https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=PG4CADM0106"),
+        guidance: "정부24에 로그인한 뒤 ‘건강보험 자격확인서’에서 신청하세요. 가입 이력이 필요하면 ‘자격득실 확인서’를 따로 발급해야 해요.",
+        verified_on: Some("2026-11-17"),
     },
     Issuer {
         id: "health_insurance_payment",
         document: "건강보험료 납부확인서",
-        issuer: "국민건강보험공단",
-        url: Some("https://www.nhis.or.kr/"),
-        guidance: "국민건강보험공단 누리집에 로그인한 뒤 증명서 발급 메뉴에서 ‘납부확인서’를 찾으세요.",
-        verified_on: Some("2026-10-16"),
+        issuer: "정부24",
+        url: Some("https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=SG4CADM2017"),
+        guidance: "정부24에 로그인한 뒤 ‘건강보험료 납부확인서’에서 신청하세요. 국민건강보험공단 누리집에서도 발급할 수 있어요.",
+        verified_on: Some("2026-11-17"),
     },
     Issuer {
         id: "income_amount",
         document: "소득금액증명원",
-        issuer: "국세청 홈택스",
-        url: Some("https://hometax.go.kr/"),
-        guidance: "홈택스에 로그인한 뒤 민원증명 메뉴에서 ‘소득금액증명’을 찾으세요.",
-        verified_on: Some("2026-10-16"),
+        issuer: "정부24",
+        url: Some("https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=12100000021"),
+        guidance: "정부24에 로그인한 뒤 ‘소득금액증명 발급’에서 신청하세요. 홈택스 민원증명 메뉴에서도 발급할 수 있어요.",
+        verified_on: Some("2026-11-17"),
     },
     Issuer {
         id: "business_registration",

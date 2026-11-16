@@ -311,6 +311,7 @@ export default function RootLayout() {
               name="document-vault"
               options={{ headerShown: false }}
             />
+            <Stack.Screen name="vault-viewer" options={{ headerShown: false }} />
             <Stack.Screen
               name="apply-assistant"
               options={{ headerShown: false }}

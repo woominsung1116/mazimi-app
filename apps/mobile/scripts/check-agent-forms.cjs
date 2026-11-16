@@ -32,8 +32,13 @@ test('document names map to vault types, first match wins', () => {
   for (const [title, type] of Object.entries(cases)) assert.equal(R.documentTypeOf(title)?.type, type, title);
   assert.equal(R.documentTypeOf('자기소개서'), null);
   assert.equal(R.documentTypeOf('  '), null);
+  // Issuer links are the official issuance page of each paper, on the agent card's issuer hosts only.
+  const hosts = ['www.gov.kr', 'efamily.scourt.go.kr', 'www.nhis.or.kr', 'hometax.go.kr'];
   for (const entry of R.DOCUMENT_CATALOG) {
-    if (entry.issuer.url) assert.match(entry.issuer.url, /^https:\/\/([a-z0-9-]+\.)*(go\.kr|or\.kr|gov\.kr)$/, entry.type);
+    if (!entry.issuer.url) continue;
+    const url = new URL(entry.issuer.url);
+    assert.equal(url.protocol, 'https:', entry.type);
+    assert.ok(hosts.includes(url.host), `${entry.type}: ${url.host}`);
   }
 });
 
@@ -73,7 +78,7 @@ test('readiness: have, stale, check date, missing, newest copy wins, issuer link
   assert.equal(by['재학증명서'].status, 'stale', '137 days > 90');
   assert.equal(by['소득금액증명원'].status, 'stale', 'past its own expiry');
   assert.equal(by['가족관계증명서'].status, 'missing');
-  assert.equal(by['가족관계증명서'].issuer.url, 'https://efamily.scourt.go.kr');
+  assert.equal(by['가족관계증명서'].issuer.url, 'https://efamily.scourt.go.kr/pt/PtFrrpApplrInfoInqW.do?menuFg=02');
   assert.match(R.readinessNote(by['가족관계증명서']), /발급: 대법원/);
   assert.equal(by['자기소개서'].status, 'missing');
   assert.equal(by['자기소개서'].issuer, null);
