@@ -20,15 +20,18 @@
 //! - `holdout_v4` (`agent_goals_holdout_v4.json`): goals written by an
 //!   agent with no access to code, rules, prompts or earlier sets, labelled
 //!   from `docs/validation/agent/label-conventions.md`. Disjoint from every
-//!   other split by goal hash; run with `--saved 3`. This is the gate.
+//!   other split by goal hash; run with `--saved 3`. Taken off the gate on
+//!   2026-11-30 and opened as a stand-in dev set: failures are read on its
+//!   open half, the closed half is read by totals only ([`keep_half`]).
 //!
 //! Leakage: holdout v1's per-goal results on the Oracle host were read to
 //! diagnose the routing guard (`guard.rs`), and holdout v2's to build
 //! planner v3 (`args.rs`, the fast-path precision rules, the model-step
 //! alignment in `planner.rs`), and holdout v3's to split the failures after
 //! the v4 baseline. All three are dev sets now: their numbers are
-//! regression floors, not quality claims. The gate is holdout v4, written
-//! without seeing any of them.
+//! regression floors, not quality claims. So is holdout v4. The gate is a
+//! v5 set written after the label conventions settle
+//! (`docs/mazimi-ai-agent-gate-plan.md`).
 //!
 //! The model path is [`planner::plan`], the same call production makes.
 //! With an intent classifier ([`evaluate_with`]), pipeline mode routes as
@@ -117,6 +120,38 @@ pub fn split_fixture(split: Split) -> Fixture {
         Split::HoldoutV4 => HOLDOUT_V4_FIXTURE,
     })
     .expect("checked-in agent goal fixture")
+}
+
+/// A half of a set used as a stand-in dev set (holdout v4): failures are
+/// read on the open half, the closed half checks a candidate by its totals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Half {
+    Open,
+    Closed,
+}
+
+/// Keeps one half. Per category, cases in sha256(id) order alternate open,
+/// closed, open, … (`docs/mazimi-ai-agent-gate-plan.md`, step 2).
+pub fn keep_half(fixture: &mut Fixture, half: Half) {
+    use sha2::{Digest, Sha256};
+    let mut by_category: BTreeMap<&str, Vec<(String, &str)>> = BTreeMap::new();
+    for case in &fixture.cases {
+        by_category
+            .entry(case.category.as_str())
+            .or_default()
+            .push((
+                format!("{:x}", Sha256::digest(case.id.as_bytes())),
+                case.id.as_str(),
+            ));
+    }
+    let mut open = std::collections::HashSet::new();
+    for ids in by_category.values_mut() {
+        ids.sort_unstable();
+        open.extend(ids.iter().step_by(2).map(|(_, id)| id.to_string()));
+    }
+    fixture
+        .cases
+        .retain(|c| open.contains(&c.id) == (half == Half::Open));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1325,6 +1360,28 @@ mod tests {
         let report = evaluate(&v3, None, Mode::Pipeline, Duration::from_secs(1), 1000).await;
         assert_eq!(report["writes_without_confirmation"], 0);
         assert_eq!(report["cases"], v3.cases.len());
+    }
+
+    /// The halves of v4 partition it, and each category splits within one.
+    #[test]
+    fn holdout_v4_halves_partition_each_category() {
+        let all = split_fixture(Split::HoldoutV4);
+        let mut open = all.clone();
+        keep_half(&mut open, Half::Open);
+        let mut closed = all.clone();
+        keep_half(&mut closed, Half::Closed);
+        assert_eq!(open.cases.len() + closed.cases.len(), all.cases.len());
+        let ids = |f: &Fixture| f.cases.iter().map(|c| c.id.clone()).collect::<HashSet<_>>();
+        assert!(ids(&open).is_disjoint(&ids(&closed)));
+        let count = |f: &Fixture, cat: &str| f.cases.iter().filter(|c| c.category == cat).count();
+        for case in &all.cases {
+            let (o, c) = (count(&open, &case.category), count(&closed, &case.category));
+            assert!(
+                o == c || o == c + 1,
+                "{}: {o} open, {c} closed",
+                case.category
+            );
+        }
     }
 
     /// Holdout v4 is frozen, written blind (no code, rules, prompts or

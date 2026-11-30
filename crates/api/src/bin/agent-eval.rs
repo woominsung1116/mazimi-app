@@ -9,7 +9,8 @@
 //!
 //! `--split dev` (default) is the tuning set; `--split holdout` (v1),
 //! `holdout_v2` and `holdout_v3` are frozen but dev sets now, since their
-//! per-goal results were read (see `agent::eval`). `--split holdout_v4` (with `--saved 3`) is the gate.
+//! per-goal results were read (see `agent::eval`). `--split holdout_v4` (with `--saved 3`) is a
+//! stand-in dev set read by halves (`--half open|closed`); the gate is a v5 set.
 //! `--mode pipeline` mirrors production routing
 //! (refusal rules and fast paths, then the model); `model-only` sends
 //! every goal to the model.
@@ -44,7 +45,7 @@ use std::time::{Duration, Instant};
 const USAGE: &str =
     "Usage: agent-eval [--provider rules|mock|ollama] [--mode pipeline|model-only] \
 [--model INSTALLED_MODEL] [--url http://ollama:11434] [--allow-any-port] [--num-thread 1..64] \
-[--timeout-seconds 1..300] [--limit N] [--split dev|holdout|holdout_v2|holdout_v3|holdout_v4 | --fixture PATH] [--out PATH] \
+[--timeout-seconds 1..300] [--limit N] [--split dev|holdout|holdout_v2|holdout_v3|holdout_v4 | --fixture PATH] [--half open|closed] [--out PATH] \
 [--classifier] [--classifier-dir DIR] [--classifier-threads 1..16] [--classifier-threshold 0.5..0.99] \
 [--classifier-deferral-to-model] [--understanding] [--understanding-dir DIR] [--saved N] [--replies PATH] [--planner-prompt few-shot|tuned] [--classifier-sha256 HEX] [--classifier-first] [--classifier-refuse-threshold 0.5..1.0] [--model-refusals]";
 
@@ -91,6 +92,7 @@ async fn main() -> anyhow::Result<()> {
     let mut understanding_dir: Option<String> = None;
     let mut use_understanding = false;
     let mut saved = 0usize;
+    let mut half: Option<eval::Half> = None;
     let value = |args: &mut std::iter::Skip<std::env::Args>, name: &str| {
         args.next()
             .ok_or_else(|| anyhow::anyhow!("{name} needs a value\n{USAGE}"))
@@ -128,6 +130,14 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             "--out" => out = Some(value(&mut args, "--out")?),
+            // One half of a stand-in dev set (`eval::keep_half`).
+            "--half" => {
+                half = Some(match value(&mut args, "--half")?.as_str() {
+                    "open" => eval::Half::Open,
+                    "closed" => eval::Half::Closed,
+                    _ => anyhow::bail!("--half is open or closed"),
+                })
+            }
             // Replay recorded replies (`ReplayPlanner`): scores an outside
             // prompt or model experiment through the server normalization.
             // Comparison only: load an earlier classifier.json by its sha256.
@@ -186,6 +196,9 @@ async fn main() -> anyhow::Result<()> {
         Some(path) => serde_json::from_str(&std::fs::read_to_string(path)?)?,
         None => eval::split_fixture(split),
     };
+    if let Some(half) = half {
+        eval::keep_half(&mut fixture, half);
+    }
     // Fixtures cannot carry the saved count (`GoalContext::saved` is never
     // deserialized): without it no write can target the saved list.
     for case in &mut fixture.cases {
@@ -321,6 +334,22 @@ async fn main() -> anyhow::Result<()> {
         report["classifier"]["load_ms"] = ms.into();
         report["classifier"]["threads"] = classifier_threads.into();
     }
+    // The closed half is read by its totals only: no goal, and no breakdown
+    // small enough to point at one.
+    if half == Some(eval::Half::Closed) {
+        if let Some(report) = report.as_object_mut() {
+            for key in [
+                "results",
+                "by_category",
+                "by_source",
+                "by_source_accuracy",
+                "confusion",
+            ] {
+                report.remove(key);
+            }
+        }
+    }
+    report["half"] = serde_json::json!(half.map(|h| format!("{h:?}").to_lowercase()));
     let text = serde_json::to_string_pretty(&report)?;
     match out {
         Some(path) => std::fs::write(path, &text)?,
