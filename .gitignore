@@ -60,6 +60,7 @@ magimi_psst_*
 docs/*.md
 !docs/form-fill-assistant.md
 !docs/mazimi-ai-agent.md
+!docs/mazimi-ai-agent-gate-plan.md
 !docs/mazimi-ai-assistant-v1-contract.md
 !docs/ops-env.md
 !docs/deployment-guide.md
