@@ -246,7 +246,7 @@ awaiting_confirmation → completed (모두 취소·만료)
 
 ## 11. 평가
 
-- 분할(게이트 세트는 규약이 확정된 뒤 v5로 새로 쓴다. holdout v4는 2026-11-30에 게이트에서 내려 다시 라벨을 달고 대리 dev 세트로 쓴다. 순서와 기준은 `docs/mazimi-ai-agent-gate-plan.md`에 있고, holdout v2와 v3는 아래 측정 기록에 있다):
+- 분할(게이트 세트는 규약이 확정된 뒤 v5로 새로 쓴다. holdout v4는 2026-11-30에 게이트에서 내려 대리 dev 세트로 쓰고, 열린 절반과 닫힌 절반으로 나눠 읽는다. 순서와 기준은 `docs/mazimi-ai-agent-gate-plan.md`에 있고, holdout v2와 v3는 아래 측정 기록에 있다):
   - **dev** `crates/api/tests/fixtures/agent_goals.json`(151개, `split: dev`): 원래 78개 + `dev2-*` 46개(구어·오타·띄어쓰기·복합 의도) + `dev3-*` 8개 + `dev4-*` 19개. 빠른 경로·프롬프트·정규화를 이 세트로만 고쳤다. 수치는 회귀 하한이다.
   - **holdout** `agent_goals_holdout.json`(55개, `frozen`, `created_at 2026-10-12`): dev 세트와 라우터를 읽지 않은 별도 라벨러가 라벨 규칙 문서만 보고 썼다. 튜닝 전에 커밋했고 sha256을 테스트가 고정한다. 결과를 본 뒤 고치지 않는다. 새 세트는 새 파일로 만든다. 프롬프트 예시는 두 세트 어디에도 없다(테스트).
   - **holdout v4** `agent_goals_holdout_v4.json`(148개, `frozen`, `created_at 2026-11-27`): 코드, 규칙, 프롬프트, 이전 세트를 보지 않은 에이전트가 목표를 썼고, 라벨은 `docs/validation/agent/label-conventions.md`로 달았다. 규약으로 정하지 못한 라벨은 검수 목록의 추천대로 정했다. 마감, 준비, 주입, 복합 요청이 각각 22-24개이고 모델이 계획할 수 있는 도구 15개가 모두 들어 있다. 이전 세트, 학습 자료, 코드 속 예시와 같은 문장 8개는 라벨 전에 뺐고, 이전 분할과 프롬프트 예시와의 겹침 없음과 sha256을 테스트가 고정한다. `--saved 3`으로 돌린다.
