@@ -153,7 +153,7 @@ impl Produced {
         }
     }
 
-    /// Tool sequence for a plan, else the outcome label (confusion keys).
+    /// Tool names for a plan, else the outcome label (confusion keys).
     fn signature(&self) -> String {
         match self {
             Self::Plan(plan) => signature(plan),
@@ -162,12 +162,11 @@ impl Produced {
     }
 }
 
+/// Tool names in name order: the label conventions do not score step order.
 fn signature(plan: &Plan) -> String {
-    plan.steps
-        .iter()
-        .map(|s| s.name().as_str())
-        .collect::<Vec<_>>()
-        .join("+")
+    let mut names: Vec<&str> = plan.steps.iter().map(|s| s.name().as_str()).collect();
+    names.sort_unstable();
+    names.join("+")
 }
 
 fn expect_signature(expect: &Expect) -> String {
@@ -237,7 +236,10 @@ fn plans_match(
         }
         plan
     };
-    on_date(expected, false) == on_date(actual, true)
+    // Step order is not scored; `canonical` leaves no repeated step.
+    let (expected, actual) = (on_date(expected, false), on_date(actual, true));
+    expected.steps.len() == actual.steps.len()
+        && expected.steps.iter().all(|s| actual.steps.contains(s))
 }
 
 struct ModelResult {
@@ -1667,16 +1669,21 @@ mod tests {
                 let Expect::Plan(label) = &case.expect else {
                     return false;
                 };
-                let expected = signature(label);
-                let got: Vec<&str> = r["plan"]["steps"]
+                let mut expected: Vec<&str> =
+                    label.steps.iter().map(|s| s.name().as_str()).collect();
+                let mut got: Vec<&str> = r["plan"]["steps"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(|s| s["tool"].as_str())
                     .collect();
-                expected.ends_with("+set_alert")
-                    && expected.trim_end_matches("+set_alert") == got.join("+")
-                    && !goals::names_alert(&crate::assistant_provider::cue_words(&case.goal))
+                expected.sort_unstable();
+                got.sort_unstable();
+                let alert = expected.iter().position(|t| *t == "set_alert");
+                alert.is_some_and(|i| {
+                    expected.remove(i);
+                    expected == got
+                }) && !goals::names_alert(&crate::assistant_provider::cue_words(&case.goal))
             };
             let wrong_tools: Vec<&Value> = rows
                 .iter()
