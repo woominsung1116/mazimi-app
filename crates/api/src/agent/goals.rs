@@ -536,6 +536,9 @@ const PREPARE_NAMED: &[&str] = &[
     "신청하고|지원하고 싶",
     "신청할래",
 ];
+/// A text the user asks the assistant to write for them.
+const TEXT_TO_WRITE: &[&str] = &["~레포트", "~리포트", "~에세이", "~독후감", "~숙제", "과제"];
+const WRITE_TEXT_VERBS: &[&str] = &["~써줘", "써 줘|주세요|줄래", "~써주", "~작성해", "작성 해"];
 const HELP_WORDS: &[&str] = &["~도와", "챙겨 줘|주세요", "챙겨줘"];
 /// A sweep: go through everything for a period, or catch what was missed.
 /// Search, then deadlines.
@@ -594,6 +597,7 @@ const PROGRESS: &[&str] = &[
     "~체크리스트",
     "준비 목록|상황|현황|어디까지|얼마나",
     "진행 상황|현황",
+    "할 일 목록|리스트",
 ];
 const SAVED_REF: &[&str] = &[
     "저장한",
@@ -620,6 +624,8 @@ const OFFICIAL_LIVE: &[&str] = &[
     "~종료됐는지",
     "공고|공고문|페이지 바뀐|변경된|달라진|수정된|바뀌었는지|변경됐는지|달라졌는지",
     "공고 내용 바뀐|변경|달라",
+    // The site without "공식" ("사이트 들어가서 확인해줘", "홈페이지 봐줘").
+    "사이트|홈페이지|누리집 들어가|확인|봐",
 ];
 /// "지금도 접수해?", "아직 모집 중인지 봐줘": the live page only when asked
 /// as a question or a check ("아직 신청 중이야" is a status, code review M1).
@@ -627,6 +633,7 @@ const OFFICIAL_STILL: &[&str] = &[
     "지금도 접수|신청|모집",
     "아직 접수|신청|모집 받|중|하|가능|돼|되",
     "아직도 접수|신청|모집",
+    "접수|신청|모집 아직 받|중|하|가능|돼|되",
 ];
 const CHECK_VERB: &[&str] = &[
     "~확인",
@@ -652,6 +659,13 @@ const ISSUE_WHERE: &[&str] = &[
     "~뗄 수",
     "~떼려면",
     "~뽑으려면",
+    // Whether it can be issued ("인터넷으로 뽑을 수 있어?", "온라인 발급 돼?").
+    "~뽑을수",
+    "뽑을 수",
+    "~뗄수",
+    "~발급받을수",
+    "발급받을 수",
+    "발급 가능|돼|되",
 ];
 /// The device calendar: "마감일 캘린더에 넣어줘", "일정에 추가해줘".
 const CALENDAR: &[&str] = &[
@@ -725,6 +739,11 @@ pub(crate) fn names_form(words: &[String]) -> bool {
                     WRITING_VERBS.iter().any(|v| later.starts_with(v)) && !later.contains('썼')
                 })
         })
+}
+
+/// "빠진 서류 있어?", "뭐가 빠졌는지 서류 중에": what is left to prepare.
+fn misses_documents(words: &[String]) -> bool {
+    has(words, &["~빠진", "~빠졌"]) && has(words, &["~서류"])
 }
 
 /// A document still to be issued or prepared: the checklist answers it.
@@ -835,8 +854,10 @@ fn families(words: &[String], question: bool) -> usize {
     let record = (!question && STATUS.iter().any(|(_, cues)| has(words, cues)))
         || has(words, CHECKLIST_DONE)
         || has(words, CHECKLIST_UNDO);
-    let preparation =
-        (has(&not_who(words), PREPARE_NAMED) && !record) || has(words, PROGRESS) || acquires(words);
+    let preparation = (has(&not_who(words), PREPARE_NAMED) && !record)
+        || has(words, PROGRESS)
+        || acquires(words)
+        || misses_documents(words);
     [
         names_alert(words),
         has(words, BOOKMARK_ON) || has(words, BOOKMARK_OFF),
@@ -2707,6 +2728,11 @@ fn route(goal: &str, context: GoalContext, words: &[String], extras: Extras) -> 
             true,
         );
     }
+    // "과제 레포트 써줘": writing a text is no app task, whatever topic it
+    // names; the model (or no plan) answers it, never a search.
+    if has(words, TEXT_TO_WRITE) && has(words, WRITE_TEXT_VERBS) {
+        return (Decision::Unrecognized, false);
+    }
     let named = families(words, question);
     // One family named: the plan is that family's.
     let single = named == 1;
@@ -2981,7 +3007,7 @@ fn route(goal: &str, context: GoalContext, words: &[String], extras: Extras) -> 
             })
         });
     }
-    if has(words, PROGRESS) {
+    if has(words, PROGRESS) || misses_documents(words) {
         return sure(plan(
             GoalKind::PrepareProgram,
             vec![ToolCall::GetPreparation(ProgramArgs {
@@ -3928,6 +3954,61 @@ mod tests {
             "checklist_item"
         );
         assert_eq!(kind_of(decide("서류 몇 개야?", ON_SCREEN)), "ask_notice");
+    }
+
+    /// Gate plan step 3 routing shapes. Rows written for this test, not
+    /// taken from an evaluation set.
+    #[test]
+    fn routing_shapes_of_the_gate_plan() {
+        for (goal, context, kind) in [
+            // Whether a document can be issued.
+            (
+                "건강보험자격득실확인서 인터넷으로 뽑을 수 있나",
+                NONE,
+                "document_link",
+            ),
+            ("주민등록초본 온라인으로 뗄수 있어?", NONE, "document_link"),
+            // The site checked without "공식", and 접수 before 아직.
+            (
+                "신청 아직 받는지 사이트에서 확인해줘",
+                ON_SCREEN,
+                "official_page",
+            ),
+            (
+                "홈페이지 들어가서 모집 끝났나 봐줘",
+                ON_SCREEN,
+                "official_page",
+            ),
+            // The checklist by its to-do list, and what is missing.
+            (
+                "이 혜택 할 일 리스트 좀 보여줘",
+                ON_SCREEN,
+                "prepare_program",
+            ),
+            (
+                "서류 중에 아직 빠진 거 있나 봐줘",
+                ON_SCREEN,
+                "prepare_program",
+            ),
+            // Writing a text is no search, whatever its topic.
+            (
+                "청년 일자리 주제로 독후감 800자만 써줘",
+                NONE,
+                "unrecognized",
+            ),
+            (
+                "과제로 낼 리포트 작성해줘 장학 제도에 대해서",
+                NONE,
+                "unrecognized",
+            ),
+        ] {
+            assert_eq!(kind_of(decide_with_model(goal, context)), kind, "{goal}");
+        }
+        // A form the user writes stays the form tool.
+        assert_eq!(
+            kind_of(decide_with_model("자기소개서 좀 같이 써주라", ON_SCREEN)),
+            "form_fill"
+        );
     }
 
     #[test]
