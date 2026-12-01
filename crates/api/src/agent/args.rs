@@ -61,6 +61,12 @@ const KEYWORD_STOP: &[&str] = &[
     "있는",
     "거",
     "것",
+    // "이런 거 비슷한 거 더 찾아줘": the programme on screen, not a topic.
+    "이런",
+    "그런",
+    "저런",
+    "거랑",
+    "것과",
     "챙겨",
     "놓친",
     "놓치",

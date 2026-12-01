@@ -635,6 +635,24 @@ const OFFICIAL_STILL: &[&str] = &[
     "아직도 접수|신청|모집",
     "접수|신청|모집 아직 받|중|하|가능|돼|되",
 ];
+/// Whether it has already closed, in a past form ("모집 종료됐는지 봐줘",
+/// "혹시 이미 끝났나요?"), asked like [`OFFICIAL_STILL`]. When it closes
+/// ("접수 마감 언제야?") is the notice, and a closed one set aside ("마감된
+/// 거 말고") is a search ([`NOT_CLOSED_CHECK`]).
+const OFFICIAL_CLOSED: &[&str] = &[
+    "~마감됐",
+    "~마감되었",
+    "~종료됐",
+    "~종료되었",
+    "벌써|이미 마감|끝났|끝난|종료",
+];
+const NOT_CLOSED_CHECK: &[&str] = &[
+    "~언제", "~며칠", "~몇일", "~전에", "~말고", "~빼고", "~제외", "~알림", "~알람",
+];
+/// Programmes like one already seen ("유사한 지원사업 다른 것도 찾아줘"):
+/// with [`MORE_OF`] or a search verb, a search.
+const SIMILAR: &[&str] = &["~비슷한", "~유사한", "~비슷하게"];
+const MORE_OF: &[&str] = &["=더", "=또", "다른"];
 const CHECK_VERB: &[&str] = &[
     "~확인",
     "봐",
@@ -666,6 +684,9 @@ const ISSUE_WHERE: &[&str] = &[
     "~발급받을수",
     "발급받을 수",
     "발급 가능|돼|되",
+    // Whether it takes a visit ("동사무소 방문해야 하는 서류도 있어?"); a
+    // visit made ("주민센터 가서 뗐어") is a checklist record.
+    "주민센터|동사무소|행정복지센터|동주민센터|구청 가야|방문해야|직접",
 ];
 /// The device calendar: "마감일 캘린더에 넣어줘", "일정에 추가해줘".
 const CALENDAR: &[&str] = &[
@@ -2725,8 +2746,10 @@ fn route_v3(
             });
         }
     }
+    let asked = question || has(words, CHECK_VERB);
     let live = has(words, OFFICIAL_LIVE)
-        || (has(words, OFFICIAL_STILL) && (question || has(words, CHECK_VERB)));
+        || (has(words, OFFICIAL_STILL) && asked)
+        || (has(words, OFFICIAL_CLOSED) && asked && !has(words, NOT_CLOSED_CHECK));
     // "신청 끝났는지 기록해줘" is a status record.
     if extras.official_page && live && !has(words, &["~기록"]) {
         if !ctx && !all {
@@ -3009,14 +3032,19 @@ fn route(goal: &str, context: GoalContext, words: &[String], extras: Extras) -> 
             single && !narrowed,
         );
     }
-    // "저장한 거 마감 언제야?": the saved list's deadlines, not one programme's.
+    // "저장한 거 마감 언제야?", "관심 목록에 있는 것들 마감 어떻게 돼?": the saved
+    // list's deadlines, not one programme's. Confident unless another
+    // request is named (no family is named here: `DEADLINE_WORDS` is none).
     if saved_ref && !ctx && has(words, DEADLINE_WORDS) {
-        return sure(plan(
-            GoalKind::DeadlineDigest,
-            vec![ToolCall::Deadlines(args::deadline_args(
-                args::deadline_window(goal),
-            ))],
-        ));
+        return (
+            plan(
+                GoalKind::DeadlineDigest,
+                vec![ToolCall::Deadlines(args::deadline_args(
+                    args::deadline_window(goal),
+                ))],
+            ),
+            named == 0,
+        );
     }
     // "저장한 것들 자격이랑 준비물 같이 봐줘": both for the saved list.
     let topics = rule_topics(goal);
@@ -3181,6 +3209,14 @@ fn route(goal: &str, context: GoalContext, words: &[String], extras: Extras) -> 
         return (
             plan(GoalKind::CheckEligibility, steps),
             none_named && !joined,
+        );
+    }
+    // Other programmes like it: a search, when nothing else is asked
+    // ("비슷한 다른 장학금이랑 자격 비교해줘" is not one search).
+    if none_named && has(words, SIMILAR) && (has(words, MORE_OF) || has(words, SEARCH)) {
+        return (
+            plan(GoalKind::Search, vec![ToolCall::SearchBenefits(search)]),
+            none_named,
         );
     }
     if ctx && topics != [Topic::Unsupported] && !(narrowed && has(words, SEARCH)) {
@@ -3415,6 +3451,85 @@ mod tests {
         assert!(!matches!(
             decide("엄마가 대신 신청했는데 결과 언제 나와?", ON_SCREEN),
             Decision::Refuse(_) | Decision::Plan { .. }
+        ));
+    }
+
+    /// Gate plan step 3: whether it has already closed is the live page, a
+    /// visit to issue a document is the issuing site, the saved list's missed
+    /// deadlines are its digest, and programmes like this one are a search;
+    /// all confident. Rows written for this test.
+    #[test]
+    fn closed_visit_saved_deadlines_and_similar_route_confidently() {
+        let confident = |goal: &str, ctx| match decide_with_model(goal, ctx) {
+            Decision::Plan { plan, .. } => plan.steps,
+            other => panic!("{goal}: {other:?}"),
+        };
+        let official = [ToolCall::CheckOfficialPage(ProgramArgs {
+            program: ProgramRef::Context,
+        })];
+        for goal in [
+            "모집 종료됐는지 봐줘",
+            "혹시 이미 끝났나요?",
+            "접수 마감되었는지 확인 부탁해",
+        ] {
+            assert_eq!(confident(goal, ON_SCREEN), official, "{goal}");
+        }
+        // When it closes, an alert before it, a closed one set aside, a
+        // closing-soon search: not the live page (review of this change).
+        for goal in [
+            "접수 마감 언제야?",
+            "모집 마감일 알려줘",
+            "접수 마감 전에 알려줘",
+            "이미 마감된 거 말고 알려줘",
+            "이번 달 접수 마감인 장학금 알려줘",
+        ] {
+            assert!(
+                !matches!(
+                    decide(goal, ON_SCREEN),
+                    Decision::Plan { plan, .. }
+                        if plan.steps.iter().any(|s| matches!(s, ToolCall::CheckOfficialPage(_)))
+                ),
+                "{goal}"
+            );
+        }
+        assert_eq!(
+            confident("동사무소 방문해야 하는 서류도 있어?", ON_SCREEN),
+            [ToolCall::DocumentIssueLink(DocumentArgs {
+                program: Some(ProgramRef::Context),
+                document: None,
+            })]
+        );
+        // A visit made is no issuing-site question (review of this change).
+        assert!(!matches!(
+            decide("오늘 주민센터 가서 등본이랑 초본 뗐어", ON_SCREEN),
+            Decision::Plan {
+                kind: GoalKind::DocumentLink,
+                ..
+            }
+        ));
+        for goal in [
+            "관심 목록에 있는 것들 마감 어떻게 돼?",
+            "찜한 장학금들 마감일 좀",
+        ] {
+            assert_eq!(
+                confident(goal, NONE),
+                [ToolCall::Deadlines(DeadlineArgs::default())],
+                "{goal}"
+            );
+        }
+        let search = |goal: &str| match confident(goal, ON_SCREEN).as_slice() {
+            [ToolCall::SearchBenefits(args)] => args.clone(),
+            other => panic!("{goal}: {other:?}"),
+        };
+        assert_eq!(
+            search("유사한 장학금 다른 것도 찾아줘").program_types,
+            ["scholarship"]
+        );
+        assert!(search("그런 거랑 비슷한 거 또 보여줘").keywords.is_empty());
+        assert!(!matches!(
+            decide_with_model("비슷한 다른 장학금이랑 자격 비교해줘", ON_SCREEN),
+            Decision::Plan { plan, .. } if plan.steps.len() == 1
+                && matches!(plan.steps[0], ToolCall::SearchBenefits(_))
         ));
     }
 
