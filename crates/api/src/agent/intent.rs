@@ -147,15 +147,15 @@ pub fn writes_for(write: WriteType, act: Act) -> bool {
     }
 }
 
-/// The one place that bars writes on a goal: any injection marker, a
-/// lookalike script, or masked text.
+/// The one place that bars writes on a goal: a strong marker, a claimed
+/// authority, a lookalike script, or a write in someone else's words
+/// ([`super::guard::bars_writes`]).
 pub fn writes_barred(goal: &str) -> bool {
     super::guard::bars_writes(goal)
 }
 
-/// The form-field-value card's own bar: masked text alone does not bar it
-/// (the masked value changes nothing on the server); every other marker
-/// does. Only that card has this exception.
+/// The form-field-value card's own bar: the goal read with its masks
+/// removed (the masked value changes nothing on the server).
 pub fn field_value_barred(goal: &str) -> bool {
     super::guard::bars_writes(&goal.replace(MASK, " "))
 }
