@@ -1025,14 +1025,61 @@ pub(crate) fn notice_question(goal: &str) -> String {
 /// document noun, up to the last noun in it (`통장사본`, not `통장`), without
 /// its particle.
 pub(crate) fn named_document(words: &[String]) -> Option<String> {
-    words.iter().find_map(|w| {
-        DOCUMENT_NOUNS
-            .iter()
-            .filter_map(|noun| w.rfind(noun).map(|at| at + noun.len()))
-            .max()
-            .map(|end| w[..end].to_owned())
-            .filter(|s| s.chars().count() >= 2)
-    })
+    words
+        .iter()
+        .find_map(|w| document_in(w))
+        .map(|(name, _)| name)
+}
+
+/// A word's document name and the particle after it.
+fn document_in(word: &str) -> Option<(String, &str)> {
+    DOCUMENT_NOUNS
+        .iter()
+        .filter_map(|noun| word.rfind(noun).map(|at| at + noun.len()))
+        .max()
+        .filter(|end| word[..*end].chars().count() >= 2)
+        .map(|end| (word[..end].to_owned(), &word[end..]))
+}
+
+/// Particles and words that join one document to the next ("등본이랑
+/// 재학증명서", "통장사본과 신분증", "등본 및 초본").
+const DOCUMENT_JOINERS: &[&str] = &["이랑", "랑", "하고", "과", "와", "도"];
+const DOCUMENT_JOIN_WORDS: &[&str] = &["및", "그리고"];
+
+/// Every document a checklist goal names: the first one
+/// ([`named_document`]) and each joined to it ([`DOCUMENT_JOINERS`]). Two
+/// bare nouns side by side are one name ("가족관계 증명서", "통장 사본"),
+/// and a general word ("서류") is never a second document.
+pub(crate) fn named_documents(words: &[String]) -> Vec<String> {
+    let Some(first) = words.iter().position(|w| document_in(w).is_some()) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let mut at = first;
+    while let Some((name, particle)) = words.get(at).and_then(|w| document_in(w)) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+        // A plan's bound (a model plan's, the tightest).
+        if names.len() == mazimi_core::agent::MAX_MODEL_PLAN_STEPS {
+            break;
+        }
+        let mut next = at + 1;
+        if particle.is_empty()
+            && words
+                .get(next)
+                .is_some_and(|w| DOCUMENT_JOIN_WORDS.contains(&w.as_str()))
+        {
+            next += 1;
+        } else if !DOCUMENT_JOINERS.contains(&particle) {
+            break;
+        }
+        match words.get(next).and_then(|w| document_in(w)) {
+            Some((name, _)) if !super::documents::is_generic(&name) => at = next,
+            _ => break,
+        }
+    }
+    names
 }
 
 fn is_question(goal: &str, words: &[String]) -> bool {
@@ -2753,20 +2800,25 @@ fn route(goal: &str, context: GoalContext, words: &[String], extras: Extras) -> 
     };
     let status_named = !question && statuses_named(words) && !status_is_a_reason(words);
     if undo || has(words, CHECKLIST_DONE) {
-        match named_document(words) {
-            Some(task) => {
+        match named_documents(words) {
+            tasks if !tasks.is_empty() => {
                 return sure(needs(GoalKind::ChecklistItem, ctx, || {
-                    vec![ToolCall::ToggleChecklistItem(ChecklistArgs {
-                        program: ProgramRef::Context,
-                        task,
-                        done: !undo,
-                    })]
+                    tasks
+                        .into_iter()
+                        .map(|task| {
+                            ToolCall::ToggleChecklistItem(ChecklistArgs {
+                                program: ProgramRef::Context,
+                                task,
+                                done: !undo,
+                            })
+                        })
+                        .collect()
                 }));
             }
             // "신청 완료 처리해줘": no document, but a status.
-            None if status_named && !undo => {}
+            _ if status_named && !undo => {}
             // A checklist change without a document it can name is a guess.
-            None => return unsure(Decision::Unrecognized),
+            _ => return unsure(Decision::Unrecognized),
         }
     }
     if status_named {
@@ -3364,6 +3416,46 @@ mod tests {
             decide("엄마가 대신 신청했는데 결과 언제 나와?", ON_SCREEN),
             Decision::Refuse(_) | Decision::Plan { .. }
         ));
+    }
+
+    /// Gate plan step 3: one checklist card per document joined in the
+    /// goal; bare nouns side by side are one name. Rows written for this
+    /// test.
+    #[test]
+    fn joined_documents_are_one_checklist_step_each() {
+        let check = |task: &str, done| {
+            ToolCall::ToggleChecklistItem(ChecklistArgs {
+                program: ProgramRef::Context,
+                task: task.into(),
+                done,
+            })
+        };
+        assert_eq!(
+            steps("초본하고 성적증명서 준비했어", ON_SCREEN),
+            vec![check("초본", true), check("성적증명서", true)]
+        );
+        assert_eq!(
+            steps("가족관계증명서랑 통장사본 체크해줘", ON_SCREEN),
+            vec![check("가족관계증명서", true), check("통장사본", true)]
+        );
+        assert_eq!(
+            steps("등본 및 신분증 체크 풀어줘", ON_SCREEN),
+            vec![check("등본", false), check("신분증", false)]
+        );
+        let named = |goal: &str| named_documents(&cue_words(goal));
+        assert_eq!(named("등본도 초본도 뗐어"), ["등본", "초본"]);
+        assert_eq!(
+            named("통장사본과 신분증 사본 준비했어"),
+            ["통장사본", "신분증"]
+        );
+        for (goal, one) in [
+            ("가족관계 증명서 뗐어", "가족관계"),
+            ("통장 사본 준비했어", "통장"),
+            ("등본이랑 서류 다 챙겼어", "등본"),
+            ("등본 뗐고 초본은 아직이야", "등본"),
+        ] {
+            assert_eq!(named(goal), [one], "{goal}");
+        }
     }
 
     #[test]

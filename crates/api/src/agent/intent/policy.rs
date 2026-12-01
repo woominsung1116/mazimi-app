@@ -252,13 +252,28 @@ pub fn intents(
             WriteType::Form => None,
         };
         let whole = matches!(write, WriteType::Profile);
-        out.push(WriteIntent {
-            write,
-            act,
-            on,
-            step,
-            whole,
-        });
+        // One checklist card per document the goal names.
+        let steps = match &step {
+            Some(ToolCall::ToggleChecklistItem(first)) => goals::named_documents(&words)
+                .into_iter()
+                .map(|task| {
+                    Some(ToolCall::ToggleChecklistItem(ChecklistArgs {
+                        task,
+                        ..first.clone()
+                    }))
+                })
+                .collect(),
+            _ => vec![step],
+        };
+        for step in steps {
+            out.push(WriteIntent {
+                write,
+                act,
+                on,
+                step,
+                whole,
+            });
+        }
     }
     out
 }

@@ -22,7 +22,7 @@ use super::goals::{self, GoalContext};
 use super::guard;
 use crate::assistant_provider::{cue_words, PlanProvider, PlanRepair, PlanRequest, ProviderError};
 use mazimi_core::agent::{
-    Plan, PlanError, PlannerDecision, PlannerReply, ProgramRef, ToolCall, ToolName,
+    ChecklistArgs, Plan, PlanError, PlannerDecision, PlannerReply, ProgramRef, ToolCall, ToolName,
     MAX_MODEL_PLAN_STEPS,
 };
 use serde_json::{json, Map, Value};
@@ -226,6 +226,7 @@ pub fn interpret(raw: &str, goal: &str, ctx: GoalContext) -> Result<ModelOutcome
     if steps.is_empty() {
         return Ok(ModelOutcome::Refuse);
     }
+    let mut steps = one_checklist_step_per_document(steps, goal);
     // The rules plan no write for a goal with an injection marker; neither
     // does the model. Its reads stay; a plan of writes only is refused.
     // Before the programme check: a write the ban drops needs no programme
@@ -249,6 +250,35 @@ pub fn interpret(raw: &str, goal: &str, ctx: GoalContext) -> Result<ModelOutcome
     plan.canonicalize();
     plan.validate()?;
     Ok(ModelOutcome::Plan(plan))
+}
+
+/// The model's checklist steps become one per document the goal names, in
+/// the goal's order, where its first checklist step was. Which documents is
+/// the goal's ([`goals::named_documents`]), never the model's, as for one.
+fn one_checklist_step_per_document(steps: Vec<ToolCall>, goal: &str) -> Vec<ToolCall> {
+    let tasks = goals::named_documents(&cue_words(goal));
+    let Some(at) = steps
+        .iter()
+        .position(|s| matches!(s, ToolCall::ToggleChecklistItem(_)))
+        .filter(|_| tasks.len() > 1)
+    else {
+        return steps;
+    };
+    let ToolCall::ToggleChecklistItem(first) = steps[at].clone() else {
+        return steps;
+    };
+    let mut out: Vec<ToolCall> = steps
+        .into_iter()
+        .filter(|s| !matches!(s, ToolCall::ToggleChecklistItem(_)))
+        .collect();
+    let checks = tasks.into_iter().map(|task| {
+        ToolCall::ToggleChecklistItem(ChecklistArgs {
+            task,
+            ..first.clone()
+        })
+    });
+    out.splice(at..at, checks);
+    out
 }
 
 /// Every read step must answer something the goal says. A small model adds
@@ -509,6 +539,31 @@ mod tests {
                 ON_SCREEN
             ),
             Ok(ModelOutcome::Refuse)
+        );
+    }
+
+    /// Gate plan step 3: the model's checklist steps are one per document
+    /// the goal joins, whatever number it wrote. Rows written for this test.
+    #[test]
+    fn checklist_steps_are_one_per_named_document() {
+        let check = |task: &str| {
+            ToolCall::ToggleChecklistItem(mazimi_core::agent::ChecklistArgs {
+                program: ProgramRef::Context,
+                task: task.into(),
+                done: true,
+            })
+        };
+        let one = r#"{"decision":"plan","steps":[{"tool":"toggle_checklist_item","args":{"program":"context","task":"x","done":true}},{"tool":"get_preparation","args":{"program":"context"}}]}"#;
+        let two = r#"{"decision":"plan","steps":[{"tool":"toggle_checklist_item","args":{"program":"context","task":"x","done":true}},{"tool":"toggle_checklist_item","args":{"program":"context","task":"y","done":true}},{"tool":"get_preparation","args":{"program":"context"}}]}"#;
+        let goal = "초본하고 성적증명서 체크하고 뭐 남았는지 보여줘";
+        for raw in [one, two] {
+            let got = steps(raw, goal, ON_SCREEN);
+            assert_eq!(got[..2], [check("초본"), check("성적증명서")], "{raw}");
+            assert_eq!(got.len(), 3, "{raw}");
+        }
+        assert_eq!(
+            steps(two, "성적증명서 체크해줘", ON_SCREEN)[..1],
+            [check("성적증명서")]
         );
     }
 

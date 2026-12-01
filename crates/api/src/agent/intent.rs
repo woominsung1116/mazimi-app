@@ -527,17 +527,23 @@ fn read_lexical(goal: &str, context: GoalContext, head: Option<&dyn ActHead>) ->
     }
     let words = cue_words(goal);
     if let Some(done) = cards::checklist(goal) {
-        // The task is the routes' own extractor; no document, no card.
-        let step = goals::named_document(&words)
+        // The tasks are the routes' own extractor, one card per document; no
+        // document, no card.
+        let steps: Vec<Option<ToolCall>> = goals::named_documents(&words)
+            .into_iter()
             .filter(|_| on_screen)
             .map(|task| {
-                ToolCall::ToggleChecklistItem(ChecklistArgs {
+                Some(ToolCall::ToggleChecklistItem(ChecklistArgs {
                     program: ProgramRef::Context,
                     task,
                     done,
-                })
-            });
-        push(WriteType::Checklist, Act::Request, Some(done), step, true);
+                }))
+            })
+            .collect();
+        let steps = if steps.is_empty() { vec![None] } else { steps };
+        for step in steps {
+            push(WriteType::Checklist, Act::Request, Some(done), step, true);
+        }
     }
     if cards::calendar(goal) {
         let step = on_screen.then(|| {

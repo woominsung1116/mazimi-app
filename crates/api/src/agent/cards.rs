@@ -2034,10 +2034,11 @@ pub(crate) fn requested(goal: &str, context: goals::GoalContext) -> Vec<ToolCall
         .collect()
 }
 
-/// Append each [`requested`] write whose tool the plan does not have yet,
+/// Append each [`requested`] write whose tool the plan did not have,
 /// within the plan's step bound, after the planner's steps (so a page
 /// check still holds them, and the 준비 journey's alert stays last). A
-/// route's own write of the type keeps its arguments. Returns whether
+/// route's own write of the type keeps its arguments; requested writes of
+/// one tool (a checklist card per document) are all added. Returns whether
 /// anything was added.
 pub(crate) fn merge_requested(
     plan: &mut mazimi_core::agent::Plan,
@@ -2045,12 +2046,14 @@ pub(crate) fn merge_requested(
     context: goals::GoalContext,
 ) -> bool {
     let mut added = false;
+    let planned: Vec<_> = plan.steps.iter().map(ToolCall::name).collect();
     for step in requested(goal, context) {
         // Every caller gates the plan first ([`gate_plan`]), so a write of
         // this tool still in it is on a target the goal asks for (a search's
         // finds, the saved list): it stands, and this one is not added.
         if plan.steps.len() >= mazimi_core::agent::MAX_PLAN_STEPS
-            || plan.steps.iter().any(|s| s.name() == step.name())
+            || planned.contains(&step.name())
+            || plan.steps.contains(&step)
         {
             continue;
         }
@@ -2296,5 +2299,15 @@ mod tests {
             !merge_requested(&mut plan, "알림 켜줘", on),
             "the same type and target is not added twice"
         );
+        // Gate plan step 3: a checklist card per joined document, all
+        // merged into a plan that had none.
+        let goal = "가족관계증명서랑 통장사본 체크해줘";
+        let mut plan = Plan::new(vec![]);
+        assert!(merge_requested(&mut plan, goal, on));
+        assert_eq!(
+            names(plan.steps.clone()),
+            ["toggle_checklist_item", "toggle_checklist_item"]
+        );
+        assert!(!merge_requested(&mut plan, goal, on));
     }
 }
