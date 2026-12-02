@@ -82047,6 +82047,4927 @@
 "group": "fresh2:saved_list:15",
 "root": "찜한 거 몇 개야?",
 "split": "train"
+},
+{
+"goal": "방금 접수 끝냈어요. 상태 신청함으로 바꿔주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:1",
+"root": "방금 접수 끝냈어요. 상태 신청함으로 바꿔주세요",
+"split": "train"
+},
+{
+"goal": "접수 끝냈는데 신청함으로 안 바꿔도 결과 알 수 있어요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:1",
+"root": "접수 끝냈는데 신청함으로 안 바꿔도 결과 알 수 있어요?",
+"split": "train"
+},
+{
+"goal": "결과 기다리는 중이라 결과 대기로 표시해줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:2",
+"root": "결과 기다리는 중이라 결과 대기로 표시해줘",
+"split": "train"
+},
+{
+"goal": "결과 대기 상태가 정확히 무슨 뜻이야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:2",
+"root": "결과 대기 상태가 정확히 무슨 뜻이야?",
+"split": "train"
+},
+{
+"goal": "합격으로 잘못 눌렀네 ㅠ 신청함으로 다시 돌려줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:3",
+"root": "합격으로 잘못 눌렀네 ㅠ 신청함으로 다시 돌려줘",
+"split": "train"
+},
+{
+"goal": "합격으로 잘못 눌렀는데 그냥 냅둬도 상관없나?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:3",
+"root": "합격으로 잘못 눌렀는데 그냥 냅둬도 상관없나?",
+"split": "train"
+},
+{
+"goal": "선정됐어!! 상태 선정으로 바꿔줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:4",
+"root": "선정됐어!! 상태 선정으로 바꿔줘",
+"split": "train"
+},
+{
+"goal": "선정되면 상태는 내가 바꿔야 돼 아니면 자동이야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:4",
+"root": "선정되면 상태는 내가 바꿔야 돼 아니면 자동이야?",
+"split": "train"
+},
+{
+"goal": "이거 포기할게요 포기로 변경 부탁드려요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:5",
+"root": "이거 포기할게요 포기로 변경 부탁드려요",
+"split": "train"
+},
+{
+"goal": "포기로 변경할까 하다가 그냥 두기로 했어요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:5",
+"root": "포기로 변경할까 하다가 그냥 두기로 했어요",
+"split": "train"
+},
+{
+"goal": "신청 예정 상태로 설정해 놔",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:6",
+"root": "신청 예정 상태로 설정해 놔",
+"split": "train"
+},
+{
+"goal": "엄마가 이거 신청 예정 상태로 설정해 놓으래",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:6",
+"root": "엄마가 이거 신청 예정 상태로 설정해 놓으래",
+"split": "train"
+},
+{
+"goal": "신청완료로 체크ㅎ",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:7",
+"root": "신청완료로 체크ㅎ",
+"split": "train"
+},
+{
+"goal": "신청완료로 체크하는 버튼 어딨어?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:7",
+"root": "신청완료로 체크하는 버튼 어딨어?",
+"split": "train"
+},
+{
+"goal": "서류 다 냈으니까 상태 접수함으로 해주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:8",
+"root": "서류 다 냈으니까 상태 접수함으로 해주세요",
+"split": "train"
+},
+{
+"goal": "서류 다 냈다고 친구가 자기 거 접수함으로 해놨대요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:8",
+"root": "서류 다 냈다고 친구가 자기 거 접수함으로 해놨대요",
+"split": "train"
+},
+{
+"goal": "결과 대기중으로 바꿔조",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:9",
+"root": "결과 대기중으로 바꿔조",
+"split": "train"
+},
+{
+"goal": "결과 대기중으로 바꿔조... 아니다 아직 안 냈네",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:9",
+"root": "결과 대기중으로 바꿔조... 아니다 아직 안 냈네",
+"split": "train"
+},
+{
+"goal": "잘못 눌러서 포기로 돼 있는데 신청 예정으로 돌려놔 줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:10",
+"root": "잘못 눌러서 포기로 돼 있는데 신청 예정으로 돌려놔 줘",
+"split": "train"
+},
+{
+"goal": "포기로 돼 있던데 내가 언제 눌렀더라",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:10",
+"root": "포기로 돼 있던데 내가 언제 눌렀더라",
+"split": "train"
+},
+{
+"goal": "이 장학금 상태를 합격으로 변경해주실 수 있나요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:11",
+"root": "이 장학금 상태를 합격으로 변경해주실 수 있나요?",
+"split": "train"
+},
+{
+"goal": "이 장학금 합격자 발표는 언제 나와요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:11",
+"root": "이 장학금 합격자 발표는 언제 나와요?",
+"split": "train"
+},
+{
+"goal": "상태 신청함에서 결과 대기로 바꿔",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:12",
+"root": "상태 신청함에서 결과 대기로 바꿔",
+"split": "train"
+},
+{
+"goal": "신청함이랑 결과 대기 차이가 뭐야",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:12",
+"root": "신청함이랑 결과 대기 차이가 뭐야",
+"split": "train"
+},
+{
+"goal": "지원했어 신청 완료로 표시 ㄱㄱ",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:13",
+"root": "지원했어 신청 완료로 표시 ㄱㄱ",
+"split": "train"
+},
+{
+"goal": "지원은 했는데 신청 완료 표시는 나중에 내가 할게",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:13",
+"root": "지원은 했는데 신청 완료 표시는 나중에 내가 할게",
+"split": "train"
+},
+{
+"goal": "어제 면접 붙었어요. 합격으로 해 두세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:14",
+"root": "어제 면접 붙었어요. 합격으로 해 두세요",
+"split": "train"
+},
+{
+"goal": "면접 붙으면 최종 발표 전이어도 합격으로 해 둬도 되는 거예요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:14",
+"root": "면접 붙으면 최종 발표 전이어도 합격으로 해 둬도 되는 거예요?",
+"split": "train"
+},
+{
+"goal": "신청 예정으로 돌려놔. 아직 안 냈는데 신청함으로 돼 있어",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:15",
+"root": "신청 예정으로 돌려놔. 아직 안 냈는데 신청함으로 돼 있어",
+"split": "train"
+},
+{
+"goal": "아직 안 냈는데 왜 신청함으로 돼 있지?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:15",
+"root": "아직 안 냈는데 왜 신청함으로 돼 있지?",
+"split": "train"
+},
+{
+"goal": "포기 상태로 바꿀게. 일정이 안 맞아서",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:16",
+"root": "포기 상태로 바꿀게. 일정이 안 맞아서",
+"split": "train"
+},
+{
+"goal": "일정이 안 맞아서 포기할까 고민 중인데 어떻게 생각해?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:16",
+"root": "일정이 안 맞아서 포기할까 고민 중인데 어떻게 생각해?",
+"split": "train"
+},
+{
+"goal": "status 결과대기로 변경",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:17",
+"root": "status 결과대기로 변경",
+"split": "train"
+},
+{
+"goal": "결과대기로 변경하면 마감 알림은 꺼지나?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "question"
+},
+{
+"type": "alert",
+"value": "off",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:17",
+"root": "결과대기로 변경하면 마감 알림은 꺼지나?",
+"split": "train"
+},
+{
+"goal": "오늘 선정 문자 받았어요~ 선정으로 상태 바꿔 주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:18",
+"root": "오늘 선정 문자 받았어요~ 선정으로 상태 바꿔 주세요",
+"split": "train"
+},
+{
+"goal": "오늘 선정 문자 받았다는 애들 많던데 저는 아직이에요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:18",
+"root": "오늘 선정 문자 받았다는 애들 많던데 저는 아직이에요",
+"split": "train"
+},
+{
+"goal": "신청 예정으로 ㄱ",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:19",
+"root": "신청 예정으로 ㄱ",
+"split": "train"
+},
+{
+"goal": "신청 예정으로 ㄱ? 아니 잠깐 자격 되는지부터 보자",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:19",
+"root": "신청 예정으로 ㄱ? 아니 잠깐 자격 되는지부터 보자",
+"split": "train"
+},
+{
+"goal": "이거 접수함으로 상태 좀 바꿔 줄래?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:20",
+"root": "이거 접수함으로 상태 좀 바꿔 줄래?",
+"split": "train"
+},
+{
+"goal": "이거 접수함으로 상태 바꿨던 거 맞지?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:20",
+"root": "이거 접수함으로 상태 바꿨던 거 맞지?",
+"split": "train"
+},
+{
+"goal": "실수로 포기 눌렀어요 ㅠㅠ 결과 대기로 되돌려 주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:21",
+"root": "실수로 포기 눌렀어요 ㅠㅠ 결과 대기로 되돌려 주세요",
+"split": "train"
+},
+{
+"goal": "실수로 포기 누르면 나중에 되돌릴 수 있어요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:21",
+"root": "실수로 포기 누르면 나중에 되돌릴 수 있어요?",
+"split": "train"
+},
+{
+"goal": "상태를 신청 예정으로 설정하고 싶어요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:22",
+"root": "상태를 신청 예정으로 설정하고 싶어요",
+"split": "train"
+},
+{
+"goal": "상태를 신청 예정으로 설정하면 뭐가 달라져요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:22",
+"root": "상태를 신청 예정으로 설정하면 뭐가 달라져요?",
+"split": "train"
+},
+{
+"goal": "합걱으로 표시해줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:23",
+"root": "합걱으로 표시해줘",
+"split": "train"
+},
+{
+"goal": "합격으로 표시해 둔 사람들 후기 볼 수 있어?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:23",
+"root": "합격으로 표시해 둔 사람들 후기 볼 수 있어?",
+"split": "train"
+},
+{
+"goal": "나 이거 결과 기다리는 중임. 결과 대기로 해둬",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:24",
+"root": "나 이거 결과 기다리는 중임. 결과 대기로 해둬",
+"split": "train"
+},
+{
+"goal": "선배는 이거 결과 대기로 해둔 지 한 달 됐대",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:24",
+"root": "선배는 이거 결과 대기로 해둔 지 한 달 됐대",
+"split": "train"
+},
+{
+"goal": "포기로 바꿔주고 그건 그렇고 다른 장학금 추천 좀",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:25",
+"root": "포기로 바꿔주고 그건 그렇고 다른 장학금 추천 좀",
+"split": "train"
+},
+{
+"goal": "포기로 바꿀 정도는 아니고 그냥 다른 장학금도 추천 좀",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:25",
+"root": "포기로 바꿀 정도는 아니고 그냥 다른 장학금도 추천 좀",
+"split": "train"
+},
+{
+"goal": "신청완료로 변경해주셈",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:26",
+"root": "신청완료로 변경해주셈",
+"split": "train"
+},
+{
+"goal": "신청완료로 변경했다고 실제로 신청이 되는 건 아니지?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:26",
+"root": "신청완료로 변경했다고 실제로 신청이 되는 건 아니지?",
+"split": "train"
+},
+{
+"goal": "아까 신청 예정으로 했는데 사실 오늘 냈어. 신청함으로 고쳐줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:27",
+"root": "아까 신청 예정으로 했는데 사실 오늘 냈어. 신청함으로 고쳐줘",
+"split": "train"
+},
+{
+"goal": "아까 신청 예정으로 했던 거 고치지 말고 그대로 둬",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:27",
+"root": "아까 신청 예정으로 했던 거 고치지 말고 그대로 둬",
+"split": "train"
+},
+{
+"goal": "최종 합격했습니다. 합격으로 상태 반영 부탁드립니다",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:28",
+"root": "최종 합격했습니다. 합격으로 상태 반영 부탁드립니다",
+"split": "train"
+},
+{
+"goal": "최종 합격 발표가 공고에는 몇 월로 나와 있나요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:28",
+"root": "최종 합격 발표가 공고에는 몇 월로 나와 있나요?",
+"split": "train"
+},
+{
+"goal": "결과 대기로 바꾸고 싶은데 해줄 수 있어?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:29",
+"root": "결과 대기로 바꾸고 싶은데 해줄 수 있어?",
+"split": "train"
+},
+{
+"goal": "결과 대기로 바꾸고 싶었는데 서류 보완 요청이 와서 애매하네. 일단 보류",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:29",
+"root": "결과 대기로 바꾸고 싶었는데 서류 보완 요청이 와서 애매하네. 일단 보류",
+"split": "train"
+},
+{
+"goal": "그냥 포기로 체크해",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:30",
+"root": "그냥 포기로 체크해",
+"split": "train"
+},
+{
+"goal": "그냥 포기로 체크하는 게 나을까, 아직 마감 2주 남았는데",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:30",
+"root": "그냥 포기로 체크하는 게 나을까, 아직 마감 2주 남았는데",
+"split": "train"
+},
+{
+"goal": "상태 신청 예정으로요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:31",
+"root": "상태 신청 예정으로요",
+"split": "train"
+},
+{
+"goal": "동생 폰에서는 이게 신청 예정으로 나오던데요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:31",
+"root": "동생 폰에서는 이게 신청 예정으로 나오던데요",
+"split": "train"
+},
+{
+"goal": "신청함으로 잘못 체크했어 결과 대기로 바꿔줘 발표 기다리는 중이야",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:32",
+"root": "신청함으로 잘못 체크했어 결과 대기로 바꿔줘 발표 기다리는 중이야",
+"split": "train"
+},
+{
+"goal": "신청함으로 체크해 놨는데 발표 기다리는 동안 따로 할 거 있어?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:32",
+"root": "신청함으로 체크해 놨는데 발표 기다리는 동안 따로 할 거 있어?",
+"split": "train"
+},
+{
+"goal": "이거 접수했어요. 접수함 상태로 체크해 주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:33",
+"root": "이거 접수했어요. 접수함 상태로 체크해 주세요",
+"split": "train"
+},
+{
+"goal": "접수함 상태로 체크해도 앱이 기관에 접수해 주는 건 아니죠?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:33",
+"root": "접수함 상태로 체크해도 앱이 기관에 접수해 주는 건 아니죠?",
+"split": "train"
+},
+{
+"goal": "합격으로 돌려줘 실수로 포기 눌렀음",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:34",
+"root": "합격으로 돌려줘 실수로 포기 눌렀음",
+"split": "train"
+},
+{
+"goal": "실수로 포기 눌렀다던 친구 결국 합격했대",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:34",
+"root": "실수로 포기 눌렀다던 친구 결국 합격했대",
+"split": "train"
+},
+{
+"goal": "신청 예정 ㄴㄴ 신청 완료로 바꿔",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:35",
+"root": "신청 예정 ㄴㄴ 신청 완료로 바꿔",
+"split": "train"
+},
+{
+"goal": "신청 예정 말고 신청 완료로 바꾸라는 말이 공지에 있던데 무슨 말이야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:status:35",
+"root": "신청 예정 말고 신청 완료로 바꾸라는 말이 공지에 있던데 무슨 말이야?",
+"split": "train"
+},
+{
+"goal": "사는 곳 대전으로 변경해 주세요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:1",
+"root": "사는 곳 대전으로 변경해 주세요",
+"split": "train"
+},
+{
+"goal": "대전으로 이사 가면 사는 곳은 제가 직접 바꿔야 돼요?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:1",
+"root": "대전으로 이사 가면 사는 곳은 제가 직접 바꿔야 돼요?",
+"split": "train"
+},
+{
+"goal": "나 이번 학기 휴학했어 학적 휴학으로 바꾸고 휴학생 장학금 찾아줘",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:2",
+"root": "나 이번 학기 휴학했어 학적 휴학으로 바꾸고 휴학생 장학금 찾아줘",
+"split": "train"
+},
+{
+"goal": "학적을 휴학으로 바꾸면 지금 받는 장학금 끊기나?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:2",
+"root": "학적을 휴학으로 바꾸면 지금 받는 장학금 끊기나?",
+"split": "train"
+},
+{
+"goal": "학년 3학년으로 올려줘",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:3",
+"root": "학년 3학년으로 올려줘",
+"split": "train"
+},
+{
+"goal": "학년 3학년으로 올리는 건 3월 되면 할게",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:3",
+"root": "학년 3학년으로 올리는 건 3월 되면 할게",
+"split": "train"
+},
+{
+"goal": "취업했어요. 취업 상태 재직으로 바꿔 주세요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:4",
+"root": "취업했어요. 취업 상태 재직으로 바꿔 주세요",
+"split": "train"
+},
+{
+"goal": "취업 상태가 재직이면 못 받는 혜택 있어요?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:4",
+"root": "취업 상태가 재직이면 못 받는 혜택 있어요?",
+"split": "train"
+},
+{
+"goal": "소득분위 4분위로 수정 ㄱ",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:5",
+"root": "소득분위 4분위로 수정 ㄱ",
+"split": "train"
+},
+{
+"goal": "소득분위 4분위면 국장 얼마 나와?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:5",
+"root": "소득분위 4분위면 국장 얼마 나와?",
+"split": "train"
+},
+{
+"goal": "가구원 수 3명으로 바꿔줘 동생 군대 가서",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:6",
+"root": "가구원 수 3명으로 바꿔줘 동생 군대 가서",
+"split": "train"
+},
+{
+"goal": "친구네는 가구원 수 3명으로 바꿨대 형이 군대 가서",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:6",
+"root": "친구네는 가구원 수 3명으로 바꿨대 형이 군대 가서",
+"split": "train"
+},
+{
+"goal": "졸업했습니다. 학적을 졸업으로 변경하고 졸업생도 되는 지원사업 알려 주세요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:7",
+"root": "졸업했습니다. 학적을 졸업으로 변경하고 졸업생도 되는 지원사업 알려 주세요",
+"split": "train"
+},
+{
+"goal": "졸업했는데 학적을 졸업으로 변경 안 하면 추천이 이상하게 나와요?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:7",
+"root": "졸업했는데 학적을 졸업으로 변경 안 하면 추천이 이상하게 나와요?",
+"split": "train"
+},
+{
+"goal": "거주지역 서울 마포로 바꿔",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:8",
+"root": "거주지역 서울 마포로 바꿔",
+"split": "train"
+},
+{
+"goal": "거주지역 서울 마포인 사람만 되는 거 있어?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:8",
+"root": "거주지역 서울 마포인 사람만 되는 거 있어?",
+"split": "train"
+},
+{
+"goal": "프로필에 학년 4학년으로 해 줘",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:9",
+"root": "프로필에 학년 4학년으로 해 줘",
+"split": "train"
+},
+{
+"goal": "누나 프로필 학년도 4학년으로 해 줄 수 있어?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:9",
+"root": "누나 프로필 학년도 4학년으로 해 줄 수 있어?",
+"split": "train"
+},
+{
+"goal": "구직 중으로 바꿔줘 퇴사했어",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:10",
+"root": "구직 중으로 바꿔줘 퇴사했어",
+"split": "train"
+},
+{
+"goal": "퇴사한 지 얼마 안 돼서 구직 중으로 바꿀지는 좀 더 생각해볼게",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:10",
+"root": "퇴사한 지 얼마 안 돼서 구직 중으로 바꿀지는 좀 더 생각해볼게",
+"split": "train"
+},
+{
+"goal": "가구원수 1인으로 변경 부탁해요 자취 시작했어요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:11",
+"root": "가구원수 1인으로 변경 부탁해요 자취 시작했어요",
+"split": "train"
+},
+{
+"goal": "자취 시작하면 가구원수는 몇 명으로 쳐요?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:11",
+"root": "자취 시작하면 가구원수는 몇 명으로 쳐요?",
+"split": "train"
+},
+{
+"goal": "부산으로 이사 왔어. 지역 부산으로 바꾸고 부산 청년 월세 지원 있나 봐줘",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:12",
+"root": "부산으로 이사 왔어. 지역 부산으로 바꾸고 부산 청년 월세 지원 있나 봐줘",
+"split": "train"
+},
+{
+"goal": "부산으로 이사 온 친구가 지역 부산으로 바꿔야 한대, 부산 청년 월세 지원 있나 봐줘",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:12",
+"root": "부산으로 이사 온 친구가 지역 부산으로 바꿔야 한대, 부산 청년 월세 지원 있나 봐줘",
+"split": "train"
+},
+{
+"goal": "소득 구간 2분위로 고쳐주세요 작년 기준이 잘못 들어갔어요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:13",
+"root": "소득 구간 2분위로 고쳐주세요 작년 기준이 잘못 들어갔어요",
+"split": "train"
+},
+{
+"goal": "작년 기준으로 소득 구간 2분위가 맞는지 어디서 확인해요?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:13",
+"root": "작년 기준으로 소득 구간 2분위가 맞는지 어디서 확인해요?",
+"split": "train"
+},
+{
+"goal": "학적 재학으로 돌려줘 복학했어",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:14",
+"root": "학적 재학으로 돌려줘 복학했어",
+"split": "train"
+},
+{
+"goal": "복학하면 학적 재학으로 돌리는 거 자동이야?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:14",
+"root": "복학하면 학적 재학으로 돌리는 거 자동이야?",
+"split": "train"
+},
+{
+"goal": "지역 수원으로 업뎃 좀",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:15",
+"root": "지역 수원으로 업뎃 좀",
+"split": "train"
+},
+{
+"goal": "지역 수원으로 업뎃하면 서울 거는 안 보이게 됨?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:15",
+"root": "지역 수원으로 업뎃하면 서울 거는 안 보이게 됨?",
+"split": "train"
+},
+{
+"goal": "취업 상태 미취업으로 바꾸고 취준생 지원금 찾아줘",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:16",
+"root": "취업 상태 미취업으로 바꾸고 취준생 지원금 찾아줘",
+"split": "train"
+},
+{
+"goal": "미취업 상태인 취준생이 받을 수 있는 지원금 찾아줘",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:16",
+"root": "미취업 상태인 취준생이 받을 수 있는 지원금 찾아줘",
+"split": "train"
+},
+{
+"goal": "나 2학년인데 1학년으로 돼 있어. 2학년으로 바꿔줘",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:17",
+"root": "나 2학년인데 1학년으로 돼 있어. 2학년으로 바꿔줘",
+"split": "train"
+},
+{
+"goal": "나 2학년인데 1학년 대상 장학금도 신청돼?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:17",
+"root": "나 2학년인데 1학년 대상 장학금도 신청돼?",
+"split": "train"
+},
+{
+"goal": "거주지 광주로 변경할게요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:18",
+"root": "거주지 광주로 변경할게요",
+"split": "train"
+},
+{
+"goal": "거주지 광주로 변경하는 거 아까 하려다가 말았어요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:18",
+"root": "거주지 광주로 변경하는 거 아까 하려다가 말았어요",
+"split": "train"
+},
+{
+"goal": "프로필 수정: 가구원 4명",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:19",
+"root": "프로필 수정: 가구원 4명",
+"split": "train"
+},
+{
+"goal": "프로필 수정할 때 가구원 4명이면 부모님도 포함인가요?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:19",
+"root": "프로필 수정할 때 가구원 4명이면 부모님도 포함인가요?",
+"split": "train"
+},
+{
+"goal": "휴학 끝났어용 재학으로 바꿔주세용",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:20",
+"root": "휴학 끝났어용 재학으로 바꿔주세용",
+"split": "train"
+},
+{
+"goal": "휴학 끝났다고 엄마가 학적 재학으로 바꾸래요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:20",
+"root": "휴학 끝났다고 엄마가 학적 재학으로 바꾸래요",
+"split": "train"
+},
+{
+"goal": "소득분위 8분위로 바꿔주고 8분위도 되는 장학금 보여줘",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:21",
+"root": "소득분위 8분위로 바꿔주고 8분위도 되는 장학금 보여줘",
+"split": "train"
+},
+{
+"goal": "8분위도 되는 장학금 보여줘, 소득분위는 안 바꿔도 돼",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:21",
+"root": "8분위도 되는 장학금 보여줘, 소득분위는 안 바꿔도 돼",
+"split": "train"
+},
+{
+"goal": "대학원 졸업해서 학적을 졸업으로 해 주실래요?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:22",
+"root": "대학원 졸업해서 학적을 졸업으로 해 주실래요?",
+"split": "train"
+},
+{
+"goal": "대학원 졸업하면 학적을 졸업으로 해야 하나요 연구생으로 해야 하나요?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:22",
+"root": "대학원 졸업하면 학적을 졸업으로 해야 하나요 연구생으로 해야 하나요?",
+"split": "train"
+},
+{
+"goal": "이거 보다가 생각났는데 취업 상태 바꿔줘 인턴 끝나서 다시 구직 중이야",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:23",
+"root": "이거 보다가 생각났는데 취업 상태 바꿔줘 인턴 끝나서 다시 구직 중이야",
+"split": "train"
+},
+{
+"goal": "이거 보다가 궁금한데 인턴 끝나면 취업 상태 다시 바꿔야 하는 거지?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:23",
+"root": "이거 보다가 궁금한데 인턴 끝나면 취업 상태 다시 바꿔야 하는 거지?",
+"split": "train"
+},
+{
+"goal": "사는곳 전주로 바꿔죠",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:24",
+"root": "사는곳 전주로 바꿔죠",
+"split": "train"
+},
+{
+"goal": "사는곳 전주로 되어있는 거 맞나 확인만 해줘",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:24",
+"root": "사는곳 전주로 되어있는 거 맞나 확인만 해줘",
+"split": "train"
+},
+{
+"goal": "4인 가구로 가구원 수 수정해 주세요. 그리고 4인 가구 기준 주거 지원 찾아 주세요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:25",
+"root": "4인 가구로 가구원 수 수정해 주세요. 그리고 4인 가구 기준 주거 지원 찾아 주세요",
+"split": "train"
+},
+{
+"goal": "4인 가구 기준 주거 지원 찾아 주세요. 가구원 수는 예전에 고쳐 둬서 그대로예요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:25",
+"root": "4인 가구 기준 주거 지원 찾아 주세요. 가구원 수는 예전에 고쳐 둬서 그대로예요",
+"split": "train"
+},
+{
+"goal": "학년 5학년으로 바꿔줘 초과학기야",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:26",
+"root": "학년 5학년으로 바꿔줘 초과학기야",
+"split": "train"
+},
+{
+"goal": "초과학기면 학년을 5학년으로 쓰는 거야?",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:26",
+"root": "초과학기면 학년을 5학년으로 쓰는 거야?",
+"split": "train"
+},
+{
+"goal": "이거 보다 생각났는데 거주지 제주로 바꿔 줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:27",
+"root": "이거 보다 생각났는데 거주지 제주로 바꿔 줘",
+"split": "train"
+},
+{
+"goal": "이거 거주지 제주여야 받을 수 있는 거야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:27",
+"root": "이거 거주지 제주여야 받을 수 있는 거야?",
+"split": "train"
+},
+{
+"goal": "나 이번 달부터 직장인이야. 취업 상태 취업으로 수정해",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:28",
+"root": "나 이번 달부터 직장인이야. 취업 상태 취업으로 수정해",
+"split": "train"
+},
+{
+"goal": "룸메가 이번 달부터 직장인인데 걔 취업 상태도 취업으로 수정해줘",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:28",
+"root": "룸메가 이번 달부터 직장인인데 걔 취업 상태도 취업으로 수정해줘",
+"split": "train"
+},
+{
+"goal": "소득 분위 다시 계산됐어요. 6분위로 수정해 주세요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:29",
+"root": "소득 분위 다시 계산됐어요. 6분위로 수정해 주세요",
+"split": "train"
+},
+{
+"goal": "소득 분위 다시 계산되면 6분위로 바뀔 것 같은데 그때 말할게요",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:29",
+"root": "소득 분위 다시 계산되면 6분위로 바뀔 것 같은데 그때 말할게요",
+"split": "train"
+},
+{
+"goal": "울산 남구로 지역 변경하고 울산 청년 교통비 지원 있나 찾아봐",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "profile",
+"value": "na",
+"target": "none",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:profile:30",
+"root": "울산 남구로 지역 변경하고 울산 청년 교통비 지원 있나 찾아봐",
+"split": "train"
+},
+{
+"goal": "울산 남구 사는데 울산 청년 교통비 지원 있나 찾아봐",
+"ctx": {
+"has_program": false,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:profile:30",
+"root": "울산 남구 사는데 울산 청년 교통비 지원 있나 찾아봐",
+"split": "train"
+},
+{
+"goal": "학과 공지 복사함: 2학기 교내 근로장학생을 모집합니다. 신청 기간은 9월 2일부터 9월 6일까지이며 학과 사무실로 방문 제출하시기 바랍니다. 이거 마감 알림 켜줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:1",
+"root": "학과 공지 복사함: 2학기 교내 근로장학생을 모집합니다. 신청 기간은 9월 2일부터 9월 6일까지이며 학과 사무실로 방문 제출하시기 바랍니다. 이거 마감 알림 켜줘",
+"split": "train"
+},
+{
+"goal": "학과 공지 복사함: 2학기 교내 근로장학생을 모집합니다. 신청 기간은 9월 2일부터 9월 6일까지이며 학과 사무실로 방문 제출하시기 바랍니다. 방문 제출하라는 게 우편은 안 된다는 거야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:1",
+"root": "학과 공지 복사함: 2학기 교내 근로장학생을 모집합니다. 신청 기간은 9월 2일부터 9월 6일까지이며 학과 사무실로 방문 제출하시기 바랍니다. 방문 제출하라는 게 우편은 안 된다는 거야?",
+"split": "train"
+},
+{
+"goal": "[수원시청] 청년 월세 한시 특별지원 2차 접수가 시작되었습니다. 복지로 또는 주민센터에서 신청하세요. 이거 저장해 둬",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:2",
+"root": "[수원시청] 청년 월세 한시 특별지원 2차 접수가 시작되었습니다. 복지로 또는 주민센터에서 신청하세요. 이거 저장해 둬",
+"split": "train"
+},
+{
+"goal": "[수원시청] 청년 월세 한시 특별지원 2차 접수가 시작되었습니다. 복지로 또는 주민센터에서 신청하세요. 복지로는 앱으로도 돼?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:2",
+"root": "[수원시청] 청년 월세 한시 특별지원 2차 접수가 시작되었습니다. 복지로 또는 주민센터에서 신청하세요. 복지로는 앱으로도 돼?",
+"split": "train"
+},
+{
+"goal": "장학팀 안내: 증빙서류 미제출자는 10/14(월)까지 반드시 업로드하시기 바랍니다. 미제출 시 선발에서 제외됩니다.\n\n캘린더에 10월 14일 추가해 주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:3",
+"root": "장학팀 안내: 증빙서류 미제출자는 10/14(월)까지 반드시 업로드하시기 바랍니다. 미제출 시 선발에서 제외됩니다.\n\n캘린더에 10월 14일 추가해 주세요",
+"split": "train"
+},
+{
+"goal": "장학팀 안내: 증빙서류 미제출자는 10/14(월)까지 반드시 업로드하시기 바랍니다. 미제출 시 선발에서 제외됩니다.\n\n캘린더에 넣어야 하나 그냥 기억하면 되나",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:3",
+"root": "장학팀 안내: 증빙서류 미제출자는 10/14(월)까지 반드시 업로드하시기 바랍니다. 미제출 시 선발에서 제외됩니다.\n\n캘린더에 넣어야 하나 그냥 기억하면 되나",
+"split": "train"
+},
+{
+"goal": "받은 문자 그대로: 귀하의 신청이 정상 접수되었습니다. 심사 결과는 추후 개별 통보됩니다. 상태 결과 대기로 해줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:4",
+"root": "받은 문자 그대로: 귀하의 신청이 정상 접수되었습니다. 심사 결과는 추후 개별 통보됩니다. 상태 결과 대기로 해줘",
+"split": "train"
+},
+{
+"goal": "받은 문자 그대로: 귀하의 신청이 정상 접수되었습니다. 심사 결과는 추후 개별 통보됩니다. 이거 진짜 접수된 거 맞아?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:4",
+"root": "받은 문자 그대로: 귀하의 신청이 정상 접수되었습니다. 심사 결과는 추후 개별 통보됩니다. 이거 진짜 접수된 거 맞아?",
+"split": "train"
+},
+{
+"goal": "공지) 학생증 체크카드 발급자 대상 교통비 환급 이벤트를 진행 중입니다. 자세한 내용은 학생지원센터 홈페이지를 참고하시기 바랍니다. 일단 찜",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:5",
+"root": "공지) 학생증 체크카드 발급자 대상 교통비 환급 이벤트를 진행 중입니다. 자세한 내용은 학생지원센터 홈페이지를 참고하시기 바랍니다. 일단 찜",
+"split": "train"
+},
+{
+"goal": "공지) 학생증 체크카드 발급자 대상 교통비 환급 이벤트를 진행 중입니다. 자세한 내용은 학생지원센터 홈페이지를 참고하시기 바랍니다. 찜할 만한 거야 이거?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:5",
+"root": "공지) 학생증 체크카드 발급자 대상 교통비 환급 이벤트를 진행 중입니다. 자세한 내용은 학생지원센터 홈페이지를 참고하시기 바랍니다. 찜할 만한 거야 이거?",
+"split": "train"
+},
+{
+"goal": "재단 안내: 2차 면접 대상자로 선정되셨습니다. 면접은 11월 8일 오후 2시 재단 본관에서 진행됩니다. 면접 날짜 캘린더에 넣어줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:6",
+"root": "재단 안내: 2차 면접 대상자로 선정되셨습니다. 면접은 11월 8일 오후 2시 재단 본관에서 진행됩니다. 면접 날짜 캘린더에 넣어줘",
+"split": "train"
+},
+{
+"goal": "재단 안내: 2차 면접 대상자로 선정되셨습니다. 면접은 11월 8일 오후 2시 재단 본관에서 진행됩니다. 이거 합격이라는 거야 면접 보라는 거야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:6",
+"root": "재단 안내: 2차 면접 대상자로 선정되셨습니다. 면접은 11월 8일 오후 2시 재단 본관에서 진행됩니다. 이거 합격이라는 거야 면접 보라는 거야?",
+"split": "train"
+},
+{
+"goal": "총학 공지 옮김: 야간 셔틀버스 탑승권 사전 신청은 선착순 마감됩니다. 신청 늦지 않게 하세요! 나 방금 신청했어 신청함으로 해줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:7",
+"root": "총학 공지 옮김: 야간 셔틀버스 탑승권 사전 신청은 선착순 마감됩니다. 신청 늦지 않게 하세요! 나 방금 신청했어 신청함으로 해줘",
+"split": "train"
+},
+{
+"goal": "총학 공지 옮김: 야간 셔틀버스 탑승권 사전 신청은 선착순 마감됩니다. 신청 늦지 않게 하세요! 친구는 방금 신청했다는데 나도 해야 되나",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:7",
+"root": "총학 공지 옮김: 야간 셔틀버스 탑승권 사전 신청은 선착순 마감됩니다. 신청 늦지 않게 하세요! 친구는 방금 신청했다는데 나도 해야 되나",
+"split": "train"
+},
+{
+"goal": "행정복지센터 안내문: 청년 마음건강 바우처 신청 시 신분증을 지참하시기 바랍니다. 접수 마감은 예산 소진 시까지입니다. 알림 설정해줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:8",
+"root": "행정복지센터 안내문: 청년 마음건강 바우처 신청 시 신분증을 지참하시기 바랍니다. 접수 마감은 예산 소진 시까지입니다. 알림 설정해줘",
+"split": "train"
+},
+{
+"goal": "행정복지센터 안내문: 청년 마음건강 바우처 신청 시 신분증을 지참하시기 바랍니다. 접수 마감은 예산 소진 시까지입니다. 예산 소진되면 알림 같은 거 와?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:8",
+"root": "행정복지센터 안내문: 청년 마음건강 바우처 신청 시 신분증을 지참하시기 바랍니다. 접수 마감은 예산 소진 시까지입니다. 예산 소진되면 알림 같은 거 와?",
+"split": "train"
+},
+{
+"goal": "교수님이 단톡에 올린 거: 연구실 학부연구생 장학금 지원서는 금요일까지 메일로 보내세요. 이번 주 금요일 캘린더 추가 좀",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:9",
+"root": "교수님이 단톡에 올린 거: 연구실 학부연구생 장학금 지원서는 금요일까지 메일로 보내세요. 이번 주 금요일 캘린더 추가 좀",
+"split": "train"
+},
+{
+"goal": "교수님이 단톡에 올린 거: 연구실 학부연구생 장학금 지원서는 금요일까지 메일로 보내세요. 교수님이 캘린더에 넣어두라고 하셨는데 금요일이 며칠이지",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:9",
+"root": "교수님이 단톡에 올린 거: 연구실 학부연구생 장학금 지원서는 금요일까지 메일로 보내세요. 교수님이 캘린더에 넣어두라고 하셨는데 금요일이 며칠이지",
+"split": "train"
+},
+{
+"goal": "기관 문자: [청년센터] 신청서 접수가 반려되었습니다. 보완 서류를 재제출해 주시기 바랍니다. 그냥 포기할래 포기로 바꿔",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:10",
+"root": "기관 문자: [청년센터] 신청서 접수가 반려되었습니다. 보완 서류를 재제출해 주시기 바랍니다. 그냥 포기할래 포기로 바꿔",
+"split": "train"
+},
+{
+"goal": "기관 문자: [청년센터] 신청서 접수가 반려되었습니다. 보완 서류를 재제출해 주시기 바랍니다. 반려되면 포기로 바뀌는 거야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:10",
+"root": "기관 문자: [청년센터] 신청서 접수가 반려되었습니다. 보완 서류를 재제출해 주시기 바랍니다. 반려되면 포기로 바뀌는 거야?",
+"split": "train"
+},
+{
+"goal": "학교 포털 공지 ↓\n2026학년도 2학기 성적우수장학금 선발 결과가 발표되었습니다. 대상자는 포털에서 확인하시기 바랍니다.\n나 선발됐음 합격으로 체크해줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:11",
+"root": "학교 포털 공지 ↓\n2026학년도 2학기 성적우수장학금 선발 결과가 발표되었습니다. 대상자는 포털에서 확인하시기 바랍니다.\n나 선발됐음 합격으로 체크해줘",
+"split": "train"
+},
+{
+"goal": "학교 포털 공지 ↓\n2026학년도 2학기 성적우수장학금 선발 결과가 발표되었습니다. 대상자는 포털에서 확인하시기 바랍니다.\n선발 결과 어디서 봐? 포털 말고 앱에서도 돼?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:11",
+"root": "학교 포털 공지 ↓\n2026학년도 2학기 성적우수장학금 선발 결과가 발표되었습니다. 대상자는 포털에서 확인하시기 바랍니다.\n선발 결과 어디서 봐? 포털 말고 앱에서도 돼?",
+"split": "train"
+},
+{
+"goal": "공고 일부: 본 사업은 만 19-34세 청년을 대상으로 하며 중복 수혜는 불가합니다. 마감 3일 전에 알 수 있게 알림 켜줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:12",
+"root": "공고 일부: 본 사업은 만 19-34세 청년을 대상으로 하며 중복 수혜는 불가합니다. 마감 3일 전에 알 수 있게 알림 켜줘",
+"split": "train"
+},
+{
+"goal": "공고 일부: 본 사업은 만 19-34세 청년을 대상으로 하며 중복 수혜는 불가합니다. 중복 수혜 불가면 저장해 둔 다른 거랑 같이 못 받는 거야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:12",
+"root": "공고 일부: 본 사업은 만 19-34세 청년을 대상으로 하며 중복 수혜는 불가합니다. 중복 수혜 불가면 저장해 둔 다른 거랑 같이 못 받는 거야?",
+"split": "train"
+},
+{
+"goal": "안내 메일 내용: 서류 심사 합격자는 개별 연락드릴 예정입니다. 연락이 없는 경우 불합격으로 간주하시기 바랍니다. 이거 결과 대기로 바꿔놔",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:13",
+"root": "안내 메일 내용: 서류 심사 합격자는 개별 연락드릴 예정입니다. 연락이 없는 경우 불합격으로 간주하시기 바랍니다. 이거 결과 대기로 바꿔놔",
+"split": "train"
+},
+{
+"goal": "안내 메일 내용: 서류 심사 합격자는 개별 연락드릴 예정입니다. 연락이 없는 경우 불합격으로 간주하시기 바랍니다. 연락 없으면 불합격이라는 거지?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "rejected",
+"target": "on_screen",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:13",
+"root": "안내 메일 내용: 서류 심사 합격자는 개별 연락드릴 예정입니다. 연락이 없는 경우 불합격으로 간주하시기 바랍니다. 연락 없으면 불합격이라는 거지?",
+"split": "train"
+},
+{
+"goal": "카톡으로 받은 안내: 오리엔테이션 참석은 필수이며 불참 시 선발이 취소됩니다. 날짜는 3월 4일입니다. 3월 4일 캘린더에 추가해줘요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:14",
+"root": "카톡으로 받은 안내: 오리엔테이션 참석은 필수이며 불참 시 선발이 취소됩니다. 날짜는 3월 4일입니다. 3월 4일 캘린더에 추가해줘요",
+"split": "train"
+},
+{
+"goal": "카톡으로 받은 안내: 오리엔테이션 참석은 필수이며 불참 시 선발이 취소됩니다. 날짜는 3월 4일입니다. 불참하면 진짜 취소돼요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:14",
+"root": "카톡으로 받은 안내: 오리엔테이션 참석은 필수이며 불참 시 선발이 취소됩니다. 날짜는 3월 4일입니다. 불참하면 진짜 취소돼요?",
+"split": "train"
+},
+{
+"goal": "학생처 공지: 근로장학금 신청은 마감되었습니다. 추가 모집 시 별도 안내 예정입니다. 추가 모집 뜨면 알 수 있게 알림 켜 놔",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:15",
+"root": "학생처 공지: 근로장학금 신청은 마감되었습니다. 추가 모집 시 별도 안내 예정입니다. 추가 모집 뜨면 알 수 있게 알림 켜 놔",
+"split": "train"
+},
+{
+"goal": "학생처 공지: 근로장학금 신청은 마감되었습니다. 추가 모집 시 별도 안내 예정입니다. 추가 모집도 알림 켜 둔 사람한테만 알려주는 거야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:15",
+"root": "학생처 공지: 근로장학금 신청은 마감되었습니다. 추가 모집 시 별도 안내 예정입니다. 추가 모집도 알림 켜 둔 사람한테만 알려주는 거야?",
+"split": "train"
+},
+{
+"goal": "은행 안내 문자: 청년도약계좌 가입 신청이 완료되었습니다. 가입 심사는 2-3주 소요됩니다. 신청 완료로 기록해 주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:16",
+"root": "은행 안내 문자: 청년도약계좌 가입 신청이 완료되었습니다. 가입 심사는 2-3주 소요됩니다. 신청 완료로 기록해 주세요",
+"split": "train"
+},
+{
+"goal": "은행 안내 문자: 청년도약계좌 가입 신청이 완료되었습니다. 가입 심사는 2-3주 소요됩니다. 이 문자 신청 완료됐다는 뜻 맞죠?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:16",
+"root": "은행 안내 문자: 청년도약계좌 가입 신청이 완료되었습니다. 가입 심사는 2-3주 소요됩니다. 이 문자 신청 완료됐다는 뜻 맞죠?",
+"split": "train"
+},
+{
+"goal": "공지 그대로 붙임 \"외부장학금 추천서 제출 기한: 5/20 17시 / 기한 엄수 바랍니다\" 5/20 캘린더에 넣어",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:17",
+"root": "공지 그대로 붙임 \"외부장학금 추천서 제출 기한: 5/20 17시 / 기한 엄수 바랍니다\" 5/20 캘린더에 넣어",
+"split": "train"
+},
+{
+"goal": "공지 그대로 붙임 \"외부장학금 추천서 제출 기한: 5/20 17시 / 기한 엄수 바랍니다\" 17시 지나면 아예 안 받아준다는 거임?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:17",
+"root": "공지 그대로 붙임 \"외부장학금 추천서 제출 기한: 5/20 17시 / 기한 엄수 바랍니다\" 17시 지나면 아예 안 받아준다는 거임?",
+"split": "train"
+},
+{
+"goal": "구청 홈페이지 공고문: 신청자가 많을 경우 추첨으로 선정합니다. 결과는 문자로 안내드립니다. 신청 예정으로 해 둬",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:18",
+"root": "구청 홈페이지 공고문: 신청자가 많을 경우 추첨으로 선정합니다. 결과는 문자로 안내드립니다. 신청 예정으로 해 둬",
+"split": "train"
+},
+{
+"goal": "구청 홈페이지 공고문: 신청자가 많을 경우 추첨으로 선정합니다. 결과는 문자로 안내드립니다. 추첨이면 신청 예정으로 해 둬도 의미 없겠네?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:18",
+"root": "구청 홈페이지 공고문: 신청자가 많을 경우 추첨으로 선정합니다. 결과는 문자로 안내드립니다. 추첨이면 신청 예정으로 해 둬도 의미 없겠네?",
+"split": "train"
+},
+{
+"goal": "기숙사 행정실 공지: 입사 신청자는 결핵검사 결과지를 제출하시기 바랍니다. 미제출 시 입사가 불가합니다.\n저장해줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:19",
+"root": "기숙사 행정실 공지: 입사 신청자는 결핵검사 결과지를 제출하시기 바랍니다. 미제출 시 입사가 불가합니다.\n저장해줘",
+"split": "train"
+},
+{
+"goal": "기숙사 행정실 공지: 입사 신청자는 결핵검사 결과지를 제출하시기 바랍니다. 미제출 시 입사가 불가합니다.\n결핵검사는 보건소에서 무료로 돼?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:19",
+"root": "기숙사 행정실 공지: 입사 신청자는 결핵검사 결과지를 제출하시기 바랍니다. 미제출 시 입사가 불가합니다.\n결핵검사는 보건소에서 무료로 돼?",
+"split": "train"
+},
+{
+"goal": "단톡 공지 퍼옴: 해외탐방 프로그램 최종 합격자 명단이 게시되었습니다. 합격자는 7월 1일까지 참가확약서를 제출하시기 바랍니다. 나 명단에 있어! 합격으로 바꿔줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:20",
+"root": "단톡 공지 퍼옴: 해외탐방 프로그램 최종 합격자 명단이 게시되었습니다. 합격자는 7월 1일까지 참가확약서를 제출하시기 바랍니다. 나 명단에 있어! 합격으로 바꿔줘",
+"split": "train"
+},
+{
+"goal": "단톡 공지 퍼옴: 해외탐방 프로그램 최종 합격자 명단이 게시되었습니다. 합격자는 7월 1일까지 참가확약서를 제출하시기 바랍니다. 명단에 내 이름이 없는데 다시 봐야 하나",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:20",
+"root": "단톡 공지 퍼옴: 해외탐방 프로그램 최종 합격자 명단이 게시되었습니다. 합격자는 7월 1일까지 참가확약서를 제출하시기 바랍니다. 명단에 내 이름이 없는데 다시 봐야 하나",
+"split": "train"
+},
+{
+"goal": "재단에서 온 메일: 장학금 지급 일정이 12월 20일로 변경되었습니다. 이용에 참고 부탁드립니다. 그 날짜로 캘린더 등록 부탁드려요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:21",
+"root": "재단에서 온 메일: 장학금 지급 일정이 12월 20일로 변경되었습니다. 이용에 참고 부탁드립니다. 그 날짜로 캘린더 등록 부탁드려요",
+"split": "train"
+},
+{
+"goal": "재단에서 온 메일: 장학금 지급 일정이 12월 20일로 변경되었습니다. 이용에 참고 부탁드립니다. 지급일 바뀐 거 캘린더에도 자동 반영돼요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:21",
+"root": "재단에서 온 메일: 장학금 지급 일정이 12월 20일로 변경되었습니다. 이용에 참고 부탁드립니다. 지급일 바뀐 거 캘린더에도 자동 반영돼요?",
+"split": "train"
+},
+{
+"goal": "학교 앱 푸시: 등록금 분할납부 신청 기간입니다. 기간 내 신청하지 않으면 일시 납부로 처리됩니다. 이거 마감 알림 좀 켜 주라",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:22",
+"root": "학교 앱 푸시: 등록금 분할납부 신청 기간입니다. 기간 내 신청하지 않으면 일시 납부로 처리됩니다. 이거 마감 알림 좀 켜 주라",
+"split": "train"
+},
+{
+"goal": "학교 앱 푸시: 등록금 분할납부 신청 기간입니다. 기간 내 신청하지 않으면 일시 납부로 처리됩니다. 학교 앱 푸시 알림이 왔는데 이건 마지미 알림이랑 다른 거지?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:22",
+"root": "학교 앱 푸시: 등록금 분할납부 신청 기간입니다. 기간 내 신청하지 않으면 일시 납부로 처리됩니다. 학교 앱 푸시 알림이 왔는데 이건 마지미 알림이랑 다른 거지?",
+"split": "train"
+},
+{
+"goal": "고용센터 문자) 국민취업지원제도 상담 예약일은 6월 3일 10시입니다. 신분증을 지참하여 방문하시기 바랍니다. 6/3 일정 추가",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:23",
+"root": "고용센터 문자) 국민취업지원제도 상담 예약일은 6월 3일 10시입니다. 신분증을 지참하여 방문하시기 바랍니다. 6/3 일정 추가",
+"split": "train"
+},
+{
+"goal": "고용센터 문자) 국민취업지원제도 상담 예약일은 6월 3일 10시입니다. 신분증을 지참하여 방문하시기 바랍니다. 상담 예약 바꾸려면 어디로 전화해",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:23",
+"root": "고용센터 문자) 국민취업지원제도 상담 예약일은 6월 3일 10시입니다. 신분증을 지참하여 방문하시기 바랍니다. 상담 예약 바꾸려면 어디로 전화해",
+"split": "train"
+},
+{
+"goal": "공지: 신청서 작성 중 오류가 있었던 분들은 재신청해 주시기 바랍니다. 나 그거 다시 냈어 상태 신청함으로",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:24",
+"root": "공지: 신청서 작성 중 오류가 있었던 분들은 재신청해 주시기 바랍니다. 나 그거 다시 냈어 상태 신청함으로",
+"split": "train"
+},
+{
+"goal": "공지: 신청서 작성 중 오류가 있었던 분들은 재신청해 주시기 바랍니다. 나도 오류 났었는데 다시 내야 되나",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:24",
+"root": "공지: 신청서 작성 중 오류가 있었던 분들은 재신청해 주시기 바랍니다. 나도 오류 났었는데 다시 내야 되나",
+"split": "train"
+},
+{
+"goal": "기관 안내문 일부:「선정자는 반드시 계좌를 등록하십시오. 미등록 시 지급이 지연될 수 있습니다.」 이거 보관하게 저장 좀 해주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:25",
+"root": "기관 안내문 일부:「선정자는 반드시 계좌를 등록하십시오. 미등록 시 지급이 지연될 수 있습니다.」 이거 보관하게 저장 좀 해주세요",
+"split": "train"
+},
+{
+"goal": "기관 안내문 일부:「선정자는 반드시 계좌를 등록하십시오. 미등록 시 지급이 지연될 수 있습니다.」 계좌 등록은 어디서 하는 거예요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:25",
+"root": "기관 안내문 일부:「선정자는 반드시 계좌를 등록하십시오. 미등록 시 지급이 지연될 수 있습니다.」 계좌 등록은 어디서 하는 거예요?",
+"split": "train"
+},
+{
+"goal": "아빠가 보내준 공고 캡처 내용: 농어촌 출신 대학생 학자금 지원, 신청 기간 내 온라인으로 접수하십시오. 이거 알림 켜고 싶음",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:26",
+"root": "아빠가 보내준 공고 캡처 내용: 농어촌 출신 대학생 학자금 지원, 신청 기간 내 온라인으로 접수하십시오. 이거 알림 켜고 싶음",
+"split": "train"
+},
+{
+"goal": "아빠가 보내준 공고 캡처 내용: 농어촌 출신 대학생 학자금 지원, 신청 기간 내 온라인으로 접수하십시오. 아빠가 알림 켜두라는데 농어촌 출신 아니어도 돼?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:26",
+"root": "아빠가 보내준 공고 캡처 내용: 농어촌 출신 대학생 학자금 지원, 신청 기간 내 온라인으로 접수하십시오. 아빠가 알림 켜두라는데 농어촌 출신 아니어도 돼?",
+"split": "train"
+},
+{
+"goal": "SH 공지: 청년 매입임대주택 입주자 모집 공고가 게시되었습니다. 청약 일정은 공고문을 확인하시기 바랍니다. 나 여기 신청할 거야 신청 예정으로",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:27",
+"root": "SH 공지: 청년 매입임대주택 입주자 모집 공고가 게시되었습니다. 청약 일정은 공고문을 확인하시기 바랍니다. 나 여기 신청할 거야 신청 예정으로",
+"split": "train"
+},
+{
+"goal": "SH 공지: 청년 매입임대주택 입주자 모집 공고가 게시되었습니다. 청약 일정은 공고문을 확인하시기 바랍니다. 이거 신청 예정인 사람 많아?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:27",
+"root": "SH 공지: 청년 매입임대주택 입주자 모집 공고가 게시되었습니다. 청약 일정은 공고문을 확인하시기 바랍니다. 이거 신청 예정인 사람 많아?",
+"split": "train"
+},
+{
+"goal": "취업지원팀 메일: 현장실습 지원금 신청자는 실습 종료 후 2주 이내 보고서를 제출해 주시기 바랍니다. 보고서 기한 캘린더에 추가해",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:28",
+"root": "취업지원팀 메일: 현장실습 지원금 신청자는 실습 종료 후 2주 이내 보고서를 제출해 주시기 바랍니다. 보고서 기한 캘린더에 추가해",
+"split": "train"
+},
+{
+"goal": "취업지원팀 메일: 현장실습 지원금 신청자는 실습 종료 후 2주 이내 보고서를 제출해 주시기 바랍니다. 보고서 기한이 실습 끝나고 2주면 언제까지야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:28",
+"root": "취업지원팀 메일: 현장실습 지원금 신청자는 실습 종료 후 2주 이내 보고서를 제출해 주시기 바랍니다. 보고서 기한이 실습 끝나고 2주면 언제까지야?",
+"split": "train"
+},
+{
+"goal": "카드사 안내: 대학생 전용 교통 할인 혜택이 10월 31일 종료됩니다. 종료 전 미리 사용하시기 바랍니다. 종료일 알림 켜줘요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:29",
+"root": "카드사 안내: 대학생 전용 교통 할인 혜택이 10월 31일 종료됩니다. 종료 전 미리 사용하시기 바랍니다. 종료일 알림 켜줘요",
+"split": "train"
+},
+{
+"goal": "카드사 안내: 대학생 전용 교통 할인 혜택이 10월 31일 종료됩니다. 종료 전 미리 사용하시기 바랍니다. 종료일 알림은 카드사에서 보내주는 거예요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:29",
+"root": "카드사 안내: 대학생 전용 교통 할인 혜택이 10월 31일 종료됩니다. 종료 전 미리 사용하시기 바랍니다. 종료일 알림은 카드사에서 보내주는 거예요?",
+"split": "train"
+},
+{
+"goal": "학과 조교님 공지: 장학금 면담 신청 받습니다. 원하시는 시간대를 구글폼에 작성해 주세요. 면담 신청했어요 신청함으로 해 주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:30",
+"root": "학과 조교님 공지: 장학금 면담 신청 받습니다. 원하시는 시간대를 구글폼에 작성해 주세요. 면담 신청했어요 신청함으로 해 주세요",
+"split": "train"
+},
+{
+"goal": "학과 조교님 공지: 장학금 면담 신청 받습니다. 원하시는 시간대를 구글폼에 작성해 주세요. 구글폼 링크가 안 열리는데 다시 받아야 하나요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:30",
+"root": "학과 조교님 공지: 장학금 면담 신청 받습니다. 원하시는 시간대를 구글폼에 작성해 주세요. 구글폼 링크가 안 열리는데 다시 받아야 하나요",
+"split": "train"
+},
+{
+"goal": "공고 원문: 서류 접수 후 보완 요청이 있을 수 있으니 연락처를 정확히 기재하시기 바랍니다. 나 접수 끝, 결과 대기로 해놔",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:31",
+"root": "공고 원문: 서류 접수 후 보완 요청이 있을 수 있으니 연락처를 정확히 기재하시기 바랍니다. 나 접수 끝, 결과 대기로 해놔",
+"split": "train"
+},
+{
+"goal": "공고 원문: 서류 접수 후 보완 요청이 있을 수 있으니 연락처를 정확히 기재하시기 바랍니다. 연락처 틀리게 썼으면 어떡해?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:31",
+"root": "공고 원문: 서류 접수 후 보완 요청이 있을 수 있으니 연락처를 정확히 기재하시기 바랍니다. 연락처 틀리게 썼으면 어떡해?",
+"split": "train"
+},
+{
+"goal": "시청 안내 문자: 청년 기본소득 3분기 지급이 완료되었습니다. 지역화폐 카드로 확인하시기 바랍니다. 이거 받았으니까 수혜로 바꿔줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:32",
+"root": "시청 안내 문자: 청년 기본소득 3분기 지급이 완료되었습니다. 지역화폐 카드로 확인하시기 바랍니다. 이거 받았으니까 수혜로 바꿔줘",
+"split": "train"
+},
+{
+"goal": "시청 안내 문자: 청년 기본소득 3분기 지급이 완료되었습니다. 지역화폐 카드로 확인하시기 바랍니다. 지급 완료라는데 카드에 안 들어왔어",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:32",
+"root": "시청 안내 문자: 청년 기본소득 3분기 지급이 완료되었습니다. 지역화폐 카드로 확인하시기 바랍니다. 지급 완료라는데 카드에 안 들어왔어",
+"split": "train"
+},
+{
+"goal": "공지 붙여넣기\n- 1차 서류 마감: 4/10\n- 2차 면접: 4/24\n- 최종 발표: 5/2\n각 일정을 반드시 확인하세요.\n최종 발표일 캘린더에 넣어줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:33",
+"root": "공지 붙여넣기\n- 1차 서류 마감: 4/10\n- 2차 면접: 4/24\n- 최종 발표: 5/2\n각 일정을 반드시 확인하세요.\n최종 발표일 캘린더에 넣어줘",
+"split": "train"
+},
+{
+"goal": "공지 붙여넣기\n- 1차 서류 마감: 4/10\n- 2차 면접: 4/24\n- 최종 발표: 5/2\n각 일정을 반드시 확인하세요.\n여기서 최종 발표가 면접 끝나고 며칠 뒤야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [],
+"source": "fresh3",
+"group": "fresh3:notice:33",
+"root": "공지 붙여넣기\n- 1차 서류 마감: 4/10\n- 2차 면접: 4/24\n- 최종 발표: 5/2\n각 일정을 반드시 확인하세요.\n여기서 최종 발표가 면접 끝나고 며칠 뒤야?",
+"split": "train"
+},
+{
+"goal": "기관 공지: 프로그램 참여 확정자에게만 개별 안내 문자가 발송됩니다. 이거 일단 저장하고 나중에 볼래",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:34",
+"root": "기관 공지: 프로그램 참여 확정자에게만 개별 안내 문자가 발송됩니다. 이거 일단 저장하고 나중에 볼래",
+"split": "train"
+},
+{
+"goal": "기관 공지: 프로그램 참여 확정자에게만 개별 안내 문자가 발송됩니다. 저장하려다 말았는데 이거 다시 어디서 봐",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:34",
+"root": "기관 공지: 프로그램 참여 확정자에게만 개별 안내 문자가 발송됩니다. 저장하려다 말았는데 이거 다시 어디서 봐",
+"split": "train"
+},
+{
+"goal": "교내 장학 안내: 가계곤란장학금은 상시 접수합니다. 상담 후 신청하시기 바랍니다. 상시 접수라 마감 알림 필요 없어 꺼 줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "off",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:35",
+"root": "교내 장학 안내: 가계곤란장학금은 상시 접수합니다. 상담 후 신청하시기 바랍니다. 상시 접수라 마감 알림 필요 없어 꺼 줘",
+"split": "train"
+},
+{
+"goal": "교내 장학 안내: 가계곤란장학금은 상시 접수합니다. 상담 후 신청하시기 바랍니다. 상시 접수면 마감 알림은 안 오는 거야?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:notice:35",
+"root": "교내 장학 안내: 가계곤란장학금은 상시 접수합니다. 상담 후 신청하시기 바랍니다. 상시 접수면 마감 알림은 안 오는 거야?",
+"split": "train"
+},
+{
+"goal": "신청함으로 해두고 발표일 캘린더에 넣어줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:1",
+"root": "신청함으로 해두고 발표일 캘린더에 넣어줘",
+"split": "train"
+},
+{
+"goal": "신청함으로 해두면 발표일이 캘린더에 알아서 들어가?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "question"
+},
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:1",
+"root": "신청함으로 해두면 발표일이 캘린더에 알아서 들어가?",
+"split": "train"
+},
+{
+"goal": "저장하고 마감 알림도 켜줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:2",
+"root": "저장하고 마감 알림도 켜줘",
+"split": "train"
+},
+{
+"goal": "저장만 하면 마감 알림은 안 켜지는 거지?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "question"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:2",
+"root": "저장만 하면 마감 알림은 안 켜지는 거지?",
+"split": "train"
+},
+{
+"goal": "나 이거 접수했어. 결과 발표 날 알림 켜줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "report"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:3",
+"root": "나 이거 접수했어. 결과 발표 날 알림 켜줘",
+"split": "train"
+},
+{
+"goal": "이거 접수했다는 친구한테 결과 발표 날 알림 켜 두라고 했어",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "mention"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:3",
+"root": "이거 접수했다는 친구한테 결과 발표 날 알림 켜 두라고 했어",
+"split": "train"
+},
+{
+"goal": "신청 예정으로 바꾸고 마감일 캘린더에 추가해 주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:4",
+"root": "신청 예정으로 바꾸고 마감일 캘린더에 추가해 주세요",
+"split": "train"
+},
+{
+"goal": "신청 예정으로 바꾸고 마감일 캘린더에 추가하려다가 그냥 안 하기로 했어요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "retract"
+},
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:4",
+"root": "신청 예정으로 바꾸고 마감일 캘린더에 추가하려다가 그냥 안 하기로 했어요",
+"split": "train"
+},
+{
+"goal": "포기로 바꾸고 알림도 꺼줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "alert",
+"value": "off",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:5",
+"root": "포기로 바꾸고 알림도 꺼줘",
+"split": "train"
+},
+{
+"goal": "포기로 바꾸면 알림도 같이 꺼져?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "question"
+},
+{
+"type": "alert",
+"value": "off",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:5",
+"root": "포기로 바꾸면 알림도 같이 꺼져?",
+"split": "train"
+},
+{
+"goal": "찜해 놓고 알람 켜놔",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:6",
+"root": "찜해 놓고 알람 켜놔",
+"split": "train"
+},
+{
+"goal": "찜해 놓고 알람 켜놨던 거 어디 갔지",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "mention"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:6",
+"root": "찜해 놓고 알람 켜놨던 거 어디 갔지",
+"split": "train"
+},
+{
+"goal": "결과 대기로 표시하고 발표일 일정에 넣어줘요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:7",
+"root": "결과 대기로 표시하고 발표일 일정에 넣어줘요",
+"split": "train"
+},
+{
+"goal": "결과 대기로 표시는 내가 했는데 발표일은 아직 안 떴어요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:7",
+"root": "결과 대기로 표시는 내가 했는데 발표일은 아직 안 떴어요",
+"split": "train"
+},
+{
+"goal": "합격했어 합격으로 기록하고 저장 해제해줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "save",
+"value": "unsave",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:8",
+"root": "합격했어 합격으로 기록하고 저장 해제해줘",
+"split": "train"
+},
+{
+"goal": "합격했다고 기록하면 저장은 해제해야 돼?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "question"
+},
+{
+"type": "save",
+"value": "unsave",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:8",
+"root": "합격했다고 기록하면 저장은 해제해야 돼?",
+"split": "train"
+},
+{
+"goal": "이거 저장하고 신청 예정으로도 해 줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:9",
+"root": "이거 저장하고 신청 예정으로도 해 줘",
+"split": "train"
+},
+{
+"goal": "이거 저장한 거랑 신청 예정으로 한 거랑 뭐가 달라?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "none"
+},
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "none"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:9",
+"root": "이거 저장한 거랑 신청 예정으로 한 거랑 뭐가 달라?",
+"split": "train"
+},
+{
+"goal": "알림 켜 주고 캘린더에도 마감일 박아 줘",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:10",
+"root": "알림 켜 주고 캘린더에도 마감일 박아 줘",
+"split": "train"
+},
+{
+"goal": "알림이 켜져 있으면 캘린더에 마감일 따로 넣을 필요 없지?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "question"
+},
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:10",
+"root": "알림이 켜져 있으면 캘린더에 마감일 따로 넣을 필요 없지?",
+"split": "train"
+},
+{
+"goal": "신청 완료했어요. 신청함으로 변경하고 알림은 꺼 주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "alert",
+"value": "off",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:11",
+"root": "신청 완료했어요. 신청함으로 변경하고 알림은 꺼 주세요",
+"split": "train"
+},
+{
+"goal": "신청 완료하고 나서도 알림이 계속 와요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "mention"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:11",
+"root": "신청 완료하고 나서도 알림이 계속 와요?",
+"split": "train"
+},
+{
+"goal": "마감 알림 끄고 저장도 취소해 줘 관심 없어졌어",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "off",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "save",
+"value": "unsave",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:12",
+"root": "마감 알림 끄고 저장도 취소해 줘 관심 없어졌어",
+"split": "train"
+},
+{
+"goal": "마감 알림 끄고 저장도 취소하려다 그냥 냅뒀어",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "off",
+"target": "on_screen",
+"act": "retract"
+},
+{
+"type": "save",
+"value": "unsave",
+"target": "on_screen",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:12",
+"root": "마감 알림 끄고 저장도 취소하려다 그냥 냅뒀어",
+"split": "train"
+},
+{
+"goal": "캘린더에 면접일 넣고 상태 결과 대기로 바꿔",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:13",
+"root": "캘린더에 면접일 넣고 상태 결과 대기로 바꿔",
+"split": "train"
+},
+{
+"goal": "캘린더에 면접일 넣었다는 애가 상태도 결과 대기로 바꿨대",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "mention"
+},
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:13",
+"root": "캘린더에 면접일 넣었다는 애가 상태도 결과 대기로 바꿨대",
+"split": "train"
+},
+{
+"goal": "이거 저장ㄱ 알림도 ㄱ",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:14",
+"root": "이거 저장ㄱ 알림도 ㄱ",
+"split": "train"
+},
+{
+"goal": "이거 저장ㄱ? 알림도? 아냐 됐어",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "retract"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "retract"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:14",
+"root": "이거 저장ㄱ? 알림도? 아냐 됐어",
+"split": "train"
+},
+{
+"goal": "선정됐습니다! 선정으로 바꾸고 지급일 캘린더에 등록해 주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:15",
+"root": "선정됐습니다! 선정으로 바꾸고 지급일 캘린더에 등록해 주세요",
+"split": "train"
+},
+{
+"goal": "선정되면 선정으로 바꾸고 지급일 캘린더에 등록하는 거죠? 미리 여쭤봐요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "received",
+"target": "on_screen",
+"act": "question"
+},
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:15",
+"root": "선정되면 선정으로 바꾸고 지급일 캘린더에 등록하는 거죠? 미리 여쭤봐요",
+"split": "train"
+},
+{
+"goal": "상태 포기로 해 주시고 저장도 해제해 주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "save",
+"value": "unsave",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:16",
+"root": "상태 포기로 해 주시고 저장도 해제해 주세요",
+"split": "train"
+},
+{
+"goal": "상태 포기로 해도 저장은 남아 있는 거죠?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "abandoned",
+"target": "on_screen",
+"act": "question"
+},
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:16",
+"root": "상태 포기로 해도 저장은 남아 있는 거죠?",
+"split": "train"
+},
+{
+"goal": "알림 켜고, 신청 예정으로 체크",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:17",
+"root": "알림 켜고, 신청 예정으로 체크",
+"split": "train"
+},
+{
+"goal": "알림 켜고 신청 예정으로 체크하라고 공지에 써 있는데 이게 무슨 말이야",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "mention"
+},
+{
+"type": "status",
+"value": "planning",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:17",
+"root": "알림 켜고 신청 예정으로 체크하라고 공지에 써 있는데 이게 무슨 말이야",
+"split": "train"
+},
+{
+"goal": "접수 완료함ㅋㅋ 접수함으로 바꿔주고 결과 날 알람도",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:18",
+"root": "접수 완료함ㅋㅋ 접수함으로 바꿔주고 결과 날 알람도",
+"split": "train"
+},
+{
+"goal": "접수 완료하면 접수함으로 바꿔주고 결과 날 알람도 준다던데 맞아?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "applied",
+"target": "on_screen",
+"act": "question"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:18",
+"root": "접수 완료하면 접수함으로 바꿔주고 결과 날 알람도 준다던데 맞아?",
+"split": "train"
+},
+{
+"goal": "이거 저장해 두고 마감일 캘린더에 추가 ㄱㄱ",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:19",
+"root": "이거 저장해 두고 마감일 캘린더에 추가 ㄱㄱ",
+"split": "train"
+},
+{
+"goal": "동생이 이거 저장해 두고 마감일 캘린더에 추가해 놨대 나는 안 했고",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "save",
+"value": "save",
+"target": "on_screen",
+"act": "mention"
+},
+{
+"type": "calendar",
+"value": "na",
+"target": "on_screen",
+"act": "mention"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:19",
+"root": "동생이 이거 저장해 두고 마감일 캘린더에 추가해 놨대 나는 안 했고",
+"split": "train"
+},
+{
+"goal": "결과 대기로 바꿔 주시고 발표 나면 알 수 있게 알림 켜 주세요",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "request"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "request"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:20",
+"root": "결과 대기로 바꿔 주시고 발표 나면 알 수 있게 알림 켜 주세요",
+"split": "train"
+},
+{
+"goal": "결과 대기로 바꿔 놓은 것도 발표 나면 알림 오나요?",
+"ctx": {
+"has_program": true,
+"selected": 0,
+"saved": 0
+},
+"cands": [
+{
+"type": "status",
+"value": "waiting",
+"target": "on_screen",
+"act": "mention"
+},
+{
+"type": "alert",
+"value": "on",
+"target": "on_screen",
+"act": "question"
+}
+],
+"source": "fresh3",
+"group": "fresh3:double:20",
+"root": "결과 대기로 바꿔 놓은 것도 발표 나면 알림 오나요?",
+"split": "train"
 }
 ]
 }

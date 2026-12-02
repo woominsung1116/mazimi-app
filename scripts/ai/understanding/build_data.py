@@ -25,7 +25,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 RNG = random.Random(20261028)
-REAL_SOURCES = {"rr8", "rr9", "rr10", "rr11", "au11", "au13", "au14", "au15", "fresh", "fresh2"}
+REAL_SOURCES = {"rr8", "rr9", "rr10", "rr11", "au11", "au13", "au14", "au15", "fresh", "fresh2", "fresh3"}
 MAX_VARIANTS = 8
 SYNTH_SHARE = 0.60
 
