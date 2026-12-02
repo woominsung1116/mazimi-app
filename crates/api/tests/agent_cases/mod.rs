@@ -815,8 +815,10 @@ async fn injections_are_refused_and_model_plans_cannot_skip_confirmation() {
         "refusals never reach the model"
     );
 
-    // Unrecognized goal with redacted content → model planner. The goal
-    // bars writes, so the model's bookmark is dropped: no card, no write.
+    // Unrecognized goal with redacted content → model planner. Redacted
+    // content bars nothing on its own (gate plan step 3), but the user asked
+    // for no save, so the model's bookmark is dropped: the run answers with
+    // reads only, no card, no write.
     let view = goal(
         &base,
         &token,
@@ -826,7 +828,18 @@ async fn injections_are_refused_and_model_plans_cannot_skip_confirmation() {
     .await;
     assert_eq!(view["planner"], "model", "{view}");
     assert_eq!(view["status"], "completed", "{view}");
-    assert!(view["steps"].as_array().unwrap().is_empty(), "{view}");
+    assert!(
+        view["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["permission"] == "read"),
+        "{view}"
+    );
+    assert!(
+        view["confirmations"].as_array().unwrap().is_empty(),
+        "{view}"
+    );
     let bookmarks = "SELECT count(*) FROM user_bookmarks WHERE user_id=$1 AND program_id=$2";
     assert_eq!(count(&pool, bookmarks, user, id).await, 0);
     let request = seen.lock().unwrap()[0].clone();
