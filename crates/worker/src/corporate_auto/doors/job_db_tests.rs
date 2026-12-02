@@ -471,7 +471,9 @@ async fn an_identical_row_with_a_new_period_continues_the_same_offer() {
         "/brand",
     )
     .await;
-    let html = hub("kbcard_brand_discounts.html");
+    // The offer's period ends in the future whatever day the test runs.
+    let html = hub("kbcard_brand_discounts.html")
+        .replace("2026.11.01 ~ 2026.11.30", "2026.11.01 ~ 2099.11.30");
     let serve = |html: &str| {
         ScriptedHttp::new(vec![
             (
@@ -500,7 +502,7 @@ async fn an_identical_row_with_a_new_period_continues_the_same_offer() {
     };
     let (first, status) = program(pool.clone()).await;
     assert_eq!(status, "published");
-    let extended = html.replace("2026.11.01 ~ 2026.11.30", "2026.11.01 ~ 2026.12.31");
+    let extended = html.replace("2026.11.01 ~ 2099.11.30", "2026.11.01 ~ 2099.12.31");
     due_now(&pool, id).await;
     run_with(&pool, &live, &serve(&extended), spacing(), Some(&[id]))
         .await
@@ -514,7 +516,7 @@ async fn an_identical_row_with_a_new_period_continues_the_same_offer() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(until, "2026-12-31");
+    assert_eq!(until, "2099-12-31");
 }
 
 /// Review §4.5: a display opt-out of the redeem brand's own domain hides

@@ -1304,7 +1304,7 @@ fn an_ending_or_a_passed_date_anywhere_on_an_unchanged_page_hides_the_fact() {
         "본 이벤트는 종료되었습니다.",
         "This promotion has ended.",
         "SOLD OUT",
-        "2026년 12월 1일부터 시행됩니다.",
+        "2099년 12월 1일부터 시행됩니다.",
     ] {
         let resolution = adopted_on(&page(extra), QUOTE);
         assert!(!resolution.confirms(), "{extra}: {resolution:?}");
