@@ -228,7 +228,10 @@ mod tests {
                 ..off.clone()
             };
             for kind in every {
-                assert!(!live.publishes(kind), "intake {intake:?} is the kill switch");
+                assert!(
+                    !live.publishes(kind),
+                    "intake {intake:?} is the kill switch"
+                );
             }
         }
         // Seeded: the hub lane (a person checked its rows), never a page or

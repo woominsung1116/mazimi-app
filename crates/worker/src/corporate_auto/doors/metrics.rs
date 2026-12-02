@@ -208,14 +208,16 @@ pub async fn collect(pool: &PgPool, days: i32) -> Result<GateMetrics> {
     .await?;
     m.hubs = hubs
         .into_iter()
-        .map(|(id, domain, offers, reread_offers, reread_identical, ground_truth_checked)| HubGate {
-            domain,
-            offers,
-            reread_offers,
-            reread_identical,
-            contradictions: contradicting_doors.get(&id).copied().unwrap_or(0),
-            ground_truth_checked,
-        })
+        .map(
+            |(id, domain, offers, reread_offers, reread_identical, ground_truth_checked)| HubGate {
+                domain,
+                offers,
+                reread_offers,
+                reread_identical,
+                contradictions: contradicting_doors.get(&id).copied().unwrap_or(0),
+                ground_truth_checked,
+            },
+        )
         .collect();
     let states: Vec<(String, i64)> =
         sqlx::query_as("SELECT state, count(*) FROM corporate_doors GROUP BY state ORDER BY state")
