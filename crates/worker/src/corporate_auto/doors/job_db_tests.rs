@@ -6,6 +6,7 @@ use super::job::{self, run_with};
 use super::lifecycle;
 use super::registry::Registry;
 use super::{DoorFlags, DoorsMode, Kind};
+use crate::corporate_auto::intake::Mode;
 use crate::corporate_auto::compliance_replay_tests::{reply, ScriptedHttp};
 use sqlx::PgPool;
 use std::collections::BTreeSet;
@@ -52,7 +53,7 @@ fn flags(mode: DoorsMode, live: &[Kind]) -> DoorFlags {
         mode,
         live_kinds: live.iter().copied().collect(),
         flags_on: Vec::new(),
-        intake_live: true,
+        intake: Mode::Live,
     }
 }
 
@@ -115,8 +116,10 @@ async fn door(
     .await
     .unwrap();
     let url = format!("https://{host}{path}");
+    // A hub is made as checked by a person; the unchecked case clears it.
     let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO corporate_doors (domain_id, entry_url, grantor_brand_id, kind) VALUES ($1, $2, $3, $4) RETURNING id",
+        "INSERT INTO corporate_doors (domain_id, entry_url, grantor_brand_id, kind, ground_truth_checked_at)
+         VALUES ($1, $2, $3, $4, CASE WHEN $4 = 'hub_rows' THEN now() END) RETURNING id",
     )
     .bind(domain)
     .bind(&url)
@@ -821,7 +824,8 @@ async fn a_door_adopting_an_existing_candidate_leaves_it_approved() {
                     dr.grantor_brand_id, b.name AS grantor_name, dr.kind, dr.kind AS lane,
                     dr.parent_door_id, dr.max_bytes, dr.state, dr.first_gone_at, dr.unrecognised_days,
                     dr.consecutive_failures, dr.last_matched_brands, d.gray_robots_missing,
-                    d.gray_crawl_delay_min, d.min_request_interval_ms
+                    d.gray_crawl_delay_min, d.min_request_interval_ms,
+                    dr.ground_truth_checked_at IS NOT NULL AS ground_truth_checked
              FROM corporate_doors dr JOIN benefit_source_domains d ON d.id = dr.domain_id
              JOIN brands b ON b.id = dr.grantor_brand_id WHERE dr.id = $1",
         )
@@ -1306,7 +1310,7 @@ async fn no_live_read_for(pool: &PgPool, programmes: &[Uuid], days: i32) {
 }
 
 /// Code review C-1, security review M4, verify F4: whatever turns the hub
-/// lane off — the mode off, the kind removed, intake not live — the shown
+/// lane off — the mode off, the kind removed, intake in shadow — the shown
 /// offers leave within three days of the last live read, by the sweep that
 /// runs whatever the switches say; and shadow reads never extend them.
 #[tokio::test]
@@ -1316,15 +1320,15 @@ async fn turning_the_hub_lane_off_hides_what_it_showed() {
         return;
     };
     let today = crate::corporate_auto::health::kst_today();
-    for case in ["mode_off", "kind_removed", "intake_not_live"] {
+    for case in ["mode_off", "kind_removed", "intake_shadow"] {
         let (id, _, shown, http) = published_hub(&pool).await;
-        // Reads go on in shadow (kind removed / intake not live), or not at
+        // Reads go on in shadow (kind removed / intake in shadow), or not at
         // all (mode off): either way no live confirmation.
         let after = match case {
             "mode_off" => flags(DoorsMode::Off, &[]),
             "kind_removed" => flags(DoorsMode::Live, &[Kind::Page]),
             _ => DoorFlags {
-                intake_live: false,
+                intake: Mode::Shadow,
                 ..flags(DoorsMode::Live, &[Kind::HubRows])
             },
         };
@@ -1351,6 +1355,74 @@ async fn turning_the_hub_lane_off_hides_what_it_showed() {
             "{case}: hidden after 3 days without a live read"
         );
     }
+}
+
+/// The hub gate: a live hub no person checked reads and records but shows
+/// nothing; once checked it shows under seeded intake, which still keeps
+/// every page and list in shadow.
+#[tokio::test]
+async fn a_hub_shows_only_after_a_person_checked_it_and_under_seeded_intake() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    clean(&pool).await;
+    let (id, url) = door(
+        &pool,
+        "skt",
+        "hub_rows",
+        Some("explicit_permission"),
+        "/list",
+    )
+    .await;
+    sqlx::query("UPDATE corporate_doors SET ground_truth_checked_at = NULL WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let http = ScriptedHttp::new(vec![
+        (
+            robots_url(&url).as_str(),
+            reply(200, "text/plain", ALLOW_ALL),
+        ),
+        (
+            url.as_str(),
+            reply(200, "text/html", &hub("sktmembership_list-tab1.html")),
+        ),
+    ]);
+    let seeded = DoorFlags {
+        intake: Mode::Seeded,
+        ..flags(DoorsMode::Live, &[Kind::HubRows, Kind::Page])
+    };
+    assert!(seeded.publishes(Kind::HubRows) && !seeded.publishes(Kind::Page));
+    run_with(&pool, &seeded, &http, spacing(), Some(&[id]))
+        .await
+        .unwrap();
+    age_offers(&pool, id).await;
+    assert_eq!(
+        publish_all(&pool, &seeded, &http, id).await,
+        0,
+        "unchecked hub shows nothing"
+    );
+    let (offers, modes): (i64, Vec<String>) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM corporate_door_offers WHERE door_id = $1),
+                (SELECT array_agg(DISTINCT mode) FROM corporate_door_reads WHERE door_id = $1)",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(offers >= 5, "unchecked hub still records: {offers}");
+    assert_eq!(modes, vec!["shadow".to_string()], "its reads are not live");
+    sqlx::query("UPDATE corporate_doors SET ground_truth_checked_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        publish_all(&pool, &seeded, &http, id).await >= 5,
+        "checked hub shows under seeded intake"
+    );
 }
 
 /// Verify F4's ten-day scenario through the existing fail-closed sweep

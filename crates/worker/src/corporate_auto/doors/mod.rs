@@ -17,9 +17,16 @@
 //! - `CORPORATE_DOORS_MODE` = `off` | `shadow` | `live`. Off: the job
 //!   returns without a query or a request. Shadow: doors are read and
 //!   recorded, nothing is published. Live: kinds in
-//!   `CORPORATE_DOOR_KINDS_LIVE` publish, and only while
-//!   `CORPORATE_INTAKE_MODE` is `live` (the one kill switch of every
-//!   automatic publication).
+//!   `CORPORATE_DOOR_KINDS_LIVE` publish, and only while the effective
+//!   `CORPORATE_INTAKE_MODE` allows it (the one kill switch of every
+//!   automatic publication): `live` for every kind, `seeded` for
+//!   `hub_rows` only, since a hub publishes only after a person checked
+//!   its rows (below) and `seeded` keeps every other source in shadow.
+//! - A `hub_rows` door publishes new offers only once a person checked
+//!   every offer it holds against the live page and a migration recorded
+//!   it (`corporate_doors.ground_truth_checked_at`, the hub gate in
+//!   [`metrics`]). Without it a live hub reads, records and hides, never
+//!   shows.
 //! - `CORPORATE_DOOR_KINDS_LIVE`: a comma list of `page`, `listing`,
 //!   `hub_rows`; empty by default.
 //! - `CORPORATE_DOOR_FLAG_PAYCO`: a door carrying `flag = 'payco'` is read
@@ -120,8 +127,8 @@ pub struct DoorFlags {
     pub live_kinds: BTreeSet<Kind>,
     /// Door flags switched on (`CORPORATE_DOOR_FLAG_<FLAG>`).
     pub flags_on: Vec<String>,
-    /// `CORPORATE_INTAKE_MODE` is `live`.
-    pub intake_live: bool,
+    /// The effective `CORPORATE_INTAKE_MODE`.
+    pub intake: super::intake::Mode,
 }
 
 impl DoorFlags {
@@ -137,12 +144,12 @@ impl DoorFlags {
             flags_on,
             // The effective intake mode (security review M4): intake live and
             // the evidence job live, the same kill switch intake obeys.
-            intake_live: super::intake::effective_mode(
+            intake: super::intake::effective_mode(
                 super::intake::parse_mode(
                     &std::env::var(super::intake::MODE_FLAG).unwrap_or_default(),
                 )?,
                 super::Flags::from_env().map_or(super::VerifyMode::Shadow, |f| f.verify_mode),
-            ) == super::intake::Mode::Live,
+            ),
         })
     }
 
@@ -153,7 +160,12 @@ impl DoorFlags {
 
     /// Whether offers of `kind` may become public.
     pub fn publishes(&self, kind: Kind) -> bool {
-        self.mode == DoorsMode::Live && self.intake_live && self.live_kinds.contains(&kind)
+        use super::intake::Mode;
+        let intake_allows = match kind {
+            Kind::HubRows => matches!(self.intake, Mode::Seeded | Mode::Live),
+            Kind::Page | Kind::Listing => self.intake == Mode::Live,
+        };
+        self.mode == DoorsMode::Live && intake_allows && self.live_kinds.contains(&kind)
     }
 }
 
@@ -167,6 +179,7 @@ mod scope_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::corporate_auto::intake::Mode;
 
     /// Every switch defaults off: deploying changes nothing.
     #[test]
@@ -191,7 +204,7 @@ mod tests {
             mode: DoorsMode::Off,
             live_kinds: BTreeSet::new(),
             flags_on: Vec::new(),
-            intake_live: false,
+            intake: Mode::Shadow,
         };
         assert!(!off.reads());
         for kind in [Kind::Page, Kind::Listing, Kind::HubRows] {
@@ -201,24 +214,38 @@ mod tests {
         let shadow = DoorFlags {
             mode: DoorsMode::Shadow,
             live_kinds: [Kind::HubRows].into_iter().collect(),
-            intake_live: true,
+            intake: Mode::Live,
             ..off.clone()
         };
         assert!(shadow.reads() && !shadow.publishes(Kind::HubRows));
-        // Live publishes only listed kinds and only under live intake.
+        // Live publishes only listed kinds and only while intake allows it.
+        let every = [Kind::Page, Kind::Listing, Kind::HubRows];
+        for intake in [Mode::Off, Mode::Shadow] {
+            let live = DoorFlags {
+                mode: DoorsMode::Live,
+                live_kinds: every.into_iter().collect(),
+                intake,
+                ..off.clone()
+            };
+            for kind in every {
+                assert!(!live.publishes(kind), "intake {intake:?} is the kill switch");
+            }
+        }
+        // Seeded: the hub lane (a person checked its rows), never a page or
+        // a list, which seeded keeps in shadow.
+        let seeded = DoorFlags {
+            mode: DoorsMode::Live,
+            live_kinds: every.into_iter().collect(),
+            intake: Mode::Seeded,
+            ..off.clone()
+        };
+        assert!(seeded.publishes(Kind::HubRows));
+        assert!(!seeded.publishes(Kind::Page) && !seeded.publishes(Kind::Listing));
         let live = DoorFlags {
             mode: DoorsMode::Live,
             live_kinds: [Kind::HubRows].into_iter().collect(),
-            intake_live: false,
+            intake: Mode::Live,
             ..off
-        };
-        assert!(
-            !live.publishes(Kind::HubRows),
-            "intake off is the kill switch"
-        );
-        let live = DoorFlags {
-            intake_live: true,
-            ..live
         };
         assert!(live.publishes(Kind::HubRows) && !live.publishes(Kind::Page));
     }

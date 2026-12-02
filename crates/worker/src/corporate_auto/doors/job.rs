@@ -73,11 +73,20 @@ pub struct DoorRow {
     pub gray_robots_missing: bool,
     pub gray_crawl_delay_min: bool,
     pub min_request_interval_ms: i32,
+    /// A person checked every offer of this hub against the live page.
+    pub ground_truth_checked: bool,
 }
 
 impl DoorRow {
     pub fn kind(&self) -> Option<Kind> {
         Kind::parse(&self.kind)
+    }
+
+    /// Whether this door's reads may show offers: its lane is live and, for
+    /// a hub, a person checked its rows.
+    pub fn publishes(&self, flags: &DoorFlags) -> bool {
+        Kind::parse(&self.lane).is_some_and(|lane| flags.publishes(lane))
+            && (self.kind() != Some(Kind::HubRows) || self.ground_truth_checked)
     }
 }
 
@@ -369,7 +378,7 @@ pub async fn due_doors(
                 COALESCE((SELECT p.kind FROM corporate_doors p WHERE p.id = dr.parent_door_id), dr.kind) AS lane,
                 dr.parent_door_id, dr.max_bytes, dr.state, dr.first_gone_at, dr.unrecognised_days,
                 dr.consecutive_failures, dr.last_matched_brands, d.gray_robots_missing, d.gray_crawl_delay_min,
-                d.min_request_interval_ms
+                d.min_request_interval_ms, dr.ground_truth_checked_at IS NOT NULL AS ground_truth_checked
          FROM corporate_doors dr
          JOIN benefit_source_domains d ON d.id = dr.domain_id
          JOIN brands b ON b.id = dr.grantor_brand_id
@@ -509,7 +518,7 @@ async fn record(
     today: NaiveDate,
 ) -> Result<()> {
     let mut tx = pool.begin().await?;
-    let mode = if Kind::parse(&door.lane).is_some_and(|lane| flags.publishes(lane)) {
+    let mode = if door.publishes(flags) {
         "live"
     } else {
         "shadow"

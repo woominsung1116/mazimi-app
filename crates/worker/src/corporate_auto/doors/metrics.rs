@@ -14,12 +14,23 @@
 //!    checked against the live page with zero errors; who checks is the
 //!    owner's decision, so the number of rows available is printed, never a
 //!    model's verdict.
+//!
+//! The hub gate (per `hub_rows` door, in place of 1 and 5 for the hub
+//! lane): a hub states issuer offers its redeem brands rarely repeat on
+//! their own pages, so agreement pairs stay near zero, and one hub holds
+//! tens of offers, not 150. A hub is ready when every offer it holds was
+//! checked by a person against the live page with zero errors (recorded as
+//! `corporate_doors.ground_truth_checked_at`, which the door job requires
+//! before it shows anything), at least [`MIN_IDENTICAL_SHARE`] of its
+//! re-read offers read the same quote every time, and no agreement pair it
+//! is part of contradicts.
 
 use anyhow::Result;
 use serde::Serialize;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::BTreeMap;
+use uuid::Uuid;
 
 pub const MIN_AGREEMENT_PAIRS: i64 = 20;
 pub const MIN_IDENTICAL_SHARE: f64 = 0.95;
@@ -41,6 +52,26 @@ pub struct Lane {
     pub rows_matched: i64,
 }
 
+/// The hub gate numbers of one `hub_rows` door.
+#[derive(Debug, Default, Clone, Serialize, PartialEq)]
+pub struct HubGate {
+    pub domain: String,
+    pub offers: i64,
+    pub reread_offers: i64,
+    pub reread_identical: i64,
+    pub contradictions: i64,
+    pub ground_truth_checked: bool,
+}
+
+impl HubGate {
+    pub fn passes(&self) -> bool {
+        self.ground_truth_checked
+            && self.contradictions == 0
+            && self.reread_offers > 0
+            && self.reread_identical as f64 / self.reread_offers as f64 >= MIN_IDENTICAL_SHARE
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, PartialEq)]
 pub struct GateMetrics {
     pub window_days: i32,
@@ -53,6 +84,7 @@ pub struct GateMetrics {
     pub doors_by_state: BTreeMap<String, i64>,
     pub lost_no_replacement: i64,
     pub published: i64,
+    pub hubs: Vec<HubGate>,
 }
 
 impl GateMetrics {
@@ -134,10 +166,10 @@ pub async fn collect(pool: &PgPool, days: i32) -> Result<GateMetrics> {
     .await?;
     m.reread_offers = reread;
     m.reread_identical = identical;
-    let pairs: Vec<(String, String, String, String, bool)> = sqlx::query_as(
+    let pairs: Vec<(String, String, String, String, bool, Uuid, Uuid)> = sqlx::query_as(
         "SELECT ib.name, rb.name, a.value || CASE WHEN a.upper_bound THEN ' (max)' ELSE '' END,
                 b.value || CASE WHEN b.upper_bound THEN ' (max)' ELSE '' END,
-                a.value = b.value AND a.upper_bound = b.upper_bound
+                a.value = b.value AND a.upper_bound = b.upper_bound, a.door_id, b.door_id
          FROM corporate_door_offers a
          JOIN corporate_door_offers b ON b.issuer_brand_id = a.issuer_brand_id
               AND b.redeem_brand_id = a.redeem_brand_id AND b.value_kind = a.value_kind AND b.door_id > a.door_id
@@ -150,10 +182,40 @@ pub async fn collect(pool: &PgPool, days: i32) -> Result<GateMetrics> {
     .fetch_all(pool)
     .await?;
     m.agreement_pairs = pairs.len() as i64;
+    let mut contradicting_doors: BTreeMap<Uuid, i64> = BTreeMap::new();
     m.contradictions = pairs
         .into_iter()
         .filter(|p| !p.4)
-        .map(|(issuer, redeem, a, b, _)| format!("{issuer} · {redeem}: {a} vs {b}"))
+        .map(|(issuer, redeem, a, b, _, door_a, door_b)| {
+            *contradicting_doors.entry(door_a).or_default() += 1;
+            *contradicting_doors.entry(door_b).or_default() += 1;
+            format!("{issuer} · {redeem}: {a} vs {b}")
+        })
+        .collect();
+    let hubs: Vec<(Uuid, String, i64, i64, i64, bool)> = sqlx::query_as(
+        "SELECT dr.id, d.domain, count(o.id),
+                count(o.id) FILTER (WHERE o.rereads > 0),
+                count(o.id) FILTER (WHERE o.rereads > 0 AND o.rereads_identical = o.rereads),
+                dr.ground_truth_checked_at IS NOT NULL
+         FROM corporate_doors dr JOIN benefit_source_domains d ON d.id = dr.domain_id
+         LEFT JOIN corporate_door_offers o ON o.door_id = dr.id AND o.status <> 'gone'
+              AND o.last_seen_at > now() - make_interval(days => $1)
+         WHERE dr.kind = 'hub_rows' AND dr.state = 'active'
+         GROUP BY dr.id, d.domain ORDER BY d.domain",
+    )
+    .bind(days)
+    .fetch_all(pool)
+    .await?;
+    m.hubs = hubs
+        .into_iter()
+        .map(|(id, domain, offers, reread_offers, reread_identical, ground_truth_checked)| HubGate {
+            domain,
+            offers,
+            reread_offers,
+            reread_identical,
+            contradictions: contradicting_doors.get(&id).copied().unwrap_or(0),
+            ground_truth_checked,
+        })
         .collect();
     let states: Vec<(String, i64)> =
         sqlx::query_as("SELECT state, count(*) FROM corporate_doors GROUP BY state ORDER BY state")
@@ -232,6 +294,21 @@ pub fn render(m: &GateMetrics) -> String {
         push(&mut out, format!("  contradiction: {c}"));
     }
     push(&mut out, format!("published hub offers: {}", m.published));
+    for h in &m.hubs {
+        push(
+            &mut out,
+            format!(
+                "hub gate {}: offers {} identical re-reads {} of {} contradictions {} checked by a person: {} -> {}",
+                h.domain,
+                h.offers,
+                h.reread_identical,
+                h.reread_offers,
+                h.contradictions,
+                if h.ground_truth_checked { "yes" } else { "no" },
+                if h.passes() { "ready" } else { "not yet" }
+            ),
+        );
+    }
     push(
         &mut out,
         format!(

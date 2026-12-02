@@ -320,7 +320,16 @@ pub async fn publish_hub(
         }
         let stable = sightings >= 2 && Utc::now() - first_seen_at >= STABLE_AFTER;
         let started = starts_on.is_none_or(|s| s <= today);
-        if *budget == 0 || !stable || !started || ended || missing_since.is_some() || opted_out {
+        // A hub no person has checked keeps hiding what it showed but shows
+        // nothing new.
+        if *budget == 0
+            || !door.ground_truth_checked
+            || !stable
+            || !started
+            || ended
+            || missing_since.is_some()
+            || opted_out
+        {
             tx.commit().await?;
             continue;
         }
@@ -628,7 +637,8 @@ pub async fn rediscover(
                 b.name AS grantor_name, dr.kind, dr.kind AS lane, dr.parent_door_id, dr.max_bytes, dr.state,
                 dr.first_gone_at,
                 dr.unrecognised_days, dr.consecutive_failures, dr.last_matched_brands, d.gray_robots_missing,
-                d.gray_crawl_delay_min, d.min_request_interval_ms
+                d.gray_crawl_delay_min, d.min_request_interval_ms,
+                dr.ground_truth_checked_at IS NOT NULL AS ground_truth_checked
          FROM corporate_doors dr JOIN benefit_source_domains d ON d.id = dr.domain_id
          JOIN brands b ON b.id = dr.grantor_brand_id
          WHERE dr.state = 'lost' AND dr.replaced_by IS NULL AND dr.parent_door_id IS NULL
