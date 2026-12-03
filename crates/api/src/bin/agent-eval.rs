@@ -47,7 +47,7 @@ const USAGE: &str =
 [--model INSTALLED_MODEL] [--url http://ollama:11434] [--allow-any-port] [--num-thread 1..64] \
 [--timeout-seconds 1..300] [--limit N] [--split dev|holdout|holdout_v2|holdout_v3|holdout_v4 | --fixture PATH] [--half open|closed] [--out PATH] \
 [--classifier] [--classifier-dir DIR] [--classifier-threads 1..16] [--classifier-threshold 0.5..0.99] \
-[--classifier-deferral-to-model] [--understanding] [--understanding-dir DIR] [--saved N] [--replies PATH] [--planner-prompt few-shot|tuned] [--classifier-sha256 HEX] [--classifier-first] [--classifier-refuse-threshold 0.5..1.0] [--model-refusals]";
+[--classifier-deferral-to-model] [--understanding] [--understanding-dir DIR] [--saved N] [--replies PATH] [--planner-prompt few-shot|tuned|tuned-v3] [--classifier-sha256 HEX] [--classifier-first] [--classifier-refuse-threshold 0.5..1.0] [--model-refusals]";
 
 /// Resident and peak memory of this process in MiB (Linux `/proc` only;
 /// `None` elsewhere). Reported around the classifier load so the server
@@ -149,7 +149,7 @@ async fn main() -> anyhow::Result<()> {
                     &mut args,
                     "--planner-prompt",
                 )?)
-                .ok_or_else(|| anyhow::anyhow!("--planner-prompt is few-shot or tuned"))?
+                .ok_or_else(|| anyhow::anyhow!("--planner-prompt is few-shot, tuned or tuned-v3"))?
             }
             "--replies" => {
                 replies = Some(value(&mut args, "--replies")?);

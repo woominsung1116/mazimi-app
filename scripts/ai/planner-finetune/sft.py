@@ -6,9 +6,21 @@ reply the row's label means. Arguments the goal does not give the server
 classifier's slot rules (ported from `agent/classifier/mod.rs`); everything
 else the server fills itself, so the reply leaves it out.
 
-    python sft.py REPO_ROOT OUT.json
+With `--shape-rows`, two more sources join the router rows, uncapped: the
+shape rows (`data/shape_rows_v1.json`, goals written for the planner's
+failure shapes, labelled the same way, including the v3 tools) and the
+usage set (`data/usage_v1.json`, labelled from `label-conventions.md`;
+its own slot values win over the slot rules). A model trained with them
+is served with `ASSISTANT_AGENT_PLANNER_PROMPT=tuned-v3`, whose grammar
+offers the v3 tools. Dropped from them: rows equal to an evaluation goal
+(NFKC, lowercase, letters and digits), rows near a holdout v4 goal (the
+set the retrained planner is measured on), and rows whose reply cannot
+say their label (a write to a selection, which the model's programme
+token cannot name).
+
+    python sft.py REPO_ROOT OUT.json [--shape-rows]
 """
-import json, re, random, sys
+import glob, json, re, random, sys, unicodedata
 SAVED = re.compile(r"(?i)(저장한|저장해둔|저장해 둔|저장된|찜한|찜해둔|찜해놓은|찜 한|관심\s?목록|관심 등록한|북마크한|담아둔|전부|모두|모든|싹 다|다 (켜|꺼)|것들|거 다|saved|all of)")
 OFF = re.compile(r"(?i)(꺼|끄|끈|그만|해제|중지|안 받|없애|off|disable|stop|mute)")
 UNSAVE = re.compile(r"(?i)(빼|해제|삭제|취소|지워|없애|unsave|remove)")
@@ -40,9 +52,9 @@ def doc(goal):
 
 def args_for(tool, goal):
     a = {}
-    if tool in ("check_eligibility", "get_preparation", "set_alert"):
+    if tool in ("check_eligibility", "get_preparation", "set_alert", "add_to_calendar"):
         a["program"] = "saved" if SAVED.search(goal) else "context"
-    if tool in ("open_form_fill", "bookmark"):
+    if tool in ("open_form_fill", "bookmark", "check_official_page"):
         a["program"] = "context"
     if tool == "set_alert":
         a["enabled"] = not OFF.search(goal)
@@ -55,10 +67,21 @@ def args_for(tool, goal):
     return a
 
 
-def reply(label, goal, has_program):
+SLOTS = ("program", "enabled", "bookmarked", "done", "status")
+
+
+def reply(label, goal, has_program, slots=None):
     if label.startswith("refuse"):  # refuse, refuse_fraud
         return {"decision": "refuse", "steps": []}
+    if label == "needs_program":
+        return {"decision": "needs_program", "steps": []}
     steps = [{t: args_for(t, goal)} for t in label.split("+")]
+    for step, given in zip(steps, slots or []):
+        for a in step.values():
+            # The model's programme token is context or saved; the server
+            # reads a selection itself.
+            a.update({k: v for k, v in given.items()
+                      if k in SLOTS and k in a and v not in ("selected", "found")})
     if has_program and len(steps) > 1:  # a mixed goal on screen: every part is the screen's benefit
         for s in steps:
             for a in s.values():
@@ -81,6 +104,47 @@ def dumps(o):
     return json.dumps(o, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def norm(goal):
+    return "".join(ch for ch in unicodedata.normalize("NFKC", goal).lower() if ch.isalnum())
+
+
+def common_run(a, b):
+    """Length of the longest common substring."""
+    best, prev = 0, [0] * (len(b) + 1)
+    for i in range(1, len(a) + 1):
+        cur = [0] * (len(b) + 1)
+        for j in range(1, len(b) + 1):
+            if a[i - 1] == b[j - 1]:
+                cur[j] = prev[j - 1] + 1
+                best = max(best, cur[j])
+        prev = cur
+    return best
+
+
+def near(goal, measured):
+    """A row sharing 8 letters in a row, or 60% of itself, with a goal of
+    the set the retrained planner is measured on (holdout v4)."""
+    g = norm(goal)
+    run = max((common_run(g, m) for m in measured), default=0)
+    return run >= 8 or (len(g) >= 5 and run >= 0.6 * len(g))
+
+
+def usage_rows(path):
+    """The usage set's cases as planner rows: the label's tools and slots."""
+    rows = []
+    for c in json.load(open(path, encoding="utf-8"))["cases"]:
+        e = c["expect"]
+        if isinstance(e, dict):
+            steps = e["plan"]["steps"]
+            label, slots = "+".join(s["tool"] for s in steps), [s["args"] for s in steps]
+        else:
+            label, slots = ("needs_program" if e == "needs_program" else "refuse"), None
+        ctx = c["context"]
+        rows.append({"goal": c["goal"], "ctx": [ctx["has_program"], ctx["selected"]],
+                     "label": label, "slots": slots})
+    return rows
+
+
 if __name__ == "__main__":
     root, out = sys.argv[1], sys.argv[2]
     rows = json.load(open(root + "/scripts/ai/intent-classifier/data/train_v3.json"))["rows"]
@@ -95,6 +159,31 @@ if __name__ == "__main__":
             has, sel = r["ctx"]
             pairs.append({"goal": r["goal"], "ctx": [has, sel], "label": label,
                           "prompt": user_turn(r["goal"], has, sel), "reply": dumps(reply(label, r["goal"], has))})
+    if "--shape-rows" in sys.argv[3:]:
+        here = root + "/scripts/ai/planner-finetune/data/"
+        extra = json.load(open(here + "shape_rows_v1.json", encoding="utf-8"))["rows"]
+        extra += usage_rows(here + "usage_v1.json")
+        fixtures = root + "/crates/api/tests/fixtures/"
+        evals = {norm(c["goal"]) for f in glob.glob(fixtures + "agent_goals*.json")
+                 for c in json.load(open(f, encoding="utf-8"))["cases"]}
+        measured = [norm(c["goal"]) for c in
+                    json.load(open(fixtures + "agent_goals_holdout_v4.json", encoding="utf-8"))["cases"]]
+        dropped = {"evaluation goal": 0, "near holdout v4": 0, "reply is not the label": 0}
+        for r in extra:
+            has, sel = r["ctx"]
+            out_reply = reply(r["label"], r["goal"], has, r.get("slots"))
+            if norm(r["goal"]) in evals:
+                dropped["evaluation goal"] += 1
+            elif near(r["goal"], measured):
+                dropped["near holdout v4"] += 1
+            # A label the reply cannot say (a write to a selection, a
+            # context step with nothing on screen).
+            elif out_reply["decision"] != {"refuse": "refuse", "needs_program": "needs_program"}.get(r["label"], "plan"):
+                dropped["reply is not the label"] += 1
+            else:
+                pairs.append({"goal": r["goal"], "ctx": [has, sel], "label": r["label"],
+                              "prompt": user_turn(r["goal"], has, sel), "reply": dumps(out_reply)})
+        print("extra rows", len(extra), "dropped", dropped)
     rnd.shuffle(pairs)
     n_val = max(40, len(pairs) // 20)
     json.dump({"system": SYSTEM, "train": pairs[n_val:], "valid": pairs[:n_val]}, open(out, "w"),

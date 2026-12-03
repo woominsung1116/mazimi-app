@@ -204,8 +204,8 @@ fn plan_timeout_for(
 ) -> Duration {
     let tuned = env_value("ASSISTANT_AGENT_PLANNER_PROMPT")
         .as_deref()
-        .map(str::trim)
-        == Some("tuned");
+        .and_then(crate::assistant_provider::PlanPrompt::parse)
+        .is_some_and(crate::assistant_provider::PlanPrompt::is_tuned);
     if env_value("ASSISTANT_AGENT_PLAN_TIMEOUT_SECS").is_none() && tuned {
         plan_within_run(TUNED_PLAN_TIMEOUT, run_timeout)
     } else {
@@ -218,7 +218,7 @@ fn plan_timeout_for(
 ///   switch);
 /// - neither `ASSISTANT_AI_ENABLED` (the answer model's Ollama) nor
 ///   `ASSISTANT_AGENT_PLANNER_ENABLED` (the dedicated planner service) is on;
-/// - `ASSISTANT_AGENT_PLANNER_PROMPT` is not `few-shot` or `tuned`;
+/// - `ASSISTANT_AGENT_PLANNER_PROMPT` is not `few-shot`, `tuned` or `tuned-v3`;
 /// - the Ollama settings are invalid.
 fn planner_from(
     env_value: &dyn Fn(&str) -> Option<String>,
@@ -243,7 +243,9 @@ fn planner_from(
     let Some(plan_prompt) = crate::assistant_provider::PlanPrompt::parse(
         &env_value("ASSISTANT_AGENT_PLANNER_PROMPT").unwrap_or_default(),
     ) else {
-        tracing::warn!("ASSISTANT_AGENT_PLANNER_PROMPT is not few-shot or tuned; planner off");
+        tracing::warn!(
+            "ASSISTANT_AGENT_PLANNER_PROMPT is not few-shot, tuned or tuned-v3; planner off"
+        );
         return None;
     };
     let options = OllamaOptions {
@@ -1029,6 +1031,14 @@ mod tests {
         assert_eq!(
             plan_timeout_for(
                 &env(&[("ASSISTANT_AGENT_PLANNER_PROMPT", "tuned")]),
+                configured,
+                run
+            ),
+            TUNED_PLAN_TIMEOUT
+        );
+        assert_eq!(
+            plan_timeout_for(
+                &env(&[("ASSISTANT_AGENT_PLANNER_PROMPT", "tuned-v3")]),
                 configured,
                 run
             ),

@@ -70,21 +70,33 @@ pub enum PlanPrompt {
     /// grammar offers the v1/v2 tools only: the v3 tools are rule-routed
     /// (`goals::v3_decision`) and the tuned model never saw them.
     Tuned,
+    /// [`Self::Tuned`] for a planner also trained on the v3 tools (`sft.py`
+    /// with its shape rows): the same system turn, and the grammar offers
+    /// the deployment's v3 tools.
+    TunedV3,
 }
 
 impl PlanPrompt {
-    /// `few-shot` (default) or `tuned`; anything else is `None`.
+    /// `few-shot` (default), `tuned` or `tuned-v3`; anything else is `None`.
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "" | "few-shot" | "fewshot" => Some(Self::FewShot),
             "tuned" => Some(Self::Tuned),
+            "tuned-v3" => Some(Self::TunedV3),
             _ => None,
         }
+    }
+
+    /// A fine-tuned planner (either grammar).
+    pub fn is_tuned(self) -> bool {
+        matches!(self, Self::Tuned | Self::TunedV3)
     }
 }
 
 /// Version of [`TUNED_SYSTEM`]; recorded on every tuned-planner run.
 pub const TUNED_PROMPT_VERSION: &str = "agent-plan-tuned-v1";
+/// [`TUNED_PROMPT_VERSION`] with the v3 tools in the grammar.
+pub const TUNED_V3_PROMPT_VERSION: &str = "agent-plan-tuned-v1+v3";
 
 /// The fine-tuned planner's system turn, byte for byte what it was trained
 /// with (`scripts/ai/planner-finetune/sft.py` `SYSTEM`; a test pins both).
@@ -466,7 +478,9 @@ fn plan_messages(request: &PlanRequest, prompt: PlanPrompt) -> Vec<serde_json::V
             }
             m
         }
-        PlanPrompt::Tuned => vec![json!({"role":"system","content":TUNED_SYSTEM})],
+        PlanPrompt::Tuned | PlanPrompt::TunedV3 => {
+            vec![json!({"role":"system","content":TUNED_SYSTEM})]
+        }
     };
     messages.push(json!({"role":"user","content":plan_prompt(
         &request.goal,
@@ -504,10 +518,11 @@ const NUM_CTX: u32 = 2048;
 const NUM_BATCH: u32 = 64;
 
 impl OllamaProvider {
-    /// The output grammar of a plan: a tuned planner gets the v1/v2 tools only.
+    /// The output grammar of a plan: a `tuned` planner gets the v1/v2 tools
+    /// only.
     fn schema(&self, v3_tools: &[ToolName]) -> serde_json::Value {
         match self.plan_prompt {
-            PlanPrompt::FewShot => plan_schema(v3_tools),
+            PlanPrompt::FewShot | PlanPrompt::TunedV3 => plan_schema(v3_tools),
             PlanPrompt::Tuned => plan_schema(&[]),
         }
     }
@@ -534,6 +549,7 @@ impl PlanProvider for OllamaProvider {
         match self.plan_prompt {
             PlanPrompt::FewShot => plan_prompt_version(v3_tools),
             PlanPrompt::Tuned => TUNED_PROMPT_VERSION.to_owned(),
+            PlanPrompt::TunedV3 => TUNED_V3_PROMPT_VERSION.to_owned(),
         }
     }
 
@@ -665,6 +681,39 @@ mod tests {
         assert_eq!(provider.prompt_version(&ToolName::V3), TUNED_PROMPT_VERSION);
         let few = plan_messages(&request, PlanPrompt::FewShot);
         assert!(few.len() > 3, "few-shot keeps its examples");
+    }
+
+    /// `tuned-v3`: the tuned system turn, and the grammar offers the
+    /// deployment's v3 tools.
+    #[test]
+    fn tuned_v3_requests_offer_the_deployed_v3_tools() {
+        let request = PlanRequest {
+            goal: "등본 어디서 떼".into(),
+            has_context_program: false,
+            selected_programs: 0,
+            repair: None,
+            v3_tools: vec![ToolName::DocumentIssueLink],
+        };
+        assert_eq!(PlanPrompt::parse("tuned-v3"), Some(PlanPrompt::TunedV3));
+        let messages = plan_messages(&request, PlanPrompt::TunedV3);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["content"], TUNED_SYSTEM);
+        let provider = OllamaProvider::with_options(
+            "http://127.0.0.1:11434",
+            "planner",
+            Duration::from_secs(5),
+            OllamaOptions {
+                plan_prompt: PlanPrompt::TunedV3,
+                ..any_port()
+            },
+        )
+        .unwrap();
+        let schema = provider.schema(&request.v3_tools).to_string();
+        assert!(schema.contains("document_issue_link") && !schema.contains("add_to_calendar"));
+        assert_eq!(
+            provider.prompt_version(&request.v3_tools),
+            TUNED_V3_PROMPT_VERSION
+        );
     }
 
     fn any_port() -> OllamaOptions {
