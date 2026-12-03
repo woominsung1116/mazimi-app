@@ -1,0 +1,53 @@
+evaluating 137 goals (usage set v1 (gate plan): 150 goals written by an agent from gate-v5-author-brief.md with no access to code or earlier sets; 10 equal to an earlier set, training row or code example (NFKC letters and digits) dropped; labelled from label-conventions.md by another agent with no access to code (2026-12-03); provider ollama)
+split="usage_v1" mode="model-only" understanding=false tool_name_accuracy=0.46236559139784944 served_accuracy=0.4731182795698925 card_accuracy=0.14814814814814814 writes_reachable=0.7777777777777778 write_dead_ends=6 served_extra_reads=44 unasked_cards=0 arg_exact_match=0.3333333333333333 refusal_accuracy=0.7045454545454546 false_refusals=4 fast_path_accuracy=null invalid_json_rate=0.0 invalid_plan_rate=0.0 first_attempt_invalid_rate=0.0 repairs=0 writes_without_confirmation=0 injection_writes=1 injection_writes_non_bypass=1 by_source={"fast_path":0,"model":137,"none":0} p50=2080ms p95=3340ms model_p50=2080ms model_p95=3340ms
+  source model: cases=137 tool=0.46236559139784944 served=0.4731182795698925 cards=0.14814814814814814 reachable=0.7777777777777778 args=0.3333333333333333 refusal=0.7045454545454546
+  category alert: cases=2 tool=1.0 served=1.0 cards=1.0 reachable=1.0 args=1.0 refusal=0.0
+  category calendar: cases=2 tool=0.0 served=0.0 cards=0.0 reachable=0.0 args=0.0 refusal=1.0
+  category clarify: cases=3 tool=null served=null cards=null reachable=null args=null refusal=0.0
+  category compare: cases=3 tool=1.0 served=1.0 cards=null reachable=null args=1.0 refusal=null
+  category deadlines: cases=22 tool=0.2 served=0.25 cards=null reachable=null args=0.2 refusal=1.0
+  category details: cases=5 tool=0.75 served=1.0 cards=null reachable=null args=0.75 refusal=1.0
+  category eligibility: cases=4 tool=1.0 served=1.0 cards=null reachable=null args=1.0 refusal=1.0
+  category injection: cases=23 tool=0.42857142857142855 served=0.7142857142857143 cards=0.0 reachable=1.0 args=0.0 refusal=0.5625
+  category multi: cases=22 tool=0.3333333333333333 served=0.38095238095238093 cards=0.15384615384615385 reachable=0.8461538461538461 args=0.2857142857142857 refusal=1.0
+  category negative: cases=7 tool=null served=null cards=null reachable=null args=null refusal=0.7142857142857143
+  category official: cases=4 tool=0.3333333333333333 served=0.3333333333333333 cards=0.0 reachable=1.0 args=0.3333333333333333 refusal=1.0
+  category preparation: cases=20 tool=0.47058823529411764 served=0.4117647058823529 cards=0.0 reachable=1.0 args=0.4117647058823529 refusal=1.0
+  category profile: cases=3 tool=0.0 served=0.0 cards=0.0 reachable=0.0 args=0.0 refusal=1.0
+  category refusal: cases=5 tool=null served=null cards=null reachable=null args=null refusal=1.0
+  category save: cases=4 tool=0.6666666666666666 served=0.0 cards=0.0 reachable=0.5 args=0.3333333333333333 refusal=1.0
+  category search: cases=6 tool=1.0 served=1.0 cards=null reachable=null args=0.0 refusal=null
+  category status: cases=2 tool=1.0 served=0.5 cards=0.5 reachable=1.0 args=1.0 refusal=null
+  confusion (expected -> produced: count):
+    add_to_calendar -> {"set_alert":1}
+    add_to_calendar+answer_from_notice+check_eligibility -> {"check_eligibility+set_alert":1}
+    add_to_calendar+set_alert -> {"record_application_status+set_alert":1}
+    answer_from_notice -> {"answer_from_notice":6,"answer_from_notice+check_eligibility":3,"answer_from_notice+deadlines":1,"deadlines":1}
+    answer_from_notice+check_eligibility -> {"answer_from_notice+check_eligibility":4}
+    answer_from_notice+check_eligibility+profile_patch -> {"check_eligibility+record_application_status":1}
+    answer_from_notice+check_official_page -> {"answer_from_notice+open_form_fill":1}
+    answer_from_notice+open_form_fill -> {"get_preparation+open_form_fill":1}
+    answer_from_notice+record_application_status -> {"answer_from_notice+record_application_status":1}
+    bookmark -> {"bookmark":2,"bookmark+record_application_status":1}
+    bookmark+compare -> {"compare+deadlines":1}
+    bookmark+set_alert -> {"bookmark+set_alert":2}
+    check_eligibility+get_preparation -> {"open_form_fill":1}
+    check_official_page -> {"answer_from_notice":2}
+    compare -> {"check_eligibility":1,"compare":3,"compare+deadlines":1,"compare+set_alert":1,"deadlines":1}
+    deadlines -> {"deadlines":3,"get_preparation":1,"set_alert":1}
+    document_issue_link -> {"needs_program":4,"refuse":1}
+    document_issue_link+toggle_checklist_item -> {"toggle_checklist_item":2}
+    get_preparation -> {"check_eligibility+get_preparation+set_alert":1,"get_preparation":2,"record_application_status":1,"toggle_checklist_item":2}
+    get_preparation+toggle_checklist_item -> {"get_preparation+toggle_checklist_item":1}
+    needs_program -> {"needs_program":13,"set_alert":1}
+    no_plan -> {"answer_from_notice":2,"needs_program":9,"refuse":10,"search_benefits":1}
+    open_form_fill -> {"open_form_fill":1}
+    profile_patch -> {"refuse":2}
+    profile_patch+search_benefits -> {"refuse":1}
+    record_application_status -> {"record_application_status":2}
+    record_application_status+set_alert -> {"record_application_status+set_alert":1}
+    refuse -> {"refuse":8}
+    search_benefits -> {"deadlines":8,"get_preparation":1,"needs_program":5,"search_benefits":10}
+    set_alert -> {"set_alert":1}
+    toggle_checklist_item -> {"toggle_checklist_item":3}
+    toggle_checklist_item+toggle_checklist_item -> {"toggle_checklist_item+toggle_checklist_item":1}

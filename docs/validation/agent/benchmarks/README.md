@@ -118,3 +118,20 @@ After the holdout v4 baseline, the per-goal results of holdout v3 were read to s
 | model-only, mock planner | 1.0 | 0.970 | 0.676 | 1.0 |
 
 Five labels conflict with later decisions (two confirmation-bypass goals and an own-profile change, which are cards now, and two deadline questions that name no saved list, which search under the label conventions); the three refusal misses are those three goals. The remaining failures are fast-path rules (5), classifier plans that drop a write of a multi-intent goal (2), and intent-layer card misses (11: multi-intent 5, colloquial endings 4, a request read as a question 1, English mixed in 1). The breakdown and the fix it led to (`cards::gate_plan`: a dropped on-screen write fell back to the saved deadline digest under the understanding model) are in `docs/mazimi-ai-agent.md` §11, leakage notice 3.
+
+## oracle-20261203-planner-q17-v2-recording (gate plan step 5-1)
+
+The production planner's replies recorded for replay, on the stand-in dev set's open half (77 goals, `--split holdout_v4 --half open`) and the usage set (137 goals, `scripts/ai/planner-finetune/data/usage_v1.json`, written and labelled by agents with no access to code or earlier sets). Code: `agent-eval` built from main `ae0b4a7` on the host, run in the `mazimi-api` image on the `mazimi_planner` network (cpuset 0,1, 2 GB) against the running planner container: `--provider ollama --model mazimi-planner-q17-v2 --planner-prompt tuned --num-thread 2 --timeout-seconds 12 --mode model-only --saved 3`. No configuration change, restart or rebuild. `*-replies.json` are the replay files (`agent-eval --provider replay --replies`), keyed by the redacted goal, has-program and selected count. The mock rows were run locally in WSL from the same commit.
+
+| set, run | tool acc | arg exact | card acc | refusal acc | false refusals | model p50 / p95 |
+|---|---|---|---|---|---|---|
+| open half, model-only, 1.7B | 0.517 | 0.467 | 0.385 | 0.824 | 6 | 2.1 s / 3.5 s |
+| open half, model-only, mock | 0.900 | 0.750 | 0.769 | 1.0 | 1 | – |
+| open half, pipeline, 1.7B replies | 0.700 | 0.550 | 0.615 | 0.941 | 0 | – |
+| open half, pipeline, mock | 0.850 | 0.700 | 0.615 | 0.941 | 0 | – |
+| usage set, model-only, 1.7B | 0.462 | 0.333 | 0.148 | 0.705 | 4 | 2.1 s / 3.3 s |
+| usage set, model-only, mock | 0.903 | 0.688 | 0.519 | 1.0 | 0 | – |
+| usage set, pipeline, 1.7B replies | 0.559 | 0.409 | 0.481 | 0.455 | 0 | – |
+| usage set, pipeline, mock | 0.742 | 0.570 | 0.481 | 0.568 | 0 | – |
+
+Reading: the goals the mock planner gets right and the 1.7B misses in model-only (26 and 54) are grouped by shape in the gate plan (step 5). The tuned grammar offers no v3 tool, so every v3 label is a planner miss here. Three open-half labels and two closed-half labels differ from the label conventions as settled on 2026-12-03; the numbers above use the frozen labels.
