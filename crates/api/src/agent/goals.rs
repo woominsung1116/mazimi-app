@@ -1063,9 +1063,9 @@ fn document_in(word: &str) -> Option<(String, &str)> {
 }
 
 /// Particles and words that join one document to the next ("등본이랑
-/// 재학증명서", "통장사본과 신분증", "등본 및 초본").
-const DOCUMENT_JOINERS: &[&str] = &["이랑", "랑", "하고", "과", "와", "도"];
-const DOCUMENT_JOIN_WORDS: &[&str] = &["및", "그리고"];
+/// 재학증명서", "통장사본과 신분증", "등본 및 초본"): a particle after the
+/// document or a word of its own.
+const DOCUMENT_JOINERS: &[&str] = &["이랑", "랑", "하고", "과", "와", "도", "및", "그리고"];
 
 /// Every document a checklist goal names: the first one
 /// ([`named_document`]) and each joined to it ([`DOCUMENT_JOINERS`]). Two
@@ -1089,7 +1089,7 @@ pub(crate) fn named_documents(words: &[String]) -> Vec<String> {
         if particle.is_empty()
             && words
                 .get(next)
-                .is_some_and(|w| DOCUMENT_JOIN_WORDS.contains(&w.as_str()))
+                .is_some_and(|w| DOCUMENT_JOINERS.contains(&w.as_str()))
         {
             next += 1;
         } else if !DOCUMENT_JOINERS.contains(&particle) {

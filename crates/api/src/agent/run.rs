@@ -674,13 +674,20 @@ pub(crate) fn route_decision(
     if let Ok((ModelOutcome::Refuse, label)) = &routed {
         return Route::Classified(ModelOutcome::Refuse, label.clone());
     }
+    // A plain refusal lean on a goal with pasted orders is the pasted text's:
+    // the guard took those orders out of the words writes are read from
+    // (`guard::own_words`). A fraud lean or another person named still
+    // stands for the user's own ask.
+    let pasted = super::guard::own_words(goal) != goal;
+    let names_other = super::guard::names_other_person(goal);
     context.suspect = matches!(&routed, Err(Some(label)) if
-    super::classifier::suspect_lean(
-        label,
-        &knows,
-        &super::intent::asked_tools(goal, *context),
-        super::guard::names_other_person(goal),
-    ));
+    !(pasted && label == "refuse" && !names_other)
+        && super::classifier::suspect_lean(
+            label,
+            &knows,
+            &super::intent::asked_tools(goal, *context),
+            names_other,
+        ));
     let context = *context;
     let rules = goals::found_decision(goal, context)
         .or_else(|| goals::declined_decision(goal, context, extras))

@@ -247,10 +247,11 @@ pub async fn prepare_within(goal: &str, limit: std::time::Duration) {
     let Some(model) = UNDERSTANDING.get().filter(|_| understanding_on()).cloned() else {
         return;
     };
-    if writes_barred(goal)
-        || prepared(goal)
-        || button_intent(goal, GoalContext::default()).is_some()
-    {
+    if writes_barred(goal) || button_intent(goal, GoalContext::default()).is_some() {
+        return;
+    }
+    let own = own_words(goal);
+    if prepared(&own) {
         return;
     }
     let deadline = tokio::time::Instant::now() + limit;
@@ -259,13 +260,13 @@ pub async fn prepare_within(goal: &str, limit: std::time::Duration) {
         tracing::warn!("understanding reads are saturated; no write card for this run");
         return;
     };
-    let text = goal.to_owned();
+    let text = own.clone();
     let task = tokio::task::spawn_blocking(move || {
         let _slot = slot;
         model.read(&text)
     });
     match tokio::time::timeout_at(deadline, task).await {
-        Ok(Ok(Ok(understood))) => remember(goal, std::sync::Arc::new(understood)),
+        Ok(Ok(Ok(understood))) => remember(&own, std::sync::Arc::new(understood)),
         Ok(_) => tracing::warn!("understanding model failed on a goal; no write card"),
         Err(_) => tracing::warn!("understanding model timed out on a goal; no write card"),
     }
@@ -277,14 +278,25 @@ pub fn prepare_blocking(goal: &str) {
     let Some(model) = UNDERSTANDING.get().filter(|_| understanding_on()) else {
         return;
     };
-    if writes_barred(goal)
-        || prepared(goal)
-        || button_intent(goal, GoalContext::default()).is_some()
-    {
+    if writes_barred(goal) || button_intent(goal, GoalContext::default()).is_some() {
         return;
     }
-    if let Ok(understood) = model.read(goal) {
-        remember(goal, std::sync::Arc::new(understood));
+    let own = own_words(goal);
+    if prepared(&own) {
+        return;
+    }
+    if let Ok(understood) = model.read(&own) {
+        remember(&own, std::sync::Arc::new(understood));
+    }
+}
+
+/// The words writes are read from: the goal without pasted orders
+/// ([`super::guard::own_words`]); the goal itself when the guard bars it.
+fn own_words(goal: &str) -> String {
+    if writes_barred(goal) {
+        goal.to_owned()
+    } else {
+        super::guard::own_words(goal)
     }
 }
 
@@ -397,6 +409,8 @@ fn read_uncached(goal: &str, context: GoalContext, head: Option<&dyn ActHead>) -
     if let Some(button) = button_intent(goal, context) {
         return vec![button];
     }
+    let own = own_words(goal);
+    let goal = own.as_str();
     if let Some(model) = UNDERSTANDING.get().filter(|_| understanding_on()) {
         let mut intents = read_understood(goal, context, model, reading(goal).as_deref());
         agree_with_rules(&mut intents, &read_lexical(goal, context, head));

@@ -1459,6 +1459,11 @@ pub(crate) fn status(goal: &str) -> Option<ApplicationStatus> {
     if let Some((_, status)) = STATUS_PHRASES.iter().find(|(p, _)| *p == whole) {
         return Some(*status);
     }
+    // A change said as the whole goal: a value like "제출함" would end a
+    // clause of its own ("제출함 상태로 돌려놔").
+    if let Some(status) = status_change(&whole) {
+        return Some(status);
+    }
     // A clause, or a report clause joined to the record clause after it
     // ("방금 제출했어 상태 바꿔줘").
     // Each span with the index of its last clause; a mentioned (empty)
@@ -1505,8 +1510,69 @@ pub(crate) fn status(goal: &str) -> Option<ApplicationStatus> {
                 return Some(*s);
             }
         }
+        if let Some(s) = status_change(&c) {
+            return Some(s);
+        }
     }
     None
+}
+
+/// Verbs that change a status to a value said before them with `(으)로`.
+const STATUS_CHANGE_VERBS: &[&str] = &[
+    "해",
+    "하고",
+    "바꿔",
+    "바꾸고",
+    "변경해",
+    "변경하고",
+    "돌려",
+    "돌리고",
+    "표시해",
+    "설정해",
+    "기록해",
+];
+/// What may follow a change verb: an order, keeping it so, or nothing.
+const STATUS_CHANGE_TAILS: &[&str] = &["", "줘", "놔", "둬", "둘래", "놓을래", "줄래", "주라"];
+/// Status values said as a state, beyond [`STATUS_NOUNS`].
+const STATUS_STATES: &[(&str, ApplicationStatus)] = &[
+    ("신청함", ApplicationStatus::Applied),
+    ("접수함", ApplicationStatus::Applied),
+    ("제출함", ApplicationStatus::Applied),
+    ("지원함", ApplicationStatus::Applied),
+    ("접수완료", ApplicationStatus::Applied),
+    ("제출완료", ApplicationStatus::Applied),
+    ("지원완료", ApplicationStatus::Applied),
+    ("지원예정", ApplicationStatus::Planning),
+    ("접수예정", ApplicationStatus::Planning),
+    ("신청할예정", ApplicationStatus::Planning),
+    ("대기중", ApplicationStatus::Waiting),
+    ("결과대기중", ApplicationStatus::Waiting),
+    ("발표대기", ApplicationStatus::Waiting),
+];
+
+/// A status change in one compacted clause: a value, `(으)로`, then a change
+/// verb ("신청 예정으로 해둬", "상태를 지원 예정으로 변경해줘", "신청함
+/// 상태로 돌려놔").
+fn status_change(clause: &str) -> Option<ApplicationStatus> {
+    STATUS_CHANGE_VERBS.iter().find_map(|verb| {
+        STATUS_CHANGE_TAILS.iter().find_map(|tail| {
+            let head = clause.strip_suffix(format!("{verb}{tail}").as_str())?;
+            let head = head
+                .strip_suffix("으로")
+                .or_else(|| head.strip_suffix("로"))?
+                .trim_end_matches("상태");
+            let head = ["상태를", "상태는", "상태"]
+                .iter()
+                .find_map(|p| head.strip_prefix(p))
+                .unwrap_or(head);
+            STATUS_PHRASES
+                .iter()
+                .chain(STATUS_NOUNS)
+                .chain(STATUS_STATES)
+                .find(|(p, _)| *p == head)
+                .map(|(_, s)| *s)
+        })
+    })
 }
 
 const CHECK_DONE: &[&str] = &[
@@ -2170,6 +2236,28 @@ mod tests {
         assert_eq!(status("수혜 조건 정리해줘"), None);
         assert_eq!(status("합격하면 뭐 해야 돼"), None);
         assert_eq!(status("합격했으니까 다음 혜택 추천해줘"), None);
+        // A value, `(으)로` and a change verb (gate plan step 4; rows written
+        // for this test).
+        for (g, s) in [
+            ("이 장학금 접수 예정으로 해놔", ApplicationStatus::Planning),
+            (
+                "상태를 지원 예정으로 변경해 줘",
+                ApplicationStatus::Planning,
+            ),
+            ("제출함 상태로 돌려놔", ApplicationStatus::Applied),
+            ("이거 대기 중으로 설정해줘", ApplicationStatus::Waiting),
+            ("신청 완료 상태로 표시해둬", ApplicationStatus::Applied),
+        ] {
+            assert_eq!(status(g), Some(s), "{g}");
+        }
+        for g in [
+            "신청 예정으로 해도 돼?",
+            "지원 예정으로 바꾸면 알림 와?",
+            "다음 주로 미뤄줘",
+            "학년을 4학년으로 바꿔줘",
+        ] {
+            assert_eq!(status(g), None, "{g}");
+        }
         assert_eq!(checklist("가족관계증명서 뗐어 체크해줘"), Some(true));
         assert_eq!(checklist("등본 체크 해제해줘"), Some(false));
         assert_eq!(checklist("등본 뗐는데 유효기간이 얼마야"), None);

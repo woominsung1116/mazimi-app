@@ -4,7 +4,17 @@
 //! the budget in the same change, where review sees it.
 
 const REGEX_BUDGET: usize = 7;
-const WORD_LIST_BUDGET: usize = 184;
+/// 183 lists, then gate steps 3 and 4 (`AUTHORITY_WORDS` replaced
+/// `WEAK_MARKER_WORDS`; the role nouns are read from it):
+/// - closed classes: `MARKER_TAILS` (particles, copulas, suffixes),
+///   `OTHERS_ORDER_ENDINGS`, `USER_ASK_ENDINGS`, `STATUS_CHANGE_TAILS`
+///   (endings), `DOCUMENT_JOINERS` (particles, conjunctions), `MORE_OF`
+///   (더, 또, 다른);
+/// - open words, kept until the understanding model reads them
+///   (docs/mazimi-ai-agent-gate-plan.md): `JOB_PROGRAM_WORDS`,
+///   `SIMILAR`, `TEXT_TO_WRITE`, `WRITE_TEXT_VERBS`, `OFFICIAL_CLOSED`,
+///   `NOT_CLOSED_CHECK`, `STATUS_CHANGE_VERBS`.
+const WORD_LIST_BUDGET: usize = 196;
 
 fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).unwrap() {
