@@ -84,4 +84,3 @@ log "Starting application services"
 $COMPOSE up -d api worker web caddy
 
 log "Restore completed. Verify /api/ready and the admin operation queues before reopening traffic."
-log "Backups omit ingestion_items and source_snapshots (see scripts/backup.sh); the next worker run fetches every source record once to rebuild them."

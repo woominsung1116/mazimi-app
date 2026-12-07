@@ -58,19 +58,18 @@ trap cleanup_partial EXIT
 log "Starting backup -> $BACKUP_FILE"
 
 # Tables whose rows are not backed up. Every byte pg_dump reads leaves the
-# hosted database as billed egress, so a table belongs here only when losing its
-# rows loses nothing a user or operator made:
+# hosted database as billed egress, so a table belongs here only when an empty
+# copy after a restore loses nothing and breaks nothing:
 #   _sqlx_migrations  owned by the deployed application version, never copied
 #                     between environments.
-#   ingestion_items   per-run crawl log the worker's retention job already
-#                     prunes (crates/worker/src/storage.rs).
-#   source_snapshots  last raw payload fetched per source record, used only to
-#                     skip unchanged records. When empty, the next worker run
-#                     fetches and re-normalizes every record once.
+#   ingestion_items   per-run crawl log; the worker's retention job already
+#                     prunes it (RETENTION_ALLOWLIST, crates/worker/src/storage.rs)
+#                     and nothing reads it back.
 # No other table references these, so a restore leaves them empty and valid.
-# User records (accounts, profiles, applications, saves, alerts, documents)
-# and programs are always backed up.
-EXCLUDED_TABLE_DATA=(_sqlx_migrations ingestion_items source_snapshots)
+# Never list a user table (accounts, profiles, applications, saves, alerts,
+# documents) or source data the worker reads back: source_snapshots holds the
+# provider payloads that apply-entry links and link resolution are built from.
+EXCLUDED_TABLE_DATA=(_sqlx_migrations ingestion_items)
 EXCLUDE_ARGS=()
 for table in "${EXCLUDED_TABLE_DATA[@]}"; do
     EXCLUDE_ARGS+=("--exclude-table-data=public.$table")

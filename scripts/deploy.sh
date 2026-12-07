@@ -214,14 +214,18 @@ else
 fi
 
 # Counts migration files the database has not applied. Prints nothing and
-# fails when the ledger cannot be read (a fresh database, or no connection),
-# so the caller backs up rather than guessing.
+# fails when the ledger cannot be read (a fresh database, or no connection) or
+# no migration file is found, so the caller backs up rather than guessing.
+# DATABASE_URL goes in through the environment, not the command line, so the
+# password does not show in the host's process list.
 pending_migration_count() {
     local applied file version count=0
-    applied=$($COMPOSE run --rm -T --no-deps db-tools psql \
-        --dbname="$DATABASE_URL" -X -A -t \
-        -c "SELECT version FROM _sqlx_migrations WHERE success") || return 1
-    for file in "$REPO_ROOT"/infra/migrations/*.sql; do
+    local files=("$REPO_ROOT"/infra/migrations/*.sql)
+    [[ -f "${files[0]}" ]] || return 1
+    applied=$($COMPOSE run --rm -T --no-deps -e DATABASE_URL db-tools sh -c \
+        'exec psql --dbname="$DATABASE_URL" -X -A -t -c "SELECT version FROM _sqlx_migrations WHERE success"') \
+        || return 1
+    for file in "${files[@]}"; do
         version=$(basename "$file")
         version=${version%%_*}
         grep -qx "$version" <<<"$applied" || count=$((count + 1))
@@ -229,14 +233,30 @@ pending_migration_count() {
     echo "$count"
 }
 
+# True when a checksummed backup newer than the given number of hours exists,
+# so a silently failing daily timer cannot leave a deploy with no restore point.
+recent_backup_exists() {
+    local max_age_minutes=$(($1 * 60)) backup
+    while IFS= read -r backup; do
+        [[ -s "$backup.sha256" ]] && return 0
+    done < <(find "${BACKUP_DIR:-$REPO_ROOT/backups}" -maxdepth 1 -type f \
+        -name 'wello_*.sql.gz' -mmin "-$max_age_minutes" 2>/dev/null)
+    return 1
+}
+
 if [[ "${PRE_DEPLOY_BACKUP:-true}" == "true" ]]; then
-    # The backup protects data from a migration. A deploy without one changes
-    # no data, and the daily backup already covers it, so skipping it saves a
-    # full read of the hosted database per deploy.
-    if PENDING_MIGRATIONS=$(pending_migration_count) && [[ "$PENDING_MIGRATIONS" == "0" ]]; then
-        log "No pending migrations; the daily backup covers this deploy"
+    # Every backup is a full read of the hosted database, billed as egress.
+    # A migration gets its own backup right before it. A deploy without one
+    # relies on the daily backup, as long as that backup is recent: code can
+    # still change rows, and up to that backup's age of changes is the accepted
+    # cost of not reading the whole database on every deploy.
+    MAX_AGE_HOURS="${PRE_DEPLOY_BACKUP_MAX_AGE_HOURS:-26}"
+    [[ "$MAX_AGE_HOURS" =~ ^[1-9][0-9]*$ ]] || die "PRE_DEPLOY_BACKUP_MAX_AGE_HOURS must be a positive integer"
+    if PENDING_MIGRATIONS=$(pending_migration_count) && [[ "$PENDING_MIGRATIONS" == "0" ]] \
+        && recent_backup_exists "$MAX_AGE_HOURS"; then
+        log "No pending migrations and a backup from the last ${MAX_AGE_HOURS}h exists; skipping the pre-deploy backup"
     else
-        log "Creating a pre-migration database backup (pending migrations: ${PENDING_MIGRATIONS:-unknown})..."
+        log "Creating a pre-deploy database backup (pending migrations: ${PENDING_MIGRATIONS:-unknown})..."
         "$REPO_ROOT/scripts/backup.sh"
         ok "Pre-migration backup complete"
     fi

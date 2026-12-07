@@ -3,11 +3,13 @@
 -- ledger, which belongs to the currently deployed application version.
 --
 -- The backup is data only and already consistent, so triggers stay off while
--- it loads: otherwise the programs insert trigger fills
--- program_ai_extraction_queue before that table's own rows arrive, and the
--- restore fails on a duplicate key. Foreign keys are also triggers, so rows
--- load in dump order even across circular references. SET LOCAL ends with
--- restore.sh's single transaction.
+-- it is replaced. With them on, the restore fails: form_auto_imports refuses
+-- TRUNCATE (it is append-only), and the programs insert trigger fills
+-- program_ai_extraction_queue before that table's own rows arrive. Foreign
+-- keys are also triggers, so rows load in dump order even across circular
+-- references. The role must be allowed to set session_replication_role
+-- (Supabase's postgres role is). SET LOCAL ends with restore.sh's single
+-- transaction.
 SET LOCAL session_replication_role = replica;
 
 DO $restore$
