@@ -63,8 +63,10 @@ log "Starting backup -> $BACKUP_FILE"
 #   _sqlx_migrations  owned by the deployed application version, never copied
 #                     between environments.
 #   ingestion_items   per-run crawl log; the worker's retention job already
-#                     prunes it (RETENTION_ALLOWLIST, crates/worker/src/storage.rs)
-#                     and nothing reads it back.
+#                     prunes it (RETENTION_ALLOWLIST, crates/worker/src/storage.rs).
+#                     Its readers (a run's failed ids, youth_center freshness
+#                     for condition reviews) only look at recent runs and
+#                     work on an empty table.
 # No other table references these, so a restore leaves them empty and valid.
 # Never list a user table (accounts, profiles, applications, saves, alerts,
 # documents) or source data the worker reads back: source_snapshots holds the
