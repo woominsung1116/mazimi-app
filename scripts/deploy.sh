@@ -213,10 +213,33 @@ else
     log "Using external database; local PostgreSQL will not be started"
 fi
 
+# Counts migration files the database has not applied. Prints nothing and
+# fails when the ledger cannot be read (a fresh database, or no connection),
+# so the caller backs up rather than guessing.
+pending_migration_count() {
+    local applied file version count=0
+    applied=$($COMPOSE run --rm -T --no-deps db-tools psql \
+        --dbname="$DATABASE_URL" -X -A -t \
+        -c "SELECT version FROM _sqlx_migrations WHERE success") || return 1
+    for file in "$REPO_ROOT"/infra/migrations/*.sql; do
+        version=$(basename "$file")
+        version=${version%%_*}
+        grep -qx "$version" <<<"$applied" || count=$((count + 1))
+    done
+    echo "$count"
+}
+
 if [[ "${PRE_DEPLOY_BACKUP:-true}" == "true" ]]; then
-    log "Creating a pre-migration database backup..."
-    "$REPO_ROOT/scripts/backup.sh"
-    ok "Pre-migration backup complete"
+    # The backup protects data from a migration. A deploy without one changes
+    # no data, and the daily backup already covers it, so skipping it saves a
+    # full read of the hosted database per deploy.
+    if PENDING_MIGRATIONS=$(pending_migration_count) && [[ "$PENDING_MIGRATIONS" == "0" ]]; then
+        log "No pending migrations; the daily backup covers this deploy"
+    else
+        log "Creating a pre-migration database backup (pending migrations: ${PENDING_MIGRATIONS:-unknown})..."
+        "$REPO_ROOT/scripts/backup.sh"
+        ok "Pre-migration backup complete"
+    fi
 else
     warn "PRE_DEPLOY_BACKUP=false — skipping the pre-migration backup"
 fi

@@ -239,6 +239,11 @@ PostgreSQL 16 로컬 볼륨을 모두 다룰 수 있다. Supabase의 메이저 �
 데이터를 넣는다. 이 방식으로 Supabase 백업을 일반 PostgreSQL 기반 Oracle
 환경에도 복구할 수 있으며 `_sqlx_migrations`는 현재 배포 버전을 유지한다.
 
+백업이 읽는 모든 바이트는 Supabase egress로 청구된다. 그래서 다시 만들 수
+있는 테이블(`ingestion_items`, `source_snapshots`)은 데이터를 빼고, 목록과
+이유는 `scripts/backup.sh`의 `EXCLUDED_TABLE_DATA` 한 곳에만 둔다. 배포
+전 백업은 적용할 마이그레이션이 있을 때만 만든다.
+
 백업 파일 위치: `/opt/mazimi/backups/wello_YYYYMMDD_HHMMSS.sql.gz`
 
 ---

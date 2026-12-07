@@ -57,17 +57,35 @@ trap cleanup_partial EXIT
 
 log "Starting backup -> $BACKUP_FILE"
 
+# Tables whose rows are not backed up. Every byte pg_dump reads leaves the
+# hosted database as billed egress, so a table belongs here only when losing its
+# rows loses nothing a user or operator made:
+#   _sqlx_migrations  owned by the deployed application version, never copied
+#                     between environments.
+#   ingestion_items   per-run crawl log the worker's retention job already
+#                     prunes (crates/worker/src/storage.rs).
+#   source_snapshots  last raw payload fetched per source record, used only to
+#                     skip unchanged records. When empty, the next worker run
+#                     fetches and re-normalizes every record once.
+# No other table references these, so a restore leaves them empty and valid.
+# User records (accounts, profiles, applications, saves, alerts, documents)
+# and programs are always backed up.
+EXCLUDED_TABLE_DATA=(_sqlx_migrations ingestion_items source_snapshots)
+EXCLUDE_ARGS=()
+for table in "${EXCLUDED_TABLE_DATA[@]}"; do
+    EXCLUDE_ARGS+=("--exclude-table-data=public.$table")
+done
+
 # The versioned SQLx migrations are the schema source of truth. Back up only
 # application data in `public`; dumping the whole Supabase database would also
 # capture provider-managed schemas and extensions that cannot be restored to a
-# standard PostgreSQL server. `_sqlx_migrations` remains owned by the deployed
-# application version and is intentionally not copied between environments.
+# standard PostgreSQL server.
 $COMPOSE run --rm -T --no-deps db-tools pg_dump \
     --dbname="$DATABASE_URL" \
     --format=plain \
     --schema=public \
     --data-only \
-    --exclude-table-data=public._sqlx_migrations \
+    "${EXCLUDE_ARGS[@]}" \
     --no-owner \
     --no-acl \
     | gzip -9 > "$PARTIAL_FILE"

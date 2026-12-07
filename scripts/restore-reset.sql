@@ -1,6 +1,15 @@
 -- The schema is recreated or upgraded by api-migrate before this file runs.
 -- Replace every application table in public while retaining SQLx's migration
 -- ledger, which belongs to the currently deployed application version.
+--
+-- The backup is data only and already consistent, so triggers stay off while
+-- it loads: otherwise the programs insert trigger fills
+-- program_ai_extraction_queue before that table's own rows arrive, and the
+-- restore fails on a duplicate key. Foreign keys are also triggers, so rows
+-- load in dump order even across circular references. SET LOCAL ends with
+-- restore.sh's single transaction.
+SET LOCAL session_replication_role = replica;
+
 DO $restore$
 DECLARE
     managed_tables TEXT;
