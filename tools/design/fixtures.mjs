@@ -32,7 +32,7 @@ const VAULT_DOCUMENTS = [
 /** A programme id the fixture answers with 404 (closed or retired). */
 export const MISSING_PROGRAM = "00000000-0000-4000-8000-000000000404";
 export const profile = { nickname: "마지미", birth_year: 2002, region_code: "busan", enrollment_status: "재학", school_name: "부산대학교", income_bracket: 3, employment_status: "미취업" };
-export const consent = { required: { termsAgreed: true, privacyAgreed: true, agreedAt: new Date().toISOString(), termsVersion: "2026-03-21", privacyVersion: "2026-09-26" }, healthInsurance: { agreed: false } };
+export const consent = { required: { termsAgreed: true, privacyAgreed: true, agreedAt: new Date().toISOString(), termsVersion: "2026-12-08", privacyVersion: "2026-12-08" }, healthInsurance: { agreed: false } };
 
 // `agent`: the server's 비서 switch (GET /assistant/agent, lib/api.ts getAgentStatus).
 export async function context(browser, { signedIn = false, consented = signedIn, width = 390, height = 844, errors = [], agent = true } = {}) {

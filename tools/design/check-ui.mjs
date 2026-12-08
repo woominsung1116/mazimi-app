@@ -25,7 +25,7 @@ const programs = [
   { id: "33333333-3333-4333-8333-333333333333", title: "대학생 소프트웨어 이용 혜택", program_type: "corporate_benefit", provider_name: "테스트 기업", summary: "대학생이 사용할 수 있는 소프트웨어 혜택을 확인해 보세요." },
 ].map(p => ({ ...p, program_status: "active", application_end_at: new Date(Date.now() + 7 * 86400000).toISOString(), deadline_at: new Date(Date.now() + 7 * 86400000).toISOString(), benefit_amount_monthly: 200000, benefit_amount_semester: null, regions: ["busan"], min_age: 19, max_age: 39, required_documents: [], application_method: "공식 홈페이지에서 온라인 신청", official_url: "https://example.org/notice", application_policy: { can_prepare: true, reason: "", destination: { url: "https://example.org/notice", label: "공식 신청 안내" }, workflow: { no_application_required: false, channels: [], needs_confirmation: false } } }));
 const profile = { nickname: "마지미", birth_year: 2002, region_code: "busan", enrollment_status: "재학", school_name: "부산대학교", income_bracket: 3, employment_status: "미취업" };
-const consent = { required: { termsAgreed: true, privacyAgreed: true, agreedAt: new Date().toISOString(), termsVersion: "2026-03-21", privacyVersion: "2026-09-26" }, healthInsurance: { agreed: false } };
+const consent = { required: { termsAgreed: true, privacyAgreed: true, agreedAt: new Date().toISOString(), termsVersion: "2026-12-08", privacyVersion: "2026-12-08" }, healthInsurance: { agreed: false } };
 const results = [], errors = [];
 const browser = await chromium.launch({ headless: true, ...(process.env.MAZIMI_CHROMIUM ? { executablePath: process.env.MAZIMI_CHROMIUM } : {}) });
 let ctx;
@@ -94,10 +94,11 @@ try {
   assert(await start.isDisabled()); await shot(page, "consent");
   await page.getByRole("link", { name: "이용약관 동의 보기" }).click(); await page.waitForURL("**/terms"); await page.getByText("이용약관", { exact: true }).first().waitFor(); await page.goBack();
   await page.getByRole("checkbox", { name: "이용약관 동의", exact: true }).click(); assert(await start.isDisabled());
-  await page.getByRole("checkbox", { name: "개인정보처리방침 동의", exact: true }).click(); assert(await start.isEnabled()); await start.click();
+  await page.getByRole("checkbox", { name: "개인정보 처리 안내 확인", exact: true }).click(); assert(await start.isDisabled());
+  await page.getByRole("checkbox", { name: "만 14세 이상입니다", exact: true }).click(); assert(await start.isEnabled()); await start.click();
   await page.getByRole("button", { name: "카카오로 시작하기" }).waitFor();
   assert(await page.getByRole("button", { name: "Google 로그인 준비 중" }).isDisabled()); await shot(page, "login");
-  results.push("Fresh install still requires both legal consents; policy links and explicit login/guest choice work.");
+  results.push("Fresh install still requires the age check and both legal consents; policy links and explicit login/guest choice work.");
   // A guest goes from login straight to the tabs (app/login.tsx); the recommendation entry asks them to log in.
   await page.getByRole("button", { name: "로그인 없이 둘러보기" }).click();
   await page.getByText("로그인하면 내 조건에 맞는 혜택 수를 알려드려요", { exact: true }).waitFor(); await shot(page, "home-guest");
