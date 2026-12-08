@@ -528,6 +528,11 @@ fn build_app_with_options(
         )
         .route("/api/v1/admin/stats", get(routes::admin::get_stats))
         .route("/api/v1/admin/sync", post(routes::admin::trigger_sync))
+        // Inside auth_middleware, so the caller is already known.
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            admin_access_log_middleware,
+        ))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,
@@ -872,6 +877,50 @@ async fn auth_middleware(
     req.extensions_mut().insert(auth_user);
 
     Ok(next.run(req).await)
+}
+
+// ── Admin access log ──
+//
+// Every request an admin makes to an admin route leaves one row in
+// `admin_access_logs`: who, when, from which address (the one the rate
+// limiter reads), method, path without the query string, and the status
+// (개인정보의 안전성 확보조치 기준 제8조). The worker keeps rows one year.
+// Requests by other roles are refused by `AdminUser` and not recorded here.
+
+async fn admin_access_log_middleware(
+    State(state): State<AppState>,
+    req: axum::extract::Request,
+    next: Next,
+) -> Response {
+    use tower_governor::key_extractor::KeyExtractor;
+
+    let admin_id = req
+        .extensions()
+        .get::<auth::AuthUser>()
+        .filter(|user| user.role == "admin")
+        .map(|user| user.id);
+    let client_ip = SmartIpKeyExtractor.extract(&req).ok();
+    let method = req.method().to_string();
+    // Same bound as the column: a route's `{id}` segment can be any length.
+    let path: String = req.uri().path().chars().take(500).collect();
+    let response = next.run(req).await;
+    if let Some(admin_id) = admin_id {
+        if let Err(error) = sqlx::query(
+            "INSERT INTO admin_access_logs (admin_id, client_ip, method, path, status) \
+             VALUES ($1, $2::inet, $3, $4, $5)",
+        )
+        .bind(admin_id)
+        .bind(client_ip.map(|ip| ip.to_string()))
+        .bind(&method)
+        .bind(&path)
+        .bind(response.status().as_u16() as i16)
+        .execute(&state.pool)
+        .await
+        {
+            tracing::error!(error = %error, %method, %path, "admin access log write failed");
+        }
+    }
+    response
 }
 
 // ── Security headers middleware ──

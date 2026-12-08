@@ -20,6 +20,7 @@ pub mod ollama;
 pub mod operations;
 pub mod ops_email;
 pub mod pipeline;
+pub mod privacy_retention;
 pub mod regions;
 pub mod rule_health;
 pub mod runtime;

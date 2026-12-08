@@ -2909,6 +2909,78 @@ async fn admin_stats_rejects_unauthenticated() {
     assert_eq!(resp.status(), 401);
 }
 
+/// 안전성 확보조치 기준 제8조: an admin request leaves who, when, from
+/// where, method, path (no query string) and status; another role's refused
+/// request leaves nothing.
+#[tokio::test]
+async fn admin_requests_leave_an_access_log_row() {
+    let base = start_test_server().await;
+    let client = Client::new();
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let (admin, admin_token) = create_test_admin(&base).await;
+    let (user, token, _) = create_test_user(&base).await;
+
+    let resp = client
+        .get(format!("{base}/api/v1/admin/program-maintenance?limit=5"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let resp = client
+        .get(format!("{base}/api/v1/admin/stats"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 403);
+
+    let rows: Vec<(String, String, i16, Option<String>, bool)> = sqlx::query_as(
+        "SELECT method, path, status, host(client_ip), accessed_at > now() - interval '5 minutes'
+         FROM admin_access_logs WHERE admin_id=$1",
+    )
+    .bind(admin)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (method, path, status, ip, recent) = &rows[0];
+    assert_eq!(method, "GET");
+    assert_eq!(path, "/api/v1/admin/program-maintenance");
+    assert_eq!(*status, 200);
+    assert_eq!(ip.as_deref(), Some("127.0.0.1"));
+    assert!(recent);
+    let refused: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM admin_access_logs WHERE admin_id=$1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(refused, 0);
+
+    // The record outlives the admin account.
+    sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+        .bind(vec![admin, user])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_access_logs WHERE admin_id=$1")
+        .bind(admin)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1);
+    sqlx::query("DELETE FROM admin_access_logs WHERE admin_id=$1")
+        .bind(admin)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
 // ── GET /api/v1/admin/application-routing-stats ──
 
 #[tokio::test]

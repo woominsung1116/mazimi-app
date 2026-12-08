@@ -823,6 +823,36 @@ async fn main() -> anyhow::Result<()> {
             }
         })?)
         .await?;
+    // Records with a fixed period in the privacy policy, hourly
+    // (privacy_retention: admin access log one year).
+    sched
+        .add(Job::new_async("0 50 * * * *", {
+            let pool = pool.clone();
+            move |_uuid, _l| {
+                let pool = pool.clone();
+                Box::pin(async move {
+                    match mazimi_worker::privacy_retention::run(&pool).await {
+                        Ok(summary) => {
+                            tracing::info!(?summary, "privacy retention complete");
+                            resolve_job_incident(&pool, "job:privacy_retention").await;
+                        }
+                        Err(error) => {
+                            tracing::error!(error = %error, "privacy retention failed");
+                            open_job_incident(
+                                &pool,
+                                "job:privacy_retention",
+                                operations::Severity::Error,
+                                "privacy_retention",
+                                "Privacy retention deletion failed",
+                                serde_json::json!({}),
+                            )
+                            .await;
+                        }
+                    }
+                })
+            }
+        })?)
+        .await?;
     // Corporate benefits without humans in the loop (P0 census, P1 evidence
     // re-verification, daily health). Each job returns at once while its
     // flag is off; see corporate_auto::Flags.
