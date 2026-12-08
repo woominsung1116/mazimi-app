@@ -21,7 +21,8 @@ const SERVER_SOURCES = ["crates/api/src/services", "crates/core/src/rule_engine.
 
 // file + a snippet that must contain the whole match. Line numbers drift; snippets do not.
 const CLIENT_ALLOW = [
-  { file: "apps/mobile/app/privacy-policy.tsx", text: "조건 충족 여부와 금액·기간은 모델이 아니라", reason: "Explains how results are computed; not a claim about the user." },
+  { file: "apps/mobile/app/privacy-policy.tsx", text: "조건 충족 여부와 금액, 기간은 AI 모델이 아니라", reason: "Explains how results are computed; not a claim about the user." },
+  { file: "apps/mobile/app/terms.tsx", text: "조건 충족 여부, 금액, 기간은 AI의 문장이 아니라", reason: "Explains how results are computed; not a claim about the user." },
   { file: "apps/mobile/app/(tabs)/profile.tsx", text: "푸시 알림을 받을 수 있어요", reason: "About receiving push notifications, not benefits." },
 ];
 // Server lines a claim pattern may match without being drawn ({ file, text,

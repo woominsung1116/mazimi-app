@@ -1055,9 +1055,12 @@ mod tests {
     /// it is reviewed (user data is never deleted; operational rows only).
     /// `assistant_conversations` is the assistant's own retention window
     /// (`assistant_agent.rs`), listed as found, not as a new decision.
+    /// `expo_push_tickets` and `admin_access_logs` keep the periods the
+    /// privacy policy states (`privacy_retention.rs`).
     #[test]
     fn every_worker_delete_names_a_reviewed_table() {
         const REVIEWED: &[&str] = &[
+            "admin_access_logs",
             "assistant_action_audit",
             "assistant_conversations",
             "assistant_notification_outbox",
@@ -1067,6 +1070,7 @@ mod tests {
             "corporate_door_reads",
             "corporate_offer_facts",
             "eligibility_rules",
+            "expo_push_tickets",
             "ingestion_items",
             "program_ai_extraction_queue",
             "program_ai_field_overrides",
