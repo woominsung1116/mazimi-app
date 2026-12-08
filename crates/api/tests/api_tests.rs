@@ -6887,3 +6887,31 @@ async fn application_workflow_respects_no_application_and_stale_forms() {
         .await
         .unwrap();
 }
+
+/// Nothing sends a 새 혜택 알림, so a member's stored choice starts off.
+#[tokio::test]
+async fn new_program_notice_starts_off() {
+    let base = start_test_server().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let body: Value = Client::new()
+        .get(format!("{base}/api/v1/alerts/notification-preferences"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["new_program"], false, "{body}");
+    assert_eq!(body["deadline"], true, "{body}");
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+}

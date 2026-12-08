@@ -57,9 +57,10 @@ export default function ProfileScreen() {
       : null}
     {/* 32026:3613 고객 센터: FAQ. 문의하기 waits for a real support channel (help: none runs today). */}
     <View style={s.section}><Text style={s.heading}>고객 센터</Text>{row("자주 묻는 질문", () => router.push("/help"))}</View>
-    {/* 32026:3626 약관 및 정책: 버전 정보, the alert toggles (34065:4964, no line), 약관 */}
+    {/* 32026:3626 약관 및 정책: 버전 정보, the alert toggles (34065:4964, no line), 약관.
+        새 혜택 알림 is not offered: nothing sends it (migration 20261208000003). */}
     <View style={s.section}><Text style={s.heading}>약관 및 정책</Text>{row("버전 정보", () => notify("마지미", versionDetail()), `v ${appVersion}`, true)}
-      {user && ([{ key: "deadline", label: "마감 임박 알림" }, { key: "new_program", label: "새 혜택 알림" }, { key: "profile_update", label: "내 정보 변경 알림" }] as const).map(item => <View key={item.key} style={[s.row, s.toggleRow]}><Text style={s.label}>{item.label}</Text><FigmaToggle accessibilityLabel={item.label} value={preferences.data?.[item.key] ?? false} disabled={!preferences.data || update.isPending} onValueChange={value => { if (value) void enablePush().then(granted => { if (!granted) notify("알림 권한이 꺼져 있어요", "기기 설정에서 마지미 알림을 허용해야 푸시 알림을 받을 수 있어요."); }); if (preferences.data) update.mutate({ ...preferences.data, [item.key]: value } as NotificationPreferences); }} /></View>)}
+      {user && ([{ key: "deadline", label: "마감 임박 알림" }, { key: "profile_update", label: "내 정보 변경 알림" }] as const).map(item => <View key={item.key} style={[s.row, s.toggleRow]}><Text style={s.label}>{item.label}</Text><FigmaToggle accessibilityLabel={item.label} value={preferences.data?.[item.key] ?? false} disabled={!preferences.data || update.isPending} onValueChange={value => { if (value) void enablePush().then(granted => { if (!granted) notify("알림 권한이 꺼져 있어요", "기기 설정에서 마지미 알림을 허용해야 푸시 알림을 받을 수 있어요."); }); if (preferences.data) update.mutate({ ...preferences.data, [item.key]: value } as NotificationPreferences); }} /></View>)}
       {row("이용약관", () => router.push("/terms"))}{row("개인정보처리방침", () => router.push("/privacy-policy"))}
     </View>
     {user && <Pressable accessibilityRole="button" style={s.logout} onPress={async () => { await signOut(); client.clear(); }}><Text style={s.logoutText}>로그아웃</Text></Pressable>}
