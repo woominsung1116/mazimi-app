@@ -14,6 +14,8 @@ API / Worker ── TLS ── Supabase PostgreSQL
 백업 ──────────────── OCI Object Storage 또는 별도 S3 저장소
 ```
 
+2026-12-08에 확인한 운영 구성은 VM이 `ap-osaka-1`(일본), Supabase DB가 `ap-northeast-2`(서울)이고, DB 백업은 VM의 `/opt/mazimi/backups`에 매일 만들어 7일이 지나면 지운다(`mazimi-backup.timer`). 개인정보처리방침 제6조의 국외 이전 항목이 이 구성을 기준으로 하므로, 리전이나 백업 위치를 바꾸면 방침도 함께 고친다.
+
 OCI는 서브넷 전체보다 VNIC 단위로 적용하기 쉬운 Network Security Group을
 권장한다. VM에는 22번을 관리자 IP에만, 80/443만 전체에 공개한다. 5432는
 Compose에서 호스트 포트로 게시하지 않으며 NSG에도 열지 않는다.
