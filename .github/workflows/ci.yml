@@ -179,6 +179,8 @@ jobs:
 
       - name: Build web for request race regressions
         run: npm run build
+      - name: Member screens move to the app web, the admin stays
+        run: node scripts/check-app-web-redirects.mjs
       - name: Install web browser regression tools
         run: npm ci --prefix ../../tools/design
       - name: Install browser for web regressions
