@@ -8,7 +8,7 @@ import { FigmaIcon, ui } from "@/components/FigmaUI";
 import { useConsentStore } from "@/store/consent";
 import { colors, fig } from "@/constants/theme";
 
-/** Figma 32002:906. Only the two required agreements are recorded here.
+/** Figma 32002:906. The age check and the two required agreements are recorded here.
  * Sensitive document consent stays separate at the point of upload. */
 export default function ConsentGateScreen() {
   const router = useRouter();
@@ -16,19 +16,20 @@ export default function ConsentGateScreen() {
   const agreeRequired = useConsentStore(s => s.agreeRequired);
   const [terms, setTerms] = useState(false);
   const [privacy, setPrivacy] = useState(false);
+  const [over14, setOver14] = useState(false);
   const [busy, setBusy] = useState(false);
-  const all = terms && privacy;
+  const all = over14 && terms && privacy;
   async function continueToLogin() {
     if (!all || busy) return;
     setBusy(true);
     await agreeRequired();
     router.replace("/login");
   }
-  const agreement = (label: string, checked: boolean, toggle: () => void, route?: "/terms" | "/privacy-policy") => (
-    <View style={[styles.row, !route && styles.all]}>
+  const agreement = (label: string, checked: boolean, toggle: () => void, route?: "/terms" | "/privacy-policy", required = !!route) => (
+    <View style={[styles.row, !required && styles.all]}>
       <Pressable accessibilityRole="checkbox" accessibilityLabel={label} accessibilityState={{ checked }} onPress={toggle} style={styles.check}>
         <FigmaIcon name="checkCircle" size={24} color={checked ? fig.color.primary : fig.color.grayE1} />
-        <Text style={[styles.label, !route && styles.labelAll]}>{label}{route && <Text style={{ color: colors.textMuted }}> (필수)</Text>}</Text>
+        <Text style={[styles.label, !required && styles.labelAll]}>{label}{required && <Text style={{ color: colors.textMuted }}> (필수)</Text>}</Text>
       </Pressable>
       {route && <Pressable accessibilityRole="link" accessibilityLabel={`${label} 보기`} onPress={() => router.push(route)} style={ui.iconButton}><View style={{ opacity: 0.24 }}><FigmaIcon name="arrow" size={16} color={fig.color.deepGray} /></View></Pressable>}
     </View>
@@ -40,14 +41,15 @@ export default function ConsentGateScreen() {
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
         <Text style={styles.title}>약관 동의</Text>
         <Text style={styles.description}>서비스 이용을 위해 약관에 동의해 주세요</Text>
-        {agreement("모든 약관에 동의합니다.", all, () => { setTerms(!all); setPrivacy(!all); })}
+        {agreement("모두 확인하고 동의합니다.", all, () => { setOver14(!all); setTerms(!all); setPrivacy(!all); })}
+        {agreement("만 14세 이상입니다", over14, () => setOver14(!over14), undefined, true)}
         {agreement("이용약관 동의", terms, () => setTerms(!terms), "/terms")}
-        {agreement("개인정보처리방침 동의", privacy, () => setPrivacy(!privacy), "/privacy-policy")}
+        {agreement("개인정보 처리 안내 확인", privacy, () => setPrivacy(!privacy), "/privacy-policy")}
         <Text style={styles.note}>건강보험 등 민감정보 서류는 업로드할 때 별도로 동의를 받아요.</Text>
       </ScrollView>
       <View style={styles.actions}>
         <Pressable accessibilityRole="button" accessibilityLabel="동의하고 시작하기" accessibilityState={{ disabled: !all || busy }} disabled={!all || busy} onPress={() => void continueToLogin()} style={[ui.primaryButton, styles.button, styles.agree, (!all || busy) && { backgroundColor: fig.color.disabled }]}><Text style={styles.buttonText}>{busy ? "시작 중…" : "동의하기"}</Text></Pressable>
-        <Pressable accessibilityRole="button" onPress={() => { setTerms(true); setPrivacy(true); }} style={[ui.primaryButton, styles.button, styles.agreeAll]}><Text style={styles.buttonText}>모두 동의하기</Text></Pressable>
+        <Pressable accessibilityRole="button" onPress={() => { setOver14(true); setTerms(true); setPrivacy(true); }} style={[ui.primaryButton, styles.button, styles.agreeAll]}><Text style={styles.buttonText}>모두 동의하기</Text></Pressable>
       </View>
     </View>
   </View>;

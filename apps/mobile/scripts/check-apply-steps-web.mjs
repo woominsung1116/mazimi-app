@@ -15,7 +15,7 @@ const fixtures = JSON.parse(fs.readFileSync(path.join(here, 'apply-steps-fixture
 const GIJANG = '23509378-7c00-4f2b-bdc9-7e5717187be3', LEASE = '9d65f110-3ab4-47a4-9d25-fca4d2342adb', FERTILITY = '33670fe4-2b6f-4ac1-879f-7f90850a86ae';
 const shots = process.env.SHOTS_DIR, only = process.env.SHOTS_ONLY === '1';
 const stage = (states) => ['발견', '자격 확인', '서류 준비', '신청'].map((label, i) => ({ stage: ['discover', 'eligibility', 'documents', 'apply'][i], label, state: states[i] }));
-const consent = { required: { termsAgreed: true, privacyAgreed: true, agreedAt: '2026-10-07', termsVersion: '2026-03-21', privacyVersion: '2026-09-26' }, healthInsurance: { agreed: false } };
+const consent = { required: { termsAgreed: true, privacyAgreed: true, agreedAt: '2026-10-07', termsVersion: '2026-12-08', privacyVersion: '2026-12-08' }, healthInsurance: { agreed: false } };
 
 const exportDir = path.resolve(process.argv[2]);
 const { origin, close } = await serveExport(exportDir);

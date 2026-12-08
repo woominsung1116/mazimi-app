@@ -31,7 +31,7 @@ try {
     sections: [{ topic: 'summary', title: '혜택 한눈에 보기', body: '저장된 공식 자료 요약', basis: 'program_record' }],
   };
   await context.addInitScript({ content: `
-    if(!sessionStorage.getItem('__skipConsentFixture')) localStorage.setItem('mazimi_consent_v1', JSON.stringify({required:{termsAgreed:true,privacyAgreed:true,agreedAt:'2026-10-07',termsVersion:'2026-03-21',privacyVersion:'2026-09-26'},healthInsurance:{agreed:false}}));
+    if(!sessionStorage.getItem('__skipConsentFixture')) localStorage.setItem('mazimi_consent_v1', JSON.stringify({required:{termsAgreed:true,privacyAgreed:true,agreedAt:'2026-10-07',termsVersion:'2026-12-08',privacyVersion:'2026-12-08'},healthInsurance:{agreed:false}}));
     sessionStorage.setItem('mazimi_auth_token','fixture-only-token');
     window.__writes=0; window.__questions=[]; window.__comparisons=[]; window.__failQuestion=false;
     const data=${JSON.stringify(fixture)};

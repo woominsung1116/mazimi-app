@@ -26,9 +26,9 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 // content changes in a way that requires re-consent.
 // ---------------------------------------------------------------------------
 
-export const TERMS_VERSION = "2026-03-21";
-export const PRIVACY_VERSION = "2026-09-26";
-export const HEALTH_INSURANCE_CONSENT_VERSION = "2026-07-02";
+export const TERMS_VERSION = "2026-12-08";
+export const PRIVACY_VERSION = "2026-12-08";
+export const HEALTH_INSURANCE_CONSENT_VERSION = "2026-12-08";
 
 const CONSENT_STORAGE_KEY = "mazimi_consent_v1";
 

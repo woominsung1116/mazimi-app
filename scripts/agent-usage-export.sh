@@ -5,12 +5,15 @@
 #   agent-usage-export.sh SINCE_ISO [count]
 set -euo pipefail
 SINCE=$1; MODE=${2:-rows}
+# A fresh salt per export: a user number is the same within one export and
+# matches no other export or the account id (privacy policy 제9조).
+SALT=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
 URL=$(grep '^DATABASE_URL=' /opt/mazimi/.env.production | cut -d= -f2-)
 if [ "$MODE" = count ]; then
   Q="SELECT count(*) AS runs, count(DISTINCT user_id) AS users FROM assistant_runs WHERE created_at >= '$SINCE'"
 else
   Q="SELECT json_build_object(
-    'at', r.created_at, 'user', left(md5(r.user_id::text), 8), 'run', r.id,
+    'at', r.created_at, 'user', left(md5('$SALT' || r.user_id::text), 8),
     'has_program', r.context_program_id IS NOT NULL, 'selected', cardinality(r.selected_program_ids),
     'goal', (SELECT content FROM assistant_messages m WHERE m.run_id = r.id AND m.role = 'user' LIMIT 1),
     'route', r.planner, 'goal_kind', r.goal_kind, 'model', r.model, 'prompt', r.prompt_version,

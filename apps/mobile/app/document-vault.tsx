@@ -616,14 +616,15 @@ function HealthInsuranceConsentModal({
           <View style={healthConsentStyles.iconWrap}>
             <FigmaIcon name="document" size={22} color={colors.primary} />
           </View>
-          <Text style={healthConsentStyles.title}>건강보험 서류 처리 동의</Text>
+          <Text style={healthConsentStyles.title}>민감정보 서류 처리 동의</Text>
           <Text style={healthConsentStyles.body}>
-            건강보험 자격득실확인서는 건강 상태를 유추할 수 있는 민감정보로 분류되어
+            건강보험 서류와 장애인증명서는 건강 상태를 알 수 있는 민감정보라서
             다른 서류와 별도의 동의가 필요해요.
           </Text>
           <View style={healthConsentStyles.detailBox}>
-            <BulletRow style={healthConsentStyles.detailLine} color={colors.textSecondary}>목적: 건강보험 관련 혜택 매칭 및 서류 보관</BulletRow>
+            <BulletRow style={healthConsentStyles.detailLine} color={colors.textSecondary}>목적: 신청 서류 준비와 보관</BulletRow>
             <BulletRow style={healthConsentStyles.detailLine} color={colors.textSecondary}>처리: 기기 내 암호화 저장, 서버 전송 없음</BulletRow>
+            <BulletRow style={healthConsentStyles.detailLine} color={colors.textSecondary}>보관: 보관함에서 지우거나 탈퇴할 때까지</BulletRow>
             <BulletRow style={healthConsentStyles.detailLine} color={colors.textSecondary}>
               거부 시: 이 서류만 보관할 수 없어요. 등본·소득증명 등 다른 서류 보관 기능은
               그대로 이용할 수 있어요.
@@ -634,7 +635,7 @@ function HealthInsuranceConsentModal({
             <AgreementCheckbox
               checked={checked}
               onToggle={() => setChecked((v) => !v)}
-              label="민감정보(건강보험 서류) 처리에 동의합니다"
+              label="민감정보(건강보험 서류, 장애인증명서) 처리에 동의합니다"
               requirement="required"
             />
           </View>
@@ -926,12 +927,12 @@ function AddDocModal({ visible, onClose, onAdd }: AddDocModalProps) {
   }
 
   /**
-   * B: 건강보험 자격득실확인서를 "업로드하려 할 때만" 민감정보 별도동의를 요구한다.
+   * B: 건강보험 서류나 장애인증명서를 "업로드하려 할 때만" 민감정보 별도동의를 요구한다.
    * 이미 동의했거나 다른 서류 종류라면 곧바로 실제 파일 선택 액션시트를 연다.
    * 거부해도 다른 서류 종류의 보관 기능은 전혀 영향받지 않는다 — 끼워팔기 금지.
    */
   function handleAttachPress() {
-    if (selectedType === "health_insurance" && !hasHealthInsuranceConsent) {
+    if ((selectedType === "health_insurance" || selectedType === "disability_cert") && !hasHealthInsuranceConsent) {
       setShowHealthConsentModal(true);
       return;
     }

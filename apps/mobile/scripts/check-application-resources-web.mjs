@@ -12,7 +12,7 @@ try {
   const context=await browser.newContext({viewport:{width:390,height:844}});
   await context.addInitScript(()=>{
     sessionStorage.setItem('mazimi_auth_token','fixture-only-token');
-    localStorage.setItem('mazimi_consent_v1',JSON.stringify({required:{termsAgreed:true,privacyAgreed:true,agreedAt:'2026-10-07',termsVersion:'2026-03-21',privacyVersion:'2026-09-26'},healthInsurance:{agreed:false}}));
+    localStorage.setItem('mazimi_consent_v1',JSON.stringify({required:{termsAgreed:true,privacyAgreed:true,agreedAt:'2026-10-07',termsVersion:'2026-12-08',privacyVersion:'2026-12-08'},healthInsurance:{agreed:false}}));
   });
   const notice={url:'https://official.example.org/notice',origin:'https://official.example.org',kind:'information',label:'공고 확인',explanation:'방문·이메일 신청은 공고에서 확인하세요.'};
   const template={id:FILE,kind:'template',url:'https://official.example.org/download?file=1',source_url:notice.url,label:'신청서.hwp',file_format:'hwp',byte_size:41472,content_hash:'hash1',access:'direct',verified_at:'2026-10-07T00:00:00Z',valid_until:'2099-01-01T00:00:00Z'};
