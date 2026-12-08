@@ -5,13 +5,12 @@ import { useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import Text from "@/components/Text";
 import { ScreenHeader, ui } from "@/components/FigmaUI";
-import { api } from "@/lib/api";
-import { clearAccountVault } from "@/lib/vault";
+import { ACCOUNT_DELETE_FAILED, VAULT_NOT_CLEARED, deleteAccount } from "@/lib/accountDeletion";
 import { useAuthStore } from "@/store/auth";
 import NonMemberState from "@/components/NonMemberState";
 
 export default function AccountScreen() {
-  const { user, logout } = useAuthStore();
+  const { user } = useAuthStore();
   const router = useRouter();
   const cache = useQueryClient();
   const [confirmation, setConfirmation] = useState("");
@@ -20,14 +19,11 @@ export default function AccountScreen() {
   const remove = async () => {
     if (!user || confirmation !== "탈퇴" || busy) return;
     setBusy(true); setError("");
-    // Server first: an irreversible local wipe must never precede a failed deletion.
-    try { await api.deleteAccount(); }
-    catch { setError("계정 삭제를 완료하지 못했어요. 이 기기의 보관 서류와 계정은 그대로 유지됩니다. 연결을 확인하고 다시 시도해 주세요."); setBusy(false); return; }
-    // The account is gone; local cleanup is best-effort and the session always ends.
-    let vaultError = false;
-    try { await clearAccountVault(user.id); } catch { vaultError = true; }
-    await logout(); cache.clear(); setBusy(false);
-    if (vaultError) notify("계정은 삭제됐어요", "이 기기의 보관 서류를 정리하지 못했어요. 기기 저장공간에서 직접 삭제해 주세요.");
+    let vaultCleared;
+    try { vaultCleared = await deleteAccount(user.id, cache); }
+    catch { setError(ACCOUNT_DELETE_FAILED); setBusy(false); return; }
+    setBusy(false);
+    if (!vaultCleared) notify("계정은 삭제됐어요", VAULT_NOT_CLEARED);
     router.replace("/login");
   };
   return <View style={ui.screen}><ScreenHeader title="회원 탈퇴" back /><ScrollView contentContainerStyle={[ui.content, { paddingTop: 28, gap: 20 }]}>

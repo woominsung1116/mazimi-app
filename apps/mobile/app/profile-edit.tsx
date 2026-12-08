@@ -12,7 +12,8 @@ import { EmploymentOptions, IncomeBracketSelect } from "@/components/ConditionFi
 import EnrollmentPicker from "@/components/EnrollmentPicker";
 import { api, ApiRequestError } from "@/lib/api";
 import { NICKNAME_MAX, saveConditions, validNickname, type ConditionDraft } from "@/lib/conditions";
-import { BIRTH_DATE_HINTS, birthDateSave } from "@/lib/birthDate";
+import { BIRTH_DATE_HINTS, birthDateProblem, birthDateSave } from "@/lib/birthDate";
+import { useUnderAgeDeletion } from "@/lib/accountDeletion";
 import BirthDatePicker from "@/components/BirthDatePicker";
 import { pickEnrollment, toEmploymentCode, toEnrollmentCode } from "@/lib/profileCodes";
 import { goBack } from "@/lib/navigation";
@@ -45,6 +46,7 @@ export default function ProfileEdit() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const initialized = useRef(false);
+  const underAge = useUnderAgeDeletion();
   // 조건은 회원만 저장한다. 비회원이 링크로 들어오면 로그인 화면으로 보낸다.
   // 저장된 로그인이 있는데 서버에 닿지 못한 회원(sessionProblem)은 비회원이 아니다
   const guest = useIsGuest();
@@ -76,6 +78,8 @@ export default function ProfileEdit() {
   // 닉네임은 필수다 (비우면 서버가 기존 닉네임을 그대로 두기도 한다)
   const nicknameMissing = !validNickname(draft.nickname);
   const canSave = dob.ok && !!findRegion(draft.region) && !nicknameMissing && !busy;
+  // 만 14세 미만으로 확인되면 저장 대신 계정 삭제를 묻는다
+  const tooYoung = birthDateProblem(birthDate) === "too_young" && !busy && !underAge.busy;
   const save = async () => {
     if (!canSave) return;
     setBusy(true); setError("");
@@ -101,7 +105,7 @@ export default function ProfileEdit() {
       {!!error && <Text style={styles.error}>{error}</Text>}
     </ScrollView>
     <View style={[styles.footer, { paddingBottom: insets.bottom + 8 }]}>
-      <Pressable accessibilityRole="button" accessibilityState={{ disabled: !canSave }} disabled={!canSave} onPress={() => void save()} style={[styles.button, !canSave && { backgroundColor: "#8894A1" }]}><Text style={ui.primaryButtonText}>{busy ? "저장 중…" : "저장"}</Text></Pressable>
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: !canSave }} disabled={!canSave && !tooYoung} onPress={() => tooYoung ? underAge.offer() : void save()} style={[styles.button, !canSave && { backgroundColor: "#8894A1" }]}><Text style={ui.primaryButtonText}>{busy ? "저장 중…" : "저장"}</Text></Pressable>
     </View>
   </KeyboardAvoidingView>;
 }
