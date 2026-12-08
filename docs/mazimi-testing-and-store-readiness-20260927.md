@@ -15,7 +15,10 @@
 - Expo SDK 54 / React Native 앱 구조, iOS bundle identifier `kr.mazimi.app`, Android package `kr.mazimi.app`.
 - `apps/mobile/eas.json`에 기기 테스트·preview·production 프로필이 있습니다.
 - 기기/preview/production 빌드는 현재 오라클 API 주소를 명시하고 `.env.local`의 localhost가 포함되지 않도록 설정했습니다.
-- 이번 작업에서 서명된 iOS IPA를 만들거나 TestFlight/App Store에 업로드하지 않았습니다. Apple Developer 가입 상태, 인증서·프로비저닝·App Store Connect 앱 등록 상태도 확인하지 못했습니다.
+- 스토어 계정 상태(2026-12-08 확인).
+  - App Store Connect에 마지미 앱(ascAppId `6819505468`)이 등록돼 있습니다. 역할은 우민성이 계정 소유자와 관리자, 박태정이 관리자, 이정서가 마케팅(마지미 앱만)입니다.
+  - TestFlight에는 2026-10-28 EAS production 빌드 1.0.1(빌드 7)이 "제출 준비 완료"로 올라가 있고 2027-01-26쯤 만료됩니다. App Store의 iOS 앱 버전은 1.0이고 "제출 준비 중"이며, 빌드가 아직 연결되지 않았습니다. 빌드 버전이 1.0.1이므로 제출 전에 App Store 버전 번호를 1.0.1로 맞춰야 합니다. 제품 페이지 설명, 키워드, 심사용 로그인 정보는 비어 있고, 출시 방식은 "자동으로 버전 출시"입니다.
+  - Google Play Console에서 박태정 계정이 접근할 수 있는 개발자 계정은 "Taejeong Park" 개인 계정 하나이고, 마지미 앱은 아직 만들어지지 않았습니다. Android production AAB도 아직 빌드한 적이 없습니다. 개인 계정이라 비공개 테스트 요건(테스터 12명, 14일)이 적용되는 쪽으로 보고 일정을 잡습니다.
 - iOS 시뮬레이터를 Windows에서 직접 실행하는 방식은 아닙니다. EAS 클라우드 빌드/제출은 Windows에서도 가능하며, 실제 설치 테스트에는 iPhone이 필요합니다. [Expo EAS 제출](https://docs.expo.dev/submit/ios/)
 
 ## 팀원 Android APK 빌드 (2026-10-02 갱신)
