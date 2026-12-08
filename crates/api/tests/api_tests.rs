@@ -64,6 +64,9 @@ async fn account_deletion_is_confirmed_scoped_and_invalidates_old_tokens() {
     );
     sqlx::query("INSERT INTO user_documents(user_id,document_type,file_name,file_size_bytes,encrypted_data,iv_hex) VALUES($1,'other','test.enc',1,$2,'00')")
         .bind(id).bind(vec![1u8]).execute(&pool).await.unwrap();
+    // A push send result keeps the device token: it leaves with the account.
+    sqlx::query("INSERT INTO expo_push_tickets(ticket_id,user_id,expo_token) VALUES($1,$2,'ExponentPushToken[deleted]')")
+        .bind(format!("deleted-{id}")).bind(id).execute(&pool).await.unwrap();
     assert_eq!(
         client
             .delete(format!("{base}/api/v1/auth/me"))
@@ -105,7 +108,13 @@ async fn account_deletion_is_confirmed_scoped_and_invalidates_old_tokens() {
             .status(),
         200
     );
-    for table in ["users", "user_profiles", "user_documents", "refresh_tokens"] {
+    for table in [
+        "users",
+        "user_profiles",
+        "user_documents",
+        "refresh_tokens",
+        "expo_push_tickets",
+    ] {
         let column = if table == "users" { "id" } else { "user_id" };
         let count: i64 =
             sqlx::query_scalar(&format!("SELECT count(*) FROM {table} WHERE {column}=$1"))

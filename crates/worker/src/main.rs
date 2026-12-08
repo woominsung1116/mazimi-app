@@ -824,7 +824,8 @@ async fn main() -> anyhow::Result<()> {
         })?)
         .await?;
     // Records with a fixed period in the privacy policy, hourly
-    // (privacy_retention: admin access log one year).
+    // (privacy_retention: push send results 30 days, admin access log one
+    // year).
     sched
         .add(Job::new_async("0 50 * * * *", {
             let pool = pool.clone();
