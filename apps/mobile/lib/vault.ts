@@ -16,6 +16,7 @@ import * as Crypto from "expo-crypto";
 import * as FileSystem from "expo-file-system/legacy";
 import { decryptFile, deleteEncryptionKey, encryptBytesToFile, encryptFileTo, generateEncryptionKey } from "./crypto";
 import { cleanDocumentName } from "./documentName";
+import { PICKER_CACHE_DIRS } from "./documentIssuance";
 // Kept light on purpose: the list screens import this module, so the save logic
 // (download, pdf-lib) lives in lib/vaultSave.ts and the form-fill cleanup loads lazily.
 
@@ -373,7 +374,8 @@ export function addVaultEntry(userId: string, entry: VaultEntry): Promise<Stored
 
 /**
  * Startup sweep: decrypted copies left in cache/vault_tmp/ (app killed while a
- * file was open), any non-.enc file under vault/<account>/ (a plaintext copy
+ * file was open), the pickers' plaintext copies in the app cache
+ * (PICKER_CACHE_DIRS: a sheet closed by the system before its cleanup ran), any non-.enc file under vault/<account>/ (a plaintext copy
  * from the old copy-then-encrypt path), and an .enc file no entry lists (its
  * entry was deleted but the file delete failed). Files are matched by name, as
  * vaultFileUri resolves them. A file a list entry points to is kept: that is
@@ -384,7 +386,8 @@ export function sweepVaultLeftovers(): Promise<void> {
   if (!vaultFilesSupported()) return Promise.resolve();
   return runVault(async state => {
     state.writeStarted = true;
-    if (FileSystem.cacheDirectory) await FileSystem.deleteAsync(`${FileSystem.cacheDirectory}vault_tmp`, { idempotent: true }).catch(() => {});
+    const cache = FileSystem.cacheDirectory;
+    if (cache) for (const dir of ["vault_tmp", ...PICKER_CACHE_DIRS]) await FileSystem.deleteAsync(`${cache}${dir}`, { idempotent: true }).catch(() => {});
     const root = `${FileSystem.documentDirectory}vault`;
     if (!(await FileSystem.getInfoAsync(root)).exists) return;
     for (const account of await FileSystem.readDirectoryAsync(root)) {

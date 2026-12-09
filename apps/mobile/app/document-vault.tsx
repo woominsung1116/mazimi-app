@@ -49,7 +49,7 @@ import {
   View,
 } from "react-native";
 import Text from "@/components/Text";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
 // expo-image-manipulator may not be available in Expo Go
@@ -69,6 +69,7 @@ import { requestPermissions } from "@/lib/notifications";
 import { cleanDocumentName } from "@/lib/documentName";
 import DateSelect from "@/components/DateSelect";
 import { DOCUMENT_CATALOG } from "@/lib/documentReadiness";
+import { discardTempCopies, isIssuanceUrl, issuanceTarget, issueParam } from "@/lib/documentIssuance";
 import {
   colors,
   typography,
@@ -509,10 +510,9 @@ const scanStyles = StyleSheet.create({
 // physical/digital document — not just after the fact.
 // ---------------------------------------------------------------------------
 
-function MaskingGuidanceCard({ type }: { type: DocumentType }) {
+function MaskingGuidanceCard({ type, onIssue }: { type: DocumentType; onIssue: () => void }) {
   const info = RRN_MASKING_INFO[type];
   const cfg = DOC_TYPE_CONFIG[type];
-  const issuer = issuerOf(type);
   if (!info) return null;
 
   return (
@@ -524,19 +524,30 @@ function MaskingGuidanceCard({ type }: { type: DocumentType }) {
         </Text>
       </View>
       <Text style={maskingStyles.guidanceText}>{info.guidance}</Text>
-      {issuer.url ? (
-        <Tappable feedback="opacity"
-          style={maskingStyles.issuerLink}
-          onPress={() => Linking.openURL(issuer.url!)}
-          accessibilityRole="link"
-          accessibilityLabel={`${issuer.label}에서 발급받기`}
-          hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
-        >
-          <Text style={maskingStyles.issuerLinkText}>{issuer.label}에서 발급받기</Text>
-          <FigmaIcon name="link" size={12} color={colors.primary} />
-        </Tappable>
-      ) : null}
+      <IssuanceLink type={type} onIssue={onIssue} />
     </View>
+  );
+}
+
+/**
+ * 서류 발급: the official issuance page of the type (lib/documentIssuance.ts,
+ * allowlisted https hosts only) in the system browser, where the user signs in
+ * and issues the paper themselves. `onIssue` dates the sheet for a paper issued today.
+ */
+function IssuanceLink({ type, onIssue, row = false }: { type: DocumentType; onIssue: () => void; row?: boolean }) {
+  const target = issuanceTarget(type);
+  if (!target) return null;
+  return (
+    <Tappable feedback="opacity"
+      style={row ? modalStyles.addPage : maskingStyles.issuerLink}
+      onPress={() => { onIssue(); void Linking.openURL(target.url).catch(() => {}); }}
+      accessibilityRole="link"
+      accessibilityLabel={`${target.issuer}에서 발급받기`}
+      hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
+    >
+      <Text style={row ? modalStyles.addPageText : maskingStyles.issuerLinkText}>{target.issuer}에서 발급받기</Text>
+      <FigmaIcon name="link" size={12} color={colors.primary} />
+    </Tappable>
   );
 }
 
@@ -765,6 +776,8 @@ interface AddDocModalProps {
   /** `file`: the picked file, stored encrypted by lib/vault.ts storeVaultFile (the one vault write path). */
   onAdd: (entry: VaultEntry, file: SheetFile | null) => Promise<void>;
   onEdit: (id: string, patch: VaultEntryPatch) => Promise<void>;
+  /** 서류 발급하기: a new entry of this type, dated today with the type's suggested 유효기간. */
+  preset?: DocumentType | null;
 }
 
 /** A picked file, or the PDF the sheet built from several scanned pages. */
@@ -780,14 +793,15 @@ type PickedFile = {
   extension: string;
 };
 
-function AddDocModal({ visible, editing, onClose, onAdd, onEdit }: AddDocModalProps) {
+function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null }: AddDocModalProps) {
   const { user } = useAuthStore();
   const hasHealthInsuranceConsent = useConsentStore((s) => s.hasHealthInsuranceConsent());
   const agreeHealthInsurance = useConsentStore((s) => s.agreeHealthInsurance);
   // The screen remounts this sheet on every opening (key), so it starts from the
   // edited entry, or from a blank 등본 dated today, without a frame of old values.
-  const [selectedType, setSelectedType] = useState<DocumentType>(editing?.type ?? "resident_register");
-  const [name, setName] = useState<string>(editing?.name ?? DOC_TYPE_CONFIG.resident_register.label);
+  const initialType = editing?.type ?? preset ?? "resident_register";
+  const [selectedType, setSelectedType] = useState<DocumentType>(initialType);
+  const [name, setName] = useState<string>(editing?.name ?? DOC_TYPE_CONFIG[initialType].label);
   const [issuedDate, setIssuedDate] = useState<string>(() => editing ? vaultDateOf(editing.issuedAt) : todayVaultDate());
   const [expiresDate, setExpiresDate] = useState<string>(() => editing ? vaultDateOf(editing.expiresAt) : "");
   const [showDateError, setShowDateError] = useState(false);
@@ -820,6 +834,27 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit }: AddDocModalPr
     if (!trimmed || DOCUMENT_TYPE_OPTIONS.some(t => DOC_TYPE_CONFIG[t].label === trimmed)) setName(DOC_TYPE_CONFIG[type].label);
     setSelectedType(type);
   }
+
+  /** Going to issue the paper now: 발급일 today (유효기간 stays the user's; readiness flags 90 days after issue). */
+  function issueToday() {
+    setIssuedDate(todayVaultDate());
+  }
+
+  /** Plaintext copies the pickers made in the app's cache; deleted when the sheet closes (lib/documentIssuance.ts). */
+  const tempCopies = useRef(new Set<string>());
+  const keepTemp = (uri: string) => { tempCopies.current.add(uri); return uri; };
+  /** A save is reading the picked file: the sheet stays open and its copies stay until the save settles. */
+  const saving = useRef(false);
+  const visibleNow = useRef(visible);
+  visibleNow.current = visible;
+  function discardTemps() {
+    const uris = [...tempCopies.current];
+    tempCopies.current.clear();
+    if (uris.length) void discardTempCopies(uris, FileSystem);
+  }
+  useEffect(() => { if (!visible && !saving.current) discardTemps(); }, [visible]);
+  // Unmounted mid-save: the startup sweep removes the copies (lib/vault.ts PICKER_CACHE_DIRS).
+  useEffect(() => () => { if (!saving.current) discardTemps(); }, []);
 
   const dateProblem = vaultDateProblem(issuedDate, expiresDate);
   const todayYear = Number(todayVaultDate().slice(0, 4));
@@ -863,11 +898,12 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit }: AddDocModalPr
     if (!result.canceled && result.assets.length > 0) {
       const asset = result.assets[0];
       // Open scan-preview modal instead of immediately setting pickedFile
-      setScanRawUri(asset.uri);
+      setScanRawUri(keepTemp(asset.uri));
     }
   }
 
   function handleScanConfirm(processedUri: string) {
+    keepTemp(processedUri);
     setScanRawUri(null);
     setMaskingConfirmed(false);
     if (appendScan.current) {
@@ -917,9 +953,9 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit }: AddDocModalPr
       const asset = result.assets[0];
       const ext = asset.uri.split(".").pop() ?? "jpg";
       setMaskingConfirmed(false);
-      setMorePages(result.assets.slice(1, MAX_PAGES).map(a => a.uri));
+      setMorePages(result.assets.slice(1, MAX_PAGES).map(a => keepTemp(a.uri)));
       setPickedFile({
-        uri: asset.uri,
+        uri: keepTemp(asset.uri),
         mimeType: asset.mimeType ?? "image/jpeg",
         name: DOC_TYPE_CONFIG[selectedType].label,
         extension: ext,
@@ -938,7 +974,7 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit }: AddDocModalPr
       setMaskingConfirmed(false);
       setMorePages([]);
       setPickedFile({
-        uri: asset.uri,
+        uri: keepTemp(asset.uri),
         mimeType: asset.mimeType ?? "application/pdf",
         name: asset.name ?? DOC_TYPE_CONFIG[selectedType].label,
         extension: ext,
@@ -1023,6 +1059,7 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit }: AddDocModalPr
       return;
     }
 
+    saving.current = true;
     setIsSaving(true);
     try {
       if (pickedFile && !user?.id) {
@@ -1050,11 +1087,16 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit }: AddDocModalPr
     } catch (err) {
       notify("저장 실패", "서류를 저장하지 못했습니다. 다시 시도해주세요.");
     } finally {
+      saving.current = false;
       setIsSaving(false);
+      // Closed by the save itself (or while it ran): its copies go now that nothing reads them.
+      if (!visibleNow.current) discardTemps();
     }
   }
 
+  /** Backdrop, back button and 취소; ignored while a save runs. */
   function handleClose() {
+    if (saving.current) return;
     setPickedFile(null);
     setMorePages([]);
     setScanRawUri(null);
@@ -1137,7 +1179,8 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit }: AddDocModalPr
 
               {/* C: 주민번호 마스킹 발급 가이드 — 서류 종류 선택 직후, 실제 발급받으러
                   가기 전에 보이도록 배치 */}
-              {!editing && <MaskingGuidanceCard type={selectedType} />}
+              {!editing && <MaskingGuidanceCard type={selectedType} onIssue={issueToday} />}
+              {!editing && !RRN_MASKING_INFO[selectedType] && <IssuanceLink type={selectedType} onIssue={issueToday} row />}
 
               {/* The name tells two papers of one type apart (본인 / 부모님 소득증명원). */}
               <Text style={modalStyles.fieldLabel}>서류 이름</Text>
@@ -1529,12 +1572,15 @@ export default function DocumentVaultScreen({ embedded = false }: { embedded?: b
  const router=useRouter();const {user}=useAuthStore();const client=useQueryClient();
  const [documents,setDocuments]=useState<StoredDocument[]>([]);const [isLoading,setIsLoading]=useState(true);const [showAddModal,setShowAddModal]=useState(false);const [editing,setEditing]=useState<StoredDocument|null>(null);
  // Each opening remounts the sheet (key) so it starts from the entry it edits.
- const [sheetKey,setSheetKey]=useState(0);const openSheet=(doc:StoredDocument|null)=>{setEditing(doc);setSheetKey(k=>k+1);setShowAddModal(true)};const [category,setCategory]=useState("");const [error,setError]=useState("");
+ const [sheetKey,setSheetKey]=useState(0);const [preset,setPreset]=useState<DocumentType|null>(null);const openSheet=(doc:StoredDocument|null,type:DocumentType|null=null)=>{setEditing(doc);setPreset(doc?null:type);setSheetKey(k=>k+1);setShowAddModal(true)};const [category,setCategory]=useState("");const [error,setError]=useState("");
  // Entries whose file is not on this device (the list came back from another device's backup).
  const [missing,setMissing]=useState<Set<string>>(new Set());
  // 34060:4256 header search: filters the saved documents by name on this device.
  const [showSearch,setShowSearch]=useState(false);const [search,setSearch]=useState("");const confirm=useConfirmDialog();
  useEffect(()=>{setDocuments([]);setMissing(new Set());setIsLoading(true);if(!user?.id)setIsLoading(false)},[user?.id]);
+ // 서류 발급하기 from a benefit's document list (/document-vault?issue=<type>): the add sheet for that type, once.
+ const {issue}=useLocalSearchParams<{issue?:string}>();
+ useEffect(()=>{const type=issueParam(issue);if(!type||!user?.id)return;router.setParams({issue:undefined});openSheet(null,type)},[issue,user?.id]);
  // Shows a list that was just read or written, if the same account is still signed in, and
  // re-plans the 유효기간 reminders from it.
  const show=useCallback(async(owner:string,docs:StoredDocument[])=>{if(useAuthStore.getState().user?.id!==owner)return;setDocuments(docs);setIsLoading(false);void client.invalidateQueries({queryKey:["vault-documents",owner]});void syncVaultReminders(owner).catch(()=>{});const gone=await missingVaultFiles(owner,docs);if(useAuthStore.getState().user?.id===owner)setMissing(gone)},[client]);
@@ -1558,13 +1604,13 @@ export default function DocumentVaultScreen({ embedded = false }: { embedded?: b
  <ScrollView contentContainerStyle={[ui.content,{paddingTop:12}]}><View style={vault.countRow}><Text style={vault.count}>저장된 서류 <Text style={vault.countNumber}>{filtered.length}건</Text></Text><Tappable accessibilityRole="button" accessibilityLabel="서류 추가" style={vault.add} onPress={()=>member.run("add",()=>requireLogin(router,"서류를 보관하려면 로그인해 주세요."))}><FigmaIcon name="close" size={12} color={fig.color.secondary} rotate={45} /><Text style={vault.addText}>서류 추가</Text></Tappable></View>
  {isLoading&&<ActivityIndicator color={fig.color.primary}/>}{!!error&&<Text style={vault.error}>{error}</Text>}
  {missingIds.length>0&&<View style={[vault.card,{backgroundColor:fig.color.input2}]}><Text style={vault.name}>파일이 없는 서류 {missingIds.length}건</Text><Tappable accessibilityRole="button" accessibilityLabel={`파일이 없는 서류 ${missingIds.length}건 목록에서 지우기`} onPress={()=>confirm.ask({title:"목록 정리",message:`파일이 없는 서류 ${missingIds.length}건을 목록에서 지울까요?`,confirm:"지우기",onConfirm:()=>void remove(missingIds,true)})} style={vault.inlineButton}><Text style={vault.inlineButtonText}>목록에서 지우기</Text></Tappable></View>}
- {filtered.map(doc=>{const issuer=issuerOf(doc.type);const missingFile=missing.has(doc.id);const stored=!!doc.fileUri&&!missingFile;const notice=cardNotice(doc,missingFile);return <View key={doc.id} style={[vault.card,{backgroundColor:stored?fig.color.grayF7:fig.color.input2}]}><View style={vault.cardRow}><View style={{flex:1,gap:4}}><Text style={vault.name}>{doc.name}</Text>{doc.source?.kind!=="filled_form"&&<Text style={ui.muted}>발급처: {issuer.label}</Text>}</View><Tappable onPress={()=>stored?open(doc):issuer.url?void Linking.openURL(issuer.url):openSheet(null)} style={[vault.action,{backgroundColor:stored?fig.color.disabled:fig.color.blue}]}><Text style={vault.actionText}>{stored?"확인":"연결"}</Text><FigmaIcon name={stored?"check":"link"} size={12} color={stored?fig.color.white:fig.color.primary2}/></Tappable></View>
+ {filtered.map(doc=>{const issuer=issuerOf(doc.type);const missingFile=missing.has(doc.id);const stored=!!doc.fileUri&&!missingFile;const notice=cardNotice(doc,missingFile);return <View key={doc.id} style={[vault.card,{backgroundColor:stored?fig.color.grayF7:fig.color.input2}]}><View style={vault.cardRow}><View style={{flex:1,gap:4}}><Text style={vault.name}>{doc.name}</Text>{doc.source?.kind!=="filled_form"&&<Text style={ui.muted}>발급처: {issuer.label}</Text>}</View><Tappable onPress={()=>stored?open(doc):issuer.url&&isIssuanceUrl(issuer.url)?void Linking.openURL(issuer.url).catch(()=>{}):openSheet(null)} style={[vault.action,{backgroundColor:stored?fig.color.disabled:fig.color.blue}]}><Text style={vault.actionText}>{stored?"확인":"연결"}</Text><FigmaIcon name={stored?"check":"link"} size={12} color={stored?fig.color.white:fig.color.primary2}/></Tappable></View>
  {!!notice&&<View style={vault.notice}><FigmaIcon name="info" size={12} color={fig.color.skyblue}/><Text style={vault.noticeText}>확인 필요: {notice}</Text></View>}
  <View style={ui.row}><View style={{flex:1,flexDirection:"row",flexWrap:"wrap",columnGap:12}}><Text style={ui.muted}>발급일 {displayVaultDate(doc.issuedAt)}</Text>{!!doc.expiresAt&&<Text style={ui.muted}>유효기간 {displayVaultDate(doc.expiresAt)}</Text>}</View><Tappable accessibilityRole="button" accessibilityLabel={`${doc.name} 정보 수정`} onPress={()=>openSheet(doc)} style={vault.textButton}><Text style={ui.muted}>수정</Text></Tappable><Tappable accessibilityRole="button" accessibilityLabel={`${doc.name} 삭제`} onPress={()=>confirm.ask({title:"서류 삭제",message:"이 서류를 보관함에서 삭제하시겠습니까?",confirm:"삭제",onConfirm:()=>void remove([doc.id])})} style={vault.textButton}><Text style={ui.muted}>삭제</Text></Tappable></View></View>})}
  {!isLoading&&!filtered.length&&key?<Text style={[ui.muted,{textAlign:"center",paddingVertical:24}]}>검색어에 맞는 서류가 없어요</Text>:null}
  {!isLoading&&!filtered.length&&!key&&(category?<Text style={[ui.muted,{textAlign:"center",paddingVertical:24}]}>이 분류에 보관한 서류가 없어요</Text>:<EmptyVault onAdd={()=>member.run("add",()=>requireLogin(router,"서류를 보관하려면 로그인해 주세요."))}/>)}
  {/* F6.2: my own checklist entries (names and status only; files stay on this device) */}
- {documentItems===true&&<View style={[vault.card,{paddingHorizontal:0,backgroundColor:fig.color.white}]}><View style={{paddingHorizontal:16,gap:4}}><Text style={vault.name}>준비할 서류 체크리스트</Text></View><MyDocumentItems programId={null} inset={16} onGuest={()=>requireLogin(router,"서류를 직접 추가하려면 로그인해 주세요.")}/></View>}</ScrollView><AddDocModal key={sheetKey} visible={showAddModal} editing={editing} onClose={()=>{setShowAddModal(false);setEditing(null)}} onAdd={handleAdd} onEdit={handleEdit}/>{confirm.dialog}{member.toastElement}</View>
+ {documentItems===true&&<View style={[vault.card,{paddingHorizontal:0,backgroundColor:fig.color.white}]}><View style={{paddingHorizontal:16,gap:4}}><Text style={vault.name}>준비할 서류 체크리스트</Text></View><MyDocumentItems programId={null} inset={16} onGuest={()=>requireLogin(router,"서류를 직접 추가하려면 로그인해 주세요.")}/></View>}</ScrollView><AddDocModal key={sheetKey} visible={showAddModal} editing={editing} preset={preset} onClose={()=>{setShowAddModal(false);setEditing(null)}} onAdd={handleAdd} onEdit={handleEdit}/>{confirm.dialog}{member.toastElement}</View>
 }
 
 // 34059:3469: count row 34059:3470, card 34060:4193, button 34060:4202, notice 34060:4205.

@@ -3,12 +3,14 @@
 // checks for this member, and the vault on this device. Without that data a row
 // keeps the neutral mark and no count is shown. Pure logic (no React Native).
 import { documentReadiness } from './documentReadiness';
+import { issuanceTarget } from './documentIssuance';
 import type { EligibilityStatus } from './assistantTypes';
-import type { StoredDocument } from './vault';
+import type { DocumentType, StoredDocument } from './vault';
 
 /** pass → check on Primary, fail → x on Orange, unknown → minus on Secondary 32% (34065:11034 / 11066 / 11058). */
 export type RowMark = 'pass' | 'fail' | 'unknown';
-export interface StatusRow { title: string; note: string | null; mark: RowMark }
+/** `issue`: the paper is missing or out of date and can be issued online (서류 발급하기). */
+export interface StatusRow { title: string; note: string | null; mark: RowMark; issue?: DocumentType }
 
 /** 자격 조건 rows from the server's checks; `count` is "n/m 맞음" (scripts/check-claim-copy.mjs bans the claim word). */
 export function conditionStatus(checks: { label: string; status: EligibilityStatus; detail: string }[] | undefined): { rows: StatusRow[]; count: string } | null {
@@ -35,7 +37,8 @@ export function documentStatus(docs: { name: string; detail?: string | null }[],
     const row = readiness.find(r => r.taskId === `doc-${i}`);
     if (!row || !row.type) return { title, note: null, mark: 'unknown' };
     typed++;
-    return { title, note: DOC_NOTES[row.status], mark: row.status === 'have' ? 'pass' : row.status === 'missing' ? 'fail' : 'unknown' };
+    const issue = (row.status === 'missing' || row.status === 'stale') && issuanceTarget(row.type) ? row.type : undefined;
+    return { title, note: DOC_NOTES[row.status], mark: row.status === 'have' ? 'pass' : row.status === 'missing' ? 'fail' : 'unknown', ...(issue ? { issue } : {}) };
   });
   return { rows, count: typed ? `${rows.filter(r => r.mark === 'pass').length}/${docs.length} 준비` : null };
 }

@@ -522,11 +522,19 @@ test('L4: the startup sweep removes decrypted copies and plaintext leftovers, ne
   storage.set(V.vaultStorageKey(USER), JSON.stringify(list));
   fs.mkdirSync(path.join(dir, 'cache/vault_tmp'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'cache/vault_tmp/opened.pdf'), 'decrypted copy');
+  // Picker copies a sheet left behind (closed by the system before its cleanup ran).
+  for (const sub of ['DocumentPicker', 'ImagePicker', 'ImageManipulator']) {
+    fs.mkdirSync(path.join(dir, 'cache', sub), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'cache', sub, 'copy.pdf'), 'plaintext picker copy');
+  }
+  fs.writeFileSync(path.join(dir, 'cache/other-app-cache.bin'), 'not a picker copy');
   fs.mkdirSync(path.join(dir, 'docs/vault/not-an-account'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'docs/vault/not-an-account/x.pdf'), 'left alone');
   await V.sweepVaultLeftovers();
   assert.deepEqual(fs.readdirSync(vaultDir).sort(), [path.basename(local(doc.fileUri)), 'doc_2_bb.jpg'].sort());
   assert.equal(fs.existsSync(path.join(dir, 'cache/vault_tmp')), false);
+  for (const sub of ['DocumentPicker', 'ImagePicker', 'ImageManipulator']) assert.equal(fs.existsSync(path.join(dir, 'cache', sub)), false, sub);
+  assert.ok(fs.existsSync(path.join(dir, 'cache/other-app-cache.bin')), 'only the picker folders are swept');
   assert.ok(fs.existsSync(path.join(dir, 'docs/vault/not-an-account/x.pdf')), 'only account folders are swept');
   assert.match(read('app/_layout.tsx'), /void sweepVaultLeftovers\(\)\.catch\(\(\) => \{\}\);/, 'runs at startup');
   platform.OS = 'web';
@@ -1034,7 +1042,7 @@ test('issuer links: one catalog, the official issuance page of each paper, match
   assert.equal(url('health_insurance'), 'https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=SG4CADM2017');
   assert.equal(url('disability_cert'), 'https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=14600000273');
   for (const type of ['enrollment_cert', 'leave_cert', 'graduation_cert', 'bank_statement']) assert.equal(url(type), null, type);
-  const { ISSUER_HOSTS } = { ISSUER_HOSTS: ['www.gov.kr', 'efamily.scourt.go.kr', 'www.nhis.or.kr', 'hometax.go.kr'] };
+  const { ISSUER_HOSTS } = require('../lib/documentIssuance.ts');
   for (const e of DOCUMENT_CATALOG) if (e.issuer.url) assert.ok(e.issuer.url.startsWith('https://') && ISSUER_HOSTS.includes(new URL(e.issuer.url).host), e.issuer.url);
   const server = fs.readFileSync(path.join(root, '../../crates/api/src/agent/documents.rs'), 'utf8');
   for (const type of ['resident_register', 'family_relation', 'income_proof', 'health_insurance']) {

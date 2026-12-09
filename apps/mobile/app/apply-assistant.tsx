@@ -14,6 +14,7 @@ import { NOT_FOUND_PROGRAM, apiErrorText } from '@/lib/errorCopy';
 import { useAuthStore } from '@/store/auth';
 import { useVaultDocuments } from '@/lib/vault';
 import { documentReadiness, readinessLabels, readinessNote } from '@/lib/documentReadiness';
+import { issuanceTarget } from '@/lib/documentIssuance';
 import { rememberApplication } from '@/lib/pendingApplication';
 import NonMemberState from '@/components/NonMemberState';
 import { FINAL_CHECK_LINE } from '@/lib/displayCopy';
@@ -94,6 +95,8 @@ export default function ApplyAssistant() {
           const done = plan.data!.completed_tasks.includes(task.id);
           // Matched on this device; a match is a convenience, never proof of validity.
           const found = task.kind === 'document' ? documentReadiness([task], vault)[0] : undefined;
+          // Missing or out of date and issued online: 서류 발급하기 replaces 서류 보관함 열기 (the sheet is in the vault).
+          const issue = found?.type && (found.status === 'missing' || found.status === 'stale') && issuanceTarget(found.type) ? found.type : null;
           // Documents outside the type catalogue: the same exact-name match as before (re-review).
           const sameName = task.kind === 'document' && (!found || found.status === 'missing') && vault.some(d => d.name.replace(/\s/g, '') === task.title.replace(/\s/g, '') && d.fileUri && (!d.expiresAt || Date.parse(d.expiresAt) > Date.now()));
           return <View key={task.id} style={styles.task}>
@@ -102,7 +105,8 @@ export default function ApplyAssistant() {
             </Pressable><Text style={styles.detail}>{task.detail}</Text>
             {found && found.status !== 'missing' && <Text style={styles.notice}>{readinessLabels[found.status]} · {readinessNote(found)}. 내용을 확인해 주세요.</Text>}
             {sameName && <Text style={styles.notice}>보관함에 같은 이름의 서류가 있어요. 발급일과 내용을 확인해 주세요.</Text>}
-            {(task.kind === 'document' || task.kind === 'documents_unknown') && <Pressable onPress={() => router.push('/document-vault')} style={styles.link}><LinkLabel style={styles.linkText}>서류 보관함 열기</LinkLabel></Pressable>}
+            {issue ? <Pressable accessibilityRole="link" onPress={() => router.push(`/document-vault?issue=${issue}`)} style={styles.link}><LinkLabel style={styles.linkText}>서류 발급하기</LinkLabel></Pressable>
+              : (task.kind === 'document' || task.kind === 'documents_unknown') && <Pressable onPress={() => router.push('/document-vault')} style={styles.link}><LinkLabel style={styles.linkText}>서류 보관함 열기</LinkLabel></Pressable>}
             {task.kind === 'information' && <Pressable onPress={() => router.push('/onboarding')} style={styles.link}><Text style={styles.linkText}>저장된 프로필 확인하기</Text></Pressable>}
           </View>;
         })}
