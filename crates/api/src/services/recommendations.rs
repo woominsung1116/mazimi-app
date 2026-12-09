@@ -3976,8 +3976,22 @@ mod tests {
         );
         assert_eq!(read[&unknown_id], ConditionStatus::None);
 
-        // A page: the first item only, the totals of the whole list.
-        let page = run(input.clone(), Some(1)).await;
+        // A page: the first item only, the totals of the whole list. Both
+        // are read over one generation: other tests change the shared
+        // catalogue, so a pair that straddles a change is read again.
+        let (list, page) = {
+            let mut tries = 0;
+            loop {
+                let at = generation().await;
+                let list = run(input.clone(), None).await;
+                let page = run(input.clone(), Some(1)).await;
+                if generation().await == at {
+                    break (list, page);
+                }
+                tries += 1;
+                assert!(tries < 50, "the catalogue never held still");
+            }
+        };
         assert_eq!(page.items.len(), 1);
         assert_eq!(page.total_available, list.total_available);
         assert_eq!(page.filter_summary, list.filter_summary);
