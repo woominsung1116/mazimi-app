@@ -3922,6 +3922,115 @@ mod lifecycle_tests {
         fx.cleanup().await;
     }
 
+    /// Round 4 follow-up: a 복지로 title match is unique from both sides,
+    /// as on the 온통청년 ↔ 보조금24 path. Two 복지로 rows of one name,
+    /// jurisdiction and scope against one 온통청년 or 보조금24 row (W1,W2↔Y,
+    /// W1,W2↔G) retire neither and move no user data; with the twin gone the
+    /// pair is one service again. Two targets for one record (Y1,Y2↔W,
+    /// G1,G2↔W) match nothing either.
+    #[tokio::test]
+    async fn a_welfare_title_shared_by_two_rows_of_one_source_merges_nothing() {
+        for (source, target_kind) in [
+            ("national_welfare", "youth_center"),
+            ("national_welfare", "gov_benefits"),
+            ("local_welfare", "gov_benefits"),
+        ] {
+            let mut fx = DupFixture::new(source).await;
+            fx.sync_with("v1", &DedupCaches::default()).await;
+            // The twin: another record of this source, same name and place.
+            let mut twin = fx.record("v1");
+            let twin_id = format!("{}_twin", fx.source_id);
+            twin.payload["servId"] = json!(twin_id);
+            twin.source_id = twin_id.clone();
+            twin.content_hash = crate::sources::content_hash(&twin.payload);
+            process_record(
+                &fx.pool,
+                source,
+                fx.run,
+                &twin,
+                &DedupCaches::default(),
+                &HashSet::new(),
+                RecordOrigin::FreshFetch,
+            )
+            .await
+            .unwrap();
+            let target = if target_kind == "youth_center" {
+                fx.youth_target().await
+            } else {
+                fx.gov_target().await
+            };
+            let user: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+            let own = fx.own_id().await;
+            sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+                .bind(user)
+                .bind(own)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            fx.sync("v1").await;
+            assert_eq!(
+                fx.state().await,
+                LIVE,
+                "{source} ↔ {target_kind}: W1,W2↔target"
+            );
+            let bookmarked: Uuid =
+                sqlx::query_scalar("SELECT program_id FROM user_bookmarks WHERE user_id=$1")
+                    .bind(user)
+                    .fetch_one(&fx.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(bookmarked, own, "{source}: no user row moves");
+
+            // A second target of the same name: two for one record.
+            let second = if target_kind == "youth_center" {
+                fx.youth_target().await
+            } else {
+                fx.gov_target().await
+            };
+            sqlx::query("DELETE FROM programs WHERE source_type=$1 AND source_id=$2")
+                .bind(source)
+                .bind(&twin_id)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            fx.sync("v1").await;
+            assert_eq!(
+                fx.state().await,
+                LIVE,
+                "{source} ↔ {target_kind}: target1,target2↔W"
+            );
+
+            // One of each: the pair is one service.
+            sqlx::query("DELETE FROM programs WHERE id=$1")
+                .bind(second)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            fx.sync("v1").await;
+            assert_eq!(
+                fx.state().await,
+                retired_as(target),
+                "{source} ↔ {target_kind}: one each"
+            );
+
+            sqlx::query("DELETE FROM users WHERE id=$1")
+                .bind(user)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM source_snapshots WHERE source_name=$1 AND source_id=$2")
+                .bind(source)
+                .bind(&twin_id)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            fx.cleanup().await;
+        }
+    }
+
     /// A run whose caches failed (`recheck` false) still upserts a changed
     /// record; the upsert must keep `duplicate_of`, or the hidden row can
     /// never be restored once its target closes.
@@ -7382,7 +7491,9 @@ mod date_parsing_tests {
 //   시·도 programme that shares a ministry programme's name ("청년월세
 //   지원", 경남) is never the national one.
 // Title similarity only breaks a tie between rows that already match on all
-// three; a tie it cannot break matches nothing.
+// three; a tie it cannot break matches nothing. The match must also be unique
+// from the other side: when another row of the record's own source names the
+// same 온통청년 row, none of them is retired (`DedupCaches::peers`).
 //
 // local_welfare is EXCLUDED: its 1,202 청년-tagged rows (2026-07) are mostly
 // generically named 시·군·구 programmes (공공근로사업, 결혼축하금 지원사업)
@@ -7498,14 +7609,7 @@ fn find_youth_center_duplicate<'a>(
     }
     let mut candidates: Vec<(f64, &YouthCenterCacheEntry)> = cache
         .iter()
-        .filter(|entry| cross_source_title_key(&entry.title) == key)
-        .filter(|entry| {
-            entry
-                .jurisdictions
-                .iter()
-                .any(|j| j.starts_with(&jurisdiction))
-        })
-        .filter(|entry| same_scope(regions, &entry.regions))
+        .filter(|entry| youth_center_title_match(&key, &jurisdiction, regions, entry))
         .map(|entry| {
             (
                 dice_bigram_similarity(&compact(title), &compact(&entry.title)),
@@ -7519,6 +7623,25 @@ fn find_youth_center_duplicate<'a>(
         [(_, only)] => Some(only),
         [(best, entry), (next, _), ..] => (best > next).then_some(*entry),
     }
+}
+
+/// Whether a welfare row (title key, [`compact`] jurisdiction, regions)
+/// names `entry` by title: the same key, a jurisdiction of the entry that
+/// starts with the row's, the same residence scope.
+fn youth_center_title_match(
+    key: &str,
+    jurisdiction: &str,
+    regions: &[String],
+    entry: &YouthCenterCacheEntry,
+) -> bool {
+    key.chars().count() >= 3
+        && !jurisdiction.is_empty()
+        && cross_source_title_key(&entry.title) == key
+        && entry
+            .jurisdictions
+            .iter()
+            .any(|j| j.starts_with(jurisdiction))
+        && same_scope(regions, &entry.regions)
 }
 
 /// Normalize a program title for duplicate detection: strip parenthetical
@@ -7623,6 +7746,9 @@ pub(crate) struct DedupCaches {
     /// 온통청년 ↔ 보조금24, both ways: the other source's rows (see
     /// [`ServiceEntry`]).
     services: Option<ServiceCache>,
+    /// The welfare source's own rows: a title match another of them also
+    /// has is ambiguous and merges nothing.
+    peers: Vec<WelfarePeer>,
     /// A welfare record's match that is itself a retired duplicate, to the
     /// visible row its chain ends at (`program_duplicate_root`): the record
     /// is retired behind that row, never behind a hidden one.
@@ -7681,16 +7807,29 @@ impl DedupCaches {
             return find_service_duplicate(&own, &services.rows, &services.peers)
                 .map(DuplicateOf::Service);
         }
+        // A title match is unique from both sides: another row of this
+        // source naming the same row makes it ambiguous.
+        let others = || self.peers.iter().filter(|p| p.source_id != source_id);
+        let jurisdiction = welfare_jurisdiction(source_name, payload, norm)?;
         if let Some(entry) = self.youth.as_deref().and_then(|cache| {
-            let jurisdiction = welfare_jurisdiction(source_name, payload, norm)?;
             find_youth_center_duplicate(&norm.title, &jurisdiction, &norm.regions, cache)
         }) {
-            return Some(DuplicateOf::YouthCenter(entry));
+            let shared = others().any(|p| {
+                youth_center_title_match(&p.title_key, &p.jurisdiction, &p.regions, entry)
+            });
+            if !shared {
+                return Some(DuplicateOf::YouthCenter(entry));
+            }
         }
-        let gov = self.gov.as_deref()?;
-        let jurisdiction = welfare_jurisdiction(source_name, payload, norm)?;
-        find_gov_benefits_duplicate(&norm.title, &jurisdiction, &norm.regions, gov)
-            .map(DuplicateOf::GovBenefits)
+        let entry = find_gov_benefits_duplicate(
+            &norm.title,
+            &jurisdiction,
+            &norm.regions,
+            self.gov.as_deref()?,
+        )?;
+        let shared = others()
+            .any(|p| gov_benefits_title_match(&p.title_key, &p.jurisdiction, &p.regions, entry));
+        (!shared).then_some(DuplicateOf::GovBenefits(entry))
     }
 }
 
@@ -7724,6 +7863,14 @@ async fn load_dedup_caches(pool: &PgPool, source_name: &str) -> DedupCaches {
             Ok(rows) => caches.roots = rows.into_iter().filter(|(a, b)| a != b).collect(),
             Err(e) => {
                 warn!(source = source_name, error = %e, "failed to load duplicate roots, continuing without dedup");
+                caches.youth = None;
+                caches.gov = None;
+            }
+        }
+        match load_welfare_peers(pool, source_name).await {
+            Ok(peers) => caches.peers = peers,
+            Err(e) => {
+                warn!(source = source_name, error = %e, "failed to load the source's own rows, continuing without dedup");
                 caches.youth = None;
                 caches.gov = None;
             }
@@ -8145,8 +8292,9 @@ fn gov24_service_id(link: &str) -> Option<String> {
 // the same — the ministry name for national_welfare, "시도 시군구" for
 // local_welfare, against 보조금24's 소관기관명 — and (c) the 보조금24 row is
 // visible to users (`current_programs`: active, not closed or under review,
-// not expired) with the same resolved residence regions. The 보조금24 copy wins
-// because it carries supportConditions.
+// not expired) with the same resolved residence regions. Two 보조금24 rows for
+// one record, or two rows of the record's source for one 보조금24 row, match
+// nothing. The 보조금24 copy wins because it carries supportConditions.
 
 struct GovCacheEntry {
     id: Uuid,
@@ -8250,14 +8398,80 @@ fn find_gov_benefits_duplicate<'a>(
     if key.chars().count() < 3 || regions.iter().any(|r| r == crate::regions::UNKNOWN) {
         return None;
     }
-    let mut regions = regions.to_vec();
-    regions.sort();
     let mut matches = cache
         .iter()
-        .filter(|e| e.title_key == key && e.provider == jurisdiction && e.regions == regions);
+        .filter(|e| gov_benefits_title_match(&key, jurisdiction, regions, e));
     let first = matches.next()?;
     // Two 보조금24 rows for one welfare record: ambiguous, keep everything.
     matches.next().is_none().then_some(first)
+}
+
+/// Whether a welfare row (title key, jurisdiction, regions) names `entry`:
+/// the same key, jurisdiction and resolved regions, none unknown.
+fn gov_benefits_title_match(
+    key: &str,
+    jurisdiction: &str,
+    regions: &[String],
+    entry: &GovCacheEntry,
+) -> bool {
+    if key.chars().count() < 3 || regions.iter().any(|r| r == crate::regions::UNKNOWN) {
+        return false;
+    }
+    let mut regions = regions.to_vec();
+    regions.sort();
+    entry.title_key == key && entry.provider == jurisdiction && entry.regions == regions
+}
+
+/// A stored row of the welfare source being synced, read the way its record
+/// is matched: a title match it shares with the record is ambiguous.
+pub(crate) struct WelfarePeer {
+    source_id: String,
+    title_key: String,
+    /// [`welfare_jurisdiction`] of the stored row.
+    jurisdiction: String,
+    regions: Vec<String>,
+}
+
+/// The source's own rows a duplicate check compares against: visible, or
+/// retired by this source's run as duplicates.
+async fn load_welfare_peers(pool: &PgPool, source_name: &str) -> Result<Vec<WelfarePeer>> {
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<Vec<String>>,
+    )> = sqlx::query_as(&format!(
+        "SELECT p.source_id, p.title, p.provider_name, p.raw_payload->>'ctpvNm', \
+                p.raw_payload->>'sggNm', p.regions \
+         FROM programs p WHERE p.source_type = $1 AND p.source_id IS NOT NULL AND {}",
+        duplicate_candidate_sql("p")
+    ))
+    .bind(source_name)
+    .bind(source_name)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(source_id, title, provider, sido, district, regions)| {
+            let jurisdiction = match source_name {
+                "national_welfare" => compact(provider.as_deref().unwrap_or("")),
+                _ => compact(&format!(
+                    "{}{}",
+                    sido.as_deref().unwrap_or("").trim(),
+                    district.as_deref().unwrap_or("").trim()
+                )),
+            };
+            (!jurisdiction.is_empty()).then(|| WelfarePeer {
+                source_id,
+                title_key: cross_source_title_key(&title),
+                jurisdiction,
+                regions: regions.unwrap_or_default(),
+            })
+        })
+        .collect())
 }
 
 // ── Source-code rules ──────────────────────────────────────────────────────

@@ -25,6 +25,8 @@
 --     the mirror, group nothing);
 --   * both rows visible (not closed or under review, window open): a pair
 --     with a hidden side is left alone.
+-- Not covered: 복지로 (national_welfare, local_welfare) copies retired behind
+-- an 온통청년 or 보조금24 row; this lists the 온통청년 ↔ 보조금24 pairs only.
 -- Not mirrored: the worker also drops 보조금24 rows that are out of the
 -- individual-applicant scope before matching, so this list can hold a few
 -- pairs the worker skips, never fewer.
