@@ -216,12 +216,14 @@ try {
   assert(ctx.fixtureState.requests.slice(released).some(r => r.path === "/recommendations"), "member recommendations read");
   assert.equal(ctx.fixtureState.requests.filter(r => r.path === "/recommend/preview").length, 0, "no preview from the old guest draft");
   assert.equal(await delayed.getByText("용인시 전용 테스트 지원", { exact: true }).count(), 0);
-  await delayed.goto(base + "/explore"); await delayed.getByText("용인시 전용 테스트 지원", { exact: true }).waitFor();
-  await delayed.getByRole("button", { name: "대상 필터", exact: true }).click();
-  await delayed.getByRole("radio", { name: "내 지역 (부산)", exact: true }).click();
+  // 탐색은 저장된 지역이 있으면 내 지역으로 시작하고, 전체를 고르면 다른 지역 공고도 보인다
+  await delayed.goto(base + "/explore"); await delayed.getByText("내 지역 (부산)", { exact: true }).waitFor();
   await delayed.waitForTimeout(250); assert.equal(await delayed.getByText("용인시 전용 테스트 지원", { exact: true }).count(), 0);
   assert(ctx.fixtureState.requests.some(r => r.path === "/programs" && r.query.region === "busan"));
-  results.push("Delayed member profile never uses a previous guest draft; home, category and local explore requests use Busan and hide the Yongin fixture.");
+  await delayed.getByRole("button", { name: "대상 필터", exact: true }).click();
+  await delayed.getByRole("radio", { name: "전체", exact: true }).click();
+  await delayed.getByText("용인시 전용 테스트 지원", { exact: true }).waitFor();
+  results.push("Delayed member profile never uses a previous guest draft; home, category and the default local explore list use Busan and hide the Yongin fixture until 전체 is chosen.");
   await ctx.close();
   ctx = await context(true, 375, { profile: { region_code: "gyeonggi", city_code: "yongin", school_year: 3, school_type: "university", major_group: "engineering" }, draft: { nickname: "old", region: "daegu", age: "20", birthYear: 2006, schoolName: "", enrollmentStatus: "" } });
   const editing = await ctx.newPage();

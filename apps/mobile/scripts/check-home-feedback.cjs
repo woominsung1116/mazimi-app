@@ -230,7 +230,7 @@ test("guests get the sign-up dialog on 찜, 알림 and 직접 추가", () => {
   assert.match(detail, /\{login\.dialog\}/, "the dialog is mounted");
   assert.doesNotMatch(detail, /needLogin\(/, "no bare confirm() fallbacks left on this screen");
   assert.match(read("components/RecommendationList.tsx"), /const profile = user \? draft : null;/, "a guest draft is never conditions");
-  assert.match(read("app/(tabs)/explore.tsx"), /listLoading = programs\.isLoading \|\| \(!campus && categories === undefined\)/, "no false empty state while the category probe runs");
+  assert.match(read("app/(tabs)/explore.tsx"), /listLoading = programs\.isLoading \|\| \(!campus && \(categories === undefined \|\| defaultPending\)\)/, "no false empty state while the category probe runs");
   const dialog = read("components/LoginPromptDialog.tsx");
   assert.match(dialog, /router\.push\(LOGIN_RETURN_PATH\)/, "CTA opens login and returns here");
   assert.match(dialog, /LOGIN_PROMPT_CTA = "가입·로그인하고 계속하기"/);

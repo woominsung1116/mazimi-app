@@ -45,7 +45,8 @@ export default function ExploreScreen() {
   const [incomeBand, setIncomeBand] = useState("");
   const user = useAuthStore(s => s.user);
   const restoring = useAuthStore(s => s.isLoading);
-  const [localOnly, setLocalOnly] = useState(false);
+  // 대상을 직접 고르기 전에는 저장된 지역이 있으면 내 지역으로 시작한다
+  const [target, setTarget] = useState<"" | "local" | null>(null);
   const [corporateCategory, setCorporateCategory] = useState("");
   const [sort, setSort] = useState("deadline");
   // 홈의 마감 임박처럼 모집 상태와 정렬을 정해서 들어오면 그대로 적용한다
@@ -57,6 +58,11 @@ export default function ExploreScreen() {
   }, [params.status, params.sort]);
   const profile = useBenefitProfile();
   const profileStatus = useProfileStatus();
+  const localOnly = target === null ? !!profile : target === "local";
+  // 저장된 조건을 불러오는 중에는 조건이 없는 회원으로 보지 않는다
+  const profilePending = useIsFetching({ queryKey: ["profile", "me", user?.id] }) > 0 || restoring;
+  // Until the profile settles, the default list waits instead of showing 전체 and then switching to 내 지역.
+  const defaultPending = target === null && !profile && profilePending;
   const login = useLoginPrompt();
   const school = useSchoolSelection();
   const activeCategory = category === CAMPUS_TAB && !school.showCampus ? ALL_TAB : category;
@@ -70,15 +76,15 @@ export default function ExploreScreen() {
   // Keep a selected local filter closed while the profile is restoring.
   // Falling back to an unfiltered request would show other cities as "내 지역".
   // 필터나 검색어가 바뀌면 query key가 바뀌어 첫 페이지부터 다시 불러온다
-  const programs = useInfiniteQuery({ queryKey: ["programs", filters, campus ? school : null], initialPageParam: 1, queryFn: ({ pageParam }) => campus ? api.getCampusPrograms(school.school, school.enrollmentStatus, query, pageParam) : api.getPrograms({ ...filters, page: pageParam }), getNextPageParam: (last, pages) => last.has_next ? pages.length + 1 : undefined, enabled: (campus || categories !== undefined) && (campus || !localOnly || !!profile) });
+  const programs = useInfiniteQuery({ queryKey: ["programs", filters, campus ? school : null], initialPageParam: 1, queryFn: ({ pageParam }) => campus ? api.getCampusPrograms(school.school, school.enrollmentStatus, query, pageParam) : api.getPrograms({ ...filters, page: pageParam }), getNextPageParam: (last, pages) => last.has_next ? pages.length + 1 : undefined, enabled: (campus || categories !== undefined) && (campus || ((!localOnly || !!profile) && !defaultPending)) });
   // A list waiting on the category probe is loading, not empty.
-  const listLoading = programs.isLoading || (!campus && categories === undefined);
+  const listLoading = programs.isLoading || (!campus && (categories === undefined || defaultPending));
   const loaded = programs.data?.pages.flatMap(page => page.items) ?? [];
   const total = programs.data?.pages[0]?.total;
   // 기업혜택 chips by category, not by company, counted under the list's own search, status and region.
   // An older server without the category axis gets no chips. While new counts load the old ones stay, without numbers.
   const chipFilters = countFilters(filters);
-  const corporateCategories = useQuery({ queryKey: ["corporate-categories", user?.id, chipFilters], queryFn: () => api.getCorporateCategories(chipFilters), enabled: corporate && categories === true && (!localOnly || !!profile), placeholderData: keepPreviousData });
+  const corporateCategories = useQuery({ queryKey: ["corporate-categories", user?.id, chipFilters], queryFn: () => api.getCorporateCategories(chipFilters), enabled: corporate && categories === true && (!localOnly || !!profile) && !defaultPending, placeholderData: keepPreviousData });
   const freshCounts = corporateCategories.isPlaceholderData ? undefined : corporateCategories.data;
   const chips = corporateChips(corporateCategories.data, categories, !!freshCounts);
   useEffect(() => { const kept = keptSelection(corporateCategory, freshCounts); if (kept !== corporateCategory) setCorporateCategory(kept); }, [freshCounts, corporateCategory]);
@@ -89,13 +95,11 @@ export default function ExploreScreen() {
   const statusOf = (id: string) => statusById.get(id) ?? "unknown";
   const items = (localOnly && !profile && !campus ? [] : loaded).filter((p, i, list) => list.findIndex(other => other.id === p.id) === i);
   const loadMore = () => { if (programs.hasNextPage && !programs.isFetchingNextPage) void programs.fetchNextPage(); };
-  // 저장된 조건을 불러오는 중에는 조건이 없는 회원으로 보지 않는다
-  const profilePending = useIsFetching({ queryKey: ["profile", "me", user?.id] }) > 0 || restoring;
   const regionLabel = profile ? findRegion(profile.region_code)?.label : undefined;
   const targetOptions = [{ label: "전체", value: "" }, { label: regionLabel ? `내 지역 (${regionLabel})` : "내 지역", value: "local", description: profile ? undefined : profilePending ? "저장된 조건을 불러오고 있어요" : "조건을 입력하면 선택할 수 있어요" }];
   // 내 지역을 고르다 조건을 입력하러 갔으면 돌아왔을 때 바로 적용한다
   const wantLocal = useRef(false);
-  useEffect(() => { if (!wantLocal.current || !profile) return; wantLocal.current = false; setLocalOnly(true); }, [profile]);
+  useEffect(() => { if (!wantLocal.current || !profile) return; wantLocal.current = false; setTarget("local"); }, [profile]);
   // 조건이 없으면 회원은 조건 입력으로, 비회원은 로그인과 기기 저장 중에서 고르게 한다
   const selectTarget = (value: string) => {
     if (value === "local" && !profile) {
@@ -106,7 +110,7 @@ export default function ExploreScreen() {
       router.push("/onboarding?mode=edit");
       return;
     }
-    setLocalOnly(value === "local");
+    setTarget(value === "local" ? "local" : "");
   };
   const member = useMemberAction({ local: { run: () => selectTarget("local"), ready: profileStatus.state !== "loading" } });
   const chevron = <FigmaIcon name="arrow" size={10} color={fig.color.grayC8} />;
@@ -136,7 +140,7 @@ export default function ExploreScreen() {
         {items.filter(p => p.program_type === 'corporate_benefit').map(p => <BenefitCard key={p.id} program={p} eligibility={statusOf(p.id)} />)}
       </> : items.map(p => <BenefitCard key={p.id} program={p} eligibility={statusOf(p.id)} />)}
       {!items.length && listLoading && <ProgramListSkeleton count={3} />}
-      {!items.length && !listLoading && <EmptyState title={programs.isError ? "혜택을 불러오지 못했어요" : "조건에 맞는 혜택이 없어요"} description={programs.isError ? "연결을 확인한 뒤 다시 시도해 주세요." : "검색어나 필터를 바꿔서 다시 찾아보세요."} action={programs.isError ? "다시 시도" : "필터 초기화"} onAction={() => { if (programs.isError) { void programs.refetch(); return; } setSearch(""); changeCategory(""); setStatus(""); setIncomeBand(""); setLocalOnly(false); setSort("deadline"); }} />}
+      {!items.length && !listLoading && <EmptyState title={programs.isError ? "혜택을 불러오지 못했어요" : "조건에 맞는 혜택이 없어요"} description={programs.isError ? "연결을 확인한 뒤 다시 시도해 주세요." : "검색어나 필터를 바꿔서 다시 찾아보세요."} action={programs.isError ? "다시 시도" : "필터 초기화"} onAction={() => { if (programs.isError) { void programs.refetch(); return; } setSearch(""); changeCategory(""); setStatus(""); setIncomeBand(""); setTarget(""); setSort("deadline"); }} />}
       {programs.isFetchingNextPage && <ActivityIndicator color={fig.color.primary} style={{ paddingVertical: 16 }} />}
       {programs.isFetchNextPageError && <Tappable accessibilityRole="button" onPress={loadMore} style={[ui.outlineButton, { marginVertical: 12 }]}><Text style={ui.outlineButtonText}>더 불러오지 못했어요. 다시 시도</Text></Tappable>}
     </ScrollView>
