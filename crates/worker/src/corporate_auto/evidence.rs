@@ -960,7 +960,9 @@ pub const CURATED_SUPPORTS_SOURCE: &str = "curated_20261209";
 /// that programme with no baseline, which the next evidence pass adopts on
 /// the page as it reads. A sentence the page stops stating then fails like
 /// any fact: the offer is held (`evidence_failed`), its page re-extracted,
-/// and a curated row waits for a person (`curated_review`). Only a row the
+/// and a curated row waits for a person (`curated_review`). A support marked
+/// `"fact": false` (page chrome such as a button label) stays internal
+/// evidence only. Only a row the
 /// migration rewrote (its backup key exists) that is still curated and not
 /// retired, closed or opted out gets them.
 pub async fn seed_curated_supports(conn: &mut sqlx::PgConnection) -> Result<u64> {
@@ -995,7 +997,11 @@ pub async fn seed_curated_supports(conn: &mut sqlx::PgConnection) -> Result<u64>
         if !eligible {
             continue;
         }
-        for sentence in supports.iter().filter_map(|s| s["sentence"].as_str()) {
+        for sentence in supports
+            .iter()
+            .filter(|s| s["fact"].as_bool() != Some(false))
+            .filter_map(|s| s["sentence"].as_str())
+        {
             inserted += insert_seed_fragment_from(
                 &mut *conn,
                 id,
@@ -2875,13 +2881,23 @@ pub const CURATED_ADOPT_WITHIN_DAYS: i32 = 7;
 /// shadow window, fingerprint and pending section dropped, a fresh adoption
 /// window, published), and its source is checked at once, so the next
 /// evidence pass adopts and confirms them instead of hiding the row again.
-/// A quote the page no longer states still fails there. Returns the facts
-/// re-baselined.
+/// A fact whose quote the page no longer stated at its last check
+/// (`quote_missing`) is retired, not re-published: it would fail again on
+/// the next pass and hide the approved row. Returns the facts re-baselined;
+/// with none left the caller refuses the approval.
 pub async fn rebaseline_curated(
     tx: &mut Transaction<'_, Postgres>,
     program_id: Uuid,
     candidate_id: Uuid,
 ) -> std::result::Result<u64, sqlx::Error> {
+    sqlx::query(
+        "UPDATE corporate_offer_facts SET status = 'retired', updated_at = now()
+         WHERE program_id = $1 AND status <> 'retired' AND last_outcome = $2",
+    )
+    .bind(program_id)
+    .bind(FactOutcome::QuoteMissing.label())
+    .execute(&mut **tx)
+    .await?;
     let facts = sqlx::query(
         "UPDATE corporate_offer_facts
          SET status = 'published', window_signature = NULL, shadow_window_signature = NULL,

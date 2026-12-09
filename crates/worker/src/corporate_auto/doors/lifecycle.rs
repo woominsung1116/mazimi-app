@@ -364,13 +364,10 @@ pub async fn publish_hub(
                 // H1), written as the first publish writes them.
                 let (shown, evidence) =
                     door_text(&mut tx, &door.grantor_name, &row, &holder).await?;
-                sqlx::query(
-                    "UPDATE programs SET title = $2, summary = $3, eligibility_condition = $4,
-                                         benefit_valid_until = $5, source_verified_at = now(), updated_at = now(),
-                                         normalized_payload = COALESCE(normalized_payload, '{}'::jsonb)
-                                             || jsonb_build_object('display_evidence', $6::text)
-                     WHERE id = $1 AND normalized_payload->>'display' IS DISTINCT FROM 'curated'",
-                )
+                sqlx::query(&format!(
+                    "UPDATE programs SET {DOOR_TEXT_SET}, source_verified_at = now(), updated_at = now()
+                     WHERE id = $1"
+                ))
                 .bind(program)
                 .bind(&shown.title)
                 .bind(&shown.summary)
@@ -463,6 +460,21 @@ pub async fn publish_hub(
     Ok((published, hidden))
 }
 
+/// How a door write sets a programme's text ($2 title, $3 summary,
+/// $4 condition, $6 internal evidence) and end date ($5): the first publish
+/// of a returning row and every confirming re-read write the same way. A
+/// row a person wrote (`display = 'curated'`) keeps its text; its end date
+/// still follows the hub.
+const DOOR_TEXT_SET: &str = "
+    title = CASE WHEN normalized_payload->>'display' = 'curated' THEN title ELSE $2 END,
+    summary = CASE WHEN normalized_payload->>'display' = 'curated' THEN summary ELSE $3 END,
+    eligibility_condition = CASE WHEN normalized_payload->>'display' = 'curated'
+                                 THEN eligibility_condition ELSE $4 END,
+    normalized_payload = CASE WHEN normalized_payload->>'display' = 'curated' THEN normalized_payload
+                              ELSE COALESCE(normalized_payload, '{}'::jsonb)
+                                   || jsonb_build_object('display_evidence', $6::text) END,
+    benefit_valid_until = $5";
+
 /// A ledger row's public text ([`door_display`]) and its internal
 /// evidence (the row's line as the hub shows it, never shown): one source
 /// for the first publish and every confirming re-read.
@@ -518,15 +530,12 @@ async fn write_programme(
     let source_id = format!("door:{}:{}", door.id, &row.offer_key[..24]);
     let program: Uuid = match row.program_id {
         Some(existing) => {
-            sqlx::query(
+            sqlx::query(&format!(
                 "UPDATE programs SET is_active = true, program_status = 'always_open', source_health = 'current',
-                                     retired_at = NULL, retirement_reason = NULL,
-                                     title = $2, summary = $3, eligibility_condition = $4,
-                                     benefit_valid_until = $5, source_verified_at = now(), updated_at = now(),
-                                     normalized_payload = COALESCE(normalized_payload, '{}'::jsonb)
-                                         || jsonb_build_object('display_evidence', $6::text)
-                 WHERE id = $1",
-            )
+                                     retired_at = NULL, retirement_reason = NULL, {DOOR_TEXT_SET},
+                                     source_verified_at = now(), updated_at = now()
+                 WHERE id = $1"
+            ))
             .bind(existing)
             .bind(&title)
             .bind(&summary)

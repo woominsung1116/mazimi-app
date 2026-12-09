@@ -3897,8 +3897,11 @@ fn fixes_20261209_cover_the_23_offers_in_our_own_words() {
                     "{key}: {support}"
                 );
             }
+            // A number rests on a sentence registered as a fact, never on
+            // page chrome kept as internal evidence only (`"fact": false`).
             let shown: Vec<&str> = supports
                 .iter()
+                .filter(|s| s["fact"].as_bool() != Some(false))
                 .filter_map(|s| s["shown"].as_str())
                 .collect();
             for (field, text) in texts(fix) {
@@ -4391,7 +4394,11 @@ async fn fixes_20261209_apply_once_hide_without_deleting_and_quote_nothing() {
     let supports = |key: &str| {
         spec.iter().find(|f| f["key"] == key).unwrap()["evidence"]["supports"]
             .as_array()
-            .map_or(0, Vec::len) as i64
+            .map_or(0, |s| {
+                s.iter()
+                    .filter(|s| s["fact"].as_bool() != Some(false))
+                    .count()
+            }) as i64
     };
     let facts = |pid: Uuid| {
         sqlx::query_as::<_, (i64, i64)>(
@@ -4407,6 +4414,28 @@ async fn fixes_20261209_apply_once_hide_without_deleting_and_quote_nothing() {
     assert_eq!(facts(spotify).fetch_one(&mut *tx).await.unwrap().0, 0);
     assert_eq!(facts(miro).fetch_one(&mut *tx).await.unwrap().0, 0);
     assert!(seeded_facts >= n.0 as u64);
+    // Page chrome (`"fact": false`) is never a fact.
+    let chrome: Vec<String> = spec
+        .iter()
+        .flat_map(|f| {
+            f["evidence"]["supports"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .filter(|s| s["fact"].as_bool() == Some(false))
+        .filter_map(|s| s["sentence"].as_str().map(str::to_string))
+        .collect();
+    assert!(!chrome.is_empty());
+    let chrome_facts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM corporate_offer_facts WHERE evidence_source = $1 AND quote = ANY($2)",
+    )
+    .bind(CURATED_SUPPORTS_SOURCE)
+    .bind(&chrome)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(chrome_facts, 0);
     assert_eq!(seed_curated_supports(&mut tx).await.unwrap(), 0, "once");
 
     tx.rollback().await.unwrap();

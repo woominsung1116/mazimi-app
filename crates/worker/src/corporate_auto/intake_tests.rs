@@ -2285,6 +2285,18 @@ async fn published_door_page(pool: &PgPool) -> (Fixture, Uuid, Uuid) {
     (f, c, program)
 }
 
+/// Ends a [`published_door_page`] test: its programme holds its (issuer,
+/// redeem brand) identity, which would keep a door test's hub offer of the
+/// same pair from publishing later in the run.
+async fn drop_door_page(pool: &PgPool, f: &Fixture, program: Uuid) {
+    retire(pool, f).await;
+    sqlx::query("DELETE FROM programs WHERE id = $1")
+        .bind(program)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 /// Code review H-8 / verify F5: a held brand-scope programme whose quote is
 /// gone is re-adopted through the publish gate. The stored condition's
 /// holder template and our note are server text, checked against the
@@ -2351,7 +2363,7 @@ async fn brand_scope_offer_after_hold(stored_condition: Option<&str>) {
     if stored_condition.is_some() {
         assert_ne!(last(&pool, c).await.0, "published");
         assert!(!active, "a page line in the condition is not ours to show");
-        retire(&pool, &f).await;
+        drop_door_page(&pool, &f, program).await;
         return;
     }
     assert_eq!(
@@ -2371,7 +2383,7 @@ async fn brand_scope_offer_after_hold(stored_condition: Option<&str>) {
         condition.as_deref(),
         Some("SK텔레콤 휴대폰 이용 고객 · 세부 조건은 공식 페이지에서 확인")
     );
-    retire(&pool, &f).await;
+    drop_door_page(&pool, &f, program).await;
 }
 
 /// Code review H-8: the weekly audit reads a door page's programme under
@@ -2404,7 +2416,7 @@ async fn weekly_audit_reads_brand_scope_offer() {
         (1, 0, 0),
         "{summary:?}"
     );
-    retire(&pool, &f).await;
+    drop_door_page(&pool, &f, program).await;
 }
 
 // ── F4: every hold class has one exit, through one queue ─────────────────

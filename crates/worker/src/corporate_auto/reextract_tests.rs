@@ -1441,6 +1441,13 @@ async fn every_public_field_must_be_verified_before_publishing() {
             assert!(shown(&pool, &f).await.0, "{setup}");
             if setup.contains("conditions") {
                 assert_eq!(conditions(&pool, &f).await, None, "{setup}");
+                // The overwritten value stays on the proposal.
+                assert_eq!(
+                    p[0].gates["publish"]["replaced_conditions"], "1인 1회",
+                    "{setup}"
+                );
+            } else {
+                assert!(p[0].gates["publish"]["replaced_conditions"].is_null());
             }
         } else {
             assert_eq!(s.published, 0, "{setup}");
@@ -1874,13 +1881,42 @@ async fn a_curated_row_takes_new_evidence_and_waits_for_a_person() {
     assert!(!shown().await.unwrap());
     assert_eq!(open_holds().await.unwrap(), ["curated_review"]);
 
-    // A person approves it (what the source review does).
+    // Review 12-09 round 4: a seeded sentence the page no longer states
+    // (a support registered as a fact) fails its check while the row waits.
+    sqlx::query(
+        "INSERT INTO corporate_offer_facts (program_id, fact_type, value, quote, quote_key, channel,
+                                           evidence_source, status, adopt_before)
+         VALUES ($1, 'presence', '{}', '픽스처카페 평일 오전 20% 추가 할인', repeat('c', 64), 'page',
+                 $2, 'published', now() + interval '60 days')",
+    )
+    .bind(f.program_id)
+    .bind(crate::corporate_auto::evidence::CURATED_SUPPORTS_SOURCE)
+    .execute(&pool)
+    .await
+    .unwrap();
+    evidence_pass(&pool, &f).await;
+    let vanished = || {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT status, last_outcome FROM corporate_offer_facts
+             WHERE program_id = $1 AND quote_key = repeat('c', 64)",
+        )
+        .bind(f.program_id)
+        .fetch_one(&pool)
+    };
+    assert_eq!(
+        vanished().await.unwrap().1.as_deref(),
+        Some("quote_missing")
+    );
+
+    // A person approves it (what the source review does): the vanished
+    // sentence is retired, not re-published.
     let mut tx = pool.begin().await.unwrap();
     let rebaselined =
         crate::corporate_auto::evidence::rebaseline_curated(&mut tx, f.program_id, f.candidate_id)
             .await
             .unwrap();
     assert_eq!(rebaselined as i64, live);
+    assert_eq!(vanished().await.unwrap().0, "hidden", "not yet committed");
     sqlx::query(
         "UPDATE program_source_holds SET resolved_at = now(), resolution = 'confirmed_unchanged'
          WHERE program_id = $1 AND resolved_at IS NULL",
@@ -1890,7 +1926,17 @@ async fn a_curated_row_takes_new_evidence_and_waits_for_a_person() {
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE programs SET is_active = true, program_status = 'always_open', retirement_reason = NULL
+        "UPDATE program_source_monitors SET verification_state = 'current', change_detected_at = NULL,
+                verified_at = now()
+         WHERE program_id = $1",
+    )
+    .bind(f.program_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE programs SET is_active = true, program_status = 'always_open', retirement_reason = NULL,
+                source_health = 'current', source_change_detected_at = NULL
          WHERE id = $1",
     )
     .bind(f.program_id)
@@ -1904,6 +1950,7 @@ async fn a_curated_row_takes_new_evidence_and_waits_for_a_person() {
     assert!(shown().await.unwrap(), "re-hidden after approval");
     assert!(open_holds().await.unwrap().is_empty());
     assert_eq!(read().await.unwrap(), text);
+    assert_eq!(vanished().await.unwrap().0, "retired");
     cleanup(&pool, &f).await;
 }
 

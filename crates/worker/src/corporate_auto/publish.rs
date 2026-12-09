@@ -578,6 +578,9 @@ pub enum Published {
     Restored {
         program_id: Uuid,
         facts: usize,
+        /// The stored conditions the publish overwrote (kept on the
+        /// proposal, so a replaced text can be read back), when they differ.
+        replaced_conditions: Option<String>,
     },
     Refused(String),
     /// Side-table rows shown on the detail page that cannot be re-checked.
@@ -595,8 +598,17 @@ pub enum Published {
 impl Published {
     pub fn to_json(&self) -> Value {
         match self {
-            Self::Restored { program_id, facts } => {
-                json!({"outcome": "restored", "program_id": program_id, "facts": facts})
+            Self::Restored {
+                program_id,
+                facts,
+                replaced_conditions,
+            } => {
+                let mut gate =
+                    json!({"outcome": "restored", "program_id": program_id, "facts": facts});
+                if let Some(old) = replaced_conditions {
+                    gate["replaced_conditions"] = json!(old);
+                }
+                gate
             }
             Self::Refused(reason) => json!({"outcome": "refused", "reason": reason}),
             Self::HeldForReview { program_id, facts } => {
@@ -2186,6 +2198,10 @@ pub async fn publish(
             Ok(Published::Restored {
                 program_id,
                 facts: quotes.len(),
+                replaced_conditions: programme
+                    .benefit_conditions
+                    .clone()
+                    .filter(|old| shown.benefit_conditions.as_ref() != Some(old)),
             })
         }
         Err(reason) => {

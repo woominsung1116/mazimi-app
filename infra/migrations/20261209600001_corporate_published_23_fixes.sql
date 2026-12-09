@@ -28,7 +28,9 @@
 --   instructions asked to confirm, are `evidence.supports`, copied to the
 --   backup's `after.evidence` (internal, never served). The worker registers
 --   each of them as a fact of the row (evidence.rs seed_curated_supports),
---   so a sentence the page stops stating holds the row for a person. Only
+--   so a sentence the page stops stating holds the row for a person; a
+--   support marked `"fact": false` (a button or form label, a link fragment:
+--   page chrome, not an offer term) stays internal evidence only. Only
 --   sentences the evidence reader sees are supports: a claim resting on a
 --   collapsed panel is not shown. Pages that answered with a bot wall
 --   (Canva, Miro: `403, not read`) give no page-only number; their text says
@@ -149,7 +151,7 @@ DECLARE
    "summary": "학생은 Imgbot을 공개, 비공개 GitHub 저장소에 무료로 설치해 저장소 이미지 용량을 자동으로 줄일 수 있습니다.",
    "conditions": "GitHub 학생 인증 필요 · 무료로 쓸 수 있는 기간은 공식 페이지에서 확인"},
   {"key": "dashlane", "kind": "edit", "id": "9d85a783-8f94-4714-afdd-6f5a4d948838", "host": "dashlane.com",
-   "evidence": {"url": "https://www.dashlane.com/github-students", "read_at": "2026-12-09T05:13:03Z", "sha256": "379e64c850d1d8a69d576f7f4d368f104ed76343385a4fa3efd217ed8903cdc8", "supports": [{"shown": "6개월", "sentence": "Github student developer pack offer: 6 months of free Dashlane Premium"}, {"shown": "학생 이메일", "sentence": "Enter your student email*"}]},
+   "evidence": {"url": "https://www.dashlane.com/github-students", "read_at": "2026-12-09T05:13:03Z", "sha256": "379e64c850d1d8a69d576f7f4d368f104ed76343385a4fa3efd217ed8903cdc8", "supports": [{"shown": "6개월", "sentence": "Github student developer pack offer: 6 months of free Dashlane Premium"}, {"shown": "학생 이메일", "sentence": "Enter your student email*", "fact": false}]},
    "summary": "GitHub Student Developer Pack을 가진 학생은 Dashlane Premium을 6개월 동안 무료로 이용할 수 있습니다.",
    "conditions": "GitHub Student Developer Pack 보유 학생 · 신청할 때 Dashlane 계정이 없어야 함 · 학생 이메일로 신청"},
   {"key": "deepscan", "kind": "edit", "id": "04e8de5e-cd27-4887-b141-2651856f73d4", "host": "deepscan.io",
@@ -157,7 +159,7 @@ DECLARE
    "summary": "GitHub Student Developer Pack에 등록된 학생은 DeepScan을 6개월 동안 무료로 체험할 수 있습니다.",
    "conditions": "GitHub Student Developer Pack 등록 학생 · 1인당 1회 · DeepScan 기본 체험과 중복 적용 불가 · 무료 요금제 팀으로 신청"},
   {"key": "native_instruments", "kind": "edit", "id": "71438af3-b041-49f8-8391-1bb98b8679a0", "host": "native-instruments.com",
-   "evidence": {"url": "https://www.native-instruments.com/pages/native-instruments-for-students-and-teachers", "read_at": "2026-12-09T05:13:04Z", "sha256": "a01458c1c441a8341aa94a212e343adafefae410d25bc58507c713a1b1b4ee73", "supports": [{"shown": "360 Plus 50%", "sentence": "50% off 360 Plus"}, {"shown": "360 Pro 50%", "sentence": "50% off 360 Pro"}, {"shown": "학생", "sentence": "For students"}, {"shown": "이메일로 받은 할인 코드", "sentence": "Once verified, you will receive an email from identit-E with a EDU voucher code for the chosen product."}]},
+   "evidence": {"url": "https://www.native-instruments.com/pages/native-instruments-for-students-and-teachers", "read_at": "2026-12-09T05:13:04Z", "sha256": "a01458c1c441a8341aa94a212e343adafefae410d25bc58507c713a1b1b4ee73", "supports": [{"shown": "360 Plus 50%", "sentence": "50% off 360 Plus"}, {"shown": "360 Pro 50%", "sentence": "50% off 360 Pro"}, {"shown": "학생", "sentence": "For students", "fact": false}, {"shown": "이메일로 받은 할인 코드", "sentence": "Once verified, you will receive an email from identit-E with a EDU voucher code for the chosen product."}]},
    "title": "Native Instruments 360 학생 50% 할인",
    "summary": "학생은 Native Instruments 360 Plus, 360 Pro 구독을 50% 할인받을 수 있습니다. 결제 금액과 학생 인증 방법은 공식 페이지에서 확인해야 합니다.",
    "conditions": "학생 인증 필요 · 인증 후 이메일로 받은 할인 코드를 결제할 때 입력 · 대상은 360 Plus, 360 Pro 구독"},
@@ -167,7 +169,7 @@ DECLARE
    "summary": "iPhone, iPad용 Git 앱 Working Copy의 Pro 기능을 학생 GitHub 계정으로 로그인한 동안 무료로 쓸 수 있습니다.",
    "conditions": "GitHub Student Developer Pack 학생 · 학생 GitHub 계정으로 로그인한 동안 Pro 기능 무료"},
   {"key": "popsql", "kind": "edit", "id": "f8ac7f1a-d3e1-459b-991d-994727b2a99f", "host": "popsql.com",
-   "evidence": {"url": "https://popsql.com/github-students", "read_at": "2026-12-09T05:13:05Z", "sha256": "3da0dbd2047abef3254d7958046f2b2b32c61fa8d4de9a167c2689943428da87", "supports": [{"shown": "Business 요금제를 무료로", "sentence": "We've partnered with GitHub Education to offer students enrolled in the GitHub Student Developer Pack our Business plan for free."}, {"shown": "GitHub 계정으로 가입", "sentence": "Sign up with GitHub"}]},
+   "evidence": {"url": "https://popsql.com/github-students", "read_at": "2026-12-09T05:13:05Z", "sha256": "3da0dbd2047abef3254d7958046f2b2b32c61fa8d4de9a167c2689943428da87", "supports": [{"shown": "Business 요금제를 무료로", "sentence": "We've partnered with GitHub Education to offer students enrolled in the GitHub Student Developer Pack our Business plan for free."}, {"shown": "GitHub 계정으로 가입", "sentence": "Sign up with GitHub", "fact": false}]},
    "summary": "GitHub Student Developer Pack에 등록된 학생은 PopSQL Business 요금제를 무료로 이용할 수 있습니다.",
    "conditions": "GitHub Student Developer Pack 등록 학생 · GitHub 계정으로 가입"},
   {"key": "reason_studios", "kind": "edit", "id": "f4fba7ac-b527-4f55-aec6-7e8303c59e3e", "host": "reasonstudios.com",
@@ -175,8 +177,8 @@ DECLARE
    "summary": "음악을 공부하는 학생은 Reason+ 연간 구독이나 Reason 영구 라이선스를 50% 할인받을 수 있습니다. 이메일로 학생임을 알리고 학생증으로 확인받으면 쿠폰 코드를 받습니다.",
    "conditions": "음악을 공부하는 학생 · 이메일로 재학 중인 학교를 알리고 학생증으로 확인"},
   {"key": "skt_cgv", "kind": "edit", "id": "7a1c2e30-6b1f-4f7e-9d61-0c3e9a5b1101", "host": "m.tworld.co.kr",
-   "evidence": {"url": "https://m.tworld.co.kr/product/callplan?prod_id=NA00009829", "read_at": "2026-12-09T05:13:20Z", "sha256": "7f78b90004b877a7e93c9d7fa380a4f19f40e9db4ff8a809a3e0a51fff4d93e5", "supports": [{"shown": "만 34세 이하", "sentence": "만 34세 이하 베스트/ 라이트 요금제 가입 고객님께 제공됩니다."}, {"shown": "한 달에 1장 50%", "sentence": "CGV 영화 관람권 월 1장 50% 할인"}, {"shown": "T 멤버십 앱 청년 혜택 페이지에서 예매", "sentence": "T 멤버십 앱의 청년 혜택 신청 페이지"}, {"shown": "T 멤버십 앱 청년 혜택 페이지에서 예매", "sentence": "에서 커피 쿠폰 다운로드 및 영화 예매 가능"}]},
-   "summary": "SK텔레콤 베스트, 라이트 요금제를 쓰는 만 34세 이하 고객은 T 멤버십 앱 청년 혜택 페이지에서 CGV 영화 관람권을 한 달에 1장 50% 할인받아 예매할 수 있습니다.",
+   "evidence": {"url": "https://m.tworld.co.kr/product/callplan?prod_id=NA00009829", "read_at": "2026-12-09T05:13:20Z", "sha256": "7f78b90004b877a7e93c9d7fa380a4f19f40e9db4ff8a809a3e0a51fff4d93e5", "supports": [{"shown": "만 34세 이하", "sentence": "만 34세 이하 베스트/ 라이트 요금제 가입 고객님께 제공됩니다."}, {"shown": "월 1장 50%", "sentence": "CGV 영화 관람권 월 1장 50% 할인"}, {"shown": "T 멤버십 앱 청년 혜택 페이지에서 예매", "sentence": "T 멤버십 앱의 청년 혜택 신청 페이지", "fact": false}, {"shown": "T 멤버십 앱 청년 혜택 페이지에서 예매", "sentence": "에서 커피 쿠폰 다운로드 및 영화 예매 가능", "fact": false}]},
+   "summary": "SK텔레콤 베스트, 라이트 요금제를 쓰는 만 34세 이하 고객은 T 멤버십 앱 청년 혜택 페이지에서 CGV 영화 관람권을 월 1장 50% 할인받아 예매할 수 있습니다.",
    "eligibility": "만 34세 이하 SK텔레콤 베스트, 라이트 요금제 이용 고객",
    "conditions": "만 34세 이하 SK텔레콤 베스트, 라이트 요금제 이용 고객 · T 멤버십 앱 청년 혜택 페이지에서 예매 · 대상 영화와 예매 조건은 공식 페이지에서 확인"},
   {"key": "skt_roaming", "kind": "edit", "id": "7a1c2e30-6b1f-4f7e-9d61-0c3e9a5b1102", "host": "m.tworld.co.kr",

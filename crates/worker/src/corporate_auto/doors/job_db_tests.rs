@@ -662,6 +662,39 @@ async fn a_reread_rewrites_a_shown_hub_offer_from_its_row() {
         );
         assert!(summary.ends_with(&date), "{subject}: {summary}");
     }
+
+    // Review 12-09 round 4 LOW-2: a row a person wrote keeps its text on a
+    // confirming re-read; its end date still follows the hub.
+    sqlx::query(
+        "UPDATE programs SET title = '사람이 쓴 제목', summary = '사람이 쓴 요약',
+                eligibility_condition = '사람이 쓴 조건',
+                normalized_payload = normalized_payload || '{\"display\": \"curated\"}'::jsonb
+         WHERE id = $1",
+    )
+    .bind(program)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let written = shown().await;
+    due_now(&pool, id).await;
+    run_with(
+        &pool,
+        &live,
+        &serve(page("최대 50% 할인", "2099.10.31")),
+        spacing(),
+        Some(&[id]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown().await, written);
+    let until: Option<String> = sqlx::query_scalar(
+        "SELECT (benefit_valid_until AT TIME ZONE 'Asia/Seoul')::date::text FROM programs WHERE id = $1",
+    )
+    .bind(program)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(until.as_deref(), Some("2099-10-31"));
 }
 
 /// Review §4.5: a display opt-out of the redeem brand's own domain hides
@@ -1726,6 +1759,13 @@ async fn a_redeem_brand_without_a_source_domain_can_opt_out() {
     let (id, _, _, _) = published_hub(&pool).await;
     let gongcha = brand(&pool, "gongcha").await;
     let host = format!("gongcha-{}.example", Uuid::new_v4().simple());
+    let official: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT target_key, official_domain FROM brand_discovery_targets WHERE brand_id = $1",
+    )
+    .bind(gongcha)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE brand_discovery_targets SET official_domain = $2 WHERE brand_id = $1")
         .bind(gongcha)
         .bind(&host)
@@ -1757,6 +1797,16 @@ async fn a_redeem_brand_without_a_source_domain_can_opt_out() {
         .execute(&pool)
         .await
         .unwrap();
+    for (target, domain) in official {
+        sqlx::query(
+            "UPDATE brand_discovery_targets SET official_domain = $2 WHERE target_key = $1",
+        )
+        .bind(target)
+        .bind(domain)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
 }
 
 /// Code review B3: with two active `SK텔레콤` brand rows (the SKT 청년 seeds

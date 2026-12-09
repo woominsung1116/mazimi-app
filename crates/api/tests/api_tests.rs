@@ -4604,6 +4604,29 @@ async fn approving_a_curated_row_rebaselines_its_facts_and_needs_one() {
     .unwrap();
     assert_eq!(still_held, (false, 1));
 
+    // Review 12-09 round 4: a fact whose quote the page no longer stated is
+    // not evidence to re-publish; with only that one the approval is still
+    // refused, and the refusal changes nothing.
+    sqlx::query(
+        "INSERT INTO corporate_offer_facts (program_id, fact_type, quote, quote_key, evidence_source, status,
+                                           last_outcome, adopt_before)
+         VALUES ($1, 'presence', 'Sign up with GitHub', repeat('d', 64), 'test', 'hidden',
+                 'quote_missing', now() - interval '30 days')",
+    )
+    .bind(program_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(review().await.unwrap().status(), 409);
+    let vanished = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM corporate_offer_facts WHERE program_id = $1 AND quote_key = repeat('d', 64)",
+        )
+        .bind(program_id)
+        .fetch_one(&pool)
+    };
+    assert_eq!(vanished().await.unwrap(), "hidden");
+
     // A fact whose baseline went stale (window and fingerprint of the old
     // page, hidden by the evidence pass).
     sqlx::query(
@@ -4624,13 +4647,14 @@ async fn approving_a_curated_row_rebaselines_its_facts_and_needs_one() {
     let fact: (String, Option<String>, Value, bool, bool) = sqlx::query_as(
         "SELECT f.status, f.window_signature, f.anchors, f.adopt_before > now(),
                 (SELECT t.next_check_at <= now() FROM corporate_evidence_targets t WHERE t.candidate_id = $2)
-         FROM corporate_offer_facts f WHERE f.program_id = $1",
+         FROM corporate_offer_facts f WHERE f.program_id = $1 AND f.status <> 'retired'",
     )
     .bind(program_id)
     .bind(candidate_id)
     .fetch_one(&pool)
     .await
     .unwrap();
+    assert_eq!(vanished().await.unwrap(), "retired");
     assert_eq!(
         fact,
         (
