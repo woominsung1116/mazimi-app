@@ -155,7 +155,7 @@ pub async fn sync_only(
 ) -> anyhow::Result<SyncSummary> {
     let programs: Vec<ProgramInput> = sqlx::query_as(
         "SELECT p.id, p.source_type, p.official_url, p.raw_payload,
-                CASE WHEN p.source_type='gov_benefits' THEN s.raw_payload->'detail' END AS detail,
+                CASE WHEN p.source_type IN ('gov_benefits','national_welfare') THEN s.raw_payload->'detail' END AS detail,
                 ls.input_hash
          FROM current_programs p
          LEFT JOIN program_link_selections ls ON ls.program_id=p.id
@@ -175,7 +175,7 @@ pub async fn sync_only(
         let empty = Value::Null;
         let raw = p.raw_payload.as_ref().unwrap_or(&empty);
         // The snapshot always carries the latest read; `detail` is absent
-        // when the gov24 detail call failed (kept, not removed).
+        // when the gov24 or 복지로 detail call failed (kept, not removed).
         let detail = p.detail.as_ref().filter(|d| d.is_object());
         let mut extracted = candidates::extract(
             &p.source_type,

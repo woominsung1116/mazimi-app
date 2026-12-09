@@ -187,6 +187,92 @@ impl Builder {
     }
 }
 
+/// A portal detail page built from the record's own id, one row per
+/// platform. Each pattern is the page the platform itself links for that id
+/// (the source's own URL field carries the same shape where it is filled:
+/// 온통청년 `ythPlcyDetail/{plcyNo}`, 정부24 `상세조회URL`, 복지로
+/// `servDtlLink` with 01 = 중앙부처 and 02 = 지자체), so a record whose URL
+/// field is empty or not HTTPS still reaches its own page, never a homepage.
+struct PlatformDetail {
+    source_type: &'static str,
+    field: &'static str,
+    id_key: &'static str,
+    prefix: &'static str,
+    suffix: &'static str,
+}
+
+const PLATFORM_DETAILS: &[PlatformDetail] = &[
+    PlatformDetail {
+        source_type: "youth_center",
+        field: "youthcenter_detail",
+        id_key: "plcyNo",
+        prefix: "https://www.youthcenter.go.kr/youthPolicy/ythPlcyTotalSearch/ythPlcyDetail/",
+        suffix: "",
+    },
+    PlatformDetail {
+        source_type: "gov_benefits",
+        field: "gov24_detail",
+        id_key: "서비스ID",
+        prefix: "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/",
+        suffix: "",
+    },
+    PlatformDetail {
+        source_type: "national_welfare",
+        field: "bokjiro_detail",
+        id_key: "servId",
+        prefix:
+            "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=",
+        suffix: "&wlfareInfoReldBztpCd=01",
+    },
+    PlatformDetail {
+        source_type: "local_welfare",
+        field: "bokjiro_detail",
+        id_key: "servId",
+        prefix:
+            "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=",
+        suffix: "&wlfareInfoReldBztpCd=02",
+    },
+];
+/// Ids are short alphanumerics (`WLF00000024`, `000000465790`,
+/// `20261019005400214010`); anything else builds no URL.
+const MAX_ID_LEN: usize = 40;
+
+/// The platform detail URL of one record and its id, if its source has one.
+pub fn platform_detail(source_type: &str, raw: &Value) -> Option<(&'static str, String, String)> {
+    let row = PLATFORM_DETAILS
+        .iter()
+        .find(|p| p.source_type == source_type)?;
+    let id = text_of(raw, row.id_key)?.trim();
+    (!id.is_empty() && id.len() <= MAX_ID_LEN && id.chars().all(|c| c.is_ascii_alphanumeric()))
+        .then(|| {
+            (
+                row.field,
+                format!("{}{id}{}", row.prefix, row.suffix),
+                id.to_string(),
+            )
+        })
+}
+
+/// Field of the 복지로 detail's related homepages.
+pub const HOMEPAGE_FIELD: &str = "inqplHmpgReldList";
+
+impl Builder {
+    /// Adds the record's platform page unless a source field already links
+    /// that platform's page of the same id (in whatever URL shape).
+    fn platform_detail(&mut self, source_type: &str, raw: &Value) {
+        let built = platform_detail(source_type, raw).filter(|(_, url, id)| {
+            let kind = super::classify::portal_kind(url);
+            !self.found.iter().any(|(_, found, free, _)| {
+                !free && super::classify::portal_kind(found) == kind && found.contains(id.as_str())
+            })
+        });
+        match built {
+            Some((field, url, _)) => self.field(field, Some(&url)),
+            None => self.skip(),
+        }
+    }
+}
+
 /// Output of [`extract`].
 #[derive(Debug, Default)]
 pub struct Extracted {
@@ -197,7 +283,8 @@ pub struct Extracted {
 }
 
 /// Candidates of one programme. `detail` is the gov24 `serviceDetail` row
-/// (`None` when it was not read); `approved` lists approved source domains.
+/// or the kept 복지로 (중앙부처) detail (`None` when it was not read);
+/// `approved` lists approved source domains.
 pub fn extract(
     source_type: &str,
     official_url: Option<&str>,
@@ -217,15 +304,7 @@ pub fn extract(
             b.field("refUrlAddr2", text_of(raw, "refUrlAddr2"));
             b.text("plcyAplyMthdCn_text", text_of(raw, "plcyAplyMthdCn"));
             b.text("etcMttrCn_text", text_of(raw, "etcMttrCn"));
-            let plcy =
-                text_of(raw, "plcyNo").filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric()));
-            b.field(
-                "youthcenter_detail",
-                plcy.map(|n| {
-                    format!("https://www.youthcenter.go.kr/youthPolicy/ythPlcyTotalSearch/ythPlcyDetail/{n}")
-                })
-                .as_deref(),
-            );
+            b.platform_detail(source_type, raw);
         }
         "gov_benefits" => {
             match detail {
@@ -244,6 +323,36 @@ pub fn extract(
         _ => {}
     }
     b.field("official_url", official_url);
+    // Added after every field that existed before them, so the ranks of the
+    // older fields (and the stored input hash of programmes that gain
+    // nothing) stay as they were.
+    match source_type {
+        "gov_benefits" | "local_welfare" | "national_welfare" => {
+            b.platform_detail(source_type, raw)
+        }
+        _ => {}
+    }
+    if source_type == "national_welfare" {
+        // The 복지로 detail's related homepages: the agency's own site.
+        // `None`: the detail was not read; its stored candidates are kept.
+        let base = b.next_base();
+        match detail {
+            Some(row) => {
+                let urls = row
+                    .get(crate::sources::national_welfare::HOMEPAGES_KEY)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(normalize)
+                    .take(MAX_TEXT_URLS);
+                for (k, url) in urls.enumerate() {
+                    b.found.push((HOMEPAGE_FIELD, url, false, base + k as i16));
+                }
+            }
+            None => unknown_fields.push(HOMEPAGE_FIELD),
+        }
+    }
 
     // Hosts the source itself named for this programme.
     let agency: Vec<String> = b
@@ -402,6 +511,146 @@ mod tests {
         let e = extract("gov_benefits", None, &raw, None, &[]);
         assert_eq!(e.unknown_fields, vec!["온라인신청사이트URL"]);
         assert_eq!(e.candidates.len(), 1);
+    }
+
+    /// One table of platform detail pages: built from the record's own id
+    /// when no source field links that page, never from a malformed id, and
+    /// ranked after every older field so their ranks do not move.
+    #[test]
+    fn platform_detail_pages_are_built_from_the_record_id_only_when_missing() {
+        // 정부24: no 상세조회URL in this read.
+        let e = extract(
+            "gov_benefits",
+            None,
+            &json!({"서비스ID": "000000465790"}),
+            Some(&json!({})),
+            &[],
+        );
+        assert_eq!(
+            urls(&e),
+            vec![(
+                "gov24_detail",
+                "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/000000465790",
+                // gov.kr is not under .go.kr: the same origin as 상세조회URL.
+                Origin::Agency
+            )]
+        );
+        // The source's own detail link of the same id wins; nothing is added.
+        let raw = json!({"서비스ID": "000000465790", "상세조회URL": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/000000465790?x=1"});
+        let e = extract("gov_benefits", None, &raw, Some(&json!({})), &[]);
+        assert_eq!(e.candidates.len(), 1);
+        assert_eq!(e.candidates[0].field, "상세조회URL");
+        // 복지로: 01 = 중앙부처, 02 = 지자체; an http servDtlLink is not offered.
+        let e = extract(
+            "national_welfare",
+            None,
+            &json!({"servId": "WLF00000024", "servDtlLink": "http://www.bokjiro.go.kr/x"}),
+            Some(&json!({})),
+            &[],
+        );
+        assert_eq!(
+            urls(&e),
+            vec![(
+                "bokjiro_detail",
+                "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000024&wlfareInfoReldBztpCd=01",
+                Origin::PublicSector
+            )]
+        );
+        let local = json!({"servId": "WLF00004882"});
+        assert!(
+            extract("local_welfare", None, &local, None, &[]).candidates[0]
+                .url
+                .ends_with("wlfareInfoId=WLF00004882&wlfareInfoReldBztpCd=02")
+        );
+        let linked = json!({"servId": "WLF00004882", "servDtlLink": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00004882"});
+        let e = extract("local_welfare", None, &linked, None, &[]);
+        assert_eq!(e.candidates.len(), 1);
+        assert_eq!(e.candidates[0].field, "servDtlLink");
+        // A malformed id builds nothing.
+        for id in ["", "WLF/../1", "a b", "WLF00004882&x=1", &"9".repeat(41)] {
+            let e = extract("local_welfare", None, &json!({ "servId": id }), None, &[]);
+            assert!(e.candidates.is_empty(), "{id}");
+        }
+        // Older fields keep their ranks: official_url still ranks before the
+        // built page.
+        let raw = json!({"servId": "WLF00004882"});
+        let e = extract(
+            "local_welfare",
+            Some("https://www.busan.go.kr/welfare/1"),
+            &raw,
+            None,
+            &[],
+        );
+        assert_eq!(e.candidates[0].field, "official_url");
+        assert_eq!(e.candidates[0].field_rank, FIELD_RANK_STEP);
+        assert_eq!(e.candidates[1].field, "bokjiro_detail");
+    }
+
+    /// The built 복지로 page is the very URL 복지로 serves for the record: the
+    /// two pages fetched from 복지로 (tests/fixtures/apply_links) carry the id
+    /// and business code the URL names, and a production local record's
+    /// servDtlLink (apps/mobile/scripts/apply-steps-fixture.json) is the same
+    /// string. No fixture holds a real 정부24 서비스ID beside its 상세조회URL.
+    #[test]
+    fn built_bokjiro_pages_equal_the_links_bokjiro_itself_serves() {
+        for (source, id, code, html) in [
+            (
+                "national_welfare",
+                "WLF00000078",
+                "01",
+                include_str!("../../tests/fixtures/apply_links/bokjiro_national_online.html"),
+            ),
+            (
+                "local_welfare",
+                "WLF00006018",
+                "02",
+                include_str!("../../tests/fixtures/apply_links/bokjiro_local_offline.html"),
+            ),
+        ] {
+            assert!(html.contains(&format!(
+                r#"\"wlfareInfoId\":\"{id}\",\"wlfareInfoReldBztpCd\":\"{code}\""#
+            )));
+            let (_, url, _) = platform_detail(source, &json!({ "servId": id })).unwrap();
+            assert_eq!(url, format!("https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId={id}&wlfareInfoReldBztpCd={code}"));
+        }
+        let served = "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00002785&wlfareInfoReldBztpCd=02";
+        let raw = json!({"servId": "WLF00002785", "servDtlLink": served});
+        assert_eq!(platform_detail("local_welfare", &raw).unwrap().1, served);
+        // Same URL: one candidate, the source's own field.
+        let e = extract("local_welfare", Some(served), &raw, None, &[]);
+        assert_eq!(
+            urls(&e),
+            vec![("servDtlLink", served, Origin::PublicSector)]
+        );
+    }
+
+    /// The 복지로 (중앙부처) detail's related homepages become candidates;
+    /// an unread detail keeps the stored ones (unknown, not empty).
+    #[test]
+    fn welfare_related_homepages_are_candidates_and_an_unread_detail_is_unknown() {
+        let raw = json!({"servId": "WLF00000024", "servDtlLink": "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000024&wlfareInfoReldBztpCd=01"});
+        let detail = json!({"inqplHmpgReldList": ["https://idolbom.go.kr/", "http://www.old.go.kr/", "https://www.myhome.go.kr/hws/portal/cont/selectContRentalView.do"]});
+        let e = extract("national_welfare", None, &raw, Some(&detail), &[]);
+        let fields: Vec<_> = e
+            .candidates
+            .iter()
+            .map(|c| (c.field, c.url.as_str()))
+            .collect();
+        assert_eq!(
+            fields,
+            vec![
+                ("servDtlLink", "https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000024&wlfareInfoReldBztpCd=01"),
+                (HOMEPAGE_FIELD, "https://idolbom.go.kr/"),
+                (HOMEPAGE_FIELD, "https://www.myhome.go.kr/hws/portal/cont/selectContRentalView.do"),
+            ]
+        );
+        assert!(e.candidates.iter().all(|c| !c.free_text));
+        assert!(e.unknown_fields.is_empty());
+        let e = extract("national_welfare", None, &raw, None, &[]);
+        assert_eq!(e.unknown_fields, vec![HOMEPAGE_FIELD]);
+        // Other sources never read a homepage list.
+        let e = extract("local_welfare", None, &raw, Some(&detail), &[]);
+        assert!(e.candidates.iter().all(|c| c.field != HOMEPAGE_FIELD));
     }
 
     /// The audit's malformed kosaf URLs and the 온통청년 admin console, by rule.

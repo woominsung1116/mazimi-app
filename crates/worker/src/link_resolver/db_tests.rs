@@ -408,3 +408,134 @@ async fn daily_metrics_mark_a_drop_in_application_and_notice_links_degraded() {
         .await
         .unwrap();
 }
+
+/// A national 복지로 programme with its snapshot detail (related homepages).
+async fn welfare_programme(
+    pool: &PgPool,
+    serv: &str,
+    title: &str,
+    homepages: &[&str],
+) -> (Uuid, String, String) {
+    let bokjiro = format!("https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId={serv}&wlfareInfoReldBztpCd=01");
+    let raw = json!({"servId": serv, "servDtlLink": bokjiro});
+    let (id, sid) = programme(pool, "national_welfare", title, Some(&bokjiro), raw.clone()).await;
+    let mut with_detail = raw;
+    with_detail["detail"] = json!({"applmetList": [], "inqplHmpgReldList": homepages});
+    sqlx::query(
+        "INSERT INTO source_snapshots(id,source_name,source_id,content_hash,raw_payload,fetched_at,normalizer_version)
+         VALUES($1,'national_welfare',$2,'h',$3,now(),0)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(&sid)
+    .bind(with_detail)
+    .execute(pool)
+    .await
+    .unwrap();
+    repository::sync_only(pool, Some(&[id]), 10, &[])
+        .await
+        .unwrap();
+    (id, sid, bokjiro)
+}
+
+async fn drop_welfare_snapshots(pool: &PgPool, source_ids: &[String]) {
+    sqlx::query(
+        "DELETE FROM source_snapshots WHERE source_name='national_welfare' AND source_id=ANY($1)",
+    )
+    .bind(source_ids)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A related homepage that names the programme goes deeper than the 복지로
+/// page; a programme without a servDtlLink still reaches its 복지로 page.
+#[tokio::test]
+async fn welfare_detail_homepages_go_deeper_than_the_bokjiro_page() {
+    let pool = pool().await;
+    let n = Uuid::new_v4().simple().to_string();
+    let serv = format!("WLF{}", &n[..10]);
+    let notice = format!("https://www.t{n}.go.kr/youth/rent/view.do?idx=7");
+    let root = format!("https://www.r{n}.go.kr/");
+    let (id, sid, _) =
+        welfare_programme(&pool, &serv, "링크 테스트 청년 월세", &[&notice, &root]).await;
+    let fields: Vec<String> = rows(&pool, id).await.into_iter().map(|r| r.0).collect();
+    assert_eq!(
+        fields,
+        vec![
+            "servDtlLink".to_string(),
+            super::candidates::HOMEPAGE_FIELD.into(),
+            super::candidates::HOMEPAGE_FIELD.into(),
+        ]
+    );
+    apply(&pool, &notice, &page(&notice, "청년 월세 지원 안내", &[])).await;
+    apply(&pool, &root, &page(&root, "기관 홈", &[])).await;
+    let (state, url, kind, _) = selection(&pool, id).await;
+    assert_eq!(
+        (state.as_str(), url.as_deref(), kind.as_deref()),
+        ("selected", Some(notice.as_str()), Some("notice"))
+    );
+
+    // No servDtlLink in the list record: the 복지로 page is built from servId.
+    let (bare, bare_sid) = programme(
+        &pool,
+        "local_welfare",
+        "링크 테스트 지역 복지",
+        None,
+        json!({"servId": serv}),
+    )
+    .await;
+    repository::sync_only(&pool, Some(&[bare]), 10, &[])
+        .await
+        .unwrap();
+    let (state, url, kind, _) = selection(&pool, bare).await;
+    assert_eq!(state, "selected");
+    assert_eq!(kind.as_deref(), Some("information"));
+    assert!(url
+        .unwrap()
+        .ends_with(&format!("wlfareInfoId={serv}&wlfareInfoReldBztpCd=02")));
+    drop_welfare_snapshots(&pool, std::slice::from_ref(&sid)).await;
+    cleanup(&pool, &[id, bare], &[sid, bare_sid]).await;
+}
+
+/// An agency's general page (deep path, title not naming the programme),
+/// alone or shared by two programmes, never replaces their 복지로 pages.
+#[tokio::test]
+async fn an_unnamed_or_shared_related_homepage_keeps_the_bokjiro_page() {
+    let pool = pool().await;
+    let n = Uuid::new_v4().simple().to_string();
+    let general = format!("https://www.h{n}.go.kr/hws/portal/cont/selectContRentalView.do");
+    let (a, a_sid, a_page) = welfare_programme(
+        &pool,
+        &format!("WLF{}", &n[..10]),
+        "링크 테스트 청년 월세",
+        &[&general],
+    )
+    .await;
+    apply(&pool, &general, &page(&general, "임대주택 안내", &[])).await;
+    let (state, url, kind, _) = selection(&pool, a).await;
+    assert_eq!(
+        (state.as_str(), url.as_deref(), kind.as_deref()),
+        ("selected", Some(a_page.as_str()), Some("information"))
+    );
+    // A second, differently titled programme lists the same page: both
+    // keep their own 복지로 page, even when the page names one of them.
+    let (b, b_sid, b_page) = welfare_programme(
+        &pool,
+        &format!("WLF{}", &n[10..20]),
+        "링크 테스트 전세 보증",
+        &[&general],
+    )
+    .await;
+    apply(&pool, &general, &page(&general, "청년 월세 안내", &[])).await;
+    repository::reselect(&pool, a).await.unwrap();
+    assert_eq!(
+        selection(&pool, a).await.1.as_deref(),
+        Some(a_page.as_str())
+    );
+    assert_eq!(
+        selection(&pool, b).await.1.as_deref(),
+        Some(b_page.as_str())
+    );
+    drop_welfare_snapshots(&pool, &[a_sid.clone(), b_sid.clone()]).await;
+    cleanup(&pool, &[a, b], &[a_sid, b_sid]).await;
+}

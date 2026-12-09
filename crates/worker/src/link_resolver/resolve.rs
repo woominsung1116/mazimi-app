@@ -275,6 +275,17 @@ pub fn shown(
             });
         }
     }
+    // An agency homepage the 복지로 detail lists is about this programme only
+    // when its page names it; otherwise it is the agency's general page and
+    // never outranks the programme's own 복지로 page.
+    if view.field == super::candidates::HOMEPAGE_FIELD
+        && kind != Kind::Portal
+        && !page.is_some_and(|p| names_programme(view.programme, &p.title))
+    {
+        kind = Kind::Portal;
+        access = Access::Direct;
+        sub.push_str("+homepage_unnamed");
+    }
     if one_hop {
         // Promoted only when the target is an application by itself (a
         // form or a login gate), the notice it was found on names this
@@ -1005,6 +1016,46 @@ mod tests {
             unconfirmed_hard: false,
             current: false,
         }
+    }
+
+    /// A related homepage from the 복지로 detail is this programme's page
+    /// only when its title names the programme; an agency's general page,
+    /// however deep its path, is a portal and loses to the 복지로 page.
+    #[test]
+    fn a_related_homepage_counts_as_a_notice_only_when_it_names_the_programme() {
+        let url = "https://www.t1.go.kr/hws/portal/cont/selectContRentalView.do";
+        let v = view(
+            url,
+            super::super::candidates::HOMEPAGE_FIELD,
+            Origin::PublicSector,
+            false,
+        );
+        let portal = Some((Kind::Portal, Access::Direct));
+        assert_eq!(
+            label(v, &facts(url, "임대주택 안내 | 마이홈", 0, 0, false)),
+            portal
+        );
+        assert_eq!(
+            label(v, &facts(url, "청년 공간 이용 안내", 0, 0, false)),
+            NOTICE
+        );
+        // A form on an unnamed general page is not this programme's form.
+        assert_eq!(label(v, &facts(url, "온라인 신청", 1, 6, false)), portal);
+        // Not fetched (robots): nothing says it is this programme's page.
+        let ctx = Context {
+            shared: false,
+            nav_count: &none,
+        };
+        assert_eq!(
+            shown(v, Some(&Observation::Blocked), &ctx).map(|s| s.kind),
+            Some(Kind::Portal)
+        );
+        // The same page from another field keeps the classifier's kind.
+        let other = view(url, "servDtlLink", Origin::PublicSector, false);
+        assert_eq!(
+            label(other, &facts(url, "임대주택 안내 | 마이홈", 0, 0, false)),
+            NOTICE
+        );
     }
 
     #[test]

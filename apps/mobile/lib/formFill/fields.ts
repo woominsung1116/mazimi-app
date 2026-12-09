@@ -13,6 +13,7 @@
  */
 
 import { sensitiveRuns } from './digits';
+import { toEnrollmentCode } from '../profileCodes';
 import { cleanSignature, type Signature } from './signature';
 export type { Signature, Stroke } from './signature';
 
@@ -21,7 +22,7 @@ export type FieldKind =
   | 'name' | 'name_en' | 'birth_date' | 'phone' | 'address' | 'email'
   | 'school' | 'major' | 'grade' | 'student_id' | 'application_date'
   | 'rrn' | 'account' | 'bank' | 'account_holder' | 'signature' | 'stamp';
-export type DateFormat = 'YYYY.MM.DD' | 'YYYY-MM-DD' | 'YYYY. MM. DD.' | 'YYYY년 MM월 DD일' | 'YYMMDD';
+export type DateFormat = 'YYYY.MM.DD' | 'YYYY-MM-DD' | 'YYYY. MM. DD.' | 'YYYY년 MM월 DD일' | 'YYMMDD' | 'YYYYMMDD';
 /** One part of a date printed as separate blanks. `year2`: the form prints '20' before the
  * blank ('20  년'), so the box takes the last two digits. Twin of DATE_PARTS in crates/core. */
 export type DatePart = 'year2' | 'year4' | 'month' | 'day';
@@ -29,6 +30,7 @@ export const DATE_PARTS: readonly DatePart[] = ['year2', 'year4', 'month', 'day'
 
 export const FIELD_TYPES: readonly FieldType[] = ['text', 'multiline', 'date', 'checkbox', 'signature', 'stamp'];
 export const FIELD_KINDS: readonly FieldKind[] = ['name', 'name_en', 'birth_date', 'phone', 'address', 'email', 'school', 'major', 'grade', 'student_id', 'application_date', 'rrn', 'account', 'bank', 'account_holder', 'signature', 'stamp'];
+/** Formats a template may name (the server's list). YYYYMMDD is only ever read from a printed label (dateFormatOf). */
 export const DATE_FORMATS: readonly DateFormat[] = ['YYYY.MM.DD', 'YYYY-MM-DD', 'YYYY. MM. DD.', 'YYYY년 MM월 DD일', 'YYMMDD'];
 /** Never prefilled. 예금주 too: the account may be a guardian's, so the user's name is a guess. */
 export const SENSITIVE_KINDS: readonly FieldKind[] = ['rrn', 'account', 'account_holder'];
@@ -151,8 +153,27 @@ export function formatDate(parts: DateParts, format: DateFormat = 'YYYY.MM.DD'):
     case 'YYYY. MM. DD.': return `${y}. ${m}. ${d}.`;
     case 'YYYY년 MM월 DD일': return `${y}년 ${m}월 ${d}일`;
     case 'YYMMDD': return `${y.slice(2)}${m}${d}`;
+    case 'YYYYMMDD': return `${y}${m}${d}`;
     default: return `${y}.${m}.${d}`;
   }
+}
+/**
+ * The format a date box is written in: the one its printed label states
+ * ('생년월일(YYYY-MM-DD)', '(6자리)', '0000년 00월 00일'), else the template's,
+ * else YYYY.MM.DD. Template formats are often the default the field proposer
+ * wrote, while the label is what the form itself prints.
+ */
+const STATED_FORMATS: readonly { format: DateFormat; pattern: RegExp }[] = [
+  { format: 'YYYY-MM-DD', pattern: /yyyy\s*-\s*mm\s*-\s*dd|0000\s*-\s*00\s*-\s*00/i },
+  { format: 'YYYY. MM. DD.', pattern: /yyyy\.\s+mm\.\s+dd|0000\.\s+00\.\s+00/i },
+  { format: 'YYYY.MM.DD', pattern: /yyyy\.mm\.dd|0000\.00\.00/i },
+  { format: 'YYYY년 MM월 DD일', pattern: /yyyy\s*년\s*mm\s*월\s*dd\s*일|0000\s*년\s*00\s*월\s*00\s*일/i },
+  // Before YYMMDD: 'yyyymmdd' contains 'yymmdd'.
+  { format: 'YYYYMMDD', pattern: /yyyymmdd|8\s*자리/i },
+  { format: 'YYMMDD', pattern: /yymmdd|6\s*자리/i },
+];
+export function dateFormatOf(field: Pick<TemplateField, 'label' | 'format'>): DateFormat {
+  return STATED_FORMATS.find(f => f.pattern.test(field.label))?.format ?? field.format ?? 'YYYY.MM.DD';
 }
 /** Reads back any supported format (YYMMDD assumes 19xx/20xx by proximity to today). */
 export function parseDate(value: string, today = new Date()): DateParts | null {
@@ -177,11 +198,14 @@ export function datePart(parts: DateParts, part: DatePart): string {
   }
 }
 /** What the user typed into a date-part box, as the box prints it ('2026' -> '26' in a year2
- * box); unchanged when it is not a plausible value for that part. */
-export function normalizePart(value: string, part: DatePart): string {
+ * box); unchanged when it is not a plausible value for that part. `past`: the date is in the
+ * past (생년월일), so a two-digit year in a 4-digit box takes the century that is not in the
+ * future ('99' -> 1999), the same rule as parseDate's YYMMDD. */
+export function normalizePart(value: string, part: DatePart, past = false, today = new Date()): string {
   const digits = value.replace(/\D+/g, '');
   if (!digits) return value.trim();
   if (part === 'year2') return digits.length === 4 && digits.startsWith('20') ? digits.slice(2) : digits.length <= 2 ? digits.padStart(2, '0') : value.trim();
+  if (part === 'year4' && digits.length === 2 && past) return String((Number(digits) > seoulDate(today).y % 100 ? 1900 : 2000) + Number(digits));
   if (part === 'year4') return digits.length === 2 ? `20${digits}` : digits;
   return digits.length <= 2 ? digits.padStart(2, '0') : value.trim();
 }
@@ -196,7 +220,8 @@ export function seoulDate(now: Date): DateParts {
 // ---------------------------------------------------------------------------
 
 export interface SuggestionContext {
-  profile?: { school_name?: string | null; school_year?: number | null; birth_year?: number | null } | null;
+  /** The saved profile. `birth_date` is the full date ("YYYY-MM-DD") when the user gave it. */
+  profile?: { school_name?: string | null; school_year?: number | null; birth_year?: number | null; birth_date?: string | null; enrollment_status?: string | null } | null;
   remembered: Remembered;
   today: Date;
 }
@@ -207,7 +232,7 @@ export function suggest(field: TemplateField, ctx: SuggestionContext): Suggestio
   if (!kind || field.type === 'checkbox' || field.type === 'signature' || isSensitive(field) || isOtherPerson(field.label)) return null;
   // A seal only ever takes a valid seal name; a date box only a date.
   if (field.type === 'stamp') return kind === 'name' || kind === 'stamp' ? stampSuggestion(ctx) : null;
-  if (field.type === 'date' && kind !== 'application_date') return null;
+  if (field.type === 'date' && !DATE_KINDS.includes(kind)) return null;
   const remembered = (key: RememberKey): Suggestion | null => {
     const value = ctx.remembered[key]?.trim();
     return value ? { value: cleanValue(value, field.type), source: 'remembered', sourceLabel: '이 기기에 기억한 정보' } : null;
@@ -219,10 +244,26 @@ export function suggest(field: TemplateField, ctx: SuggestionContext): Suggestio
     case 'address': return remembered('address');
     case 'email': return remembered('email');
     case 'school': return ctx.profile?.school_name ? { value: cleanValue(ctx.profile.school_name, field.type), source: 'profile', sourceLabel: '마지미 프로필' } : null;
-    case 'grade': return ctx.profile?.school_year ? { value: String(ctx.profile.school_year), source: 'profile', sourceLabel: '마지미 프로필' } : null;
-    case 'application_date': return { value: field.part ? datePart(seoulDate(ctx.today), field.part) : formatDate(seoulDate(ctx.today), field.format), source: 'today', sourceLabel: '오늘 날짜' };
+    // A graduate's stored 학년 is the last one they were in, not a current 학년.
+    case 'grade': return ctx.profile?.school_year && toEnrollmentCode(ctx.profile.enrollment_status) !== 'graduated' ? { value: String(ctx.profile.school_year), source: 'profile', sourceLabel: '마지미 프로필' } : null;
+    case 'birth_date': {
+      const parts = field.part === 'year2' ? null : profileBirthDate(ctx);
+      return parts ? { value: dateValue(field, parts), source: 'profile', sourceLabel: '마지미 프로필' } : null;
+    }
+    case 'application_date': return { value: dateValue(field, seoulDate(ctx.today)), source: 'today', sourceLabel: '오늘 날짜' };
     default: return null;
   }
+}
+/** Date kinds a box may take a whole date or one 년/월/일 part of. */
+const DATE_KINDS: readonly FieldKind[] = ['application_date', 'birth_date'];
+/** A date as this box prints it: its part, or the whole date in the box's format. */
+function dateValue(field: TemplateField, parts: DateParts): string {
+  return field.part ? datePart(parts, field.part) : formatDate(parts, dateFormatOf(field));
+}
+/** The full birth date the user saved ("YYYY-MM-DD"), never one made up from the year. */
+function profileBirthDate(ctx: SuggestionContext): DateParts | null {
+  const value = ctx.profile?.birth_date?.trim();
+  return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? parseDate(value) : null;
 }
 function stampSuggestion(ctx: SuggestionContext): Suggestion | null {
   const name = ctx.remembered.name?.replace(/\s+/g, '');
@@ -232,7 +273,7 @@ function stampSuggestion(ctx: SuggestionContext): Suggestion | null {
 export function hintFor(field: TemplateField, ctx: SuggestionContext): string | null {
   if (field.mapping && SENSITIVE_KINDS.includes(field.mapping)) return '작성할 때만 입력해요. 저장하지 않고, 파일을 만든 뒤 바로 지워요.';
   if (isOtherPerson(field.label)) return '본인이 아닌 분의 정보예요. 직접 입력해 주세요.';
-  if (field.mapping === 'birth_date' && ctx.profile?.birth_year) return `프로필에는 출생 연도(${ctx.profile.birth_year}년)만 있어요. 월·일을 포함해 입력해 주세요.`;
+  if (field.mapping === 'birth_date' && ctx.profile?.birth_year && !profileBirthDate(ctx)) return `프로필에는 출생 연도(${ctx.profile.birth_year}년)만 있어요. 월·일을 포함해 입력해 주세요.`;
   return null;
 }
 export function isStampName(value: string): boolean {
@@ -282,11 +323,31 @@ export function hasValue(s: FieldState | undefined): boolean {
 }
 const EMPTY: FieldState = { value: null, status: 'empty' };
 
+/**
+ * The suggestions a form opens with. A profile value is the applicant's own: it goes into the
+ * first box of its kind in reading order only (a household table repeats 생년월일 for every
+ * member), and a birth date split into 년/월/일 boxes goes into the first such group only.
+ * A birth date is never split into a group with a two-digit year box ('20 [ ] 년'): the
+ * printed '20' is wrong for anyone born in the 1900s.
+ */
 export function initialState(fields: TemplateField[], ctx: SuggestionContext): FormState {
   const state: FormState = {};
-  for (const field of fields) {
+  for (const field of fields) state[field.id] = EMPTY;
+  const given = new Set<FieldKind>();
+  const allowed = new Set<string>();
+  for (const field of readingOrder(fields)) {
     const suggestion = suggest(field, ctx);
-    state[field.id] = suggestion ? { value: textValue(suggestion.value), status: 'suggested', sourceLabel: suggestion.sourceLabel } : EMPTY;
+    if (!suggestion) continue;
+    if (suggestion.source === 'profile' && field.mapping) {
+      if (!allowed.has(field.id)) {
+        if (given.has(field.mapping)) continue;
+        given.add(field.mapping);
+        const group = field.part ? [field, ...dateSiblings(fields, field)] : [field];
+        if (field.mapping === 'birth_date' && group.some(f => f.part === 'year2')) continue;
+        for (const f of group) allowed.add(f.id);
+      }
+    }
+    state[field.id] = { value: textValue(suggestion.value), status: 'suggested', sourceLabel: suggestion.sourceLabel };
   }
   return state;
 }
@@ -311,7 +372,7 @@ export function setValue(state: FormState, field: TemplateField, value: FieldVal
     return { ...state, [field.id]: sig ? { value: { kind: 'signature', ...sig }, status: 'confirmed' } : EMPTY };
   }
   const typed = cleanValue(value.value, field.type);
-  const clean = field.part && typed.trim() ? normalizePart(typed, field.part) : typed;
+  const clean = field.part && typed.trim() ? normalizePart(typed, field.part, field.mapping === 'birth_date') : typed;
   return { ...state, [field.id]: clean.trim() ? { value: textValue(clean), status: 'confirmed' } : EMPTY };
 }
 /** Confirms a suggestion. A date split into 년/월/일 boxes is one answer: its other parts are confirmed with it. */
@@ -323,9 +384,9 @@ export function confirmSuggestion(state: FormState, field: TemplateField, fields
   }
   return next;
 }
-/** The other 년/월/일 boxes of the same date: application_date parts on the same page and printed line. */
+/** The other 년/월/일 boxes of the same date: parts of the same date kind on the same page and printed line. */
 export function dateSiblings(fields: TemplateField[], field: TemplateField): TemplateField[] {
-  const isPart = (f: TemplateField) => f.mapping === 'application_date' && !!f.part;
+  const isPart = (f: TemplateField) => !!f.mapping && DATE_KINDS.includes(f.mapping) && f.mapping === field.mapping && !!f.part;
   if (!isPart(field)) return [];
   const mid = (f: TemplateField) => f.rect.y + f.rect.h / 2;
   return fields.filter(f => f.id !== field.id && isPart(f) && f.page === field.page && Math.abs(mid(f) - mid(field)) <= Math.max(f.rect.h, field.rect.h) / 2);

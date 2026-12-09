@@ -213,3 +213,18 @@ test('a profile card has no programme and opens nothing', () => {
   assert.equal(A.routeAfterApproval(card), null);
   assert.equal(A.draftRoute(null, RID), null);
 });
+
+test('the draft prefills the saved birth date and writes a said date in the format the label prints; sensitive boxes stay empty', () => {
+  const box = (id, label, type = 'text', mapping = F.classifyLabel(label)) => ({ id, page: 0, rect: { x: 0.1, y: 0.1, w: 0.3, h: 0.03 }, type, label, mapping, required: true });
+  const fields = [box('n', '성명'), box('b', '생년월일(YYYY-MM-DD)', 'date'), box('r', '주민등록번호'), box('h', '예금주'), box('d', '작성일(YYYY-MM-DD)', 'date')];
+  const ctx = { profile: { birth_year: 2003, birth_date: '2003-04-09' }, remembered: {}, today: TODAY };
+  const draft = D.buildDraft(fields, ctx);
+  assert.equal(plain(draft.state.b), '2003-04-09');
+  assert.equal(draft.state.b.status, 'suggested', 'a proposal, never a confirmed value');
+  assert.deepEqual(draft.summary.suggestedLabels, ['생년월일(YYYY-MM-DD)', '작성일(YYYY-MM-DD)']);
+  // Values said to the 비서: a date is rewritten in the label's format; a sensitive box takes nothing.
+  const chat = D.applyChatValues(draft, fields, { d: '2026.10.20', r: '030409-3123456', h: '홍길동' });
+  assert.equal(plain(chat.state.d), '2026-10-20');
+  assert.equal(chat.state.r.value, null);
+  assert.equal(chat.state.h.value, null);
+});
