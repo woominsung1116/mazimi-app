@@ -116,11 +116,12 @@ pub async fn list_alerts(
             {deadline} AS deadline_date
         FROM alert_deliveries ad
         JOIN programs p ON p.id = ad.program_id
-        WHERE ad.user_id = $1 AND ad.in_app_visible
+        WHERE ad.user_id = $1 AND ad.in_app_visible AND NOT {withheld}
         ORDER BY ad.alert_date DESC, ad.created_at DESC
         LIMIT $2 OFFSET $3
         "#,
         deadline = mazimi_core::deadline_date_sql("p"),
+        withheld = mazimi_core::withheld::withheld_sql("p"),
     ))
     .bind(user_id)
     .bind(limit)
@@ -131,22 +132,25 @@ pub async fn list_alerts(
 
     // Visibility is captured when a delivery is created. Toggling the current
     // preference must not erase history or reveal old push-only deliveries.
-    let total: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM alert_deliveries WHERE user_id = $1 AND in_app_visible",
-    )
-    .bind(user_id)
-    .fetch_one(&pool)
-    .await
-    .map_err(crate::errors::internal_error)?;
+    // A delivery about a withheld source's row (금융 콘텐츠 운영 E안) is
+    // neither listed nor counted.
+    let visible = format!(
+        "FROM alert_deliveries ad JOIN programs p ON p.id = ad.program_id \
+         WHERE ad.user_id = $1 AND ad.in_app_visible AND NOT {}",
+        mazimi_core::withheld::withheld_sql("p")
+    );
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {visible}"))
+        .bind(user_id)
+        .fetch_one(&pool)
+        .await
+        .map_err(crate::errors::internal_error)?;
 
-    let unread: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM alert_deliveries \
-         WHERE user_id = $1 AND in_app_visible AND read_at IS NULL",
-    )
-    .bind(user_id)
-    .fetch_one(&pool)
-    .await
-    .map_err(crate::errors::internal_error)?;
+    let unread: i64 =
+        sqlx::query_scalar(&format!("SELECT COUNT(*) {visible} AND ad.read_at IS NULL"))
+            .bind(user_id)
+            .fetch_one(&pool)
+            .await
+            .map_err(crate::errors::internal_error)?;
 
     Ok(Json(json!({
         "total": total,
@@ -188,9 +192,10 @@ pub async fn get_preference(
     let user_id = auth_user.id;
 
     // program 존재 확인 (upsert_preferences와 동일한 기준: active만 허용)
-    let program_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM programs WHERE id = $1 AND is_active = true)",
-    )
+    let program_exists: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM programs WHERE id = $1 AND is_active = true AND NOT {})",
+        mazimi_core::withheld::withheld_sql("programs")
+    ))
     .bind(program_id)
     .fetch_one(&pool)
     .await
@@ -229,11 +234,14 @@ pub async fn upsert_preferences(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user_id = auth_user.id;
 
-    // program 존재 확인
-    let program_exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM programs WHERE id = $1 AND is_active = true)",
-    )
+    // program 존재 확인. Turning an alert off is always allowed, also on a
+    // programme no longer provided (금융 콘텐츠 운영 E안); turning one on is not.
+    let program_exists: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM programs WHERE id = $1 AND is_active = true AND (NOT $2 OR NOT {}))",
+        mazimi_core::withheld::withheld_sql("programs")
+    ))
     .bind(payload.program_id)
+    .bind(payload.enabled)
     .fetch_one(&pool)
     .await
     .map_err(crate::errors::internal_error)?;
@@ -264,7 +272,7 @@ pub async fn upsert_preferences(
     .map_err(crate::errors::internal_error)?;
 
     // 현재 구독 목록 반환 (enabled=true인 것만)
-    let subscriptions = sqlx::query_as::<_, AlertSubscriptionRow>(
+    let subscriptions = sqlx::query_as::<_, AlertSubscriptionRow>(&format!(
         r#"
         SELECT
             asub.program_id,
@@ -272,10 +280,11 @@ pub async fn upsert_preferences(
             p.title AS program_title
         FROM alert_subscriptions asub
         JOIN programs p ON p.id = asub.program_id
-        WHERE asub.user_id = $1
+        WHERE asub.user_id = $1 AND NOT {withheld}
         ORDER BY asub.updated_at DESC
         "#,
-    )
+        withheld = mazimi_core::withheld::withheld_sql("p"),
+    ))
     .bind(user_id)
     .fetch_all(&pool)
     .await

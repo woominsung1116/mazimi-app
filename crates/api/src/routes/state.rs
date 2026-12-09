@@ -70,6 +70,12 @@ pub struct ApplicationDetail {
     /// Only on the list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_display: Option<String>,
+    /// The programme is no longer provided (금융 콘텐츠 운영 E안): the user's
+    /// own record stays, with no summary, provider or snapshot, and the
+    /// approved official page instead.
+    pub withheld: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub external_info: Option<&'static mazimi_core::external_info::ExternalInfo>,
 }
 
 // ── Helpers ──
@@ -172,6 +178,51 @@ async fn record_history(
 
 // ── Handlers ──
 
+/// The withheld reason of a programme's source (`withheld_program_sources`,
+/// 금융 콘텐츠 운영 E안), for the user's own records of it.
+pub(crate) async fn withheld_reason<'c>(
+    executor: impl sqlx::PgExecutor<'c>,
+    program_id: Uuid,
+) -> Result<Option<String>, (StatusCode, Json<Value>)> {
+    sqlx::query_scalar(
+        "SELECT w.reason FROM programs p JOIN withheld_program_sources w ON w.source_type = p.source_type WHERE p.id = $1",
+    )
+    .bind(program_id)
+    .fetch_optional(executor)
+    .await
+    .map_err(db_error)
+}
+
+/// No new record for a programme no longer provided: a status the user
+/// already tracks can still change; none is started.
+async fn refuse_new_withheld(
+    connection: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    program_id: Uuid,
+) -> Result<(), (StatusCode, Json<Value>)> {
+    if withheld_reason(&mut *connection, program_id)
+        .await?
+        .is_none()
+    {
+        return Ok(());
+    }
+    let tracked: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM user_program_states WHERE user_id=$1 AND program_id=$2)",
+    )
+    .bind(user_id)
+    .bind(program_id)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(db_error)?;
+    if tracked {
+        return Ok(());
+    }
+    Err((
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "혜택을 찾을 수 없어요." })),
+    ))
+}
+
 /// POST /api/v1/programs/{program_id}/state
 ///
 /// Upsert user program state.
@@ -198,6 +249,7 @@ pub async fn upsert_state(
     }
     let user_id = auth_user.id;
     let mut tx = pool.begin().await.map_err(db_error)?;
+    refuse_new_withheld(&mut tx, user_id, program_id).await?;
 
     let record = sqlx::query_as::<_, UserProgramState>(
         r#"
@@ -245,7 +297,7 @@ pub async fn list_applications(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let user_id = auth_user.id;
 
-    // (program_id, program_title, state, memo, applied_at, result_at, updated_at, provider, summary)
+    // (program_id, program_title, state, memo, applied_at, result_at, updated_at, provider, summary, withheld reason)
     type AppRow = (
         Uuid,
         String,
@@ -254,6 +306,7 @@ pub async fn list_applications(
         Option<DateTime<Utc>>,
         Option<DateTime<Utc>>,
         DateTime<Utc>,
+        Option<String>,
         Option<String>,
         Option<String>,
     );
@@ -269,7 +322,8 @@ pub async fn list_applications(
             ups.result_at,
             ups.updated_at,
             COALESCE(NULLIF(BTRIM(p.provider_name), ''), NULLIF(BTRIM(p.company_name), '')) AS provider_name,
-            p.summary
+            p.summary,
+            (SELECT w.reason FROM withheld_program_sources w WHERE w.source_type = p.source_type) AS withheld_reason
         FROM   user_program_states ups
         JOIN   programs p ON p.id = ups.program_id
         WHERE  ups.user_id = $1
@@ -322,8 +376,13 @@ pub async fn list_applications(
         updated_at,
         provider_name,
         summary,
+        withheld_reason,
     ) in rows
     {
+        let external_info = withheld_reason
+            .as_deref()
+            .and_then(mazimi_core::withheld::official_info_for);
+        let withheld = withheld_reason.is_some();
         let history = history_map.remove(&program_id).unwrap_or_default();
         let submission_check = journey_map.remove(&program_id);
         let (display_status, display_label) = display_status(&state, submission_check.as_deref());
@@ -339,8 +398,14 @@ pub async fn list_applications(
             submission_check,
             display_status,
             display_label,
-            provider_name,
-            summary_display: mazimi_core::display_text::normalize(summary.as_deref()).display,
+            provider_name: provider_name.filter(|_| !withheld),
+            summary_display: if withheld {
+                None
+            } else {
+                mazimi_core::display_text::normalize(summary.as_deref()).display
+            },
+            withheld,
+            external_info,
         });
     }
 
@@ -402,6 +467,8 @@ pub async fn get_application(
     };
 
     let history = fetch_history(&pool, user_id, program_id).await?;
+    let withheld_reason = withheld_reason(&pool, program_id).await?;
+    let withheld = withheld_reason.is_some();
 
     let journey = super::journeys::find(&pool, user_id, program_id).await?;
     let submission_check = journey.as_ref().map(|j| j.outcome.clone());
@@ -420,7 +487,18 @@ pub async fn get_application(
         display_label,
         provider_name: None,
         summary_display: None,
+        withheld,
+        external_info: withheld_reason
+            .as_deref()
+            .and_then(mazimi_core::withheld::official_info_for),
     };
+    if withheld {
+        // The record and its history only: no captured programme content.
+        let mut response = json!(detail);
+        response["snapshot"] = Value::Null;
+        response["journey"] = Value::Null;
+        return Ok(Json(response));
+    }
 
     let snapshot = sqlx::query_scalar::<_, Value>(
         "SELECT jsonb_build_object('program',program,'captured_at',captured_at,'capture_reason',capture_reason) FROM application_program_snapshots WHERE user_id=$1 AND program_id=$2")
@@ -502,6 +580,7 @@ pub(crate) async fn record_status_on(
     if !VALID_STATES.contains(&status) {
         return Err(invalid_state_error(status));
     }
+    refuse_new_withheld(&mut *connection, user_id, program_id).await?;
     // Choose the right upsert variant based on which timestamp column to set.
     // `COALESCE` ensures we never overwrite a timestamp that was already set.
     let upsert_sql = match status {

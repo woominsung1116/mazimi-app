@@ -14,7 +14,14 @@ const REGEX_BUDGET: usize = 7;
 ///   (docs/mazimi-ai-agent-gate-plan.md): `JOB_PROGRAM_WORDS`,
 ///   `SIMILAR`, `TEXT_TO_WRITE`, `WRITE_TEXT_VERBS`, `OFFICIAL_CLOSED`,
 ///   `NOT_CLOSED_CHECK`, `STATUS_CHANGE_VERBS`.
-const WORD_LIST_BUDGET: usize = 196;
+///
+/// +2 for the external information card (금융 콘텐츠 운영 E안,
+/// `agent/external.rs`): `PRODUCT_WORDS` (deposit, savings, loan, bank and
+/// rate nouns) and `SAVING_WORDS` (savings goals). They decide only whether
+/// the approved 금융감독원 card goes under an answer, never routing, tools
+/// or the answer; whether the answer is about one benefit is structural.
+/// Open words, kept until the understanding model reads them.
+const WORD_LIST_BUDGET: usize = 198;
 
 fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
     for entry in std::fs::read_dir(dir).unwrap() {

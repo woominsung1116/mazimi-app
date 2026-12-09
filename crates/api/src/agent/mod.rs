@@ -25,6 +25,7 @@ pub mod compose;
 pub mod confirm;
 pub mod documents;
 pub mod eval;
+pub mod external;
 pub mod goals;
 pub mod guard;
 pub mod intent;
@@ -146,6 +147,23 @@ pub struct AgentMessage {
     /// One question for a profile field that blocked a check (`ask_user`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    /// Approved official external pages shown below the answer (금융 콘텐츠
+    /// 운영 E안 §2.4, [`external`]): never a benefit, so no eligibility,
+    /// save, application or alert. Only the server's allowlist supplies them.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "mazimi_core::external_info::approved_cards"
+    )]
+    pub external_info: Vec<mazimi_core::external_info::ApprovedCard>,
+    /// The one grey line under the card when no internal benefit is shown
+    /// (E안 §2.5): sent as one of `ExternalNote`'s four texts, stored by key.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "mazimi_core::external_info::stored_note"
+    )]
+    pub external_note: Option<mazimi_core::external_info::ExternalNote>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

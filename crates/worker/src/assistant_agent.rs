@@ -355,7 +355,10 @@ pub async fn change_impacts(pool: &PgPool, now: DateTime<Utc>) -> Result<Vec<Out
         let rows: Vec<(Uuid, String, Value, Option<Value>)> = sqlx::query_as(&format!(
             "SELECT p.id, p.title, {FINGERPRINT_SQL}, f.fingerprint
              FROM programs p LEFT JOIN assistant_program_fingerprints f ON f.user_id=$1 AND f.program_id=p.id
-             WHERE {SAVED} AND {NOT_SETTLED} ORDER BY p.id LIMIT 50"
+             WHERE {SAVED} AND {NOT_SETTLED} AND NOT {withheld} ORDER BY p.id LIMIT 50",
+            // A withheld source's row (금융 콘텐츠 운영 E안) is no longer
+            // shown, so its changes are not announced either.
+            withheld = mazimi_core::withheld::withheld_sql("p"),
         ))
         .bind(user)
         .fetch_all(pool)

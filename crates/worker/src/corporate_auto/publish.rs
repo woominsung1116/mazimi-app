@@ -60,8 +60,9 @@ use sqlx::Acquire;
 /// - `programme`: the programme row itself (checked field by field,
 ///   [`PROGRAM_COLUMN_CLASSES`]);
 /// - `identity`: brand name and logo next to the offer (who, not what);
-/// - `visibility`: feed authorisation for `corporate_feed` programmes only;
-///   it decides whether the row is listed, shows nothing;
+/// - `visibility`: decides whether the row is listed, shows nothing: feed
+///   authorisation for `corporate_feed` programmes, and the sources withheld
+///   from every public path (`withheld_program_sources`);
 /// - `side`: facts shown next to the programme that this step cannot
 ///   re-check; any row refuses with `unverified_side_data`.
 ///
@@ -76,6 +77,7 @@ pub const DETAIL_TABLE_CLASSES: &[(&str, &str)] = &[
     ("benefit_feed_items", "visibility"),
     ("benefit_feeds", "visibility"),
     ("benefit_source_domains", "visibility"),
+    ("withheld_program_sources", "visibility"),
     ("eligibility_rules", "side"),
     ("program_documents", "side"),
     ("program_application_resources", "side"),

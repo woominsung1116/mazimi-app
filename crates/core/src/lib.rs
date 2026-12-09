@@ -15,6 +15,7 @@ pub mod display_text;
 pub mod districts;
 pub mod documents;
 pub mod education;
+pub mod external_info;
 pub mod form_templates;
 pub mod holder;
 pub mod income;
@@ -27,6 +28,7 @@ pub mod source_policy;
 pub mod structural;
 pub mod text_rules;
 pub mod title_display;
+pub mod withheld;
 pub mod youth_fit;
 
 pub use config::AppConfig;

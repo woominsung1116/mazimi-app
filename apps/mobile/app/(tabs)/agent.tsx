@@ -4,7 +4,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Text from '@/components/Text';
 import { EmptyState, ScreenHeader, ui } from '@/components/FigmaUI';
-import { ConfirmationCard, MessageCard, ResultCard, RunTimeline } from '@/components/AgentCards';
+import { ConfirmationCard, ExternalInfoCards, MessageCard, ResultCard, RunTimeline } from '@/components/AgentCards';
 import AgentJourney from '@/components/AgentJourney';
 import { api } from '@/lib/api';
 import { streamAgentRun } from '@/lib/agentStream';
@@ -277,6 +277,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         {entry.error ? <Text accessibilityRole="alert" style={s.error}>{entry.error}</Text> : null}
         {entry.run?.message ? <MessageCard message={entry.run.message} /> : null}
         {entry.run?.results.map(result => <ResultCard key={`${entry.runId}:${result.seq}`} result={result} />)}
+        {entry.run?.message ? <ExternalInfoCards message={entry.run.message} /> : null}
         {entry.run?.confirmations.map(c => <ConfirmationCard key={c.id} confirmation={c} busy={busy === c.id} localFill={entry.local}
           onApprove={() => void decide(entry, c.id, true)} onReject={() => void decide(entry, c.id, false)}
           onCalendar={() => void writeCalendar(c.id, entry)} />)}

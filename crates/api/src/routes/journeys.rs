@@ -58,6 +58,11 @@ pub async fn get(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, Error> {
+    // A programme no longer provided (금융 콘텐츠 운영 E안): no captured
+    // destination or terms; the record itself stays in 신청 현황.
+    if super::state::withheld_reason(&pool, id).await?.is_some() {
+        return Ok(Json(json!({ "journey": null })));
+    }
     Ok(Json(json!({"journey":find(&pool,user.id,id).await?})))
 }
 pub async fn start(
@@ -147,6 +152,14 @@ pub async fn start(
     tx.commit().await.map_err(crate::errors::internal_error)?;
     Ok(Json(journey))
 }
+/// A journey as served: without its captured snapshot when the programme
+/// is withheld.
+fn served(mut journey: Journey, withheld: bool) -> Journey {
+    if withheld {
+        journey.snapshot = Value::Null;
+    }
+    journey
+}
 pub async fn report(
     user: AuthUser,
     State(pool): State<PgPool>,
@@ -182,6 +195,9 @@ pub async fn report(
             "접수번호가 확인됐다면 접수 완료 확인으로 기록해 주세요.",
         ));
     }
+    // A programme no longer provided (금융 콘텐츠 운영 E안): the report is
+    // recorded, the captured terms are not served.
+    let withheld = super::state::withheld_reason(&pool, id).await?.is_some();
     let mut tx = pool.begin().await.map_err(crate::errors::internal_error)?;
     // Same lock order as start and the legacy state handlers.
     let status: Option<String> = sqlx::query_scalar(
@@ -209,7 +225,7 @@ pub async fn report(
     }
     if previous.outcome == input.outcome && previous.receipt_reference.as_deref() == receipt {
         tx.commit().await.map_err(crate::errors::internal_error)?;
-        return Ok(Json(previous));
+        return Ok(Json(served(previous, withheld)));
     }
     if previous.outcome == "reported_applied" && input.outcome == "unknown" {
         return Err(error(
@@ -263,7 +279,7 @@ pub async fn report(
     .await
     .map_err(crate::errors::internal_error)?;
     tx.commit().await.map_err(crate::errors::internal_error)?;
-    Ok(Json(result))
+    Ok(Json(served(result, withheld)))
 }
 /// 신청 진행 단계 of the signed-in user (`stages` of their recorded
 /// checklist, handoff, report, status and connector submission). The user

@@ -37,10 +37,12 @@ pub async fn seed(pool: &PgPool, limit: i64) -> Result<usize, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let scopes = fetch::approved_scopes(&mut *tx, None).await?;
     let programs = sqlx::query_as::<_, Program>(&format!(
-        "SELECT * FROM programs WHERE {available}
+        "SELECT * FROM programs WHERE {available} AND NOT {withheld}
          AND (application_resource_scan_at IS NULL OR application_resource_scan_at < now() - interval '7 days')
          ORDER BY application_resource_scan_at NULLS FIRST, id LIMIT $1 FOR UPDATE SKIP LOCKED",
-        available = currently_available_sql("", "now()")
+        available = currently_available_sql("", "now()"),
+        // A source no longer shown (금융 콘텐츠 운영 E안) gets no forms or links.
+        withheld = mazimi_core::withheld::withheld_sql("programs"),
     ))
     .bind(limit)
     .fetch_all(&mut *tx)
@@ -72,10 +74,11 @@ pub async fn welfare_programs_due(
         return Ok(vec![]);
     }
     sqlx::query_as::<_, Program>(&format!(
-        "SELECT * FROM programs WHERE {available} AND source_type = $1
+        "SELECT * FROM programs WHERE {available} AND NOT {withheld} AND source_type = $1
          AND (welfare_forms_scan_at IS NULL OR welfare_forms_scan_at < now() - interval '7 days')
          ORDER BY welfare_forms_scan_at NULLS FIRST, id LIMIT $2",
-        available = currently_available_sql("", "now()")
+        available = currently_available_sql("", "now()"),
+        withheld = mazimi_core::withheld::withheld_sql("programs"),
     ))
     .bind(source_type)
     .bind(limit)

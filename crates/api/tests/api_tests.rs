@@ -30,6 +30,7 @@ mod condition_review_cases;
 mod corporate_category_cases;
 mod corporate_optout_cases;
 mod filtering_cases;
+mod finance_exclusion_cases;
 mod form_template_cases;
 mod grounded_cases;
 mod holder_cases;

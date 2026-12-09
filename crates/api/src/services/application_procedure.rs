@@ -285,11 +285,16 @@ pub async fn progress(
     program: Uuid,
 ) -> Result<Option<Progress>, super::application_preparation::Error> {
     let db = crate::errors::internal_error;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM programs WHERE id=$1)")
-        .bind(program)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(db)?;
+    // A withheld source's row (금융 콘텐츠 운영 E안) is not found, as on the
+    // detail page.
+    let exists: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS(SELECT 1 FROM programs WHERE id=$1 AND NOT {})",
+        mazimi_core::withheld::withheld_sql("programs")
+    ))
+    .bind(program)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(db)?;
     if !exists {
         return Ok(None);
     }

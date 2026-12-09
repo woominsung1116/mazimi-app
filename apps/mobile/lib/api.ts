@@ -14,6 +14,7 @@ import { useAuthStore } from "../store/auth";
 import type { BenefitGuidance, AssistantBriefing, AssistantBundle, AssistantScenario, AssistantSearch, AssistantTopic, BenefitComparison } from './assistantTypes';
 import type { AgentConversation, AgentConversationSummary, AgentRun, AgentStatus, Decision, ProactiveSettings, StartedRun } from './agentTypes';
 import type { AiTrainingConsent, AiTrainingConsentDecision } from './aiTrainingConsent';
+import type { ExternalInfo } from './externalInfo';
 
 import { API_BASE_URL } from "./apiBaseUrl";
 import { GENERIC_NOT_FOUND, errorCopy } from "./errorCopy";
@@ -292,6 +293,10 @@ export function summaryLine(program: { summary?: string | null; summary_display?
 export interface SavedProgram extends ApiProgram {
   /** Still in the public catalogue; false = 마감·종료 (the detail page would 404). */
   available: boolean;
+  /** No longer provided at all (a general financial product, 금융 콘텐츠 운영 E안); absent on older servers. */
+  withheld?: boolean;
+  /** The approved official page a withheld row points to instead of its detail. */
+  external_info?: ExternalInfo;
   effective_deadline: string | null;
 }
 
@@ -585,6 +590,9 @@ export interface ApplicationDetail {
   /** List only: the programme's provider and cleaned summary (신청 이력 card 34068:3827 / 3831). */
   provider_name?: string | null;
   summary_display?: string | null;
+  /** No longer provided (금융 콘텐츠 운영 E안): the record stays, without the programme's content. */
+  withheld?: boolean;
+  external_info?: ExternalInfo;
 }
 
 /** GET /api/v1/my/applications (user identity from JWT) */

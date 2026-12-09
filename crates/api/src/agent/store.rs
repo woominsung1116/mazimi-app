@@ -190,11 +190,16 @@ pub async fn create_conversation(
     context_program_id: Option<Uuid>,
 ) -> Result<ConversationRow, Error> {
     if let Some(program) = context_program_id {
-        let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM programs WHERE id=$1)")
-            .bind(program)
-            .fetch_one(pool)
-            .await
-            .map_err(db)?;
+        // A withheld source's row (금융 콘텐츠 운영 E안) is not found, as on
+        // the detail page.
+        let exists: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS(SELECT 1 FROM programs WHERE id=$1 AND NOT {})",
+            mazimi_core::withheld::withheld_sql("programs")
+        ))
+        .bind(program)
+        .fetch_one(pool)
+        .await
+        .map_err(db)?;
         if !exists {
             return Err(error(
                 StatusCode::NOT_FOUND,
@@ -475,10 +480,22 @@ pub async fn run_view(
     .fetch_all(&mut *connection)
     .await
     .map_err(db)?;
-    let confirmations = confirmations_of(connection, run).await?;
-    let stored: StoredResult = row
-        .result
-        .clone()
+    let mut confirmations = confirmations_of(connection, run).await?;
+    let mut result = row.result.clone();
+    let mut named = Vec::new();
+    if let Some(result) = &result {
+        program_ids_in(result, &mut named);
+    }
+    named.extend(confirmations.iter().map(|c| c.program_id));
+    named.extend(calls.iter().filter_map(|c| c.program_id));
+    let withheld = withheld_among(connection, &named).await?;
+    if !withheld.is_empty() {
+        if let Some(result) = &mut result {
+            drop_withheld(result, &withheld);
+        }
+        confirmations.retain(|c| !withheld.contains(&c.program_id));
+    }
+    let stored: StoredResult = result
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
     Ok(RunView {
@@ -488,7 +505,17 @@ pub async fn run_view(
         planner: row.planner,
         goal_kind: row.goal_kind,
         plan: row.plan,
-        steps: step_views(&calls, &stored),
+        steps: step_views(&calls, &stored)
+            .into_iter()
+            .map(|mut step| {
+                // The step stays (what the run did); its link to a withheld
+                // programme does not.
+                if step.program_id.is_some_and(|id| withheld.contains(&id)) {
+                    step.program_id = None;
+                }
+                step
+            })
+            .collect(),
         results: stored.results,
         message: stored.message,
         confirmations: confirmations.iter().map(ConfirmationRow::view).collect(),
@@ -496,6 +523,64 @@ pub async fn run_view(
         created_at: row.created_at,
         completed_at: row.completed_at,
     })
+}
+
+/// Every string in a stored run that reads as an id.
+fn program_ids_in(value: &Value, out: &mut Vec<Uuid>) {
+    match value {
+        Value::String(text) => out.extend(Uuid::parse_str(text).ok()),
+        Value::Array(items) => items.iter().for_each(|v| program_ids_in(v, out)),
+        Value::Object(map) => map.values().for_each(|v| program_ids_in(v, out)),
+        _ => {}
+    }
+}
+
+/// The ids among `ids` whose programme's source is withheld
+/// (`withheld_program_sources`, 금융 콘텐츠 운영 E안).
+async fn withheld_among(
+    connection: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<std::collections::HashSet<Uuid>, Error> {
+    if ids.is_empty() {
+        return Ok(Default::default());
+    }
+    let rows: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT p.id FROM programs p WHERE p.id = ANY($1) AND {}",
+        mazimi_core::withheld::withheld_sql("p")
+    ))
+    .bind(ids)
+    .fetch_all(connection)
+    .await
+    .map_err(db)?;
+    Ok(rows.into_iter().collect())
+}
+
+/// A run stored before its programme was withheld is replayed without it:
+/// every listed entry (a tool result, a card row, a citation, an action)
+/// that names a withheld programme by `program_id`, `id` or
+/// `payload.program_id` is left out of the view. The stored row is kept.
+fn drop_withheld(value: &mut Value, withheld: &std::collections::HashSet<Uuid>) {
+    let names = |item: &Value| {
+        [
+            &item["program_id"],
+            &item["id"],
+            &item["payload"]["program_id"],
+        ]
+        .into_iter()
+        .any(|v| {
+            v.as_str()
+                .and_then(|t| Uuid::parse_str(t).ok())
+                .is_some_and(|id| withheld.contains(&id))
+        })
+    };
+    match value {
+        Value::Array(items) => {
+            items.retain(|item| !names(item));
+            items.iter_mut().for_each(|v| drop_withheld(v, withheld));
+        }
+        Value::Object(map) => map.values_mut().for_each(|v| drop_withheld(v, withheld)),
+        _ => {}
+    }
 }
 
 pub struct NewRun<'a> {
@@ -698,6 +783,16 @@ pub async fn finish_tool_call(
     Ok(())
 }
 
+/// A run result as stored: the external note by its key, re-resolved to
+/// its text when read ([`mazimi_core::external_info::stored_note`]).
+fn stored_value(result: &StoredResult) -> Result<Value, Error> {
+    let mut value = serde_json::to_value(result).map_err(crate::errors::internal_error)?;
+    if let Some(note) = result.message.as_ref().and_then(|m| m.external_note) {
+        value["message"]["external_note"] = json!(note.key());
+    }
+    Ok(value)
+}
+
 pub async fn save_result(
     pool: &PgPool,
     run: Uuid,
@@ -709,7 +804,7 @@ pub async fn save_result(
         "UPDATE assistant_runs SET result=$2, latency_ms=$3, error_code=COALESCE($4, error_code), updated_at=now() WHERE id=$1",
     )
     .bind(run)
-    .bind(serde_json::to_value(result).map_err(crate::errors::internal_error)?)
+    .bind(stored_value(result)?)
     .bind(latency_ms)
     .bind(error_code)
     .execute(pool)

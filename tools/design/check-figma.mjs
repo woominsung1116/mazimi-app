@@ -109,10 +109,11 @@ try {
     results.push("탭 바: 홈, 탐색, 관심 혜택, 서류 보관함, 마이페이지 only.");
     await ctx.close();
   }
-  // 홈 banner carousel 34065:6235: always the frame's four slides (dots 34065:6259), for each 비서 state.
+  // 홈 banner carousel 34065:6235: five slides (dots 34065:6259), for each 비서 state. The frame draws four;
+  // 5 slides approved by owner 2026-12-09 (금융 슬라이드 추가, 04 §2.2).
   {
-    const SLIDES = { vault: "서류를 미리 준비하고 혜택을 놓치지 마세요", briefing: "저장한 혜택, 다음 할 일", agent: "마지미 비서", assistant: "복학·독립·취업 준비, 지금 필요한 혜택부터", search: "질문으로 혜택 찾기" };
-    const expected = { "member, 비서 on": ["vault", "briefing", "agent", "assistant"], "member, 비서 off": ["vault", "briefing", "assistant", "search"], guest: ["vault", "agent", "assistant", "search"] };
+    const SLIDES = { vault: "서류를 미리 준비하고 혜택을 놓치지 마세요", briefing: "저장한 혜택, 다음 할 일", agent: "마지미 비서", finance: "금융상품 한눈에, 금융감독원 사이트 열기", assistant: "복학·독립·취업 준비, 지금 필요한 혜택부터", search: "질문으로 혜택 찾기" };
+    const expected = { "member, 비서 on": ["vault", "briefing", "agent", "finance", "assistant"], "member, 비서 off": ["vault", "briefing", "finance", "assistant", "search"], guest: ["vault", "agent", "finance", "assistant", "search"] };
     for (const [state, keys] of Object.entries(expected)) {
       const { ctx, page } = await open(state === "guest" ? "guest" : "member", "/", 844, { agent: state !== "member, 비서 off" });
       await page.waitForTimeout(400);
@@ -124,7 +125,7 @@ try {
     const { ctx, page } = await open("member", "/agent", 844, { agent: false });
     await page.getByText("AI 비서는 준비 중이에요", { exact: true }).waitFor(); await page.getByText("저장한 혜택, 다음 할 일", { exact: true }).waitFor();
     await ctx.close();
-    results.push("홈 carousel: four slides for a member (비서 on or off) and a guest; with 비서 off, /agent still shows 다음 할 일.");
+    results.push("홈 carousel: five slides for a member (비서 on or off) and a guest; with 비서 off, /agent still shows 다음 할 일.");
   }
   // 상세 stepper 34065:10997: a member's done step DeepGray, current Primary, the rest GrayE1 (the frame draws all three).
   {

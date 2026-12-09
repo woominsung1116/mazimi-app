@@ -294,6 +294,10 @@ export interface ApiProgram {
 export interface SavedProgram extends ApiProgram {
   /** Still in the public catalogue; false = 마감·종료 (the detail page would 404). */
   available: boolean;
+  /** No longer provided at all (금융 콘텐츠 운영 E안): only id, title and type come with it. */
+  withheld?: boolean;
+  /** The approved official page a withheld row points to (server allowlist). */
+  external_info?: { title: string; institution: string; button_label: string; url: string };
   effective_deadline: string | null;
 }
 

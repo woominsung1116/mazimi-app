@@ -14,6 +14,10 @@ import { localRows, type LocalFill } from '@/lib/formFill/chatFill';
 import { openApplyUrl } from '@/lib/openExternalUrl';
 import { noteDetailEntry } from '@/lib/analytics';
 import { useVaultDocuments } from '@/lib/vault';
+import { notify } from '@/lib/notify';
+import { openOfficialInfo, type ExternalInfo } from '@/lib/externalInfo';
+import { FigmaIcon } from './FigmaUI';
+import { colors } from '@/constants/theme';
 import { vaultRows, vaultStatusLabels } from '@/lib/agentVault';
 
 /** Steps with a text status (no glyph-only icons), keyed by plan index or call seq. */
@@ -49,6 +53,32 @@ export function MessageCard({ message }: { message: AgentMessage }) {
     {message.question ? <Text style={s.rowTitle}>{message.question}</Text> : null}
     {message.warnings.map(w => <Text key={w} style={s.note}>{w}</Text>)}
   </View>;
+}
+
+/** An approved official information page (금융 콘텐츠 운영 E안): outside 마지미, so no status, save or
+ *  alert; its own label and an external-link button set it apart from benefit cards. */
+export function ExternalInfoCard({ info }: { info: ExternalInfo }) {
+  const open = () => void openOfficialInfo(info.url, 'assistant').then(opened => { if (!opened) notify('공식 페이지를 열지 못했어요.'); });
+  // Gray F7 surface and Gray E1 line (Figma tokens): set apart from the white benefit cards.
+  return <View style={[s.card, s.external]}>
+    <View style={[s.badge, s.externalBadge]}><Text style={s.badgeText}>{info.category_label}</Text></View>
+    <Text style={s.cardTitle}>{info.title}</Text>
+    <Text style={s.body}>{info.description}</Text>
+    <Text style={s.note}>{info.institution}</Text>
+    <Pressable style={[s.outline, s.row, s.externalBadge]} onPress={open} accessibilityRole="link" accessibilityLabel={`${info.button_label}, ${info.institution} 사이트 열기`}>
+      <Text style={s.outlineText}>{info.button_label}</Text>
+      <FigmaIcon name="link" size={12} color={colors.textSecondary} />
+    </Pressable>
+  </View>;
+}
+
+/** The external cards after a run's results, then the one footnote the server picked. */
+export function ExternalInfoCards({ message }: { message: AgentMessage }) {
+  if (!message.external_info?.length) return null;
+  return <>
+    {message.external_info.map(info => <ExternalInfoCard key={info.key} info={info} />)}
+    {message.external_note ? <Text style={s.note}>{message.external_note}</Text> : null}
+  </>;
 }
 
 export function ResultCard({ result }: { result: AgentToolResult }) {
@@ -183,6 +213,8 @@ const s = StyleSheet.create({
   done: { fontSize: 12, lineHeight: 18, color: '#239969', fontWeight: '600' },
   badge: { alignSelf: 'flex-start', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, backgroundColor: '#F7F9FA' },
   badgeFail: { backgroundColor: '#F72B2B0A' },
+  external: { backgroundColor: '#F7F9FA', borderColor: '#E1E1E1' },
+  externalBadge: { backgroundColor: '#fff' },
   badgeText: { fontSize: 12, lineHeight: 18, fontWeight: '700', color: '#070428' },
   listRow: { borderTopWidth: 1, borderTopColor: '#F1F1F1', paddingTop: 8, gap: 2, minHeight: 44, justifyContent: 'center' },
   rowTitle: { fontSize: 14, lineHeight: 20, fontWeight: '600', color: '#070428' },

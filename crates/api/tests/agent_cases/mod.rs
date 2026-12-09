@@ -9,6 +9,8 @@ use api::{
 };
 use std::sync::{Arc, Mutex};
 
+mod finance;
+
 struct Scripted {
     reply: String,
     delay: std::time::Duration,

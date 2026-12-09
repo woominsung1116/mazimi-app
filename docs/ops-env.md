@@ -46,6 +46,19 @@ code, the account is deleted anyway and the API logs
 `Apple token revocation skipped` with the reason. The App ID needs the
 "Sign in with Apple" capability.
 
+### General financial products (금융 콘텐츠 운영 E안)
+
+| Variable | Meaning | Read by |
+|---|---|---|
+| `FSS_FINANCIAL_COLLECTION_ENABLED` | Collect general bank deposit, savings and loan products from the 금융감독원 비교공시 API. Default `false` (compose passes `false` when unset); only `true`/`1`/`yes`/`on` turns it on. Needs `FSS_API_KEY` as well. | worker `daily:financial` (`crates/worker/src/sources/financial.rs`) |
+
+Turning collection back on does not show the products: every row of the
+`fss_financial` source stays out of the public catalogue while
+`withheld_program_sources` lists that source
+(`infra/migrations/20261209800001_withheld_program_sources.sql`). Showing them
+again is deleting that row, a separate decision. Admin routes see the rows
+either way.
+
 ## Mobile builds
 
 `apps/mobile/eas.json` carries no API origin. Each build profile names its EAS

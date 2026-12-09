@@ -941,6 +941,7 @@ pub fn compose_for(
             .find(|r| r.ok)
             .and_then(|r| super::answer::topic_line(&r.data, goal)),
         question: asked.and_then(|a| a.payload["question"].as_str().map(str::to_owned)),
+        ..AgentMessage::default()
     };
     validate(&mut message, results, confirmations);
     if message.suggested_actions.is_empty() {

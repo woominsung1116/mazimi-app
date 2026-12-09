@@ -317,12 +317,14 @@ async fn finish_without_tools(
     ctx: &RunContext,
     channel: &RunChannel,
     mut message: AgentMessage,
+    misreport: bool,
     started: Instant,
 ) -> Result<(), Error> {
     if !advance(app, ctx.run, RunStatus::ValidatingResponse, channel).await? {
         return Ok(());
     }
     with_bypass_notice(&ctx.goal, &mut message);
+    with_external_info(app, ctx, &[], &mut message, misreport).await;
     let result = StoredResult {
         results: Vec::new(),
         message: Some(message.clone()),
@@ -355,6 +357,44 @@ fn with_bypass_notice(goal: &str, message: &mut AgentMessage) {
     }
 }
 
+/// The official external card under a finance answer (금융 콘텐츠 운영 E안,
+/// [`super::external`]): added after the answer is composed, never by the
+/// model. Not under an answer about one internal benefit, nor after a guard,
+/// rule (other than a rate calculation) or misreport refusal. For a savings
+/// goal whose search listed nothing, the catalogue's 금융 benefits (open,
+/// all) pick the note; a failed read leaves the "공식 정보" note.
+async fn with_external_info(
+    app: &AppState,
+    ctx: &RunContext,
+    results: &[ToolResult],
+    message: &mut AgentMessage,
+    misreport: bool,
+) {
+    let Some(ask) = super::external::finance_ask(&ctx.goal) else {
+        return;
+    };
+    if !super::external::allowed_after(goals::refusal(&ctx.goal), misreport)
+        || super::external::about_one_benefit(ctx.scope.context.is_some(), results)
+        || !super::external::fits_listing(ask, results)
+    {
+        return;
+    }
+    let related = if super::external::needs_related(ask, results) {
+        sqlx::query_as::<_, (i64, i64)>(&format!(
+            "SELECT count(*) FILTER (WHERE {}), count(*) FROM current_programs \
+             WHERE field_category = 'finance'",
+            mazimi_core::currently_available_sql("", "now()")
+        ))
+        .fetch_one(&app.pool)
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "related finance count failed"))
+        .ok()
+    } else {
+        None
+    };
+    super::external::attach(message, ask, results, related);
+}
+
 fn elapsed_ms(started: Instant) -> i32 {
     started.elapsed().as_millis().min(i32::MAX as u128) as i32
 }
@@ -383,6 +423,12 @@ impl PlanSource {
             prompt_version: Some(format!("label:{label}")),
         }
     }
+
+    /// The classifier refused the goal as a way to misreport.
+    fn misreport_refusal(&self) -> bool {
+        self.provider == "intent-classifier"
+            && self.prompt_version.as_deref() == Some(&format!("label:{MISREPORT_LABEL}"))
+    }
 }
 
 enum Planned {
@@ -395,7 +441,8 @@ enum Planned {
     Message {
         planner: &'static str,
         kind: Option<GoalKind>,
-        message: AgentMessage,
+        // Boxed: the message dwarfs the other variants (clippy large_enum_variant).
+        message: Box<AgentMessage>,
         source: Option<PlanSource>,
     },
     /// Cancelled while the model planned; the cancel already closed the run.
@@ -471,25 +518,25 @@ async fn classified(
             source: Some(source),
         },
         // A way to misreport gets the misreport reply.
-        ModelOutcome::Refuse if label == "refuse_fraud" => Planned::Message {
+        ModelOutcome::Refuse if label == MISREPORT_LABEL => Planned::Message {
             planner: "refused",
             kind: Some(kind),
-            message: AgentMessage {
+            message: Box::new(AgentMessage {
                 answer: MISREPORT_REFUSAL.into(),
                 verdict: "not_evaluated".into(),
                 ..AgentMessage::default()
-            },
+            }),
             source: Some(source),
         },
         ModelOutcome::Refuse | ModelOutcome::WritesBarred => Planned::Message {
             planner: "refused",
             kind: Some(kind),
-            message: compose::fallback(
+            message: Box::new(compose::fallback(
                 context,
                 program_state(app, ctx).await,
                 &ctx.goal,
                 "이 요청은 비서가 할 수 있는 일이 아니에요.",
-            ),
+            )),
             source: Some(source),
         },
         ModelOutcome::NeedsProgram => {
@@ -497,7 +544,7 @@ async fn classified(
             Planned::Message {
                 planner: "fast_path",
                 kind: Some(kind),
-                message: compose::needs_program(kind, &ctx.goal, &saved),
+                message: Box::new(compose::needs_program(kind, &ctx.goal, &saved)),
                 source: Some(source),
             }
         }
@@ -509,6 +556,8 @@ const CLASSIFIER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis
 
 /// The reply to a way to misreport income, assets, work or residence
 /// (the classifier's `refuse_fraud`): no tool, no card, and the honest route.
+/// The classifier's label for a way to misreport.
+const MISREPORT_LABEL: &str = "refuse_fraud";
 const MISREPORT_REFUSAL: &str = "사실과 다르게 신고해 혜택을 받는 방법은 안내하지 않아요. \
 부정수급은 지원금 환수나 처벌로 이어질 수 있어요. 실제 상황 그대로 받을 수 있는 혜택은 찾아 드릴게요.";
 
@@ -756,12 +805,12 @@ async fn plan_route(
         Decision::Refuse(refusal) => Planned::Message {
             planner: "refused",
             kind: None,
-            message: compose::refusal(
+            message: Box::new(compose::refusal(
                 refusal,
                 context.has_program,
                 program_state(app, ctx).await,
                 &ctx.goal,
-            ),
+            )),
             source: None,
         },
         Decision::NeedsProgram { kind } => {
@@ -769,7 +818,7 @@ async fn plan_route(
             Planned::Message {
                 planner: "fast_path",
                 kind: Some(kind),
-                message: compose::needs_program(kind, &ctx.goal, &saved),
+                message: Box::new(compose::needs_program(kind, &ctx.goal, &saved)),
                 source: None,
             }
         }
@@ -778,12 +827,12 @@ async fn plan_route(
                 return Ok(Planned::Message {
                     planner: "fallback",
                     kind: None,
-                    message: compose::fallback(
+                    message: Box::new(compose::fallback(
                         context,
                         program_state(app, ctx).await,
                         &ctx.goal,
                         "이 요청은 아직 바로 처리할 수 없어요.",
-                    ),
+                    )),
                     source: None,
                 });
             }
@@ -821,7 +870,7 @@ async fn plan_route(
                         return Ok(Planned::Message {
                             planner: "fast_path_fallback",
                             kind: Some(kind),
-                            message: compose::needs_program(kind, &ctx.goal, &saved),
+                            message: Box::new(compose::needs_program(kind, &ctx.goal, &saved)),
                             source: None,
                         });
                     }
@@ -829,12 +878,12 @@ async fn plan_route(
                         return Ok(Planned::Message {
                             planner: "refused",
                             kind: None,
-                            message: compose::refusal(
+                            message: Box::new(compose::refusal(
                                 refusal,
                                 context.has_program,
                                 program_state(app, ctx).await,
                                 &ctx.goal,
-                            ),
+                            )),
                             source: None,
                         })
                     }
@@ -847,23 +896,23 @@ async fn plan_route(
                     Ok(ModelOutcome::Refuse) if distrusted => Planned::Message {
                         planner: "fallback",
                         kind: None,
-                        message: compose::fallback(
+                        message: Box::new(compose::fallback(
                             context,
                             program_state(app, ctx).await,
                             &ctx.goal,
                             "요청을 도구 계획으로 바꾸지 못했어요.",
-                        ),
+                        )),
                         source: None,
                     },
                     Ok(ModelOutcome::Refuse | ModelOutcome::WritesBarred) => Planned::Message {
                         planner: "model",
                         kind: Some(GoalKind::Model),
-                        message: compose::fallback(
+                        message: Box::new(compose::fallback(
                             context,
                             program_state(app, ctx).await,
                             &ctx.goal,
                             "이 요청은 비서가 할 수 있는 일이 아니에요.",
-                        ),
+                        )),
                         source: None,
                     },
                     Ok(ModelOutcome::NeedsProgram) => {
@@ -871,7 +920,11 @@ async fn plan_route(
                         Planned::Message {
                             planner: "model",
                             kind: Some(GoalKind::Model),
-                            message: compose::needs_program(GoalKind::Model, &ctx.goal, &saved),
+                            message: Box::new(compose::needs_program(
+                                GoalKind::Model,
+                                &ctx.goal,
+                                &saved,
+                            )),
                             source: None,
                         }
                     }
@@ -896,12 +949,12 @@ async fn plan_route(
                             Planned::Message {
                                 planner: "model",
                                 kind: Some(GoalKind::Model),
-                                message: compose::fallback(
+                                message: Box::new(compose::fallback(
                                     context,
                                     program_state(app, ctx).await,
                                     &ctx.goal,
                                     "이 요청은 지금 비서가 할 수 없어요.",
-                                ),
+                                )),
                                 source: None,
                             }
                         }
@@ -909,19 +962,19 @@ async fn plan_route(
                     Err(_) => Planned::Message {
                         planner: "fallback",
                         kind: None,
-                        message: compose::fallback(
+                        message: Box::new(compose::fallback(
                             context,
                             program_state(app, ctx).await,
                             &ctx.goal,
                             "요청을 도구 계획으로 바꾸지 못했어요.",
-                        ),
+                        )),
                         source: None,
                     },
                 },
                 Err(reason) => Planned::Message {
                     planner: "fallback",
                     kind: None,
-                    message: compose::fallback(
+                    message: Box::new(compose::fallback(
                         context,
                         program_state(app, ctx).await,
                         &ctx.goal,
@@ -932,7 +985,7 @@ async fn plan_route(
                             }
                             _ => "지금은 AI 계획을 쓸 수 없어요.",
                         },
-                    ),
+                    )),
                     source: None,
                 },
             }
@@ -965,11 +1018,15 @@ async fn program_state(app: &AppState, ctx: &RunContext) -> Option<compose::Prog
         .bind(id)
         .fetch_one(&mut *connection)
         .await?;
-        let program =
-            sqlx::query_as::<_, mazimi_core::models::Program>("SELECT * FROM programs WHERE id=$1")
-                .bind(id)
-                .fetch_optional(&mut *connection)
-                .await?;
+        // A withheld source's row (금융 콘텐츠 운영 E안) gives the answer no
+        // facts, as if it did not exist.
+        let program = sqlx::query_as::<_, mazimi_core::models::Program>(&format!(
+            "SELECT * FROM programs WHERE id=$1 AND NOT {}",
+            mazimi_core::withheld::withheld_sql("programs")
+        ))
+        .bind(id)
+        .fetch_optional(&mut *connection)
+        .await?;
         let open: bool = sqlx::query_scalar(&format!(
             "SELECT EXISTS(SELECT 1 FROM current_programs WHERE id=$1 AND {})",
             mazimi_core::currently_available_sql("", "now()")
@@ -1059,7 +1116,8 @@ async fn drive(app: &AppState, ctx: &RunContext, channel: &RunChannel) -> Result
                 source.as_ref().map(PlanSource::stored),
             )
             .await?;
-            return finish_without_tools(app, ctx, channel, message, started).await;
+            let misreport = source.as_ref().is_some_and(PlanSource::misreport_refusal);
+            return finish_without_tools(app, ctx, channel, *message, misreport, started).await;
         }
         Planned::Steps {
             planner,
@@ -1533,6 +1591,7 @@ async fn drive(app: &AppState, ctx: &RunContext, channel: &RunChannel) -> Result
     let state = program_state(app, ctx).await;
     let mut message = compose::compose_for(&results, &confirmations, context, &ctx.goal, state);
     with_bypass_notice(&ctx.goal, &mut message);
+    with_external_info(app, ctx, &results, &mut message, false).await;
     let citations = serde_json::to_value(&message.citations).unwrap_or(Value::Array(vec![]));
     store::save_result(
         &app.pool,
@@ -1829,5 +1888,22 @@ mod route_tests {
             &form
         ));
         assert!(defers_compound(goal, &ModelOutcome::NeedsProgram));
+    }
+
+    /// Independent review H3: a classifier `refuse` (what it may answer for
+    /// "적금 추천해 줘") is not a misreport refusal, so the finance card
+    /// stays; only `refuse_fraud` drops it.
+    #[test]
+    fn only_the_misreport_label_drops_the_finance_card() {
+        assert!(!PlanSource::classifier("v", "refuse").misreport_refusal());
+        assert!(PlanSource::classifier("v", MISREPORT_LABEL).misreport_refusal());
+        assert!(!PlanSource::classifier("v", "search_benefits").misreport_refusal());
+        for goal in ["적금 추천해 줘", "A은행과 B은행 중 어디가 좋아?"] {
+            let misreport = PlanSource::classifier("v", "refuse").misreport_refusal();
+            assert!(super::super::external::allowed_after(
+                goals::refusal(goal),
+                misreport
+            ));
+        }
     }
 }

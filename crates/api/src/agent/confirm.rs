@@ -257,6 +257,26 @@ pub async fn inspect(
     program: Uuid,
     args: &WriteArgs,
 ) -> Result<Inspection, ToolError> {
+    // A programme no longer provided (금융 콘텐츠 운영 E안) takes no new
+    // write: only unsaving it or turning its alert off. Checked here, so a
+    // card proposed before it was withheld goes stale on approval.
+    let turns_off = matches!(
+        args,
+        WriteArgs::Bookmark { bookmarked: false } | WriteArgs::Alert { enabled: false }
+    );
+    if !turns_off {
+        let withheld: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS(SELECT 1 FROM programs p WHERE p.id=$1 AND {})",
+            mazimi_core::withheld::withheld_sql("p")
+        ))
+        .bind(program)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(db_error)?;
+        if withheld {
+            return Err(unavailable());
+        }
+    }
     match args {
         WriteArgs::Bookmark { bookmarked } => {
             let title = available_title(connection, program).await?;
