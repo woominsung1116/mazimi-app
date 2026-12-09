@@ -7,6 +7,9 @@
  * process). Other formats (HWP) open through 저장·공유. Screen capture and the
  * app-switcher snapshot are blocked while this screen is focused. The temp copy
  * is deleted when the screen closes; the startup sweep removes it otherwise.
+ * A password-protected PDF (정부24 downloads) asks for its password; it goes to
+ * the renderer for this view only and is never stored or logged. Cancel or
+ * MAX_PASSWORD_TRIES wrong answers fall back to 저장·공유.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Image, Platform, ScrollView, StyleSheet, View, useWindowDimensions } from "react-native";
@@ -17,7 +20,8 @@ import * as ScreenCapture from "expo-screen-capture";
 import Text from "@/components/Text";
 import Tappable from "@/components/Tappable";
 import { ScreenHeader, ui } from "@/components/FigmaUI";
-import PdfRenderer, { type RenderJob, type RenderedPage } from "@/components/formFill/PdfRenderer";
+import PdfRenderer, { type PasswordAnswer, type RenderJob, type RenderedPage } from "@/components/formFill/PdfRenderer";
+import { useConfirmDialog } from "@/components/ConfirmDialog";
 import { decryptVaultFile, loadVaultDocuments, VaultFileMissingError, type StoredDocument } from "@/lib/vault";
 import { useAuthStore } from "@/store/auth";
 import { fig } from "@/constants/theme";
@@ -28,6 +32,8 @@ type Phase =
   | { kind: "pdf"; pages: RenderedPage[] | null }
   | { kind: "other"; message: string }
   | { kind: "error"; message: string };
+
+const MAX_PASSWORD_TRIES = 3;
 
 const isPdf = (doc: StoredDocument) => doc.mimeType === "application/pdf" || /\.pdf\.enc$/i.test(doc.fileUri ?? "");
 const isImage = (doc: StoredDocument) => !!doc.mimeType?.startsWith("image/");
@@ -41,6 +47,9 @@ export default function VaultViewerScreen() {
   const [uri, setUri] = useState<string | null>(null);
   const [job, setJob] = useState<RenderJob | null>(null);
   const temp = useRef<string | null>(null);
+  const confirm = useConfirmDialog();
+  const ask = confirm.ask;
+  const wrongPasswords = useRef(0);
 
   // 화면에 있는 동안만 캡처와 앱 전환 미리보기를 막는다
   useFocusEffect(useCallback(() => {
@@ -86,6 +95,11 @@ export default function VaultViewerScreen() {
   }, [userId, id]);
 
   const onPages = useCallback((_job: number, pages: RenderedPage[]) => { setJob(null); setPhase({ kind: "pdf", pages }); }, []);
+  const onPassword = useCallback((_job: number, incorrect: boolean, answer: PasswordAnswer) => {
+    if (incorrect) wrongPasswords.current += 1;
+    if (wrongPasswords.current >= MAX_PASSWORD_TRIES) { answer(null); return; }
+    ask({ title: "비밀번호", message: "", confirm: "열기", tone: "primary", input: { label: "비밀번호", error: incorrect ? "비밀번호가 맞지 않아요." : undefined }, onConfirm: password => answer(password), onCancel: () => answer(null) });
+  }, [ask]);
   const onRenderError = useCallback(() => { setJob(null); setPhase({ kind: "other", message: "미리보기를 불러오지 못했어요. 저장·공유로 다른 앱에서 열어 주세요." }); }, []);
 
   const share = async () => {
@@ -95,7 +109,7 @@ export default function VaultViewerScreen() {
 
   const pageWidth = width - 32;
   return <View style={ui.screen}>
-    {job && <PdfRenderer job={job} width={pageWidth} onPages={onPages} onError={onRenderError} />}
+    {job && <PdfRenderer job={job} width={pageWidth} onPages={onPages} onError={onRenderError} onPassword={onPassword} />}
     <ScreenHeader title={doc?.name ?? "서류 보기"} back />
     <ScrollView contentContainerStyle={[ui.content, { paddingTop: 12, gap: 12 }]}>
       {(phase.kind === "loading" || (phase.kind === "pdf" && !phase.pages)) && <ActivityIndicator color={fig.color.primary} style={{ paddingVertical: 40 }} />}
@@ -108,6 +122,7 @@ export default function VaultViewerScreen() {
         <Text style={ui.primaryButtonText}>저장·공유</Text>
       </Tappable>
     </View>}
+    {confirm.dialog}
   </View>;
 }
 
