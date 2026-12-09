@@ -92,6 +92,8 @@ pub struct AppState {
 pub struct PolicyDates {
     /// Behaviour events are stored only from this instant on.
     pub behavior_events_from: chrono::DateTime<chrono::Utc>,
+    /// AI 비서 대화 학습 consent is asked and recorded only from this instant on.
+    pub assistant_training_from: chrono::DateTime<chrono::Utc>,
     /// Conversations started from this instant on keep 12 months.
     pub twelve_month_retention_from: chrono::DateTime<chrono::Utc>,
 }
@@ -100,6 +102,7 @@ impl PolicyDates {
     pub fn current() -> Self {
         Self {
             behavior_events_from: mazimi_core::privacy_policy::behavior_events_from(),
+            assistant_training_from: mazimi_core::privacy_policy::assistant_training_from(),
             twelve_month_retention_from: mazimi_core::privacy_policy::twelve_month_retention_from(),
         }
     }

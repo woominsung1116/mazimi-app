@@ -16,6 +16,11 @@ pub const EFFECTIVE_DATE: &str = "2026-12-17";
 /// instant for the triggers; the API tests check they match.
 pub const BEHAVIOR_EVENTS_FROM: &str = "2026-12-17";
 
+/// The day AI 비서 대화 학습 starts, 00:00 KST (the 2026-12-09 policy's 시행일,
+/// which first discloses it): the app is not asked for the consent, and no
+/// run is exported for training, before it. Fixed once deployed.
+pub const ASSISTANT_TRAINING_FROM: &str = "2026-12-17";
+
 /// The day the 12-month conversation period starts, 00:00 KST: deploy day +
 /// 30, an important change noticed 30 days ahead (owner decision 2026-12-09).
 /// Fixed once deployed: a later policy version does not move it (review H1).
@@ -57,6 +62,12 @@ pub fn effective_at() -> DateTime<Utc> {
 /// events, migration 20261209950001 apply it.
 pub fn behavior_events_from() -> DateTime<Utc> {
     kst_midnight(BEHAVIOR_EVENTS_FROM)
+}
+
+/// [`ASSISTANT_TRAINING_FROM`] as an instant. The consent routes and the
+/// training export apply it.
+pub fn assistant_training_from() -> DateTime<Utc> {
+    kst_midnight(ASSISTANT_TRAINING_FROM)
 }
 
 /// [`ASSISTANT_12_MONTH_RETENTION_FROM`] as an instant.
@@ -135,16 +146,33 @@ mod tests {
             format!("{BEHAVIOR_EVENTS_FROM} 00:00")
         );
         assert_eq!(
+            kst(assistant_training_from()),
+            format!("{ASSISTANT_TRAINING_FROM} 00:00")
+        );
+        assert_eq!(
             kst(twelve_month_retention_from()),
             format!("{ASSISTANT_12_MONTH_RETENTION_FROM} 00:00")
         );
         // Owner decision 2026-12-09: the policy and the events at deploy + 7,
         // the 12-month period (an important change) 23 days later.
         assert_eq!(EFFECTIVE_DATE, BEHAVIOR_EVENTS_FROM);
+        assert_eq!(EFFECTIVE_DATE, ASSISTANT_TRAINING_FROM);
         assert_eq!(
             twelve_month_retention_from() - behavior_events_from(),
             chrono::Duration::days(23)
         );
+    }
+
+    /// Migration 20261209950001's triggers start at the same instant, checked
+    /// without a database (scripts/set-policy-dates.sh writes both).
+    #[test]
+    fn the_migration_starts_events_at_the_same_instant() {
+        let migration = include_str!(
+            "../../../infra/migrations/20261209950001_behavior_events_from_policy_date.sql"
+        );
+        let instant = behavior_events_from().format("'%Y-%m-%d %H:%M:%S+00'::timestamptz");
+        assert_eq!(migration.matches("::timestamptz").count(), 2, "{migration}");
+        assert!(migration.contains(&instant.to_string()), "{instant}");
     }
 
     #[test]

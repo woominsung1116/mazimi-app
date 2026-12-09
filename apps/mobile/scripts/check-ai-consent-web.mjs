@@ -25,7 +25,7 @@ try {
     sessionStorage.setItem('mazimi_auth_token','fixture-only-token');
     const stored = JSON.parse(sessionStorage.getItem('__consent') || 'null');
     window.__puts = JSON.parse(sessionStorage.getItem('__puts') || '[]');
-    const view = c => ({ status: c?.status ?? null, version: c?.version ?? null, decided_at: c ? '2026-12-09T00:00:00Z' : null, current_version: 1,
+    const view = c => ({ status: c?.status ?? null, version: c?.version ?? null, decided_at: c ? '2026-12-09T00:00:00Z' : null, current_version: 1, available: true,
       training: c?.status === 'granted', ask: !c || (c.status === 'deferred' && !!c.due) });
     let consent = stored;
     const nativeFetch = window.fetch.bind(window);

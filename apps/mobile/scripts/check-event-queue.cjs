@@ -333,6 +333,8 @@ test("the privacy policy states the assistant periods and 시행일 the server a
   assert.match(policy, /동의하지 않은 회원의 대화는 학습, 평가, 오류 분석 등 어떤 자료로도 내보내지 않으며/);
   // 2026 작성지침 생성형 AI 부록: inputs and their period, training and its opt-out, reporting an answer.
   assert.match(policy, /최대 300자를 대화 기록으로 저장하고, 제3조의 기간 동안 보관합니다/);
+  // Before the training starts the server neither asks nor records (review delta MEDIUM): the toggle follows it.
+  assert.match(read("app/(tabs)/profile.tsx"), /disabled=\{!consent\.data\?\.available \|\| saveConsent\.isPending\}/);
   assert.match(policy, /AI 비서의 답변이 틀리거나 부적절하면 제14조의 연락처로 알려 주세요/);
   // Behaviour events rest on 정당한 이익 with its balancing statement (legal review 2026-12-09).
   assert.match(policy, /근거: 개인정보 보호법 제15조 제1항 제6호\./);
@@ -393,6 +395,7 @@ test("scripts/set-policy-dates.sh rewrites every copy of the dates together, or 
     const core = at("crates/core/src/privacy_policy.rs");
     assert.match(core, new RegExp(`EFFECTIVE_DATE: &str = "${effective}";`));
     assert.match(core, new RegExp(`BEHAVIOR_EVENTS_FROM: &str = "${effective}";`));
+    assert.match(core, new RegExp(`ASSISTANT_TRAINING_FROM: &str = "${effective}";`));
     assert.match(core, new RegExp(`ASSISTANT_12_MONTH_RETENTION_FROM: &str = "${cutover}";`));
     const legal = at("apps/mobile/constants/legal.ts");
     assert.match(legal, new RegExp(`announced: "${deploy}", effective: "${effective}"`));
@@ -422,6 +425,13 @@ test("scripts/set-policy-dates.sh rewrites every copy of the dates together, or 
       assert.equal(spawnSync("bash", [script, bad]).status, 2, bad);
     }
     assert.deepEqual(fs.readdirSync(path.dirname(script)).filter(f => f.endsWith(".dates.tmp")), []);
+    // Once origin/main holds the migration, the dates are fixed: refused, nothing written.
+    const git = (...args) => execFileSync("git", ["-C", copy, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
+    git("init", "-q"); git("add", "-A"); git("commit", "-qm", "c"); git("update-ref", "refs/remotes/origin/main", "HEAD");
+    const landed = spawnSync("bash", [script, kstDay(3)], { encoding: "utf8" });
+    assert.equal(landed.status, 1);
+    assert.match(landed.stderr, /origin\/main already holds/);
+    assert.deepEqual(files.map(at), broken);
   } finally {
     fs.rmSync(copy, { recursive: true, force: true });
   }

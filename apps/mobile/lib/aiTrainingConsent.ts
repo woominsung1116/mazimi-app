@@ -22,6 +22,9 @@ export interface AiTrainingConsent {
   version: number | null;
   decided_at: string | null;
   current_version: number;
+  /** The settings toggle can be used: the policy that discloses the training is in effect.
+   * Before it the server neither asks nor records a choice. */
+  available: boolean;
   /** New conversations are used for training (the settings toggle). */
   training: boolean;
   /** Ask on this assistant entry. */

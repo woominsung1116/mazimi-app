@@ -1,7 +1,9 @@
 //! `/api/v1/my/ai-training-consent`: the account's AI 비서 대화 학습 동의
 //! (migration 20261209900001). Opt-in, default not consented. user_id comes
 //! from the token only. The server decides whether the app asks (`ask`), so
-//! the three-month deferral and version re-ask use the server clock.
+//! the three-month deferral and version re-ask use the server clock. Nothing
+//! is asked, recorded or used before the policy that discloses the training
+//! takes effect ([`crate::PolicyDates::assistant_training_from`]).
 use axum::{extract::State, http::StatusCode, Json};
 use chrono::{DateTime, Months, Utc};
 use serde::{Deserialize, Serialize};
@@ -43,10 +45,19 @@ pub struct Consent {
     pub deferred_at: Option<DateTime<Utc>>,
 }
 
-/// Whether the app asks on this assistant entry. Undecided: yes. Deferred:
-/// once three months have passed. Granted on an older text version: yes
-/// (the purpose or scope changed). Granted now, denied, withdrawn: never.
-pub fn should_ask(consent: Option<&Consent>, now: DateTime<Utc>, current_version: i32) -> bool {
+/// Whether the app asks on this assistant entry. Before `from`: never.
+/// Undecided: yes. Deferred: once three months have passed. Granted on an
+/// older text version: yes (the purpose or scope changed). Granted now,
+/// denied, withdrawn: never.
+pub fn should_ask(
+    consent: Option<&Consent>,
+    now: DateTime<Utc>,
+    from: DateTime<Utc>,
+    current_version: i32,
+) -> bool {
+    if now < from {
+        return false;
+    }
     let Some(consent) = consent else { return true };
     match consent.status {
         Status::Granted => consent.text_version < current_version,
@@ -58,19 +69,29 @@ pub fn should_ask(consent: Option<&Consent>, now: DateTime<Utc>, current_version
     }
 }
 
-/// Whether new conversations are used for training (the settings toggle).
-fn training(consent: Option<&Consent>, current_version: i32) -> bool {
-    consent.is_some_and(|c| c.status == Status::Granted && c.text_version >= current_version)
+/// Whether new conversations are used for training (the settings toggle):
+/// a current grant, from `from` on.
+fn training(
+    consent: Option<&Consent>,
+    now: DateTime<Utc>,
+    from: DateTime<Utc>,
+    current_version: i32,
+) -> bool {
+    now >= from
+        && consent.is_some_and(|c| c.status == Status::Granted && c.text_version >= current_version)
 }
 
-fn view(consent: Option<&Consent>, current_version: i32) -> Value {
+fn view(consent: Option<&Consent>, from: DateTime<Utc>, current_version: i32) -> Value {
+    let now = Utc::now();
     json!({
         "status": consent.map(|c| c.status),
         "version": consent.map(|c| c.text_version),
         "decided_at": consent.map(|c| c.decided_at),
         "current_version": current_version,
-        "training": training(consent, current_version),
-        "ask": should_ask(consent, Utc::now(), current_version),
+        // The settings toggle can be used.
+        "available": now >= from,
+        "training": training(consent, now, from, current_version),
+        "ask": should_ask(consent, now, from, current_version),
     })
 }
 
@@ -92,7 +113,11 @@ pub async fn get(user: AuthUser, State(app): State<AppState>) -> Result<Json<Val
         .fetch_optional(&app.pool)
         .await
         .map_err(internal_error)?;
-    Ok(Json(view(consent.as_ref(), version)))
+    Ok(Json(view(
+        consent.as_ref(),
+        app.policy_dates.assistant_training_from,
+        version,
+    )))
 }
 
 #[derive(Debug, Deserialize)]
@@ -113,6 +138,10 @@ pub async fn put(
     State(app): State<AppState>,
     Json(input): Json<Decision>,
 ) -> Result<Json<Value>, Error> {
+    let from = app.policy_dates.assistant_training_from;
+    if Utc::now() < from {
+        return Err((StatusCode::CONFLICT, Json(json!({"error": "not_started"}))));
+    }
     let mut tx = app.pool.begin().await.map_err(internal_error)?;
     let version = current_version(&mut *tx).await?;
     if !(1..=version).contains(&input.version) {
@@ -176,7 +205,7 @@ pub async fn put(
             .map_err(internal_error)?,
     };
     tx.commit().await.map_err(internal_error)?;
-    Ok(Json(view(consent.as_ref(), version)))
+    Ok(Json(view(consent.as_ref(), from, version)))
 }
 
 #[cfg(test)]
@@ -187,6 +216,8 @@ mod tests {
     fn at(y: i32, m: u32, d: u32, h: u32, min: u32, s: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(y, m, d, h, min, s).unwrap()
     }
+
+    const START: DateTime<Utc> = DateTime::<Utc>::MIN_UTC;
 
     fn consent(status: Status, text_version: i32, deferred_at: Option<DateTime<Utc>>) -> Consent {
         Consent {
@@ -199,7 +230,7 @@ mod tests {
 
     #[test]
     fn undecided_is_asked() {
-        assert!(should_ask(None, at(2026, 12, 9, 0, 0, 0), 1));
+        assert!(should_ask(None, at(2026, 12, 9, 0, 0, 0), START, 1));
     }
 
     #[test]
@@ -207,7 +238,7 @@ mod tests {
         let now = at(2030, 1, 1, 0, 0, 0);
         for status in [Status::Granted, Status::Denied, Status::Withdrawn] {
             assert!(
-                !should_ask(Some(&consent(status, 1, None)), now, 1),
+                !should_ask(Some(&consent(status, 1, None)), now, START, 1),
                 "{status:?}"
             );
         }
@@ -216,44 +247,106 @@ mod tests {
     #[test]
     fn a_deferral_is_asked_again_from_three_calendar_months_later() {
         let deferred = consent(Status::Deferred, 1, Some(at(2026, 12, 9, 10, 0, 0)));
-        assert!(!should_ask(Some(&deferred), at(2026, 12, 9, 10, 0, 1), 1));
-        assert!(!should_ask(Some(&deferred), at(2027, 3, 9, 9, 59, 59), 1));
-        assert!(should_ask(Some(&deferred), at(2027, 3, 9, 10, 0, 0), 1));
-        assert!(should_ask(Some(&deferred), at(2027, 6, 1, 0, 0, 0), 1));
+        assert!(!should_ask(
+            Some(&deferred),
+            at(2026, 12, 9, 10, 0, 1),
+            START,
+            1
+        ));
+        assert!(!should_ask(
+            Some(&deferred),
+            at(2027, 3, 9, 9, 59, 59),
+            START,
+            1
+        ));
+        assert!(should_ask(
+            Some(&deferred),
+            at(2027, 3, 9, 10, 0, 0),
+            START,
+            1
+        ));
+        assert!(should_ask(
+            Some(&deferred),
+            at(2027, 6, 1, 0, 0, 0),
+            START,
+            1
+        ));
         // Month ends clamp: 11-30 + 3 months is 02-28.
         let month_end = consent(Status::Deferred, 1, Some(at(2026, 11, 30, 0, 0, 0)));
         assert!(!should_ask(
             Some(&month_end),
             at(2027, 2, 27, 23, 59, 59),
+            START,
             1
         ));
-        assert!(should_ask(Some(&month_end), at(2027, 2, 28, 0, 0, 0), 1));
+        assert!(should_ask(
+            Some(&month_end),
+            at(2027, 2, 28, 0, 0, 0),
+            START,
+            1
+        ));
     }
 
     #[test]
     fn a_new_text_version_asks_again_only_who_had_granted() {
         let now = at(2027, 1, 1, 0, 0, 0);
-        assert!(should_ask(Some(&consent(Status::Granted, 1, None)), now, 2));
+        assert!(should_ask(
+            Some(&consent(Status::Granted, 1, None)),
+            now,
+            START,
+            2
+        ));
         assert!(!should_ask(
             Some(&consent(Status::Granted, 2, None)),
             now,
+            START,
             2
         ));
-        assert!(!should_ask(Some(&consent(Status::Denied, 1, None)), now, 2));
+        assert!(!should_ask(
+            Some(&consent(Status::Denied, 1, None)),
+            now,
+            START,
+            2
+        ));
         assert!(!should_ask(
             Some(&consent(Status::Withdrawn, 1, None)),
             now,
+            START,
             2
         ));
-        assert!(!training(Some(&consent(Status::Granted, 1, None)), 2));
-        assert!(training(Some(&consent(Status::Granted, 2, None)), 2));
+        assert!(!training(
+            Some(&consent(Status::Granted, 1, None)),
+            START,
+            START,
+            2
+        ));
+        assert!(training(
+            Some(&consent(Status::Granted, 2, None)),
+            START,
+            START,
+            2
+        ));
     }
 
     #[test]
     fn only_a_current_grant_trains() {
-        assert!(!training(None, 1));
+        assert!(!training(None, START, START, 1));
         for status in [Status::Denied, Status::Deferred, Status::Withdrawn] {
-            assert!(!training(Some(&consent(status, 1, None)), 1), "{status:?}");
+            assert!(
+                !training(Some(&consent(status, 1, None)), START, START, 1),
+                "{status:?}"
+            );
         }
+    }
+
+    #[test]
+    fn nothing_is_asked_or_used_before_the_policy_takes_effect() {
+        let from = at(2026, 12, 16, 15, 0, 0);
+        let before = from - chrono::Duration::seconds(1);
+        let granted = consent(Status::Granted, 1, None);
+        assert!(!should_ask(None, before, from, 1));
+        assert!(should_ask(None, from, from, 1));
+        assert!(!training(Some(&granted), before, from, 1));
+        assert!(training(Some(&granted), from, from, 1));
     }
 }

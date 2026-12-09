@@ -64,11 +64,17 @@ PRE_DEPLOY_BACKUP=true
 1. Supabase SQL 편집기에서 `SELECT count(*) FROM _sqlx_migrations WHERE version = 20261209950001;`가
    0인지 확인한다. 1이면 멈춘다: 마이그레이션이 이미 적용돼 날짜가 고정됐고, 그 파일과 날짜는 다시
    바꾸지 않는다.
-2. 배포할 커밋의 checkout에서 `scripts/set-policy-dates.sh <배포일 YYYY-MM-DD>`를 실행한다. 공고일은
-   배포일, 방침 시행일과 앱 이용 기록 수집 시작은 배포일 + 7일, AI 비서 대화 12개월 보관 시작은 배포일
-   + 30일(모두 00:00 KST)로 Rust 상수, 앱 상수, 마이그레이션 `20261209950001`, 확인용 SQL을 함께 고친다.
-3. `cargo test -p mazimi-core privacy_policy`와 `cd apps/mobile && node --test scripts/check-event-queue.cjs`가
-   통과하면 바뀐 파일을 커밋하고, 그 커밋으로 API·worker·웹·앱을 빌드해 같은 날 배포한다.
+2. 이 판이 main에 들어가기 전, 그 브랜치의 checkout에서 `git fetch` 뒤
+   `scripts/set-policy-dates.sh <배포일 YYYY-MM-DD>`를 실행한다. origin/main에 마이그레이션
+   `20261209950001`이 이미 있으면 스크립트는 거부한다. 공고일은 배포일, 방침 시행일·앱 이용 기록 수집
+   시작·AI 비서 대화 학습 시작은 배포일 + 7일, AI 비서 대화 12개월 보관 시작은 배포일 + 30일(모두
+   00:00 KST)로 Rust 상수, 앱 상수, 마이그레이션, 확인용 SQL, 앱 검사의 고정 값 5개 파일을 함께 고친다.
+   도중에 실패하면 `git checkout -- crates/core/src/privacy_policy.rs apps/mobile/constants/legal.ts infra/migrations/20261209950001_behavior_events_from_policy_date.sql scripts/sql/check-behavior-events-before-policy.sql apps/mobile/scripts/check-event-queue.cjs`로
+   되돌린다.
+3. `cargo test -p mazimi-core privacy_policy`(DB 없이 마이그레이션 시각까지 확인),
+   `cargo test -p api --test api_tests events_wait_for_the_start`(테스트 DB 필요),
+   `cd apps/mobile && node --test scripts/check-event-queue.cjs`가 통과하면 바뀐 파일을 커밋해 main에
+   올리고, 그 커밋으로 API·worker·웹·앱을 빌드해 같은 날 배포한다.
 
 최초 배포:
 

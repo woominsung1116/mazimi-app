@@ -4,7 +4,10 @@
 //!
 //! Only runs in `assistant_training_runs` leave: users who granted AI 비서 학습
 //! 동의 on the current text version, runs created at or after that grant
-//! (migration 20261209900001). What each line holds is what the app's
+//! (migration 20261209900001), and never a run before the policy discloses
+//! the training ([`privacy_policy::ASSISTANT_TRAINING_FROM`]; the connection
+//! setting `mazimi.assistant_training_from` moves it for that connection
+//! only, for tests). What each line holds is what the app's
 //! 개인정보 활용 상세 안내 (apps/mobile/app/ai-training-consent.tsx) says:
 //! - every text (the goal, free-text plan arguments, the reply) passes
 //!   [`redact_question`], the same masking the goal gets when stored;
@@ -25,7 +28,7 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Months, Utc};
-use mazimi_core::privacy_policy::TRAINING_FILE_RETENTION_MONTHS;
+use mazimi_core::privacy_policy::{self, TRAINING_FILE_RETENTION_MONTHS};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
@@ -137,12 +140,19 @@ pub fn line(row: Row) -> Value {
 
 /// Consented runs created at or after `since`, oldest first. `salt` makes
 /// the account number differ from every other export.
+/// The training start as SQL, the instant bound at `$param`.
+fn training_from(param: u8) -> String {
+    format!(
+        "COALESCE(NULLIF(current_setting('mazimi.assistant_training_from', true), '')::timestamptz, ${param})"
+    )
+}
+
 pub async fn rows(
     pool: &PgPool,
     since: DateTime<Utc>,
     salt: &str,
 ) -> Result<Vec<Value>, sqlx::Error> {
-    let rows = sqlx::query_as::<_, Row>(
+    let rows = sqlx::query_as::<_, Row>(&format!(
         "SELECT r.created_at AS at, left(md5($2 || r.user_id::text), 8) AS \"user\",
                 r.context_program_id IS NOT NULL AS has_program,
                 cardinality(r.selected_program_ids) AS selected,
@@ -157,11 +167,13 @@ pub async fn rows(
                 (SELECT content FROM assistant_messages m
                   WHERE m.run_id = r.id AND m.role = 'assistant' ORDER BY m.created_at LIMIT 1) AS reply
          FROM assistant_training_runs r
-         WHERE r.created_at >= $1
+         WHERE r.created_at >= $1 AND r.created_at >= {TRAINING_FROM}
          ORDER BY r.created_at",
-    )
+        TRAINING_FROM = training_from(3),
+    ))
     .bind(since)
     .bind(salt)
+    .bind(privacy_policy::assistant_training_from())
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().map(line).collect())
@@ -191,17 +203,20 @@ pub async fn keep(pool: &PgPool, salt: &str, lines: &[String]) -> Result<Vec<Str
     ) else {
         return Ok(Vec::new());
     };
-    let current: HashSet<(String, DateTime<Utc>)> = sqlx::query_as::<_, (String, DateTime<Utc>)>(
-        "SELECT left(md5($1 || user_id::text), 8), created_at FROM assistant_training_runs
-         WHERE created_at BETWEEN $2 AND $3",
-    )
-    .bind(salt)
-    .bind(first)
-    .bind(last)
-    .fetch_all(pool)
-    .await?
-    .into_iter()
-    .collect();
+    let current: HashSet<(String, DateTime<Utc>)> =
+        sqlx::query_as::<_, (String, DateTime<Utc>)>(&format!(
+            "SELECT left(md5($1 || user_id::text), 8), created_at FROM assistant_training_runs
+             WHERE created_at BETWEEN $2 AND $3 AND created_at >= {}",
+            training_from(4)
+        ))
+        .bind(salt)
+        .bind(first)
+        .bind(last)
+        .bind(privacy_policy::assistant_training_from())
+        .fetch_all(pool)
+        .await?
+        .into_iter()
+        .collect();
     Ok(parsed
         .into_iter()
         .filter(|(_, user, at)| current.contains(&(user.clone(), *at)))
@@ -212,12 +227,14 @@ pub async fn keep(pool: &PgPool, salt: &str, lines: &[String]) -> Result<Vec<Str
 /// How many runs since `since`: all of them (a number only) and the
 /// consented ones the export would print.
 pub async fn count(pool: &PgPool, since: DateTime<Utc>) -> Result<Value, sqlx::Error> {
-    let (all, consented, users): (i64, i64, i64) = sqlx::query_as(
+    let (all, consented, users): (i64, i64, i64) = sqlx::query_as(&format!(
         "SELECT (SELECT count(*) FROM assistant_runs WHERE created_at >= $1),
                 count(*), count(DISTINCT user_id)
-         FROM assistant_training_runs WHERE created_at >= $1",
-    )
+         FROM assistant_training_runs WHERE created_at >= $1 AND created_at >= {}",
+        training_from(2)
+    ))
     .bind(since)
+    .bind(privacy_policy::assistant_training_from())
     .fetch_one(pool)
     .await?;
     Ok(json!({"all_runs": all, "consented_runs": consented, "consented_users": users}))

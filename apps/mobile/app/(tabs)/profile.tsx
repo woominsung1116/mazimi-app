@@ -72,7 +72,7 @@ export default function ProfileScreen() {
         새 혜택 알림 is not offered: nothing sends it (migration 20261208000003). */}
     {user && <View style={s.section}><Text style={s.heading}>설정</Text>
       {([{ key: "deadline", label: "마감 임박 알림" }, { key: "profile_update", label: "내 정보 변경 알림" }] as const).map(item => <View key={item.key} style={[s.row, s.toggleRow]}><Text style={s.label}>{item.label}</Text><FigmaToggle accessibilityLabel={item.label} value={preferences.data?.[item.key] ?? false} disabled={!preferences.data || update.isPending} onValueChange={value => { if (value) void enablePush().then(granted => { if (!granted) notify("알림 권한이 꺼져 있어요", "기기 설정에서 마지미 알림을 허용해야 푸시 알림을 받을 수 있어요."); }); if (preferences.data) update.mutate({ ...preferences.data, [item.key]: value } as NotificationPreferences); }} /></View>)}
-      <View style={[s.row, s.toggleRow]}><Text style={s.label}>{AI_TRAINING_SETTING}</Text><FigmaToggle accessibilityLabel={AI_TRAINING_SETTING} value={consent.data?.training ?? false} disabled={!consent.data || saveConsent.isPending} onValueChange={value => value ? setAskConsent(true) : saveConsent.mutate(settingsDecision(false))} /></View>
+      <View style={[s.row, s.toggleRow]}><Text style={s.label}>{AI_TRAINING_SETTING}</Text><FigmaToggle accessibilityLabel={AI_TRAINING_SETTING} value={consent.data?.training ?? false} disabled={!consent.data?.available || saveConsent.isPending} onValueChange={value => value ? setAskConsent(true) : saveConsent.mutate(settingsDecision(false))} /></View>
     </View>}
     {/* 32026:3626 약관 및 정책: 버전 정보, 약관. */}
     <View style={s.section}><Text style={s.heading}>약관 및 정책</Text>{row("버전 정보", () => notify("마지미", versionDetail()), `v ${appVersion}`, true)}

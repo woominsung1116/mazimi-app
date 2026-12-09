@@ -2,12 +2,53 @@
 //! export filter (migration 20261209900001).
 use super::*;
 
-async fn pool() -> sqlx::PgPool {
+/// The training starts here in these tests (the API's PolicyDates and the
+/// export's connection setting), so none depends on today's date.
+const TRAINING_SINCE: &str = "2026-01-01T00:00:00Z";
+
+/// Connections on which the export reads runs from `from` on.
+async fn pool_from(from: &str) -> sqlx::PgPool {
+    let options = DATABASE_URL
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .options([("mazimi.assistant_training_from", from)]);
     PgPoolOptions::new()
         .max_connections(2)
-        .connect(&DATABASE_URL)
+        .connect_with(options)
         .await
         .unwrap()
+}
+
+async fn pool() -> sqlx::PgPool {
+    pool_from(TRAINING_SINCE).await
+}
+
+/// The same for the export binary, through its DATABASE_URL.
+fn training_database_url() -> String {
+    let join = if DATABASE_URL.contains('?') { '&' } else { '?' };
+    format!(
+        "{}{join}options=-c%20mazimi.assistant_training_from%3D{TRAINING_SINCE}",
+        &*DATABASE_URL
+    )
+}
+
+/// A server whose consent starts at `from`.
+async fn server_from(from: chrono::DateTime<Utc>) -> String {
+    migrate_once().await;
+    serve_test_app(api::build_app_with_policy_dates(
+        pool().await,
+        JWT_SECRET.to_string(),
+        "local".into(),
+        api::PolicyDates {
+            assistant_training_from: from,
+            ..api::PolicyDates::current()
+        },
+    ))
+    .await
+}
+
+async fn start_test_server() -> String {
+    server_from(TRAINING_SINCE.parse().unwrap()).await
 }
 
 fn url(base: &str) -> String {
@@ -348,6 +389,71 @@ async fn the_history_is_append_only_and_leaves_with_the_account() {
     }
 }
 
+/// Review delta MEDIUM: before the policy that discloses the training takes
+/// effect nothing is asked or recorded, and no earlier run is exported or
+/// kept.
+#[tokio::test]
+async fn nothing_is_asked_recorded_or_exported_before_the_policy_takes_effect() {
+    let client = Client::new();
+    let base = server_from(Utc::now() + Duration::days(1)).await;
+    let pool = pool().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let state = get(&client, &base, &token).await;
+    assert_eq!(state["ask"], false, "{state}");
+    assert_eq!(state["available"], false, "{state}");
+    assert_eq!(state["training"], false, "{state}");
+    let (status, answer) = put(&client, &base, &token, choice("granted", "settings")).await;
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (409, Some("not_started"))
+    );
+    assert!(history(&pool, user).await.is_empty());
+
+    // The export from the start on: a run an hour before it stays out.
+    let base = start_test_server().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let state = get(&client, &base, &token).await;
+    assert_eq!(
+        (state["ask"].as_bool(), state["available"].as_bool()),
+        (Some(true), Some(true))
+    );
+    consent(&pool, user, "granted", "interval '3 hours'").await;
+    run(&pool, user, "interval '2 hours'").await;
+    run(&pool, user, "interval '30 minutes'").await;
+    let start: String =
+        sqlx::query_scalar("SELECT to_char((now() - interval '1 hour') AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let late = pool_from(&start).await;
+    let since = Utc::now() - Duration::hours(4);
+    let mine: String = sqlx::query_scalar("SELECT left(md5('s' || $1::text), 8)")
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let lines = |rows: Vec<Value>| -> Vec<String> {
+        rows.into_iter()
+            .filter(|l| l["user"] == mine.as_str())
+            .map(|l| l.to_string())
+            .collect()
+    };
+    let all = lines(api::training_export::rows(&pool, since, "s").await.unwrap());
+    assert_eq!(all.len(), 2);
+    let from_start = lines(api::training_export::rows(&late, since, "s").await.unwrap());
+    assert_eq!(
+        from_start,
+        all[1..].to_vec(),
+        "only the run after the start"
+    );
+    let kept = api::training_export::keep(&late, "s", &all).await.unwrap();
+    assert_eq!(
+        kept,
+        all[1..].to_vec(),
+        "a stored line from before the start leaves"
+    );
+}
+
 /// One run of `user`, `ago` before now.
 async fn run(pool: &sqlx::PgPool, user: Uuid, ago: &str) -> Uuid {
     let conversation: Uuid =
@@ -578,7 +684,7 @@ async fn the_script_keeps_only_pruned_export_pairs_on_the_laptop() {
                 "PATH",
                 format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
             )
-            .env("DATABASE_URL", &*DATABASE_URL)
+            .env("DATABASE_URL", training_database_url())
             .output()
             .unwrap()
     };
