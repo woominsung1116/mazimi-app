@@ -63,11 +63,11 @@ function Settings({ userId }: { userId: string }) {
         {data ? <Text style={s.statusValue}>{settingsStatusLabel(shown)}</Text> : null}
       </View>
     </View>
-    <View style={s.choices}>
-      <Tappable accessibilityRole="radio" accessibilityState={{ selected: allowed, disabled }} disabled={disabled} onPress={() => choose(true)} style={[s.choice, allowed && s.choiceOn]}>
+    <View style={s.choices} accessibilityRole="radiogroup" accessibilityLabel="대화의 학습 활용">
+      <Tappable accessibilityRole="radio" accessibilityState={{ checked: allowed, disabled }} disabled={disabled} onPress={() => choose(true)} style={[s.choice, allowed && s.choiceOn]}>
         <Text style={[s.choiceText, allowed && s.choiceTextOn]}>허용하기</Text>
       </Tappable>
-      <Tappable accessibilityRole="radio" accessibilityState={{ selected: refused, disabled }} disabled={disabled} onPress={() => choose(false)} style={[s.choice, refused && s.choiceOn]}>
+      <Tappable accessibilityRole="radio" accessibilityState={{ checked: refused, disabled }} disabled={disabled} onPress={() => choose(false)} style={[s.choice, refused && s.choiceOn]}>
         <Text style={[s.choiceText, refused && s.choiceTextOn]}>허용하지 않기</Text>
       </Tappable>
     </View>

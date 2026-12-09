@@ -35,7 +35,7 @@ export default function ResumeApplicationDialog({ userId, items, inProgress }: {
   const resume = () => { setOpen(false); if (shown) router.push(`/apply-assistant?programId=${shown.program_id}`); };
   return <Modal visible={open && !!shown} transparent animationType="fade" onRequestClose={close} statusBarTranslucent>
     <View style={s.backdrop}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={close} accessibilityLabel="닫기" />
+      <Pressable style={StyleSheet.absoluteFill} onPress={close} accessibilityRole="button" accessibilityLabel="닫기" />
       {shown && <View style={s.card} accessibilityViewIsModal accessibilityRole="alert">
         <View style={s.tile}><Image source={briefcase} style={s.icon} resizeMode="contain" accessibilityIgnoresInvertColors /></View>
         <Text accessibilityRole="header" style={s.title}>완료되지 않은{"\n"}신청 중 혜택이 있어요</Text>

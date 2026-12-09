@@ -41,7 +41,7 @@ export default function OptionalConditions({ value, onChange, household = PROFIL
       <View accessibilityRole="radiogroup" accessibilityLabel="기준 중위소득 구간 선택" style={styles.grid}>
         {bandRows.map(row => <View key={row[0].value} style={styles.row}>{row.map(option => {
           const checked = band === option.value;
-          return <Pressable key={option.value} accessibilityRole="radio" accessibilityLabel={option.label} accessibilityState={{ checked }} onPress={() => set({ income_median_band: option.value })} style={[styles.chip, checked && styles.chipOn]}>
+          return <Pressable key={option.value} accessibilityRole="radio" accessibilityLabel={option.label} accessibilityState={{ checked }} hitSlop={{ top: 1, bottom: 1 }} onPress={() => set({ income_median_band: option.value })} style={[styles.chip, checked && styles.chipOn]}>
             <Text style={[styles.chipText, checked && styles.chipTextOn]} numberOfLines={1}>{option.label}</Text>
           </Pressable>;
         })}</View>)}

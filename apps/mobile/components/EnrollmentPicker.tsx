@@ -50,7 +50,7 @@ export default function EnrollmentPicker({ value, onChange, compact = false }: {
   const active = ENROLLMENT_CHOICES.find(choice => choice.value === card);
   return <View style={{ gap: 16 }}>
     <View accessibilityRole="radiogroup" accessibilityLabel="학적 상태" style={styles.grid}>
-      {ENROLLMENT_CHOICES.map(choice => { const checked = active === choice; return <Pressable key={choice.title} accessibilityRole="radio" accessibilityLabel={`${choice.title}, ${choice.description}`} accessibilityState={{ checked }} onPress={() => { if (!checked) onChange(chooseEnrollment(choice.value, value)); }} style={({ pressed }) => [compact ? [s.option, styles.chip] : styles.card, checked && (compact ? s.selected : styles.selected), pressed && !checked && styles.pressed]}>
+      {ENROLLMENT_CHOICES.map(choice => { const checked = active === choice; return <Pressable key={choice.title} accessibilityRole="radio" accessibilityLabel={`${choice.title}, ${choice.description}`} accessibilityState={{ checked }} hitSlop={compact ? { top: 1, bottom: 1 } : undefined} onPress={() => { if (!checked) onChange(chooseEnrollment(choice.value, value)); }} style={({ pressed }) => [compact ? [s.option, styles.chip] : styles.card, checked && (compact ? s.selected : styles.selected), pressed && !checked && styles.pressed]}>
         {!compact && <View style={styles.imageCircle}><Image source={choice.image} resizeMode="contain" style={styles.image} /></View>}
         <Text style={compact ? [s.optionText, checked && s.optionTextSelected] : [styles.title, checked && styles.selectedText]}>{choice.title}</Text>
         {!compact && <Text style={[styles.description, checked && styles.selectedText]}>{choice.description}</Text>}
@@ -59,7 +59,7 @@ export default function EnrollmentPicker({ value, onChange, compact = false }: {
     {active?.followUps && <View style={styles.followUp}>
       <Text style={s.label}>{active.question}</Text>
       <View accessibilityRole="radiogroup" accessibilityLabel={active.question} style={styles.row}>
-        {active.followUps.map(followUp => { const checked = isPicked(followUp, value); return <Pressable key={followUp.label} accessibilityRole="radio" accessibilityLabel={followUp.label} accessibilityState={{ checked }} onPress={() => {
+        {active.followUps.map(followUp => { const checked = isPicked(followUp, value); return <Pressable key={followUp.label} accessibilityRole="radio" accessibilityLabel={followUp.label} accessibilityState={{ checked }} hitSlop={{ top: 1, bottom: 1 }} onPress={() => {
           // 과정 질문은 선택이라 다시 누르면 비운다. 졸업 세부 상태는 둘 중 하나가 늘 골라져 있다
           if (followUp.patch.schoolType) onChange({ ...value, schoolType: checked ? "" : followUp.patch.schoolType });
           else onChange({ ...value, ...followUp.patch });

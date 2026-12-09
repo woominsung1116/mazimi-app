@@ -204,7 +204,7 @@ export default function ProgramDetail() {
           <View style={styles.summaryRows}>{summaryRows.map(row => {
             const value = <><Text style={[styles.summaryValue, { color: row.section ? C.charcoal : C.green06 }]}>{row.value}</Text>{row.section ? <FigmaIcon name="arrow" size={10} color={C.charcoal} /> : null}</>;
             return <View key={row.label} style={styles.summaryRow}><Text style={styles.summaryLabel}>{row.label}</Text>
-              {row.section ? <Tappable accessibilityRole="button" accessibilityLabel={`${row.label} ${row.value}, ${row.section} 보기`} hitSlop={{ top: 12, bottom: 12 }} onPress={() => scrollTo(row.section!)} style={styles.summaryLink}>{value}</Tappable> : value}
+              {row.section ? <Tappable accessibilityRole="button" accessibilityLabel={`${row.label} ${row.value}, ${row.section} 보기`} hitSlop={{ top: 3, bottom: 3 }} onPress={() => scrollTo(row.section!)} style={styles.summaryLink}>{value}</Tappable> : value}
             </View>;
           })}</View>
         </View>

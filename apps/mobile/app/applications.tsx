@@ -107,7 +107,8 @@ function ApplicationCard({ item, docs, done, editing, onOpen, onHide }: { item: 
   // 신청 완료 cards say where the record ended (신청 완료, 결과 대기, 포기); 신청 중 cards the current step.
   const stageLabel = (done ? item.display_label : item.stage_label ?? item.display_label) || item.display_label;
   const place = item.region_label ?? item.provider_name;
-  return <Tappable accessibilityRole="button" accessibilityLabel={`${item.program_title}, ${stageLabel}`} onPress={onOpen} style={[ui.benefitCard, { marginBottom: 0 }]}>
+  // 숨기기 버튼은 카드 밖: 카드 안에 두면 iOS VoiceOver가 카드 하나로 묶어 닿지 못한다
+  return <View><Tappable accessibilityRole="button" accessibilityLabel={`${item.program_title}, ${stageLabel}`} onPress={onOpen} style={[ui.benefitCard, { marginBottom: 0 }]}>
     <View style={a.top}>
       <View style={a.head}>
         <CategoryIcon style={style} />
@@ -122,8 +123,9 @@ function ApplicationCard({ item, docs, done, editing, onOpen, onHide }: { item: 
       <View style={a.dividerBox}><LinearGradient colors={[fig.color.white, fig.color.unread, fig.color.white]} style={{ width: 1, flex: 1 }} /></View>
       <View style={a.cell}><Text style={a.cellLabel}>서류</Text><View style={[a.badge, { backgroundColor: fig.color.badgeGray }]}><Text style={[a.badgeText, { color: fig.color.gray66 }]}>{docs.label}</Text></View></View>
     </View>
+  </Tappable>
     {editing && <Tappable accessibilityRole="button" accessibilityLabel={`${item.program_title} 신청 이력에서 숨기기`} hitSlop={6} onPress={onHide} style={a.hide}><FigmaIcon name="close" size={14} color={fig.color.closeGray} /></Tappable>}
-  </Tappable>;
+  </View>;
 }
 
 // 166:1458 tabs, 173:714 sort and edit row, 166:1464 card
@@ -146,5 +148,5 @@ const a = StyleSheet.create({
   cell: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 4, paddingVertical: 4, paddingHorizontal: 12 },
   cellLabel: { ...fig.text.bold12Tight, color: fig.color.title },
   dividerBox: { alignSelf: "stretch", paddingVertical: 6 },
-  hide: { position: "absolute", top: -3, right: 0, width: 32, height: 32, alignItems: "center", justifyContent: "center" },
+  hide: { position: "absolute", top: -2, right: 1, width: 32, height: 32, alignItems: "center", justifyContent: "center" },
 });

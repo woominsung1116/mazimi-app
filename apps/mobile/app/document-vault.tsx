@@ -1520,6 +1520,7 @@ function EmptyVault({ onAdd }: { onAdd: () => void }) {
         자주 쓰는 서류를 미리 추가해두면{"\n"}혜택 신청 시 바로 활용할 수 있어요
       </Text>
       <Tappable feedback="opacity"
+        hitSlop={{ top: 3, bottom: 3 }}
         style={emptyStyles.btn}
         onPress={onAdd}
         accessibilityRole="button"
