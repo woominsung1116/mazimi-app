@@ -17,7 +17,7 @@ import {
   layout,
   shadows,
 } from "@/constants/theme";
-import { OPERATOR, legalValue } from "@/constants/legal";
+import { OPERATOR, legalRows } from "@/constants/legal";
 
 export default function TermsScreen() {
   const router = useRouter();
@@ -45,11 +45,15 @@ export default function TermsScreen() {
 
         <Section title="제1조 운영자 정보와 약관 게시">
           <View style={styles.contactCard}>
-            <ContactRow label="서비스명" value="마지미 (Mazimi)" />
-            <ContactRow label="운영자" value={legalValue(OPERATOR.name)} />
-            <ContactRow label="대표자" value={legalValue(OPERATOR.representative)} />
-            <ContactRow label="주소" value={legalValue(OPERATOR.address)} />
-            <ContactRow label="문의 이메일" value={legalValue(OPERATOR.email)} isLast />
+            {legalRows([
+              ["서비스명", "마지미 (Mazimi)"],
+              ["운영자", OPERATOR.name],
+              ["대표자", OPERATOR.representative],
+              ["주소", OPERATOR.address],
+              ["문의 이메일", OPERATOR.email],
+            ]).map(([label, value], i, rows) => (
+              <ContactRow key={label} label={label} value={value} isLast={i === rows.length - 1} />
+            ))}
           </View>
           <Para>
             이 약관과 개인정보처리방침은 앱의 내 정보 화면에서 언제든 볼 수 있으며,

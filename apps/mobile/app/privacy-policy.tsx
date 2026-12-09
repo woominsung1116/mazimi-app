@@ -17,7 +17,7 @@ import {
   layout,
   shadows,
 } from "@/constants/theme";
-import { ASSISTANT_12_MONTH_RETENTION_FROM, OPERATOR, PRIVACY_POLICY, koreanDate, legalValue, privacyPolicyPending } from "@/constants/legal";
+import { ASSISTANT_12_MONTH_RETENTION_FROM, OPERATOR, PRIVACY_POLICY, koreanDate, legalRows, privacyPolicyPending } from "@/constants/legal";
 import { AI_TRAINING_SETTING_PLACE, TRAINING_FILE_PLACE, TRAINING_FILE_REMOVAL } from "@/lib/aiTrainingConsent";
 
 export default function PrivacyPolicyScreen() {
@@ -354,9 +354,13 @@ export default function PrivacyPolicyScreen() {
 
         <Section title="제14조 개인정보 보호책임자와 문의">
           <View style={styles.contactCard}>
-            <ContactRow label="개인정보 보호책임자" value={legalValue(OPERATOR.privacyOfficer)} />
-            <ContactRow label="전화번호" value={legalValue(OPERATOR.phone)} />
-            <ContactRow label="이메일" value={legalValue(OPERATOR.email)} isLast />
+            {legalRows([
+              ["개인정보 보호책임자", OPERATOR.privacyOfficer],
+              ["전화번호", OPERATOR.phone],
+              ["이메일", OPERATOR.email],
+            ]).map(([label, value], i, rows) => (
+              <ContactRow key={label} label={label} value={value} isLast={i === rows.length - 1} />
+            ))}
           </View>
           <Para>
             개인정보 처리와 관련한 문의, 불만, 피해 구제와 권리 행사는 위 연락처로 접수하며

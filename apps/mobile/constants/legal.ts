@@ -1,22 +1,22 @@
 /**
- * 이용약관과 개인정보처리방침이 함께 보여 주는 운영자 정보.
- * 출시 전에 모두 채운다(약관법 제3조, 개인정보 보호법 제30조 제1항 제6호, 제31조).
- * 빈 값은 화면에 "준비 중"으로 보인다.
+ * 이용약관과 개인정보처리방침이 함께 보여 주는 운영자 정보(약관법 제3조, 개인정보 보호법 제30조
+ * 제1항 제6호, 제31조). 운영자 결정 2026-12-09. 빈 값의 줄은 화면에 나오지 않는다(legalRows).
  */
 export const OPERATOR = {
   /** 운영 주체: 법인이면 상호, 개인이면 대표자 이름 */
-  name: "",
-  representative: "",
+  name: "이정서",
+  representative: "이정서",
   address: "",
   /** 문의와 권리 행사를 받는 이메일과 전화번호 */
-  email: "",
+  email: "mazimizimi@gmail.com",
   phone: "",
   /** 개인정보 보호책임자 이름(소상공인이면 대표자) */
-  privacyOfficer: "",
+  privacyOfficer: "박태정",
 };
 
-export function legalValue(value: string): string {
-  return value.trim() || "준비 중";
+/** The rows that have a value, in order: an empty value shows no row (never a placeholder). */
+export function legalRows(rows: [label: string, value: string][]): [string, string][] {
+  return rows.flatMap(([label, value]) => (value.trim() ? [[label, value.trim()] as [string, string]] : []));
 }
 
 /**

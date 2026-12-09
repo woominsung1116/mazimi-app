@@ -158,6 +158,20 @@ test("before collection starts nothing is queued or sent (review round 2, L-b)",
   assert.equal(L.behaviorEventsStarted(new Date("2027-01-08T15:00:00Z")), true);
 });
 
+test("the operator's details show only filled rows, never a placeholder (owner values 2026-12-09)", () => {
+  const L = loadLegal();
+  assert.equal(L.OPERATOR.name, "이정서");
+  assert.equal(L.OPERATOR.representative, "이정서");
+  assert.equal(L.OPERATOR.privacyOfficer, "박태정");
+  assert.equal(L.OPERATOR.email, "mazimizimi@gmail.com");
+  assert.deepEqual(L.legalRows([["전화번호", ""], ["이메일", " a@b.c "], ["주소", "  "]]), [["이메일", "a@b.c"]]);
+  for (const file of ["constants/legal.ts", "app/terms.tsx", "app/privacy-policy.tsx"]) {
+    const text = read(file);
+    assert.doesNotMatch(text, /준비 중|legalValue/, `${file}: no pending placeholder`);
+  }
+  for (const file of ["app/terms.tsx", "app/privacy-policy.tsx"]) assert.doesNotMatch(read(file), /<ContactRow label="[^"]+" value=\{[^}]*OPERATOR/, `${file}: every operator row goes through legalRows`);
+});
+
 function loadLegal() {
   const module = { exports: {} };
   const source = ts.transpileModule(read("constants/legal.ts"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
