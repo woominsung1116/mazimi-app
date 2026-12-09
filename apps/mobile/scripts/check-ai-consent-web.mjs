@@ -1,6 +1,6 @@
 // Browser check of AI 비서 대화 학습 동의 on the web export (policy decision 2026-12-09 §3):
 // the popup on entering the 비서, its detail screen, the choice it sends, no popup once
-// decided, and the 마이페이지 toggle. All API calls are mocked; nothing leaves the page.
+// decided, and the settings screen (18 AI 학습 동의 설정). All API calls are mocked; nothing leaves the page.
 // node scripts/check-ai-consent-web.mjs EXPORT_DIR
 import assert from 'node:assert/strict';
 import { mkdtemp } from 'node:fs/promises';
@@ -49,8 +49,9 @@ try {
   // Undecided: the popup on entry, with the policy's copy and buttons.
   await gotoApp(page, `${origin}/agent`);
   await waitText(TITLE);
-  for (const text of ['더 정확한 혜택 추천을 위해 대화 내용을 AI 비서 모델 학습에 활용해도 될까요?', '동의하지 않아도 모든 기능을 이용할 수 있으며, 설정의 AI 비서 학습 데이터 활용에서 언제든 변경할 수 있어요.', '개인정보 활용 상세 안내', '허용하기', '나중에 결정하기', '허용하지 않기'])
+  for (const text of ['더 정확한 혜택 추천을 위해 대화 내용을', 'AI 학습 및 서비스 개선에 활용해도 될까요?', '개인정보 활용 상세 안내', '허용하기', '나중에 결정하기', '허용하지 않기'])
     assert.ok(await hasText(text), text);
+  assert.equal(await hasText('동의하지 않아도'), false, 'no reassurance line (21)');
   const deny = await page.locator('[role="button"]').filter({ hasText: /^\s*허용하지 않기\s*$/ }).boundingBox();
   assert.ok(deny && deny.height >= 44, `허용하지 않기 target ${deny?.height}`);
   await page.screenshot({ path: join(output, 'popup.png') });
@@ -68,28 +69,21 @@ try {
   await clickText(page, '허용하지 않기');
   await page.waitForFunction(t => !document.body.innerText.includes(t), TITLE);
   assert.deepEqual(await evaluate('window.__puts'), [{ status: 'denied', version: 1, source: 'popup' }]);
-  await gotoApp(page, `${origin}/agent`); await waitText('무엇을 맡길까요?');
+  await gotoApp(page, `${origin}/agent`); await waitText('하고 싶은 걸 말해보세요');
   assert.equal(await hasText(TITLE), false, 'asked again after 허용하지 않기');
 
-  // 마이페이지: turning it on shows the same popup; only 허용하기 grants. Off withdraws at once.
-  await gotoApp(page, `${origin}/profile`); await waitText('AI 비서 학습 데이터 활용');
-  const toggle = page.locator('[role="switch"][aria-label="AI 비서 학습 데이터 활용"]');
-  const checked = () => evaluate(`document.querySelector('[role="switch"][aria-label="AI 비서 학습 데이터 활용"]')?.getAttribute('aria-checked')`);
-  assert.equal(await checked(), 'false');
-  await toggle.click(); await waitText(TITLE);
-  await clickText(page, '나중에 결정하기');
-  await page.waitForFunction(t => !document.body.innerText.includes(t), TITLE);
-  assert.equal((await evaluate('window.__puts')).length, 1, '나중에 결정하기 from settings changes nothing');
-  assert.equal(await checked(), 'false');
-  await toggle.click(); await waitText(TITLE);
-  await clickText(page, '허용하기'); await page.waitForFunction(() => window.__puts.length === 2);
-  await page.waitForFunction(t => !document.body.innerText.includes(t), TITLE);
-  await page.waitForFunction(() => document.querySelector('[role="switch"][aria-label="AI 비서 학습 데이터 활용"]')?.getAttribute('aria-checked') === 'true');
-  await toggle.click(); await page.waitForFunction(() => window.__puts.length === 3);
-  assert.equal(await hasText(TITLE), false, 'turning off asks nothing');
+  // 설정 (18): the stored choice, 허용하기 grants at once, 허용하지 않기 withdraws the grant; no popup.
+  await gotoApp(page, `${origin}/ai-training-settings`); await waitText('대화의 학습 활용');
+  await waitText('허용 안 함'); await waitText('대화를 학습에 사용하지 않아요.');
+  await clickText(page, '허용하기', 'radio'); await page.waitForFunction(() => window.__puts.length === 2);
+  await waitText('대화를 학습에 사용해요. 언제든 허용하지 않기로 바꿀 수 있어요.');
+  assert.equal(await hasText(TITLE), false, 'the settings screen asks nothing');
+  await page.screenshot({ path: join(output, 'settings.png') });
+  await clickText(page, '허용하지 않기', 'radio'); await page.waitForFunction(() => window.__puts.length === 3);
+  await waitText('대화를 학습에 사용하지 않아요.');
   assert.deepEqual((await evaluate('window.__puts')).slice(1), [{ status: 'granted', version: 1, source: 'settings' }, { status: 'withdrawn', version: 1, source: 'settings' }]);
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ passed: true, checks: ['popup on entry', 'policy copy and order', 'deny target', 'detail screen', 'deny sent once', 'not asked again', 'settings on asks first, grants only on allow', 'settings off withdraws'], screenshots: [join(output, 'popup.png'), join(output, 'detail.png')] }));
+  console.log(JSON.stringify({ passed: true, checks: ['popup on entry', 'figma copy and order', 'deny target', 'detail screen', 'deny sent once', 'not asked again', 'settings shows the stored choice', 'settings allow grants', 'settings deny withdraws'], screenshots: [join(output, 'popup.png'), join(output, 'detail.png'), join(output, 'settings.png')] }));
 } finally {
   await browser?.close(); await close();
 }

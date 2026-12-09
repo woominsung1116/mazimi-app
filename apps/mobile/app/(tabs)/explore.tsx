@@ -170,6 +170,6 @@ const s = StyleSheet.create({
   sectionTitle: { ...T.bold16, color: C.black, marginBottom: 12, marginTop: 8 },
   // 34065:2919
   resultRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 8, minHeight: 35 },
-  count: { ...T.bold12, color: C.black }, countNumber: { color: C.primary },
+  count: { ...T.bold12, color: C.black }, countNumber: { ...T.body12, color: C.primary }, // 166:984
   sort: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 44, marginVertical: -12 }, sortText: { ...T.medium12, color: C.black },
 });

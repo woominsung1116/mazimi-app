@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { RefreshControl, ScrollView, View } from "react-native";
 import { notify } from "@/lib/notify";
 import NonMemberState from "@/components/NonMemberState";
-import { useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Text from "@/components/Text";
 import { BenefitCard, CategoryTabs, Dropdown, EmptyState, FigmaIcon, ScreenHeader, ui } from "@/components/FigmaUI";
@@ -23,6 +23,7 @@ import { useAuthStore } from "@/store/auth";
 
 export default function SavedScreen() {
   const router = useRouter();
+  const { from } = useLocalSearchParams<{ from?: string }>();
   const user = useAuthStore(s => s.user);
   const client = useQueryClient();
   const [category, setCategory] = useState<CategoryTab>("");
@@ -54,8 +55,9 @@ export default function SavedScreen() {
   // 마감 빠른 순: open rows by deadline, undated after them, closed ones last; 저장 순 is the server's order.
   const rank = (p: SavedProgram) => p.available === false ? Infinity : (Date.parse(effectiveDeadline(p) ?? "") || Number.MAX_SAFE_INTEGER);
   const items = sort === "deadline" ? [...tabbed].sort((a, b) => rank(a) - rank(b)) : tabbed;
-  // Figma 관심 혜택 34059:2750: title header, tabs, count row, cards with the X in the title row.
-  return <View style={ui.screen}><ScreenHeader title="관심 혜택" tabs /><CategoryTabs value={activeCategory} showCampus={school.showCampus} onChange={setCategory} />
+  // Figma 13 관심 혜택 166:1758: header, tabs, count row, cards with the X in the title row. No tab opens it
+  // (마이페이지, 알림 push it), so the header has the back arrow; the tab history would return to 홈, so 마이페이지 says where it came from.
+  return <View style={ui.screen}><ScreenHeader title="관심 혜택" back tabs onBack={from === "profile" ? () => router.navigate("/profile") : undefined} /><CategoryTabs value={activeCategory} showCampus={school.showCampus} onChange={setCategory} />
     <ScrollView contentContainerStyle={[ui.content, { paddingTop: 12 }]} refreshControl={<RefreshControl refreshing={saved.isRefetching} onRefresh={() => { if (user) void saved.refetch(); }} />}>
       <View style={[ui.row, { minHeight: 35, paddingVertical: 8 }]}><Text style={s.count}>전체 <Text style={s.countNumber}>{items.length}건</Text></Text>
         <View style={s.controls}>

@@ -81,7 +81,7 @@ export default function RecommendationList({ category, query: search }: { catego
 // Count row and sections: 추천 혜택 목록 34065:5283 / 탐색 34065:2919.
 const styles = StyleSheet.create({
   result: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", minHeight: 35, paddingVertical: 8 },
-  count: { ...fig.text.bold12, color: fig.color.black }, countNumber: { color: fig.color.primary },
+  count: { ...fig.text.bold12, color: fig.color.black }, countNumber: { ...fig.text.body12, color: fig.color.primary }, // as 탐색 166:984
   controls: { flexDirection: "row", alignItems: "center", gap: 8 },
   control: { flexDirection: "row", alignItems: "center", gap: 4, minHeight: 44, marginVertical: -12 },
   controlText: { ...fig.text.medium12, color: fig.color.deepGray }, sortText: { ...fig.text.medium12, color: fig.color.black },

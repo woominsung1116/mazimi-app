@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------
 
 import type { IncomeMedianBand, MaritalStatus } from "./optionalAnswers";
+import type { MilitaryStatus } from "./profileCodes";
 import type { ConditionStatus } from "./verifiedSections";
 import { useAuthStore } from "../store/auth";
 import type { BenefitGuidance, AssistantBriefing, AssistantBundle, AssistantScenario, AssistantSearch, AssistantTopic, BenefitComparison } from './assistantTypes';
@@ -447,6 +448,8 @@ export interface ProfileInput {
   school_year?: number | null;
   enrollment_status?: string | null;
   employment_status?: string | null;
+  /** Servers before the 군 복무 field ignore the key. */
+  military_status?: MilitaryStatus | null;
   major_group?: string | null;
   income_bracket?: number | null;
   kosaf_support_bracket?: number | null;
@@ -524,6 +527,8 @@ export interface UserProfile {
   school_year: number | null;
   enrollment_status: string | null;
   employment_status: string | null;
+  /** Absent on servers before the 군 복무 field. */
+  military_status?: MilitaryStatus | null;
   major_group: string | null;
   income_bracket: number | null;
   kosaf_support_bracket: number | null;
@@ -598,6 +603,20 @@ export interface ApplicationDetail {
   /** No longer provided (금융 콘텐츠 운영 E안): the record stays, without the programme's content. */
   withheld?: boolean;
   external_info?: ExternalInfo;
+  /** List only (신청 이력 166:1451): category code as the programme list uses it, region, effective deadline date,
+   * current progress stage label ("자격 확인") and the notice's required documents. Absent on older servers. */
+  category?: string | null;
+  region_label?: string | null;
+  deadline?: string | null;
+  stage_label?: string | null;
+  required_documents?: string[];
+}
+
+/** GET /api/v1/my/campus-verification: the verified school and a pending change request (reviewed later, no OTP). */
+export type CampusSchoolType = "university" | "graduate";
+export interface CampusVerification {
+  verified: { school_name: string; school_type: CampusSchoolType; verified_at: string } | null;
+  pending: { school_name: string; school_type: CampusSchoolType; requested_at: string } | null;
 }
 
 /** GET /api/v1/my/applications (user identity from JWT) */
@@ -967,6 +986,18 @@ export const api = {
         body: JSON.stringify({ status, memo: memo ?? null }),
       }
     ),
+
+  /** PUT /api/v1/my/applications/{programId}/hidden → 204. A hidden record leaves the list, its totals and the resume prompt. */
+  setApplicationHidden: (programId: string, hidden: boolean): Promise<void> =>
+    request(`/api/v1/my/applications/${encodeURIComponent(programId)}/hidden`, { method: "PUT", body: JSON.stringify({ hidden }) }),
+
+  // ── Campus verification ──────────────────────────────────────────────────
+
+  getCampusVerification: (): Promise<CampusVerification> =>
+    boundedRead(signal => request<CampusVerification>("/api/v1/my/campus-verification", { signal })),
+  /** POST /api/v1/my/campus-verification → 201: a request the operator reviews (확인 중). */
+  requestCampusVerification: (school_name: string, school_type: CampusSchoolType): Promise<CampusVerification> =>
+    request("/api/v1/my/campus-verification", { method: "POST", body: JSON.stringify({ school_name, school_type }) }),
 
   // ── Saved / Bookmarks ────────────────────────────────────────────────────
 

@@ -1514,7 +1514,7 @@ const modalStyles = StyleSheet.create({
 function EmptyVault({ onAdd }: { onAdd: () => void }) {
   return (
     <View style={emptyStyles.root}>
-      <Image source={require("../assets/figma/search-empty.png")} style={emptyStyles.art} resizeMode="contain" accessibilityIgnoresInvertColors />
+      <View style={emptyStyles.art}><Image source={require("../assets/figma/vault-empty-folder.png")} style={emptyStyles.folder} resizeMode="contain" accessibilityIgnoresInvertColors /></View>
       <Text style={emptyStyles.title}>보관 중인 서류가 없어요</Text>
       <Text style={emptyStyles.body}>
         자주 쓰는 서류를 미리 추가해두면{"\n"}혜택 신청 시 바로 활용할 수 있어요
@@ -1531,13 +1531,14 @@ function EmptyVault({ onAdd }: { onAdd: () => void }) {
   );
 }
 
-// 서류 검색 empty state 34061:3119: greyscale illustration at 40%, 16/24 title, 13/20 body.
+// 04 서류 보관함 0건 166:1341: folder illustration 168:1095 at 40% in a 183 box, 16/24 title, 13/20 body, 38 high button.
 const emptyStyles = StyleSheet.create({
   root: { alignItems: "center", paddingVertical: spacing[8], gap: spacing[2], paddingHorizontal: spacing[4] },
-  art: { width: 183, height: 183, opacity: 0.4 },
+  art: { width: 183, height: 183, opacity: 0.4, alignItems: "center", justifyContent: "center" },
+  folder: { width: 120, height: 120 },
   title: { ...fig.text.bold16, color: fig.color.black, textAlign: "center" },
   body: { ...fig.text.body13, color: fig.color.deepGray, textAlign: "center" },
-  btn: { marginTop: spacing[2], height: fig.component.button.height, borderRadius: fig.component.button.radius, backgroundColor: fig.color.primary, paddingHorizontal: fig.component.button.paddingHorizontal, alignItems: "center", justifyContent: "center" },
+  btn: { marginTop: spacing[2], height: 38, borderRadius: fig.component.button.radius, backgroundColor: fig.color.primary, paddingHorizontal: fig.component.button.paddingHorizontal, alignItems: "center", justifyContent: "center" },
   btnText: { ...fig.text.bold14, color: fig.color.white },
 });
 
@@ -1601,7 +1602,7 @@ export default function DocumentVaultScreen({ embedded = false }: { embedded?: b
  // Figma 서류 보관함 34059:3468: title header, tabs, count row, document cards 34060:4193.
  return <View style={ui.screen}><ScreenHeader title="서류 보관함" back={!embedded} tabs action={<View style={{flexDirection:"row"}}><Tappable style={ui.iconButton} accessibilityRole="button" accessibilityLabel="서류 검색 열기" accessibilityState={{expanded:showSearch}} onPress={()=>{setShowSearch(!showSearch);if(showSearch)setSearch("")}}><FigmaIcon name="searchMono" size={20} color={fig.color.grayC8}/></Tappable>{embedded&&<NotificationBell/>}</View>}/><View style={ui.tabs}><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{paddingHorizontal:16}}>{VAULT_TABS.map(({id,label})=><Tappable key={id} accessibilityRole="tab" accessibilityState={{selected:category===id}} onPress={()=>setCategory(id)} style={[ui.tab,category===id&&ui.tabSelected]}><Text style={[ui.tabText,category===id&&ui.tabTextSelected]}>{label}</Text></Tappable>)}</ScrollView></View>
  {showSearch&&<SearchBar value={search} onChange={setSearch} onSubmit={()=>setSearch(search.trim())} placeholder="서류명을 검색해주세요" label="서류 검색"/>}
- <ScrollView contentContainerStyle={[ui.content,{paddingTop:12}]}><View style={vault.countRow}><Text style={vault.count}>저장된 서류 <Text style={vault.countNumber}>{filtered.length}건</Text></Text><Tappable accessibilityRole="button" accessibilityLabel="서류 추가" style={vault.add} onPress={()=>member.run("add",()=>requireLogin(router,"서류를 보관하려면 로그인해 주세요."))}><FigmaIcon name="close" size={12} color={fig.color.secondary} rotate={45} /><Text style={vault.addText}>서류 추가</Text></Tappable></View>
+ <ScrollView contentContainerStyle={[ui.content,{paddingTop:12}]}><View style={vault.countRow}><Text style={vault.count}>저장된 서류 <Text style={vault.countNumber}>{filtered.length}건</Text></Text>{documents.length>0&&<Tappable accessibilityRole="button" accessibilityLabel="서류 추가" style={vault.add} onPress={()=>member.run("add",()=>requireLogin(router,"서류를 보관하려면 로그인해 주세요."))}><FigmaIcon name="close" size={12} color={fig.color.secondary} rotate={45} /><Text style={vault.addText}>서류 추가</Text></Tappable>}</View>
  {isLoading&&<ActivityIndicator color={fig.color.primary}/>}{!!error&&<Text style={vault.error}>{error}</Text>}
  {missingIds.length>0&&<View style={[vault.card,{backgroundColor:fig.color.input2}]}><Text style={vault.name}>파일이 없는 서류 {missingIds.length}건</Text><Tappable accessibilityRole="button" accessibilityLabel={`파일이 없는 서류 ${missingIds.length}건 목록에서 지우기`} onPress={()=>confirm.ask({title:"목록 정리",message:`파일이 없는 서류 ${missingIds.length}건을 목록에서 지울까요?`,confirm:"지우기",onConfirm:()=>void remove(missingIds,true)})} style={vault.inlineButton}><Text style={vault.inlineButtonText}>목록에서 지우기</Text></Tappable></View>}
  {filtered.map(doc=>{const issuer=issuerOf(doc.type);const missingFile=missing.has(doc.id);const stored=!!doc.fileUri&&!missingFile;const notice=cardNotice(doc,missingFile);return <View key={doc.id} style={[vault.card,{backgroundColor:stored?fig.color.grayF7:fig.color.input2}]}><View style={vault.cardRow}><View style={{flex:1,gap:4}}><Text style={vault.name}>{doc.name}</Text>{doc.source?.kind!=="filled_form"&&<Text style={ui.muted}>발급처: {issuer.label}</Text>}</View><Tappable onPress={()=>stored?open(doc):issuer.url&&isIssuanceUrl(issuer.url)?void openExternal(issuer.url,{source:'vault',linkKind:'issuer'}).catch(()=>{}):openSheet(null)} style={[vault.action,{backgroundColor:stored?fig.color.disabled:fig.color.blue}]}><Text style={vault.actionText}>{stored?"확인":"연결"}</Text><FigmaIcon name={stored?"check":"link"} size={12} color={stored?fig.color.white:fig.color.primary2}/></Tappable></View>

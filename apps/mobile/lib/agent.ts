@@ -239,8 +239,10 @@ const list = (v: unknown): Record<string, unknown>[] => Array.isArray(v) ? v.fil
 
 export interface BenefitRow {
   programId: string; title: string; status: string | null; deadline: string | null; note: string | null;
-  /** Field tab chip ("주거"), D-day and why it fits (search rows). */
-  field: string | null; dDay: string | null; reason: string | null;
+  /** D-day (search rows). */
+  dDay: string | null;
+  /** Who offers it ("정책", search rows) and what picks its category tile. */
+  source: string | null; programType: string | null; fieldCategory: string | null;
 }
 
 /** Programmes listed by a search, deadlines or comparison result. */
@@ -252,12 +254,10 @@ export function benefitRows(result: AgentToolResult): BenefitRow[] {
     const programId = str(row.program_id); const title = str(row.title_display) || str(row.title);
     if (!programId || !UUID.test(programId) || !title) return [];
     const days = num(row.deadline_days);
-    const fits = Array.isArray(row.fit_reasons) ? row.fit_reasons.filter((r): r is string => typeof r === 'string') : [];
     return [{
       programId, title,
-      field: str(row.field_label),
       dDay: days === null ? null : days === 0 ? '오늘 마감' : days > 0 ? `D-${days}` : null,
-      reason: fits.length ? `맞는 조건: ${fits.join(', ')}` : null,
+      source: str(row.provider_label), programType: str(row.program_type), fieldCategory: str(row.field_category),
       status: str(row.eligibility_status),
       deadline: str(row.deadline) ?? str(row.deadline_at),
       note: str(row.next_task) ? `다음: ${str(row.next_task)}` : str(row.eligibility_summary)

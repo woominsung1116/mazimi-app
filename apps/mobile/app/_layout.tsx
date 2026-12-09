@@ -90,6 +90,7 @@ const NO_SESSION_BANNER = new Set([
   "/", "/profile", "/manage", "/profile-edit", "/login", "/consent",
   "/agent", "/assistant", "/assistant-search", "/benefit-assistant", "/apply-assistant", "/compare", "/agent-history", "/briefing",
   "/notifications", "/applications", "/account",
+  "/account-settings", "/campus-verification", "/campus-change", "/login-info", "/login-methods", "/data-requests",
 ]);
 const showsSessionBanner = (pathname: string) => !NO_SESSION_BANNER.has(pathname) && !pathname.startsWith("/onboarding");
 
@@ -276,6 +277,7 @@ export default function RootLayout() {
             <Stack.Screen name="assistant" options={{ headerShown: false }} dangerouslySingular />
             <Stack.Screen name="assistant-search" options={{ headerShown: false }} dangerouslySingular />
             <Stack.Screen name="agent-history" options={{ headerShown: false }} dangerouslySingular />
+            <Stack.Screen name="ai-training-settings" options={{ headerShown: false }} dangerouslySingular />
             <Stack.Screen
               name="onboarding/index"
               options={{ headerShown: false }}
@@ -334,6 +336,13 @@ export default function RootLayout() {
           />
           <Stack.Screen name="ai-training-consent" options={{ headerShown: false }} />
           <Stack.Screen name="account" options={{ headerShown: false }} />
+          {/* 계정 관리 172:710 and the screens it opens */}
+          <Stack.Screen name="account-settings" options={{ headerShown: false }} dangerouslySingular />
+          <Stack.Screen name="campus-verification" options={{ headerShown: false }} dangerouslySingular />
+          <Stack.Screen name="campus-change" options={{ headerShown: false }} dangerouslySingular />
+          <Stack.Screen name="login-info" options={{ headerShown: false }} dangerouslySingular />
+          <Stack.Screen name="login-methods" options={{ headerShown: false }} dangerouslySingular />
+          <Stack.Screen name="data-requests" options={{ headerShown: false }} dangerouslySingular />
         </Stack>
         </ThemeProvider>
         {sessionProblem && showsSessionBanner(pathname) && <SessionErrorBanner />}

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { markFirstSignup, takeFirstSignup } from "@/lib/firstSignup";
-import { ActivityIndicator, Image, Platform, Pressable, StyleSheet, View } from "react-native";
+import { ActivityIndicator, Image, Platform, Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Linking from "expo-linking";
@@ -14,7 +14,7 @@ import { useAuthStore } from "@/store/auth";
 import { tokenStorage } from "@/lib/tokenStorage";
 import { clearPendingApplication, takePendingApplication } from "@/lib/pendingApplication";
 import { rememberLoginReturn, takeLoginReturn } from "@/lib/navigation";
-import BrandBackdrop from "@/components/BrandBackdrop";
+import BrandBackdrop, { LOGIN_TOP } from "@/components/BrandBackdrop";
 import { colors, fig } from "@/constants/theme";
 import { API_BASE_URL as API_URL } from "@/lib/apiBaseUrl";
 type Provider = "kakao" | "google";
@@ -47,6 +47,7 @@ export default function Login() {
   const returning = useRef(false);
   returning.current = returnParam === "1" && router.canGoBack();
   const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const handledCode = useRef<string | null>(null);
@@ -150,16 +151,8 @@ export default function Login() {
   const canGoBack = returning.current;
   return <View style={[ui.screen, { backgroundColor: colors.loginBackground, paddingTop: insets.top }]}>
     <BrandBackdrop />
-    <View style={{ flexDirection: "row", alignItems: "center" }}>
-      {canGoBack && <Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" disabled={busy} onPress={() => router.back()} style={[ui.iconButton, { marginLeft: 4 }]}><FigmaIcon name="back" size={20} color={fig.color.white} /></Pressable>}
-      <Pressable accessibilityRole="button" disabled={busy} style={({ pressed }) => [styles.guest, { flex: 1 }, pressed && { opacity: 0.7 }]} onPress={() => { void clearPendingApplication().finally(() => canGoBack ? router.back() : router.replace("/(tabs)")); }}>
-        <Text style={styles.guestText}>로그인 없이 둘러보기</Text><View style={styles.guestArrow}><FigmaIcon name="arrow" size={12} color={fig.color.white} /></View>
-      </Pressable>
-    </View>
-    <View style={{ flex: 1 }} />
-    <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) + 12 }]}>
-      {!!error && <Text accessibilityRole="alert" style={styles.feedback}>{error}</Text>}
-      {providers.isError && <Pressable accessibilityRole="button" onPress={() => void providers.refetch()}><Text style={styles.feedback}>로그인 방식 다시 불러오기</Text></Pressable>}
+    {canGoBack && <View style={styles.header}><Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" disabled={busy} onPress={() => router.back()} style={ui.iconButton}><FigmaIcon name="back" size={20} color={fig.color.white} /></Pressable></View>}
+    <View style={[styles.login, { top: height * LOGIN_TOP }]}>
       <Text style={styles.heading}>{busy ? "로그인 중…" : "소셜 계정으로 로그인"}</Text>
       <View style={styles.providers}>
         {METHODS.map(provider => {
@@ -168,36 +161,45 @@ export default function Login() {
           const unavailable = providers.data?.[provider] === false;
           const label = unavailable ? `${name} 로그인 준비 중` : provider === "apple" ? "Apple로 로그인" : `${name}로 시작하기`;
           return <Pressable key={provider} onPress={() => void login(provider)} disabled={busy || unavailable} hitSlop={6} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: busy || unavailable, busy: pending === provider }} style={({ pressed }) => [styles.provider, unavailable && { opacity: 0.5 }, pressed && { opacity: 0.7, transform: [{ scale: 0.96 }] }]}>
-            {provider === "kakao" ? <View style={[styles.circle, { backgroundColor: fig.color.kakao }]}><FigmaIcon name="kakao" size={16} color={fig.color.apple} /></View>
+            {provider === "kakao" ? <View style={[styles.circle, { backgroundColor: fig.color.kakao }]}><FigmaIcon name="kakao" size={20} color={fig.color.apple} /></View>
               : provider === "apple" ? <View style={[styles.circle, styles.appleCircle]}><Image source={require("../assets/auth/apple-logo.png")} style={styles.appleLogo} resizeMode="contain" /></View>
-                : <Image source={require("../assets/auth/google-signin.png")} style={styles.circle} />}
+                : <View style={styles.circle}><Image source={require("../assets/auth/google-signin.png")} style={styles.googleImage} /></View>}
             {pending === provider && <View style={styles.spinner}><ActivityIndicator color={fig.color.white} /></View>}
             {unavailable && <Text style={styles.unavailable}>준비 중</Text>}
           </Pressable>;
         })}
       </View>
-      <Text style={styles.copyright}>© mazimi.corp.</Text>
+      <Pressable accessibilityRole="button" disabled={busy} style={({ pressed }) => [styles.guest, pressed && { opacity: 0.7 }]} onPress={() => { void clearPendingApplication().finally(() => canGoBack ? router.back() : router.replace("/(tabs)")); }}>
+        <Text style={styles.guestText}>로그인 없이 둘러보기</Text><View style={styles.guestArrow}><FigmaIcon name="arrow" size={16} color={fig.color.white} /></View>
+      </Pressable>
+      {!!error && <Text accessibilityRole="alert" style={styles.feedback}>{error}</Text>}
+      {providers.isError && <Pressable accessibilityRole="button" onPress={() => void providers.refetch()} style={styles.retry}><Text style={styles.feedback}>로그인 방식 다시 불러오기</Text></Pressable>}
     </View>
+    <View style={{ flex: 1 }} />
+    <Text style={[styles.copyright, { paddingBottom: Math.max(insets.bottom, 28) }]}>© mazimi.corp.</Text>
   </View>;
 }
-// Figma 로그인 32002:697: guest link 32002:846, caption 32002:755, provider circles 32002:797, copyright 32002:792.
+// Figma 09 로그인 166:1598: login block 166:1605 (heading 166:1606, providers 166:1607, guest link 166:1612), © 166:1619.
 const styles = StyleSheet.create({
-  guest: { height: 56, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingHorizontal: 16, gap: 6 },
-  guestText: { ...fig.text.semibold13, color: fig.color.white },
-  guestArrow: { width: 20, height: 20, borderRadius: 14, padding: 4, backgroundColor: fig.color.whiteLine4, borderWidth: 1, borderColor: fig.color.whiteLine16, alignItems: "center", justifyContent: "center" },
-  footer: { paddingHorizontal: 16, paddingTop: 24, gap: 20 },
-  heading: { ...fig.text.medium13, color: fig.color.white, textAlign: "center" },
-  providers: { flexDirection: "row", justifyContent: "center", gap: 8 },
-  provider: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
-  circle: { width: 40, height: 40, borderRadius: 20, justifyContent: "center", alignItems: "center" },
+  header: { height: 56, paddingHorizontal: 4, flexDirection: "row", alignItems: "center" },
+  login: { position: "absolute", left: 16, right: 16, alignItems: "center" },
+  heading: { ...fig.text.semibold14, color: fig.color.white, textAlign: "center" },
+  providers: { flexDirection: "row", justifyContent: "center", gap: 20, paddingTop: 16 },
+  provider: { width: 52, height: 52, borderRadius: 26, alignItems: "center", justifyContent: "center", boxShadow: fig.shadow.loginButton },
+  circle: { width: 52, height: 52, borderRadius: 26, justifyContent: "center", alignItems: "center", overflow: "hidden" },
+  googleImage: { width: 52, height: 52 },
   // Owner-approved addition to the Figma frame: Apple's logo-only button, black per Apple's guidelines.
   // assets/auth/apple-logo.png: Apple's "Logo - SIWA - Logo-only - White@3x" artwork (developer.apple.com/design/resources),
-  // unmodified. Its 56pt canvas holds a 44pt black square; it is drawn at 56×40/44 so that square fills the 40pt circle
+  // unmodified. Its 56pt canvas holds a 44pt black square; it is drawn at 56×52/44 so that square fills the 52pt circle
   // with Apple's built-in padding intact, and the circle masks it (the mask Apple allows for logo-only buttons).
-  appleCircle: { backgroundColor: "#000000", overflow: "hidden" },
-  appleLogo: { width: 56 * 40 / 44, height: 56 * 40 / 44 },
-  spinner: { position: "absolute", width: 40, height: 40, borderRadius: 20, backgroundColor: fig.color.overlay, alignItems: "center", justifyContent: "center" },
-  unavailable: { position: "absolute", top: 43, ...fig.text.caption10, color: fig.color.white },
+  appleCircle: { backgroundColor: "#000000" },
+  appleLogo: { width: 56 * 52 / 44, height: 56 * 52 / 44 },
+  spinner: { position: "absolute", width: 52, height: 52, borderRadius: 26, backgroundColor: fig.color.overlay, alignItems: "center", justifyContent: "center" },
+  unavailable: { position: "absolute", top: 55, ...fig.text.caption10, color: fig.color.white },
+  guest: { flexDirection: "row", alignItems: "center", gap: 6, minHeight: 44, marginTop: 20 },
+  guestText: { ...fig.text.bold14, color: fig.color.white },
+  guestArrow: { width: 20, height: 20, borderRadius: 10, borderWidth: 1, borderColor: fig.color.whiteLine16, backgroundColor: fig.color.whiteLine4, alignItems: "center", justifyContent: "center" },
   feedback: { ...fig.text.body13, color: fig.color.white, textAlign: "center" },
-  copyright: { ...fig.text.body12, color: fig.color.white, opacity: 0.8, textAlign: "center" },
+  retry: { minHeight: 44, justifyContent: "center" },
+  copyright: { ...fig.text.body12Loose, color: fig.color.white80, textAlign: "center" },
 });

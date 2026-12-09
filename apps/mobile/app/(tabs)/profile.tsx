@@ -10,7 +10,6 @@ import Text from "@/components/Text";
 import { FigmaToggle, FigmaIcon, ScreenHeader, ui } from "@/components/FigmaUI";
 import { fig } from "@/constants/theme";
 import { api, type NotificationPreferences } from "@/lib/api";
-import { signOut } from "@/lib/session";
 import { useAuthStore } from "@/store/auth";
 import { useVaultDocuments } from "@/lib/vault";
 import LockedSection from "@/components/LockedSection";
@@ -49,11 +48,15 @@ export default function ProfileScreen() {
   const conditionCount = p ? [p.birth_year, p.region_code, p.enrollment_status, p.employment_status, p.income_bracket].filter(v => v != null && v !== "").length : 0;
   // 서버에 조건이 없으면 처음 입력하는 단계별 온보딩으로 보낸다
   const edit = () => router.push(p || profile.isLoading ? "/profile-edit" : "/onboarding?mode=edit");
-  // Figma rows 32026:3609 (chevron) and 32026:3630 (버전 정보: blue value, no chevron).
-  const row = (label: string, onPress: () => void, value?: string, version = false) => <Pressable key={label} accessibilityRole="button" style={({ pressed }) => [s.row, pressed && s.pressed]} onPress={onPress}><Text style={s.label}>{label}</Text>{value && <Text style={version ? s.version : ui.muted}>{value}</Text>}{!version && <FigmaIcon name="arrow" size={16} color={fig.color.grayE8} />}</Pressable>;
+  // Figma rows 166:1397 (chevron, GrayF7 line), 166:1389 / 173:710 (내 정보: no line) and 166:1422 (버전 정보: value, no chevron).
+  const row = (label: string, onPress: () => void, value?: string, version = false, line = true) => <Pressable key={label} accessibilityRole="button" style={({ pressed }) => [s.row, !line && s.noLine, pressed && s.pressed]} onPress={onPress}><Text style={s.label}>{label}</Text>{value && <Text style={version ? s.version : ui.muted}>{value}</Text>}{!version && <FigmaIcon name="arrow" size={16} color={fig.color.grayE8} />}</Pressable>;
   return <View style={ui.screen}><ScreenHeader /><ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 24 }}>
-    {user ? <View style={s.profile}><Text style={ui.muted}>조건 <Text style={{ fontWeight: "700" }}>{conditionCount}개</Text><Text style={s.dot}>・</Text>추천 조건 {conditionCount >= 4 ? "충분" : "입력 중"}</Text><Pressable onPress={edit} style={[ui.row, { marginTop: 4, marginBottom: 16 }]} accessibilityRole="button"><Text style={s.hello}>안녕하세요, <Text style={s.name}>{p?.nickname || "마지미 회원"} 님</Text></Text><View style={s.setting}><FigmaIcon name="setting" size={10} color={fig.color.deepGray} /></View></Pressable>
-      <View style={s.stats}>{[{ label: "관심 혜택", count: saved.data?.items.length, path: "/manage" }, { label: "신청 이력", count: applications.data?.total, path: "/applications" }, { label: "서류 보관함", count: documents.length, path: "/vault" }].map((item, i) => <Pressable key={item.label} onPress={() => router.push(item.path as "/manage")} style={s.stat} accessibilityRole="button"><Text style={[s.count, i === 0 && { color: fig.color.secondary }]}>{item.count ?? "—"}</Text><Text style={s.statLabel}>{item.label}</Text></Pressable>).flatMap((cell, i) => i ? [<View key={`d${i}`} style={s.statDivider} />, cell] : [cell])}</View>
+    {user ? <View style={s.profile}>
+      {/* 179:900: enough for recommendations (4+ conditions), else the same row asks for more and opens 내 정보 수정 */}
+      {profile.isLoading ? <View style={s.status} /> : conditionCount >= 4 ? <View style={s.status}><View style={s.statusDone}><FigmaIcon name="check" size={12} color={fig.color.white} /></View><Text style={[s.statusText, { color: fig.color.deepGreen }]}>추천에 필요한 정보 입력 완료</Text></View>
+        : <Pressable accessibilityRole="button" onPress={edit} hitSlop={{ top: 13, bottom: 13 }} style={s.status}><View style={s.statusOpen} /><Text style={[s.statusText, { color: fig.color.deepGray }]}>추천에 필요한 정보를 더 입력해 주세요</Text></Pressable>}
+      <Pressable onPress={edit} style={[ui.row, { marginTop: 4, marginBottom: 16 }]} accessibilityRole="button"><Text style={s.hello}>안녕하세요, <Text style={s.name}>{p?.nickname || "마지미 회원"} 님</Text></Text><View style={s.setting}><FigmaIcon name="setting" size={10} color={fig.color.deepGray} /></View></Pressable>
+      <View style={s.stats}>{[{ label: "관심 혜택", count: saved.data?.items.length, path: "/manage?from=profile" }, { label: "신청 이력", count: applications.data?.total, path: "/applications" }, { label: "서류 보관함", count: documents.length, path: "/vault" }].map((item, i) => <Pressable key={item.label} onPress={() => router.push(item.path as "/manage")} style={s.stat} accessibilityRole="button"><Text style={[s.count, i === 0 && { color: fig.color.secondary }]}>{item.count ?? "—"}</Text><Text style={s.statLabel}>{item.label}</Text></Pressable>).flatMap((cell, i) => i ? [<View key={`d${i}`} style={s.statDivider} />, cell] : [cell])}</View>
     </View> : memberState !== "guest" ? <NonMemberState /> : <View style={s.profile}>
       {/* 비회원에게 임시 이름(익명 번호 등)을 붙이지 않는다. 기기에 남기는 정보도 없다 */}
       <Text style={s.greeting}>안녕하세요, 마지미예요</Text>
@@ -63,42 +66,43 @@ export default function ProfileScreen() {
       </LockedSection>
     </View>}
     <View style={s.divider} />
-    {user ? <View style={s.section}><Text style={s.heading}>내 정보</Text>{row("내 정보 수정", edit, residence || undefined)}</View>
+    {/* 166:1386 내 정보: 내 정보 수정 and 계정 관리 (로그인, 동의, 로그아웃과 회원 탈퇴) */}
+    {user ? <View style={s.section}><Text style={s.heading}>내 정보</Text>{row("내 정보 수정", edit, residence || undefined, false, false)}{row("계정 관리", () => router.push("/account-settings"), undefined, false, false)}</View>
       : null}
-    {/* 32026:3613 고객 센터: FAQ. 문의하기 waits for a real support channel (help: none runs today). */}
-    <View style={s.section}><Text style={s.heading}>고객 센터</Text>{row("자주 묻는 질문", () => router.push("/help"))}</View>
-    {/* 설정 (owner decision 2026-12-09, split out of 32026:3626 약관 및 정책; the .fig still has one
-        section): the alert toggles and AI 비서 학습 데이터 활용 (34065:4964, no line), members only.
+    {/* 166:1401 설정: the alert toggles and AI 비서 학습 데이터 활용 (no line), members only.
         새 혜택 알림 is not offered: nothing sends it (migration 20261208000003). */}
     {user && <View style={s.section}><Text style={s.heading}>설정</Text>
       {([{ key: "deadline", label: "마감 임박 알림" }, { key: "profile_update", label: "내 정보 변경 알림" }] as const).map(item => <View key={item.key} style={[s.row, s.toggleRow]}><Text style={s.label}>{item.label}</Text><FigmaToggle accessibilityLabel={item.label} value={preferences.data?.[item.key] ?? false} disabled={!preferences.data || update.isPending} onValueChange={value => { if (value) void enablePush().then(granted => { if (!granted) notify("알림 권한이 꺼져 있어요", "기기 설정에서 마지미 알림을 허용해야 푸시 알림을 받을 수 있어요."); }); if (preferences.data) update.mutate({ ...preferences.data, [item.key]: value } as NotificationPreferences); }} /></View>)}
       <View style={[s.row, s.toggleRow]}><Text style={s.label}>{AI_TRAINING_SETTING}</Text><FigmaToggle accessibilityLabel={AI_TRAINING_SETTING} value={consent.data?.training ?? false} disabled={!consent.data?.available || saveConsent.isPending} onValueChange={value => value ? setAskConsent(true) : saveConsent.mutate(settingsDecision(false))} /></View>
     </View>}
-    {/* 32026:3626 약관 및 정책: 버전 정보, 약관. */}
+    {/* 166:1394 고객 센터: FAQ. 문의하기 waits for a real support channel (help: none runs today). */}
+    <View style={s.section}><Text style={s.heading}>고객 센터</Text>{row("자주 묻는 질문", () => router.push("/help"))}</View>
+    {/* 166:1419 약관 및 정책: 버전 정보, 약관. */}
     <View style={s.section}><Text style={s.heading}>약관 및 정책</Text>{row("버전 정보", () => notify("마지미", versionDetail()), `v ${appVersion}`, true)}
       {row("이용약관", () => router.push("/terms"))}{row("개인정보처리방침", () => router.push("/privacy-policy"))}
     </View>
     {user && <AiTrainingConsentDialog visible={askConsent && focused} onChoose={choice => { setAskConsent(false); if (choice === "allow") saveConsent.mutate(settingsDecision(true)); }} onDetail={() => router.push("/ai-training-consent")} />}
-    {user && <Pressable accessibilityRole="button" style={s.logout} onPress={async () => { await signOut(); client.clear(); }}><Text style={s.logoutText}>로그아웃</Text></Pressable>}
-    {/* No row in the frame: a quiet last line in the 로그아웃 style 32026:3644 */}
-    {user && <Pressable accessibilityRole="button" style={s.leave} onPress={() => router.push("/account")}><Text style={s.logoutText}>회원 탈퇴</Text></Pressable>}
   </ScrollView></View>;
 }
-// Figma 마이페이지 32026:3562
+// Figma 05 마이페이지 166:1359
 // Figma rows 32026:3609: 20px text, 12px to the GrayF7 line, 12px to the next row. The 12px above
 // the text is padding (not margin) so each row is a 44px target; the heading gives up the same 12px.
 const C = fig.color, T = fig.text;
 const s = StyleSheet.create({
   profile: { paddingHorizontal: 16, paddingTop: 24 },
-  dot: { color: C.grayE1 }, hello: { ...T.bold18, fontWeight: "300", color: C.deepGray }, name: { fontWeight: "700", color: C.black },
-  setting: { width: 18, height: 18, borderRadius: 10, padding: 4, backgroundColor: C.secondary4, borderWidth: 0.5, borderColor: C.secondary4, alignItems: "center", justifyContent: "center" }, // 32026:3572
+  status: { minHeight: 18, flexDirection: "row", alignItems: "center", gap: 5, alignSelf: "flex-start" }, // 179:900
+  statusDone: { width: 14, height: 14, borderRadius: 7, padding: 2, backgroundColor: C.deepGreen, alignItems: "center", justifyContent: "center" },
+  statusOpen: { width: 14, height: 14, borderRadius: 7, borderWidth: 1, borderColor: C.deepGray },
+  statusText: { ...T.bold12 },
+  hello: { ...T.bold18, fontWeight: "300", color: C.deepGray }, name: { fontWeight: "700", color: C.black },
+  setting: { width: 18, height: 18, borderRadius: 10, padding: 4, backgroundColor: C.secondary4, borderWidth: 1, borderColor: C.secondary4, alignItems: "center", justifyContent: "center" }, // 166:1370
   stats: { minHeight: 68, borderRadius: 16, borderWidth: 1, borderColor: C.secondary4, backgroundColor: C.secondary4, flexDirection: "row", alignItems: "center", boxShadow: "inset 0px 1px 1px 0px #FFFFFF33" }, // 32026:3576
   stat: { flex: 1, alignItems: "center", gap: 4, paddingVertical: 10, paddingHorizontal: 16 }, statDivider: { width: 1, height: 16, backgroundColor: C.grayF1 },
   count: { ...T.bold16, color: C.black }, statLabel: { ...T.body11, color: C.deepGray },
   divider: { height: 4, backgroundColor: C.grayF7, marginTop: 16 }, // bottom stroke of 32026:3564
   section: { paddingTop: 16 }, heading: { paddingHorizontal: 16, ...T.bold16, color: C.black, marginBottom: 4 },
   row: { minHeight: 44, flexDirection: "row", alignItems: "center", paddingHorizontal: 16, paddingVertical: 12, gap: 8, borderBottomWidth: 1, borderBottomColor: C.grayF7 },
-  label: { flex: 1, ...T.body13, color: C.black }, version: { ...T.body13, color: C.blue }, pressed: { backgroundColor: C.secondary4 },
-  toggleRow: { borderBottomWidth: 0 },
-  greeting: { ...T.bold18, color: C.black }, logout: { minHeight: 56, justifyContent: "center", alignItems: "center" }, leave: { minHeight: 44, justifyContent: "center", alignItems: "center", marginBottom: 16 }, logoutText: { fontSize: 12, fontWeight: "500", lineHeight: 16, color: C.deepGray },
+  label: { flex: 1, ...T.body13, color: C.black }, version: { ...T.body13, color: C.gray67 }, pressed: { backgroundColor: C.secondary4 },
+  toggleRow: { borderBottomWidth: 0 }, noLine: { borderBottomWidth: 0 },
+  greeting: { ...T.bold18, color: C.black },
 });

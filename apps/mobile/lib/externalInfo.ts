@@ -14,6 +14,8 @@ export interface ExternalInfo {
   description: string;
   institution: string;
   button_label: string;
+  /** The 비서 card's button; a server without it sends only `button_label`. */
+  assistant_button?: string;
   url: string;
 }
 

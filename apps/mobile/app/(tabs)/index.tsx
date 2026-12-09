@@ -17,6 +17,7 @@ import { useIsGuest } from "@/lib/guest";
 import { SessionErrorBanner, useSessionProblem } from "@/components/SessionProblem";
 import { IMMINENT_DAYS, isImminent, notShown } from "@/lib/deadline";
 import { recommendationCardProgram } from "@/components/RecommendationCard";
+import ResumeApplicationDialog from "@/components/ResumeApplicationDialog";
 import { loadEach } from "@/lib/programBatch";
 import { cardEligibility } from "@/lib/verifiedSections";
 import { useCategorySupport, useRecommendations } from "@/lib/catalogue";
@@ -26,10 +27,10 @@ import { fig } from "@/constants/theme";
 import { useAgentEntryHidden } from "@/lib/useAgentEntry";
 import { FSS_FINLIFE_URL, openOfficialInfo } from "@/lib/externalInfo";
 import { notify } from "@/lib/notify";
-import { largestStatedAmount, withObjectParticle } from "@/lib/displayCopy";
+import { largestStatedAmount } from "@/lib/displayCopy";
 import { noteDetailEntry } from "@/lib/analytics";
 
-/** Application states still in progress (홈 34065:6413 "신청 중인 혜택을 이어서 진행해 보세요"). */
+/** Application states still in progress (이어 신청 팝업 174:896). */
 const IN_PROGRESS = new Set(["planning", "applying", "submission_unconfirmed"]);
 /** 홈 추천 카드 수 (34065:6176). */
 const HOME_CARDS = 4;
@@ -66,9 +67,8 @@ export default function HomeScreen() {
   // A restoring member's tap runs once the session and the saved conditions are known; only a guest is asked to log in.
   const member = useMemberAction({ reco: { run: goRecommendation, ready: profileStatus.state !== "loading" && (!profile || !recommend.isLoading) } });
   const openRecommendation = () => member.run("reco", () => login.prompt("로그인하고 조건을 저장하면 내 조건에 맞는 혜택을 찾아드려요."));
-  // 34065:6413: a member with an application in progress gets the "이어서 진행" title and a link to it.
+  // 이어 신청 팝업 174:896: a member with an application in progress is offered to continue it.
   const applications = useQuery({ queryKey: ["applications", user?.id], queryFn: api.getMyApplications, enabled: !!user });
-  const ongoing = user ? applications.data?.items.find(item => IN_PROGRESS.has(item.display_status)) : undefined;
   const canList = !restoring && (!user || !!profile);
   const region = profile?.region_code;
   const deadlines = useQuery({ queryKey: ["home-imminent", region], queryFn: () => api.getPrograms({ ...IMMINENT_QUERY, region }), enabled: !restoring });
@@ -109,18 +109,16 @@ export default function HomeScreen() {
     // 저장한 혜택, 다음 할 일 is every member's, independent of the 비서 flag.
     ...(user ? [{ key: "briefing", label: "저장한 혜택, 다음 할 일", badge: "다음 할 일", title: "저장한 혜택\n다음 할 일", caption: undefined, image: figmaAssets.books, onPress: () => router.push("/briefing") }] : []),
     ...(agentHidden ? [] : [{ key: "agent", label: "마지미 비서", badge: "비서", title: "마지미 비서\n무엇을 맡길까요?", caption: "찾기·조건 확인·준비 정리는 바로 해요", image: CATEGORY_STYLE.agent.image, onPress: () => router.push("/agent") }]),
-    { key: "finance", label: "금융상품 한눈에, 금융감독원 사이트 열기", badge: "금융상품 한눈에", title: "예·적금이\n궁금하다면?", caption: "금융감독원 공시 정보를 확인해 보세요", image: CATEGORY_STYLE.finance.image, onPress: () => void openOfficialInfo(FSS_FINLIFE_URL, "home").then(opened => { if (!opened) notify("공식 페이지를 열지 못했어요."); }) },
+    { key: "finance", gap: 7, label: "금융상품 한눈에, 금융감독원 사이트 열기", badge: "금융상품 한눈에", title: "예·적금이\n궁금하다면?", caption: "금융감독원 공시 정보를 확인해 보세요", image: CATEGORY_STYLE.finance.image, onPress: () => void openOfficialInfo(FSS_FINLIFE_URL, "home").then(opened => { if (!opened) notify("공식 페이지를 열지 못했어요."); }) },
     { key: "assistant", label: "복학·독립·취업 준비, 지금 필요한 혜택부터", badge: undefined, title: "복학·독립·취업 준비\n지금 필요한 혜택부터", caption: "상황별 후보 찾기 · 조건과 공통 서류 비교", image: figmaAssets.scholarship, onPress: () => router.push("/assistant") },
     { key: "search", label: "질문으로 혜택 찾기", badge: undefined, title: "질문으로\n혜택 찾기", caption: "예: 부산 사는 휴학생이 받을 수 있는 장학금?", image: figmaAssets.searchEmpty, onPress: () => router.push("/assistant-search") },
   ].slice(0, 5);
   const browseAll = () => router.navigate({ pathname: "/explore", params: { category: activeCategory } });
-  // Figma 홈 34065:6155, top to bottom: title and link, hero, 마감 임박, banners, 내 조건 맞춤 추천.
+  // 홈 166:1024, top to bottom: hero, 마감 임박, banners, 내 조건 맞춤 추천.
   return <View style={ui.screen}>
     <ScreenHeader />
     {sessionProblem && <SessionErrorBanner inline />}
     <ScrollView showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={deadlines.isRefetching} onRefresh={refresh} />} contentContainerStyle={{ paddingTop: 16, paddingBottom: 16, gap: 8 }}>
-      {ongoing ? <View style={s.intro}><Text style={s.title}>신청 중인 혜택을 이어서 진행해 보세요.</Text><Tappable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${ongoing.program_id}`)} style={s.introLink}><Text style={[s.linkText, { flexShrink: 1 }]} numberOfLines={1}>{withObjectParticle(ongoing.program_title)} 이어 진행해 주세요</Text><View style={s.linkArrow}><FigmaIcon name="arrow" size={8} color={fig.color.secondary} /></View></Tappable></View>
-        : <View style={s.intro}><Text style={s.title}>내 조건으로 찾은{"\n"}혜택을 확인해보세요</Text><Tappable accessibilityRole="button" onPress={openRecommendation} style={s.introLink}><Text style={s.linkText}>맞춤 혜택 후보 확인</Text><View style={s.linkArrow}><FigmaIcon name="arrow" size={8} color={fig.color.secondary} /></View></Tappable></View>}
       <View style={s.heroSection}>
         <LockedSection locked={isGuest} message="로그인하면 내 조건에 맞는 혜택 수를 알려드려요">
           <Tappable accessibilityRole="button" accessibilityLabel="맞춤 혜택 확인" onPress={openRecommendation} style={s.hero}>
@@ -145,7 +143,7 @@ export default function HomeScreen() {
       <View style={s.banners}>
         <ScrollView horizontal pagingEnabled={false} snapToInterval={slideWidth + 12} decelerationRate="fast" showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }} onScroll={e => setSlide(Math.round(e.nativeEvent.contentOffset.x / (slideWidth + 12)))} scrollEventThrottle={64}>
           {slides.map(slide => <Tappable key={slide.key} accessibilityRole="button" accessibilityLabel={slide.label} onPress={slide.onPress} style={[s.banner, { width: slideWidth }]}>
-            <View style={s.bannerText}>{slide.badge ? <View style={s.bannerBadge}><Text style={s.badgeText}>{slide.badge}</Text></View> : null}<View style={{ gap: 4 }}><Text style={s.bannerTitle} numberOfLines={2}>{slide.title}</Text>{slide.caption ? <Text style={ui.muted} numberOfLines={1}>{slide.caption}</Text> : null}</View></View>
+            <View style={[s.bannerText, slide.gap ? { gap: slide.gap } : null]}>{slide.badge ? <View style={s.bannerBadge}><Text style={s.badgeText}>{slide.badge}</Text></View> : null}<View style={{ gap: slide.gap ?? 4 }}><Text style={s.bannerTitle} numberOfLines={2}>{slide.title}</Text>{slide.caption ? <Text style={ui.muted} numberOfLines={1}>{slide.caption}</Text> : null}</View></View>
             <Image source={slide.image} style={{ width: 92, height: 92 }} resizeMode="contain" />
           </Tappable>)}
         </ScrollView>
@@ -165,17 +163,15 @@ export default function HomeScreen() {
     </ScrollView>
     {member.toastElement}
     {login.dialog}
+    <ResumeApplicationDialog userId={user?.id} items={applications.data?.items} inProgress={item => IN_PROGRESS.has(item.display_status)} />
   </View>;
 }
 
 const C = fig.color, K = fig.component, T = fig.text;
 const s = StyleSheet.create({
-  // 34065:6157
-  intro: { paddingHorizontal: 16, gap: 8, marginBottom: 8 }, title: { ...T.bold20, color: C.heading }, introLink: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, marginVertical: -12, alignSelf: "flex-start", borderRadius: 8 }, linkText: { ...T.body13, color: C.secondary },
-  linkArrow: { width: 12, height: 12, borderRadius: 10, padding: 2, backgroundColor: C.secondary4, borderWidth: 0.5, borderColor: C.secondary4, alignItems: "center", justifyContent: "center" }, // 34065:6166
   // 34065:6168 / 34065:6169
   heroSection: { paddingHorizontal: 16, paddingVertical: 12, gap: 8 },
-  hero: { backgroundColor: C.input8, borderRadius: K.hero.radius, paddingTop: 16, paddingHorizontal: 16, paddingBottom: 12, minHeight: 156, flexDirection: "row", alignItems: "flex-end", gap: 4, borderWidth: 1, borderColor: C.secondary4 }, heroLabel: { ...T.bold14, color: C.navy }, heroAmount: { ...T.bold24, color: C.navy }, heroBody: { ...T.body13, color: C.gray66 },
+  hero: { backgroundColor: C.input8, borderRadius: K.hero.radius, paddingTop: 16, paddingHorizontal: 16, paddingBottom: 12, minHeight: 156, flexDirection: "row", alignItems: "center", gap: 4, borderWidth: 1, borderColor: C.secondary4 }, heroLabel: { ...T.bold14, color: C.navy }, heroAmount: { ...T.bold24, color: C.navy }, heroBody: { ...T.body13, color: C.gray66 },
   heroNoteRow: { flexDirection: "row", alignItems: "center", gap: 4 }, heroNote: { ...T.caption10, color: C.gray99 },
   // 34065:6188
   section: { paddingVertical: 16 },

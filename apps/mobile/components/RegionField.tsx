@@ -85,11 +85,11 @@ export default function RegionField({ region, cityCode, onChange, invalid = fals
 // (overlay, 20px top corners, 60px handle, 18/28 title, 16/24 options; the picked one is Secondary 8% in Primary).
 const C = fig.color, K = fig.component, T = fig.text;
 const styles = StyleSheet.create({
-  field: { minHeight: K.input.height, borderRadius: K.input.radius, backgroundColor: C.secondary4, paddingHorizontal: K.input.paddingHorizontal, paddingVertical: K.input.paddingVertical, flexDirection: "row", alignItems: "center", gap: 8 },
+  field: { minHeight: 44, borderRadius: K.input.radius, backgroundColor: C.chipFill, paddingHorizontal: K.input.paddingHorizontal, paddingVertical: 6, flexDirection: "row", alignItems: "center", gap: 8 }, // field 173:743
   invalid: { borderWidth: 1, borderColor: C.orange, backgroundColor: C.inputError },
   fieldLabel: { ...T.label9, color: C.deepGray },
-  fieldText: { ...T.body12, color: C.black },
-  placeholder: { color: C.deepGray },
+  fieldText: { ...T.body13, color: C.ink },
+  placeholder: { color: C.inkMuted },
   pressed: { backgroundColor: C.secondary8 },
   backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: C.overlay },
   sheet: { position: "absolute", left: 0, right: 0, bottom: 0, backgroundColor: C.white, borderTopLeftRadius: K.sheet.radius, borderTopRightRadius: K.sheet.radius },

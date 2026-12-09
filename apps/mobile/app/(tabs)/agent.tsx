@@ -1,10 +1,13 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Image, Keyboard, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Text from '@/components/Text';
-import { EmptyState, ScreenHeader, ui } from '@/components/FigmaUI';
-import { ConfirmationCard, ExternalInfoCards, MessageCard, ResultCard, RunTimeline } from '@/components/AgentCards';
+import { EmptyState, ui } from '@/components/FigmaUI';
+import Tappable from '@/components/Tappable';
+import { fig } from '@/constants/theme';
+import { AssistantAnswer, ConfirmationCard, ExternalInfoCards, ResultCard, RunTimeline } from '@/components/AgentCards';
 import AgentJourney from '@/components/AgentJourney';
 import { api } from '@/lib/api';
 import { streamAgentRun } from '@/lib/agentStream';
@@ -50,12 +53,24 @@ export default function AgentScreen() {
   const selected = typeof params.programIds === 'string' ? params.programIds.split(',').filter(id => UUID.test(id)).slice(0, 4) : [];
   const status = useQuery({ queryKey: ['agent-status', user?.id], queryFn: ({ signal }) => api.getAgentStatus(signal), enabled: !!user, staleTime: 60_000 });
   return <View style={ui.screen}>
-    <ScreenHeader title="마지미 비서" action={user ? <Pressable accessibilityRole="button" accessibilityLabel="대화 기록" onPress={() => router.push('/agent-history')} style={ui.iconButton}><Text style={s.link}>기록</Text></Pressable> : undefined} />
+    <AgentHeader history={!!user} />
     {!user ? <NonMemberState title="로그인하고 비서에게 맡겨 보세요" description="저장한 혜택과 준비 기록을 바탕으로 할 일을 정리해요." />
       : status.isLoading ? <EmptyState title="비서를 불러오는 중이에요" loading />
         : !status.data?.enabled ? <ScrollView contentContainerStyle={s.content}><AssistantBriefingCard /><EmptyState title="AI 비서는 준비 중이에요" description="혜택 상세의 ‘내 조건·남은 준비 확인’은 지금도 쓸 수 있어요." action="혜택 찾기" onAction={() => router.push('/explore')} /></ScrollView>
           : <Assistant key={`${user.id}:${programId ?? ''}:${selected.join(',')}`} userId={user.id} programId={programId} selected={selected} initialGoal={initialGoal}
             chips={status.data.goals} runTimeoutSecs={status.data.run_timeout_secs} />}
+  </View>;
+}
+
+/** 10 마지미 비서 header (166:1621): back arrow and 대화 기록, no title. */
+function AgentHeader({ history }: { history: boolean }) {
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  return <View style={[s.header, { paddingTop: insets.top, height: 56 + insets.top }]}>
+    <Tappable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => router.canGoBack() ? router.back() : router.replace('/(tabs)')} style={s.back}>
+      <Image source={BACK} style={s.backIcon} />
+    </Tappable>
+    {history ? <Tappable accessibilityRole="button" onPress={() => router.push('/agent-history')} style={s.history}><Text style={s.historyText}>대화 기록</Text></Tappable> : null}
   </View>;
 }
 
@@ -70,6 +85,14 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  // 누른 추천
+  const [picked, setPicked] = useState<string | null>(null);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  useEffect(() => {
+    const shown = Keyboard.addListener('keyboardDidShow', () => setKeyboardOpen(true));
+    const hidden = Keyboard.addListener('keyboardDidHide', () => setKeyboardOpen(false));
+    return () => { shown.remove(); hidden.remove(); };
+  }, []);
   // 학습 동의: asked on entry, before the first turn (policy decision 2026-12-09 §3).
   const consentDialog = useAiTrainingConsentPrompt(userId, entries.length > 0);
   const streams = useRef(new Map<string, AbortController>());
@@ -261,77 +284,105 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialGoal]);
 
-  const starters = chips.filter(c => !c.needs_program || programId).map(c => ({ key: c.kind, label: c.goal, goal: c.goal }));
+  const starters = chips.filter(c => !c.needs_program || programId).map(c => ({ key: `${c.kind}:${c.goal}`, label: c.goal, goal: c.goal }));
+  const canSend = !!goal.trim() && !busy;
+  // 나-3: 대화 전, 입력이 비고 키보드가 닫혀 있을 때만
+  const showAsks = entries.length === 0 && starters.length > 0 && !goal.trim() && !keyboardOpen;
+  async function ask(key: string, text: string) {
+    setPicked(key);
+    try { await send(text, undefined, undefined, true); } finally { setPicked(null); }
+  }
   return <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-    <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
-      {programId ? <Text style={s.context}>보고 있던 혜택을 기준으로 도와드려요.</Text> : null}
-      {selected.length ? <Text style={s.context}>고른 혜택 {selected.length}개를 기준으로 도와드려요.</Text> : null}
-      {/* 저장한 혜택, 다음 할 일: moved here from 홈, which keeps the Figma order */}
-      {entries.length === 0 ? <AssistantBriefingCard /> : null}
-      {entries.length === 0 ? <Text style={s.title}>무엇을 맡길까요?</Text> : null}
-      {entries.map(entry => <View key={entry.runId} style={s.turn}>
-        <View style={s.bubble}><Text style={s.bubbleText}>{entry.goal}</Text></View>
-        <RunTimeline timeline={entry.timeline} />
-        {!isResting(entry.timeline.status)
-          ? <Pressable accessibilityRole="button" accessibilityLabel="이 요청 취소" onPress={() => void cancel(entry)} style={s.cancel}><Text style={s.link}>요청 취소</Text></Pressable> : null}
-        {entry.error ? <Text accessibilityRole="alert" style={s.error}>{entry.error}</Text> : null}
-        {entry.run?.message ? <MessageCard message={entry.run.message} /> : null}
-        {entry.run?.results.map(result => <ResultCard key={`${entry.runId}:${result.seq}`} result={result} />)}
-        {entry.run?.message ? <ExternalInfoCards message={entry.run.message} /> : null}
-        {entry.run?.confirmations.map(c => <ConfirmationCard key={c.id} confirmation={c} busy={busy === c.id} localFill={entry.local}
-          onApprove={() => void decide(entry, c.id, true)} onReject={() => void decide(entry, c.id, false)}
-          onCalendar={() => void writeCalendar(c.id, entry)} />)}
-        {(() => {
-          // 신청 준비: the prepare turn about the programme on screen.
-          const journey = entry.run?.goal_kind === 'prepare_program' ? journeyOf(entry.run) : null;
-          // Any pending card in this conversation holds the next turn.
-          const pending = pendingCards(entries.map(e => e.run));
-          return journey && journey.programId === programId && isResting(entry.timeline.status)
-            ? <AgentJourney journey={{ ...journey, pendingCards: pending }} busy={!!busy} onGoal={goal => void send(goal, undefined, undefined, true)} /> : null;
-        })()}
-        {entry.run && isResting(entry.run.status) ? <View style={s.chips}>
-          {goalChips(entry.run.message?.suggested_actions, !!programId).map((chip, i) => <Pressable key={`${entry.runId}:${chip.key}:${i}`} accessibilityRole="button"
-            onPress={() => chip.route ? router.push(chip.route as never) : void send(chip.goal, chip.programId, chip.programIds, true)} style={s.chip}><Text style={s.chipText}>{chip.label}</Text></Pressable>)}
-        </View> : null}
-      </View>)}
-      {entries.length === 0 ? <View style={s.chips}>
-        {starters.map(chip => <Pressable key={chip.key} accessibilityRole="button" onPress={() => void send(chip.goal, undefined, undefined, true)} style={s.chip}>
-          <Text style={s.chipText}>{chip.label}</Text>
-        </Pressable>)}
-      </View> : null}
+    <ScrollView contentContainerStyle={[s.content, entries.length ? s.contentTalking : null]} keyboardShouldPersistTaps="handled">
+      <View>
+        <Text style={s.title} accessibilityRole="header">하고 싶은 걸 말해보세요</Text>
+        <Text style={s.subtitle}>필요한 혜택은 마지미가 찾아서 조합해 드려요</Text>
+        {programId ? <Text style={s.context}>보고 있던 혜택을 기준으로 도와드려요.</Text> : null}
+        {selected.length ? <Text style={s.context}>고른 혜택 {selected.length}개를 기준으로 도와드려요.</Text> : null}
+      </View>
+      {entries.map(entry => {
+        const resting = isResting(entry.timeline.status);
+        const answered = !!entry.run?.message || !!entry.run?.results.length;
+        // 신청 준비: the prepare turn about the programme on screen.
+        const journey = entry.run?.goal_kind === 'prepare_program' ? journeyOf(entry.run) : null;
+        const chipsAfter = entry.run && isResting(entry.run.status) ? goalChips(entry.run.message?.suggested_actions, !!programId) : [];
+        return <View key={entry.runId} style={s.turn}>
+          <View style={s.bubble}><Text style={s.bubbleText}>{entry.goal}</Text></View>
+          {/* The run's steps only while it runs; a finished run shows its answer. */}
+          {!resting ? <RunTimeline timeline={entry.timeline} /> : null}
+          {!resting
+            ? <Tappable accessibilityRole="button" accessibilityLabel="이 요청 취소" onPress={() => void cancel(entry)} style={s.cancel}><Text style={s.link}>요청 취소</Text></Tappable> : null}
+          {entry.error ? <Text accessibilityRole="alert" style={s.error}>{entry.error}</Text> : null}
+          {answered ? <View style={s.reply}>
+            <AssistantAnswer message={entry.run?.message ?? null} />
+            {entry.run?.results.map(result => <ResultCard key={`${entry.runId}:${result.seq}`} result={result} />)}
+            {entry.run?.message ? <ExternalInfoCards message={entry.run.message} /> : null}
+          </View> : null}
+          {entry.run?.confirmations.map(c => <ConfirmationCard key={c.id} confirmation={c} busy={busy === c.id} localFill={entry.local}
+            onApprove={() => void decide(entry, c.id, true)} onReject={() => void decide(entry, c.id, false)}
+            onCalendar={() => void writeCalendar(c.id, entry)} />)}
+          {/* Any pending card in this conversation holds the next turn. */}
+          {journey && journey.programId === programId && resting
+            ? <AgentJourney journey={{ ...journey, pendingCards: pendingCards(entries.map(e => e.run)) }} busy={!!busy} onGoal={goal => void send(goal, undefined, undefined, true)} /> : null}
+          {chipsAfter.length ? <View style={s.chips}>
+            {chipsAfter.map((chip, i) => <Tappable key={`${entry.runId}:${chip.key}:${i}`} accessibilityRole="button"
+              onPress={() => chip.route ? router.push(chip.route as never) : void send(chip.goal, chip.programId, chip.programIds, true)} style={s.chip}><Text style={s.followText}>{chip.label}</Text></Tappable>)}
+          </View> : null}
+        </View>;
+      })}
       {notice ? <Text accessibilityLiveRegion="polite" style={s.notice}>{notice}</Text> : null}
       {error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}
     </ScrollView>
+    {showAsks ? <View style={s.asks}>
+      <Text style={s.askLabel}>이렇게 물어보세요</Text>
+      {starters.map(chip => <Tappable key={chip.key} accessibilityRole="button" disabled={!!busy} onPress={() => void ask(chip.key, chip.goal)}
+        style={({ pressed }) => [s.ask, (pressed || picked === chip.key) && s.askPressed]}>
+        {({ pressed }) => <Text style={[s.askText, (pressed || picked === chip.key) && s.askTextPressed]}>{chip.label}</Text>}
+      </Tappable>)}
+    </View> : null}
     <View style={s.composer}>
-      <View style={s.inputRow}>
-        <TextInput value={goal} onChangeText={setGoal} maxLength={300} placeholder="궁금한 혜택을 물어보세요" accessibilityLabel="비서에게 맡길 일"
-          style={s.input} multiline returnKeyType="send" onSubmitEditing={() => void send(goal)} />
-        <Pressable accessibilityRole="button" accessibilityLabel="보내기" disabled={!goal.trim() || !!busy} onPress={() => void send(goal)}
-          style={[s.send, !goal.trim() || busy ? s.disabled : null]}><Text style={s.sendText}>{busy === 'send' ? '…' : '보내기'}</Text></Pressable>
-      </View>
+      <TextInput value={goal} onChangeText={setGoal} maxLength={300} accessibilityLabel="비서에게 맡길 일"
+        style={s.input} multiline numberOfLines={1} returnKeyType="send" onSubmitEditing={() => void send(goal)} />
+      <Tappable accessibilityRole="button" accessibilityLabel="보내기" disabled={!canSend} onPress={() => void send(goal)}
+        style={[s.send, canSend ? null : s.sendOff]} feedback="opacity"><Text style={s.sendText}>{busy === 'send' ? '…' : '보내기'}</Text></Tappable>
     </View>
     {consentDialog}
   </KeyboardAvoidingView>;
 }
 
+const BACK = require('../../assets/figma/agent-back.png');
+const C = fig.color, T = fig.text;
 const s = StyleSheet.create({
-  content: { padding: 16, paddingBottom: 32, gap: 14 },
-  title: { fontSize: 20, lineHeight: 32, fontWeight: '700', color: '#070428' },
-  context: { fontSize: 12, lineHeight: 18, color: '#239969', fontWeight: '600' },
-  turn: { gap: 10 },
-  bubble: { alignSelf: 'flex-end', maxWidth: '85%', backgroundColor: '#191A54', borderRadius: 14, paddingHorizontal: 12, paddingVertical: 8 },
-  bubbleText: { color: '#fff', fontSize: 13, lineHeight: 20 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 4, backgroundColor: C.white, borderBottomWidth: 1, borderBottomColor: C.grayF1 },
+  back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  backIcon: { width: 24, height: 24 },
+  history: { minHeight: 44, paddingHorizontal: 12, justifyContent: 'center' },
+  historyText: { ...T.bold14, color: C.secondary },
+  content: { paddingTop: 24, paddingHorizontal: 16, paddingBottom: 32, gap: 20 },
+  contentTalking: { paddingTop: 20 },
+  title: { ...T.bold20Tight, color: C.black },
+  subtitle: { ...T.body13, color: C.gray66, paddingTop: 4 },
+  context: { ...T.semibold12, color: C.secondary, paddingTop: 4 },
+  turn: { gap: 20 },
+  bubble: { alignSelf: 'flex-end', maxWidth: '85%', backgroundColor: C.navy, borderTopLeftRadius: 16, borderTopRightRadius: 16, borderBottomLeftRadius: 16, borderBottomRightRadius: 4, paddingHorizontal: 16, paddingVertical: 8 },
+  bubbleText: { ...T.semibold14, color: C.white },
+  reply: { gap: 12 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { borderWidth: 1, borderColor: '#F1F1F1', borderRadius: 20, paddingHorizontal: 14, paddingVertical: 10, minHeight: 44, justifyContent: 'center' },
-  chipText: { fontSize: 13, lineHeight: 20, color: '#070428' },
+  chip: { minHeight: 44, borderWidth: 1, borderColor: C.grayE8, borderRadius: 22, backgroundColor: C.white, paddingHorizontal: 16, justifyContent: 'center' },
+  followText: { ...T.body14Loose, color: C.black },
   cancel: { alignSelf: 'flex-start', minHeight: 44, justifyContent: 'center' },
-  link: { fontSize: 13, lineHeight: 20, color: '#239969', fontWeight: '600' },
-  error: { fontSize: 13, lineHeight: 20, color: '#070428' },
-  notice: { fontSize: 13, lineHeight: 20, color: '#239969' },
-  composer: { borderTopWidth: 1, borderTopColor: '#F1F1F1', padding: 12, gap: 6, backgroundColor: '#fff' },
-  inputRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-end' },
-  input: { flex: 1, minHeight: 44, maxHeight: 120, borderWidth: 1, borderColor: '#F1F1F1', borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 13, lineHeight: 20, color: '#070428' },
-  send: { minHeight: 44, minWidth: 64, borderRadius: 12, backgroundColor: '#191A54', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 12 },
-  sendText: { color: '#fff', fontSize: 14, lineHeight: 20, fontWeight: '700' },
-  disabled: { opacity: 0.5 },
+  link: { ...T.semibold13, color: C.secondary },
+  error: { ...T.body13, color: C.black },
+  notice: { ...T.body13, color: C.secondary },
+  asks: { alignItems: 'flex-end', gap: 8, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4, backgroundColor: C.white },
+  askLabel: { ...T.semibold13, color: C.gray66, marginBottom: 4 },
+  ask: { maxWidth: '85%', minHeight: 44, justifyContent: 'center', paddingHorizontal: 16, paddingVertical: 10, borderWidth: 1, borderColor: C.grayE8, backgroundColor: C.white, borderTopLeftRadius: 16, borderTopRightRadius: 16, borderBottomLeftRadius: 16, borderBottomRightRadius: 4, overflow: 'hidden' },
+  askPressed: { backgroundColor: C.navy, borderColor: C.navy },
+  askText: { ...T.semibold14, color: C.navy },
+  askTextPressed: { color: C.white },
+  composer: { flexDirection: 'row', alignItems: 'flex-end', gap: 8, paddingHorizontal: 16, paddingVertical: 12, borderTopWidth: 1, borderTopColor: C.grayF1, backgroundColor: C.white },
+  input: { flex: 1, minHeight: 48, maxHeight: 120, borderWidth: 1, borderColor: C.grayE8, borderRadius: 16, backgroundColor: C.white, paddingHorizontal: 12, paddingVertical: 14, ...T.body14, color: C.black },
+  send: { height: 48, borderRadius: 16, backgroundColor: C.navy, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
+  sendOff: { backgroundColor: C.navy50 },
+  sendText: { ...T.bold15, color: C.white },
 });

@@ -7,8 +7,10 @@ import { CheckMark, FigmaIcon, ui } from "./FigmaUI";
 import { api } from "@/lib/api";
 import { regionLabel } from "@/constants/regions";
 import bundledUniversities from "@/constants/universities.json";
+import { fig } from "@/constants/theme";
 
-export default function SchoolPicker({ value, onChange, homeRegion = "" }: { value: string; onChange: (value: string) => void; homeRegion?: string }) {
+/** `field`: draws the trigger itself (the 대학 인증 search field 172:767) and opens the list; no helper line. */
+export default function SchoolPicker({ value, onChange, homeRegion = "", field }: { value: string; onChange: (value: string) => void; homeRegion?: string; field?: (open: () => void) => React.ReactNode }) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [region, setRegion] = useState("");
@@ -22,8 +24,9 @@ export default function SchoolPicker({ value, onChange, homeRegion = "" }: { val
   // 거주지역 대학이 있으면 그 지역부터 보여준다
   const show = () => { setRegion(regions.includes(homeRegion) ? homeRegion : ""); setOpen(true); };
   return <View style={{ gap: 8 }}>
-    <Pressable style={{ minHeight: 54, borderRadius: 14, backgroundColor: "#F7F9FA", paddingHorizontal: 12, flexDirection: "row", alignItems: "center" }} accessibilityRole="button" accessibilityLabel="대학 선택" onPress={show}><Text style={{ flex: 1, fontSize: 12, lineHeight: 18, color: "#070428" }}>{value || "대학 선택 안 함"}</Text><FigmaIcon name="arrow" color="#8894A1" /></Pressable>
-    <Text style={ui.muted}>선택하면 우리 대학 혜택도 볼 수 있어요.</Text>
+    {/* Field 173:743 and note 173:751 of the review page */}
+    {field ? field(show) : <><Pressable style={{ height: 44, borderRadius: 12, backgroundColor: fig.color.chipFill, paddingHorizontal: 12, flexDirection: "row", alignItems: "center", gap: 8 }} accessibilityRole="button" accessibilityLabel="대학 선택" onPress={show}><Text style={{ flex: 1, ...fig.text.body13, color: value ? fig.color.ink : fig.color.inkMuted }} numberOfLines={1}>{value || "대학 선택 안 함"}</Text><FigmaIcon name="arrow" size={16} color={fig.color.inkMuted} /></Pressable>
+    <Text style={{ ...fig.text.body12, color: fig.color.inkMuted }}>선택하면 우리 대학 혜택도 볼 수 있어요.</Text></>}
     <Modal visible={open} animationType="slide" onRequestClose={() => setOpen(false)}>
       <View style={[ui.screen, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <View style={ui.header}><Text style={ui.headerTitle}>대학 선택</Text><Pressable accessibilityRole="button" onPress={() => setOpen(false)} style={[ui.iconButton, { marginLeft: "auto" }]}><Text>닫기</Text></Pressable></View>

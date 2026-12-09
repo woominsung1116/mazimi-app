@@ -323,8 +323,9 @@ async fn finish_without_tools(
     if !advance(app, ctx.run, RunStatus::ValidatingResponse, channel).await? {
         return Ok(());
     }
-    with_bypass_notice(&ctx.goal, &mut message);
+    // The card may replace the answer; the bypass line goes after it.
     with_external_info(app, ctx, &[], &mut message, misreport).await;
+    with_bypass_notice(&ctx.goal, &mut message);
     let result = StoredResult {
         results: Vec::new(),
         message: Some(message.clone()),
@@ -1590,8 +1591,8 @@ async fn drive(app: &AppState, ctx: &RunContext, channel: &RunChannel) -> Result
     }
     let state = program_state(app, ctx).await;
     let mut message = compose::compose_for(&results, &confirmations, context, &ctx.goal, state);
-    with_bypass_notice(&ctx.goal, &mut message);
     with_external_info(app, ctx, &results, &mut message, false).await;
+    with_bypass_notice(&ctx.goal, &mut message);
     let citations = serde_json::to_value(&message.citations).unwrap_or(Value::Array(vec![]));
     store::save_result(
         &app.pool,

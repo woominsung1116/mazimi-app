@@ -127,7 +127,7 @@ export default function ApplyAssistant() {
   </View>;
 }
 const styles = StyleSheet.create({
-  eyebrow: { fontSize: 12, lineHeight: 18, color: '#34BB84', marginTop: 8, marginBottom: 8 }, title: { fontSize: 20, lineHeight: 32, fontWeight: '700', color: '#070428' },
+  eyebrow: { fontSize: 12, lineHeight: 18, color: '#34BB84', marginTop: 8, marginBottom: 8 }, title: { fontSize: 20, lineHeight: 28, fontWeight: '700', color: '#070428' },
   progress: { height: 5, backgroundColor: '#F7F9FA', borderRadius: 4, marginTop: 24, marginBottom: 10 }, progressFill: { height: 5, backgroundColor: '#34BB84', borderRadius: 4 },
   task: { paddingVertical: 22, borderBottomWidth: 1, borderColor: '#F1F1F1' }, taskHeading: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 36 },
   taskTitle: { fontSize: 14, lineHeight: 20, fontWeight: '700', color: '#070428', flexShrink: 1 }, check: { height: 22, width: 22, borderRadius: 6, borderWidth: 1, borderColor: '#F1F1F1', alignItems: 'center', justifyContent: 'center' }, checked: { backgroundColor: '#34BB84', borderColor: '#34BB84' },

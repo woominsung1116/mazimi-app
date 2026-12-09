@@ -1,6 +1,6 @@
 import React,{useState} from "react";
 import { takeFirstSignup } from "@/lib/firstSignup";
-import { StyleSheet, View } from "react-native";
+import { View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import Text from "@/components/Text";
@@ -9,16 +9,12 @@ import { useOnboardingStore,getBirthYear } from "@/store/onboarding";
 import { useAuthStore } from "@/store/auth";
 import { saveConditions, validNickname } from "@/lib/conditions";
 import { validBirthDate } from "@/lib/birthDate";
-import { EmploymentOptions, IncomeBracketSelect } from "@/components/ConditionFields";
-import OptionalConditions from "@/components/OptionalConditions";
-import { EMPTY_OPTIONAL_ANSWERS, PROFILE_CONDITION_QUESTIONS_ENABLED } from "@/lib/optionalAnswers";
+import { IncomeFields } from "@/components/OptionalConditions";
+import { EMPTY_OPTIONAL_ANSWERS } from "@/lib/optionalAnswers";
 import { takePendingApplication } from "@/lib/pendingApplication";
 import { takeLoginReturn } from "@/lib/navigation";
 import { findRegion } from "@/constants/regions";
-import { toEmploymentCode } from "@/lib/profileCodes";
-export default function Employment(){const router=useRouter();const {mode}=useLocalSearchParams<{mode?:string}>();const client=useQueryClient();const user=useAuthStore(s=>s.user);const local=useOnboardingStore();const [busy,setBusy]=useState(false);const [error,setError]=useState("");
-// A draft persisted by an older build may still hold a Korean label.
-const employmentStatus=toEmploymentCode(local.employmentStatus)??"";
+export default function Income(){const router=useRouter();const {mode}=useLocalSearchParams<{mode?:string}>();const client=useQueryClient();const user=useAuthStore(s=>s.user);const local=useOnboardingStore();const [busy,setBusy]=useState(false);const [error,setError]=useState("");
 const save = async () => {
   if (busy) return;
   setBusy(true); setError("");
@@ -39,13 +35,7 @@ const save = async () => {
   } catch { setError("정보를 저장하지 못했어요. 연결을 확인하고 다시 시도해 주세요."); }
   finally { setBusy(false); }
 };
-// Figma 소득 34005:2822: 소득 구간 (sliders and their guide rows), then 가구 정보 (input pickers).
-// Every field is optional, so the header offers 건너뛰기; it saves what is filled, like the button.
-return <OnboardingFrame title="소득 및 취업정보를 알려주세요" description="입력하면 더 정확한 혜택 추천이 가능합니다." next={()=>void save()} onSkip={()=>void save()} busy={busy} label="맞춤 혜택 보기">
-<View style={st.section}><Text style={s.label}>학자금 지원구간 (선택)</Text><IncomeBracketSelect value={local.incomeBracket} onChange={local.setIncomeBracket} /><Text style={s.note}>지원구간을 모르면 선택하지 않고 넘어가도 괜찮아요.</Text>
-<OptionalConditions part="income" value={local.optional ?? EMPTY_OPTIONAL_ANSWERS} onChange={local.setOptional} /></View>
-<View style={st.section}><Text style={s.label}>{PROFILE_CONDITION_QUESTIONS_ENABLED ? "가구 정보 (선택)" : "취업 상태 (선택)"}</Text><EmploymentOptions value={employmentStatus} onChange={local.setEmploymentStatus} />
-<OptionalConditions part="household" value={local.optional ?? EMPTY_OPTIONAL_ANSWERS} onChange={local.setOptional} /></View>
-{!!error&&<Text style={{color:"#070428",fontSize:13,lineHeight:20}}>{error}</Text>}</OnboardingFrame>}
-// Sections 34005:2896 / 34005:2911: a Secondary 8% line under each.
-const st = StyleSheet.create({ section: { gap: 8, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: "#2A8F6614" } });
+// Figma 08 소득 정보 166:1514. Every field is optional, so the header offers 건너뛰기; it saves what is filled, like the button.
+return <OnboardingFrame title="소득 정보를 알려주세요" description="입력하면 더 정확한 혜택 추천이 가능합니다." next={()=>void save()} onSkip={()=>void save()} busy={busy} label="맞춤 혜택 보기">
+<View style={{ marginTop: 6 }}><IncomeFields bracket={local.incomeBracket} onBracket={local.setIncomeBracket} optional={local.optional ?? EMPTY_OPTIONAL_ANSWERS} onOptional={local.setOptional} /></View>
+{!!error&&<Text style={s.error}>{error}</Text>}</OnboardingFrame>}

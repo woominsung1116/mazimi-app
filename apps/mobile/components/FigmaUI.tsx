@@ -67,15 +67,24 @@ export function FigmaIcon({ name, size = 16, color = colors.textSecondary, rotat
 
 /**
  * Figma headers: logo 34065:6393 (no title), title 34065:3106 (a tab screen's name) and
- * back 34065:14632 (back arrow, centred title). `tabs`: CategoryTabs follow and draw the line.
+ * back 34065:14632 (back arrow, centred title; 24px arrow as on 06 알림 166:1439). `tabs`: CategoryTabs follow and draw the line.
+ * `left`: 계정 관리 172:710 and the 대학 인증 screens, a back chevron and a left-aligned 17px title over the mint line.
  */
-export function ScreenHeader({ title, back = false, action, tabs = false }: { title?: string; back?: boolean; action?: React.ReactNode; tabs?: boolean }) {
+export function ScreenHeader({ title, back = false, action, tabs = false, left = false, onBack }: { title?: string; back?: boolean; action?: React.ReactNode; tabs?: boolean; left?: boolean; /** In place of the history's back (a hidden tab returns to the tab it came from). */ onBack?: () => void }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const goBack = onBack ?? (() => router.canGoBack() ? router.back() : router.replace("/(tabs)"));
+  if (left) return <View style={{ backgroundColor: C.white, paddingTop: insets.top }}>
+    <View style={[ui.header, ui.headerLeft]}>
+      <Tappable accessibilityRole="button" accessibilityLabel="뒤로 가기" hitSlop={{ top: 10, bottom: 10, left: 14, right: 14 }} onPress={goBack} style={ui.headerChevron}><FigmaIcon name="arrow" size={16} color={C.deepGreen} rotate={180} /></Tappable>
+      <Text style={ui.headerTitleLeft} numberOfLines={1}>{title}</Text>
+      {action && <View style={{ marginLeft: "auto", marginRight: -12 }}>{action}</View>}
+    </View>
+  </View>;
   const line = tabs ? null : back ? fig.component.headerLine.back : fig.component.headerLine.logo;
   return <View style={{ backgroundColor: C.white, paddingTop: insets.top }}>
     <View style={[ui.header, line ? { borderBottomWidth: 1, borderBottomColor: line } : null]}>
-      {back && <Tappable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => router.canGoBack() ? router.back() : router.replace("/(tabs)")} style={[ui.iconButton, { marginLeft: -12, marginRight: 4 }]}><FigmaIcon name="back" size={20} color={C.primaryBright} /></Tappable>}
+      {back && <Tappable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={goBack} style={[ui.iconButton, { marginLeft: -12, marginRight: 4 }]}><FigmaIcon name="back" size={24} color={C.secondary} /></Tappable>}
       {title ? <Text style={[ui.headerTitle, back && { position: "absolute", left: 60, right: 60, textAlign: "center" }]}>{title}</Text> : <Image source={figmaAssets.logo} style={{ width: 68, height: 20 }} accessibilityLabel="마지미" />}
       <View style={{ marginLeft: "auto", marginRight: -12 }}>{action ?? (!back && <NotificationBell />)}</View>
     </View>
@@ -189,8 +198,9 @@ const searchStyles = StyleSheet.create({
   button: { width: 32, height: 32, borderRadius: 16, backgroundColor: C.primary, alignItems: "center", justifyContent: "center", boxShadow: "0px 12px 12px 0px #34BB841F" },
 });
 
-export function EmptyState({ title, description, action, onAction, loading = false }: { title: string; description?: string; action?: string; onAction?: () => void; loading?: boolean }) {
-  return <View style={ui.empty}>{loading ? <ActivityIndicator color={colors.primary} /> : <FigmaIcon name="searchMono" size={28} color={C.secondary32} />}<Text style={ui.emptyTitle}>{title}</Text>{description && <Text style={ui.emptyDescription}>{description}</Text>}{action && onAction && <Tappable accessibilityRole="button" onPress={onAction} style={ui.outlineButton}><Text style={ui.outlineButtonText}>{action}</Text></Tappable>}</View>;
+/** Empty state 166:1439 (06 알림 0건): 32px icon at 80%, 16/24 title, 13/20 Gray66 line, white outline button. */
+export function EmptyState({ title, description, action, onAction, loading = false, icon = "searchMono" }: { title: string; description?: string; action?: string; onAction?: () => void; loading?: boolean; icon?: keyof typeof figmaAssets }) {
+  return <View style={ui.empty}>{loading ? <ActivityIndicator color={colors.primary} /> : <View style={{ opacity: 0.8 }}><FigmaIcon name={icon} size={32} color={C.deepGray} /></View>}<Text style={ui.emptyTitle}>{title}</Text>{description && <Text style={ui.emptyDescription}>{description}</Text>}{action && onAction && <Tappable accessibilityRole="button" onPress={onAction} style={ui.emptyButton}><Text style={ui.emptyButtonText}>{action}</Text></Tappable>}</View>;
 }
 
 export type MenuOption = { label: string; value: string; description?: string };
@@ -203,7 +213,7 @@ export function Dropdown({ options, value, onSelect, children, accessibilityLabe
   // iOS는 모달이 닫히는 중에 띄운 Alert를 버리므로 닫힌 뒤에 선택을 반영한다
   const flush = () => { const value = picked.current; picked.current = null; if (value !== null) onSelect(value); };
   const open = () => { picked.current = null; Keyboard.dismiss(); anchor.current?.measureInWindow((x, y, width, height) => setMenu({ x, top: y, bottom: y + height, width })); };
-  const width = menu ? Math.min(Math.max(menu.width, 180), screen.width - 32) : 0;
+  const width = menu ? Math.min(Math.max(menu.width, 163), screen.width - 32) : 0;
   // 아래 공간이 모자라면 버튼 위로 펼친다
   const below = menu ? screen.height - menu.bottom - 24 : 0;
   const above = menu ? menu.top - 48 : 0;
@@ -214,9 +224,8 @@ export function Dropdown({ options, value, onSelect, children, accessibilityLabe
     <Modal visible={!!menu} transparent animationType="none" onRequestClose={() => setMenu(null)} onDismiss={flush} statusBarTranslucent>
       <Pressable style={StyleSheet.absoluteFill} onPress={() => setMenu(null)} accessibilityLabel="닫기" />
       {menu && <View style={[ui.menu, place, { left: Math.min(menu.x, screen.width - width - 16), width }]}>
-        <ScrollView bounces={false} keyboardShouldPersistTaps="handled">{options.map(option => { const selected = option.value === value; return <Tappable key={option.value} accessibilityRole="radio" accessibilityState={{ checked: selected }} onPress={() => { picked.current = option.value; setMenu(null); if (Platform.OS !== "ios") flush(); }} style={[ui.menuOption, selected && { backgroundColor: C.secondary4 }]}>
-          <View style={{ flex: 1 }}><Text style={[ui.menuOptionText, selected && { color: C.secondary, fontWeight: "700" }]}>{option.label}</Text>{option.description && <Text style={ui.muted}>{option.description}</Text>}</View>
-          {selected && <FigmaIcon name="checkCircle" size={16} color={colors.primary} />}
+        <ScrollView bounces={false} keyboardShouldPersistTaps="handled">{options.map(option => { const selected = option.value === value; return <Tappable key={option.value} accessibilityRole="radio" accessibilityState={{ checked: selected }} onPress={() => { picked.current = option.value; setMenu(null); if (Platform.OS !== "ios") flush(); }} style={ui.menuOption}>
+          <View style={{ flex: 1 }}><Text style={selected ? ui.menuOptionSelected : ui.menuOptionText}>{option.label}</Text>{option.description && <Text style={ui.muted}>{option.description}</Text>}</View>
         </Tappable>; })}</ScrollView>
       </View>}
     </Modal>
@@ -231,9 +240,9 @@ export function SectionTitle({ title, subtitle, onPress, accessibilityLabel }: {
   </View>;
 }
 
-/** Figma toggle 34065:4967: 36x20, radius 10, 2px inset, Blue on / GrayE1 off, 16px white knob. Replaces RN Switch. */
+/** Figma toggle 34065:4967: 36x20, radius 10, 2px inset, 16px white knob; on is Charcoal (166:1407), off GrayE1. Replaces RN Switch. */
 export function FigmaToggle({ value, onValueChange, disabled = false, accessibilityLabel }: { value: boolean; onValueChange: (value: boolean) => void; disabled?: boolean; accessibilityLabel: string }) {
-  return <Tappable feedback="opacity" accessibilityRole="switch" accessibilityLabel={accessibilityLabel} accessibilityState={{ checked: value, disabled }} aria-checked={value} disabled={disabled} hitSlop={12} onPress={() => onValueChange(!value)} style={[ui.toggle, { backgroundColor: value ? C.blue : C.grayE1, alignItems: value ? "flex-end" : "flex-start" }, disabled && { opacity: 0.6 }]}>
+  return <Tappable feedback="opacity" accessibilityRole="switch" accessibilityLabel={accessibilityLabel} accessibilityState={{ checked: value, disabled }} aria-checked={value} disabled={disabled} hitSlop={12} onPress={() => onValueChange(!value)} style={[ui.toggle, { backgroundColor: value ? C.charcoal : C.grayE1, alignItems: value ? "flex-end" : "flex-start" }, disabled && { opacity: 0.6 }]}>
     <View style={ui.toggleKnob} />
   </Tappable>;
 }
@@ -251,6 +260,11 @@ export function FigmaSelect({ label, options, value, onSelect, accessibilityLabe
 /** A text link with the Figma arrow (34065:6163 / 34065:2926), in place of a "›" glyph. */
 export function LinkLabel({ children, style, color = C.secondary }: { children: React.ReactNode; style?: StyleProp<TextStyle>; color?: string }) {
   return <View style={ui.linkLabel}><Text style={[ui.linkLabelText, { color }, style]}>{children}</Text><FigmaIcon name="arrow" size={12} color={color} /></View>;
+}
+
+/** A row of 계정 관리 172:721: 13px Ink label and the arrow in place of the drawn "›"; 44 high for the drawn 36. */
+export function MenuRow({ label, onPress, value }: { label: string; onPress: () => void; value?: string }) {
+  return <Tappable accessibilityRole="button" onPress={onPress} style={ui.menuRow}><Text style={ui.menuRowLabel}>{label}</Text>{value ? <Text style={ui.menuRowValue}>{value}</Text> : null}<FigmaIcon name="arrow" size={12} color={C.slate} /></Tappable>;
 }
 
 /** A list line with a drawn 4px dot, centred on the text's first line, in place of a "•" glyph. */
@@ -277,6 +291,9 @@ export const ui = StyleSheet.create({
   // Headers 34065:6393 / 34065:3106 / 34065:14632
   header: { height: K.header.height, paddingHorizontal: K.header.paddingHorizontal, flexDirection: "row", alignItems: "center", backgroundColor: K.header.backgroundColor },
   headerTitle: { ...T.bold16, color: C.black },
+  headerLeft: { backgroundColor: C.white, borderBottomWidth: 1, borderBottomColor: C.mintLine, gap: 11 }, // 172:711
+  headerChevron: { width: 16, height: 24, marginHorizontal: -3, alignItems: "center", justifyContent: "center" },
+  headerTitleLeft: { ...T.bold17, color: C.ink, flexShrink: 1 },
   iconButton: { minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" },
   bellDot: { position: "absolute", top: 0, right: 0, width: 4, height: 4, borderRadius: 2, backgroundColor: C.red }, // 34065:6407
   row: { flexDirection: "row", alignItems: "center", gap: 8 },
@@ -321,17 +338,32 @@ export const ui = StyleSheet.create({
   countBadge: { backgroundColor: C.grayF7, borderRadius: K.badge.radius, paddingHorizontal: K.badge.paddingHorizontal, paddingVertical: K.badge.paddingVertical },
   countText: { ...T.badge11, color: C.deepGray },
   statusText: { ...T.badge11, color: C.deepGray },
-  // Empty and loading states (no frame): 서류 검색 34061:3117 text styles
-  empty: { paddingVertical: 36, paddingHorizontal: 20, alignItems: "center", gap: 8 },
+  // Empty and loading states 166:1444
+  empty: { paddingTop: 40, paddingBottom: 32, paddingHorizontal: 24, alignItems: "center", gap: 8 },
   emptyTitle: { ...T.bold16, color: C.black, textAlign: "center" },
-  emptyDescription: { ...T.body13, color: C.deepGray, textAlign: "center" },
+  emptyDescription: { ...T.body13, color: C.gray66, textAlign: "center" },
+  emptyButton: { marginTop: 8, height: 44, paddingHorizontal: 20, borderRadius: 12, borderWidth: 1, borderColor: C.grayE8, backgroundColor: C.white, alignItems: "center", justifyContent: "center" }, // 166:1449
+  emptyButtonText: { ...T.bold14, color: C.black, textAlign: "center" },
   // Buttons: secondary 34068:5423, primary 34002:3832
   outlineButton: { minHeight: 44, paddingHorizontal: 20, borderRadius: 8, borderWidth: 1, borderColor: C.secondary4, backgroundColor: C.secondary4, alignItems: "center", justifyContent: "center" },
   outlineButtonText: { ...T.bold12, color: C.gray66 },
   primaryButton: { height: K.button.height, backgroundColor: C.primary, borderRadius: K.button.radius, justifyContent: "center", alignItems: "center", paddingHorizontal: 16 },
   primaryButtonText: { ...T.bold14, color: C.white },
-  // Menus reuse the popup 34068:5410
-  menu: { position: "absolute", backgroundColor: C.white, borderRadius: 12, borderWidth: 1, borderColor: C.grayF1, paddingVertical: 4, boxShadow: fig.shadow.card },
-  menuOption: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingVertical: 10 },
-  menuOptionText: { ...T.body13, color: C.black },
+  // 계정 관리 172:710 and the 대학 인증 screens 172:740 / 172:759 / 172:779
+  accountContent: { paddingHorizontal: 16, paddingTop: 19, paddingBottom: 18, gap: 15 },
+  accountSection: { ...T.bold15, color: C.ink },
+  menuRow: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8 },
+  menuRowLabel: { flex: 1, ...T.body13, color: C.ink }, menuRowValue: { ...T.body13, color: C.slate },
+  mintCard: { backgroundColor: C.mintFill, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 13, gap: 9 },
+  mintCardRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, paddingVertical: 10 },
+  mintCardCaption: { ...T.body12, color: C.slate },
+  pageTitle: { ...T.bold19, color: C.ink }, pageDescription: { ...T.body13, color: C.slate }, fieldLabel: { ...T.bold14, color: C.ink },
+  outlineAction: { height: 46, borderRadius: 11, borderWidth: 1, borderColor: C.mintLine, backgroundColor: C.white, alignItems: "center", justifyContent: "center", paddingHorizontal: 12 },
+  outlineActionText: { ...T.bold14, color: C.ink, textAlign: "center" },
+  primaryAction: { height: 46, borderRadius: 11, borderWidth: 1, borderColor: C.primary, backgroundColor: C.primary, alignItems: "center", justifyContent: "center" },
+  primaryActionText: { ...T.bold14, color: C.white },
+  // Menu 175:1024 (정렬 기준 선택); rows stay 44 high in place of the drawn 8px gap
+  menu: { position: "absolute", backgroundColor: C.white, borderRadius: 10, borderWidth: 1, borderColor: C.mintLine2, paddingHorizontal: 11, paddingVertical: 6 },
+  menuOption: { minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 12 },
+  menuOptionText: { ...T.body13, color: C.ink }, menuOptionSelected: { ...T.bold13, color: C.ink },
 });

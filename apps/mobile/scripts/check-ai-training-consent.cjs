@@ -1,5 +1,5 @@
 // AI 비서 대화 학습 동의 (policy decision 2026-12-09 §3): the choices the popup and the
-// settings toggle send, when the popup shows, and the popup's fixed copy and button order.
+// settings screen send, when the popup shows, and the popup's fixed copy and button order.
 // The server decides `ask` (deferral, version); its tests are crates/api ai_training_consent.
 // No network.
 const test = require("node:test");
@@ -25,10 +25,20 @@ test("popup choices: allow grants, later and close defer, deny denies; all on th
   assert.deepEqual(lib.popupDecision("deny"), { status: "denied", version: v, source: "popup" });
 });
 
-test("settings toggle: on grants, off withdraws", () => {
+test("settings: 허용하기 grants; 허용하지 않기 withdraws a grant and denies anything else", () => {
   const v = lib.AI_TRAINING_CONSENT_VERSION;
   assert.deepEqual(lib.settingsDecision(true), { status: "granted", version: v, source: "settings" });
   assert.deepEqual(lib.settingsDecision(false), { status: "withdrawn", version: v, source: "settings" });
+  assert.deepEqual(lib.settingsDecision(false, "granted"), { status: "withdrawn", version: v, source: "settings" });
+  for (const current of [null, "deferred", "denied", "withdrawn"]) {
+    assert.deepEqual(lib.settingsDecision(false, current), { status: "denied", version: v, source: "settings" }, String(current));
+    assert.deepEqual(lib.settingsDecision(true, current), { status: "granted", version: v, source: "settings" }, String(current));
+  }
+  assert.equal(lib.settingsStatusLabel("granted"), "허용");
+  assert.equal(lib.settingsStatusLabel("denied"), "허용 안 함");
+  assert.equal(lib.settingsStatusLabel("withdrawn"), "허용 안 함");
+  assert.equal(lib.settingsStatusLabel("deferred"), "미결정");
+  assert.equal(lib.settingsStatusLabel(null), "미결정");
 });
 
 test("the popup shows on entry only: server asks, no turn yet, not already answered on this entry", () => {
@@ -43,11 +53,11 @@ test("popup copy and button order are the policy's", () => {
   const dialog = read("components/AiTrainingConsentDialog.tsx");
   for (const text of [
     "더 똑똑해지는 마지미 비서",
-    // Purpose narrowed to model training (legal review 2026-12-09); the place is 설정 (owner decision 2026-12-09).
-    "더 정확한 혜택 추천을 위해 대화 내용을 AI 비서 모델 학습에 활용해도 될까요?",
-    "동의하지 않아도 모든 기능을 이용할 수 있으며, {AI_TRAINING_SETTING_PLACE}에서 언제든 변경할 수 있어요.",
+    // The wording drawn in 21 AI 학습 동의 팝업 (owner decision 2026-12-10), in its two lines.
+    "더 정확한 혜택 추천을 위해 대화 내용을{\"\\n\"}AI 학습 및 서비스 개선에 활용해도 될까요?",
     "개인정보 활용 상세 안내",
   ]) assert.ok(dialog.includes(text), text);
+  assert.doesNotMatch(dialog, /동의하지 않아도|accessibilityLabel="닫기" hitSlop/, "no reassurance line and no close button (21)");
   const order = ["허용하기", "나중에 결정하기", "허용하지 않기"].map(label => dialog.indexOf(`>${label}<`));
   assert.ok(order.every(i => i > 0) && order[0] < order[1] && order[1] < order[2], `button order ${order}`);
   assert.match(dialog, /router\.push\("\/ai-training-consent"\)/, "the link opens the detail screen");
@@ -56,11 +66,14 @@ test("popup copy and button order are the policy's", () => {
   assert.match(dialog, /deny: \{ minHeight: 44/);
 });
 
-test("the assistant asks on entry, the settings row changes it", () => {
+test("the assistant asks on entry, the settings screen changes it", () => {
   assert.match(read("app/(tabs)/agent.tsx"), /useAiTrainingConsentPrompt\(userId, entries\.length > 0\)/);
-  const profile = read("app/(tabs)/profile.tsx");
-  // On opens the same popup; only 허용하기 grants. Off withdraws at once.
-  assert.match(profile, /AI 비서 학습 데이터 활용[\s\S]*onValueChange=\{value => value \? setAskConsent\(true\) : saveConsent\.mutate\(settingsDecision\(false\)\)\}/);
-  assert.match(profile, /<AiTrainingConsentDialog visible=\{askConsent && focused\} onChoose=\{choice => \{ setAskConsent\(false\); if \(choice === "allow"\) saveConsent\.mutate\(settingsDecision\(true\)\)/);
-  assert.equal((profile.match(/settingsDecision\(true\)/g) || []).length, 1, "granting happens only from the popup");
+  const settings = read("app/ai-training-settings.tsx");
+  // 18 AI 학습 동의 설정: both buttons save at once, with the stored status (a grant is withdrawn).
+  assert.match(settings, /save\.mutate\(settingsDecision\(allow, data\.status\)\)/);
+  assert.match(settings, /onPress=\{\(\) => choose\(true\)\}[\s\S]*>허용하기<[\s\S]*onPress=\{\(\) => choose\(false\)\}[\s\S]*>허용하지 않기</);
+  // Before the training starts the server neither asks nor records: the buttons stay off.
+  assert.match(settings, /const disabled = !data\?\.available \|\| save\.isPending;/);
+  assert.match(settings, /router\.push\("\/ai-training-consent"\)/, "the detail link");
+  assert.match(read("app/_layout.tsx"), /<Stack\.Screen name="ai-training-settings"/);
 });

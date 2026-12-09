@@ -206,8 +206,8 @@ pub enum Decision {
 
 /// Suggested goals shown as chips (fast-path goals only).
 pub const GOAL_CHIPS: &[(&str, &str, bool)] = &[
-    ("semester_sweep", "이번 학기 받을 수 있는 거 챙겨줘", false),
-    ("deadline_digest", "마감 임박한 것 정리해줘", false),
+    ("semester_sweep", "이번 학기 혜택 챙겨줘", false),
+    ("deadline_digest", "마감 임박한 혜택 정리해줘", false),
     ("prepare_program", "이 혜택 신청 준비 도와줘", true),
     ("enable_alerts", "저장한 혜택 알림 다 켜줘", false),
     ("compare", "저장한 혜택 비교해줘", false),
@@ -3330,7 +3330,7 @@ mod tests {
             }
         }
         assert_eq!(
-            steps("이번 학기 받을 수 있는 거 챙겨줘", NONE),
+            steps("이번 학기 혜택 챙겨줘", NONE),
             vec![
                 ToolCall::SearchBenefits(SearchArgs::default()),
                 ToolCall::Deadlines(DeadlineArgs::default())

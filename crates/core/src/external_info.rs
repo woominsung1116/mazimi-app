@@ -20,8 +20,10 @@ pub struct ExternalInfo {
     pub description: &'static str,
     /// The institution that runs the page.
     pub institution: &'static str,
-    /// The button that opens the page.
+    /// The page's own name, on a withheld saved row's button.
     pub button_label: &'static str,
+    /// The 비서 card's button (마지미 UI 검토안 19).
+    pub assistant_button: &'static str,
     /// The page's general entry; never a product page, never with the
     /// user's profile or search terms.
     pub url: &'static str,
@@ -31,12 +33,17 @@ pub struct ExternalInfo {
 pub const FSS_FINLIFE: ExternalInfo = ExternalInfo {
     key: "fss_finlife",
     category_label: "외부 금융정보 서비스",
-    title: "일반 은행 예·적금 정보",
-    description: "금융감독원에서 직접 상품 정보를 확인해 보세요.",
+    title: "예·적금 상품 비교",
+    description: "금리와 가입 조건을 비교할 수 있어요.",
     institution: "금융감독원",
     button_label: "금융상품 한눈에",
+    assistant_button: "비교 사이트 열기",
     url: "https://finlife.fss.or.kr/",
 };
+
+/// The answer above the card when a product question lists no internal
+/// benefit: the card is the answer (마지미 UI 검토안 19).
+pub const PRODUCT_ANSWER: &str = "예·적금 금리와 가입 조건은 아래에서 비교할 수 있어요.";
 
 /// Every page a card may open.
 pub const APPROVED: &[ExternalInfo] = &[FSS_FINLIFE];
@@ -111,7 +118,7 @@ impl ExternalNote {
 
     pub fn text(self) -> &'static str {
         match self {
-            Self::NotRecommended => "※ 마지미는 일반 금융상품을 직접 추천하지 않아요.",
+            Self::NotRecommended => "※ 금융 관련 규정상 특정 예·적금 상품을 추천하기 어려워요.",
             Self::NoneRelated => "※ 현재 확인된 관련 혜택이 없어요.",
             Self::NoneOpen => "※ 현재 신청 가능한 관련 혜택이 없어요.",
             Self::OfficialOnly => "※ 정확한 안내를 위해 공식 정보 페이지로 연결해 드려요.",
@@ -168,6 +175,7 @@ mod tests {
                 info.description,
                 info.institution,
                 info.button_label,
+                info.assistant_button,
             ] {
                 assert!(!text.trim().is_empty());
             }
@@ -193,6 +201,7 @@ mod tests {
         let sent = serde_json::to_value(read.cards[0]).unwrap();
         assert_eq!(sent["url"], "https://finlife.fss.or.kr/");
         assert_eq!(sent["button_label"], "금융상품 한눈에");
+        assert_eq!(sent["assistant_button"], "비교 사이트 열기");
     }
 
     #[test]
@@ -206,7 +215,7 @@ mod tests {
             ]
             .map(ExternalNote::text),
             [
-                "※ 마지미는 일반 금융상품을 직접 추천하지 않아요.",
+                "※ 금융 관련 규정상 특정 예·적금 상품을 추천하기 어려워요.",
                 "※ 현재 확인된 관련 혜택이 없어요.",
                 "※ 현재 신청 가능한 관련 혜택이 없어요.",
                 "※ 정확한 안내를 위해 공식 정보 페이지로 연결해 드려요.",

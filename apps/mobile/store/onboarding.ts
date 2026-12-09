@@ -25,6 +25,8 @@ interface OnboardingState {
   incomeBracket: number | null;
   // Step 3
   employmentStatus: string;
+  /** military_status code, "" when unanswered. */
+  militaryStatus: string;
   /** Optional 무주택 / 혼인·자녀 / 중위소득 answers; null = skipped. */
   optional: OptionalAnswers;
 
@@ -38,6 +40,7 @@ interface OnboardingState {
   setSchoolType: (schoolType: string) => void;
   setIncomeBracket: (bracket: number | null) => void;
   setEmploymentStatus: (status: string) => void;
+  setMilitaryStatus: (status: string) => void;
   setOptional: (optional: OptionalAnswers) => void;
   /** The 학적 step's pick: the status and its follow-up; no status, no school. */
   chooseEnrollment: (status: string, schoolType: string) => void;
@@ -60,6 +63,7 @@ export const useOnboardingStore = create<OnboardingState>()((set) => ({
   schoolType: "",
   incomeBracket: null,
   employmentStatus: "",
+  militaryStatus: "",
   optional: EMPTY_OPTIONAL_ANSWERS,
 
   setNickname: (nickname) => set({ nickname }),
@@ -75,6 +79,7 @@ export const useOnboardingStore = create<OnboardingState>()((set) => ({
   setIncomeBracket: (incomeBracket) => set({ incomeBracket }),
   // Any pick, 선택 안 함 included, is the user's answer.
   setEmploymentStatus: (employmentStatus) => set({ employmentStatus }),
+  setMilitaryStatus: (militaryStatus) => set({ militaryStatus }),
   setOptional: (optional) => set({ optional }),
   chooseEnrollment: (enrollmentStatus, schoolType) => set({
     enrollmentStatus, schoolType,
@@ -100,6 +105,7 @@ export const useOnboardingStore = create<OnboardingState>()((set) => ({
       schoolType: "",
       incomeBracket: null,
       employmentStatus: "",
+      militaryStatus: "",
       optional: EMPTY_OPTIONAL_ANSWERS,
     }),
 }));

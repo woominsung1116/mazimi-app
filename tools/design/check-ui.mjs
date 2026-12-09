@@ -103,7 +103,7 @@ try {
   await page.getByRole("button", { name: "로그인 없이 둘러보기" }).click();
   await page.getByText("로그인하면 내 조건에 맞는 혜택 수를 알려드려요", { exact: true }).waitFor(); await shot(page, "home-guest");
   assert.equal(new URL(page.url()).pathname, "/"); assert.equal(await page.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).count(), 0, "no onboarding for a guest");
-  await page.getByRole("button", { name: "맞춤 혜택 후보 확인", exact: true }).click(); await page.getByText(/로그인하고 조건을 저장하면/).first().waitFor();
+  await page.getByRole("button", { name: "내 조건 맞춤 추천 보기", exact: true }).click(); await page.getByText(/로그인하고 조건을 저장하면/).first().waitFor();
   results.push("A guest lands on the tabs without onboarding; 맞춤 혜택 asks them to log in.");
   await ctx.close();
   // Onboarding is where 홈 sends a member with no saved conditions (goRecommendation in app/(tabs)/index.tsx).

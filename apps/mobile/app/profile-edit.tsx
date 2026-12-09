@@ -5,22 +5,22 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "@/components/Text";
 import { EmptyState, ScreenHeader, ui } from "@/components/FigmaUI";
-import { onboardingStyle as s } from "@/components/OnboardingFrame";
+import { footerBottom, onboardingFooter, onboardingStyle as s } from "@/components/OnboardingFrame";
 import RegionField from "@/components/RegionField";
 import SchoolPicker from "@/components/SchoolPicker";
-import { EmploymentOptions, IncomeBracketSelect } from "@/components/ConditionFields";
+import { FieldLabel, WorkAndServiceFields } from "@/components/ConditionFields";
 import EnrollmentPicker from "@/components/EnrollmentPicker";
 import { api, ApiRequestError } from "@/lib/api";
 import { NICKNAME_MAX, saveConditions, validNickname, type ConditionDraft } from "@/lib/conditions";
 import { BIRTH_DATE_HINTS, birthDateProblem, birthDateSave } from "@/lib/birthDate";
 import { useUnderAgeDeletion } from "@/lib/accountDeletion";
 import BirthDatePicker from "@/components/BirthDatePicker";
-import { pickEnrollment, toEmploymentCode, toEnrollmentCode } from "@/lib/profileCodes";
+import { pickEnrollment, toEmploymentCode, toEnrollmentCode, toMilitaryCode } from "@/lib/profileCodes";
 import { goBack } from "@/lib/navigation";
 import { findRegion } from "@/constants/regions";
-import OptionalConditions from "@/components/OptionalConditions";
+import OptionalConditions, { IncomeFields } from "@/components/OptionalConditions";
 import { savedOptionalAnswers } from "@/lib/optionalAnswers";
-import { colors } from "@/constants/theme";
+import { fig } from "@/constants/theme";
 import { getBirthYear, useOnboardingStore } from "@/store/onboarding";
 import { useAuthStore } from "@/store/auth";
 import { useIsGuest } from "@/lib/guest";
@@ -60,8 +60,8 @@ export default function ProfileEdit() {
     const p = profile.data?.profile;
     const local = useOnboardingStore.getState();
     const next: ConditionDraft = p
-      ? { nickname: p?.nickname ?? "", region: p?.region_code ?? "", cityCode: p?.city_code ?? "", birthYear: p?.birth_year ?? 0, enrollmentStatus: toEnrollmentCode(p?.enrollment_status) ?? "", schoolName: p?.school_name ?? "", employmentStatus: toEmploymentCode(p?.employment_status) ?? "", incomeBracket: p?.income_bracket ?? null, optional: savedOptionalAnswers(p), replaceOptional: true }
-      : { nickname: local.nickname, region: local.region, cityCode: local.cityCode, birthYear: local.birthYear || getBirthYear(local.age), enrollmentStatus: toEnrollmentCode(local.enrollmentStatus) ?? "", schoolName: local.schoolName, employmentStatus: toEmploymentCode(local.employmentStatus) ?? "", incomeBracket: local.incomeBracket, optional: savedOptionalAnswers(local.optional), replaceOptional: true };
+      ? { nickname: p?.nickname ?? "", region: p?.region_code ?? "", cityCode: p?.city_code ?? "", birthYear: p?.birth_year ?? 0, enrollmentStatus: toEnrollmentCode(p?.enrollment_status) ?? "", schoolName: p?.school_name ?? "", employmentStatus: toEmploymentCode(p?.employment_status) ?? "", militaryStatus: toMilitaryCode(p?.military_status) ?? "", incomeBracket: p?.income_bracket ?? null, optional: savedOptionalAnswers(p), replaceOptional: true }
+      : { nickname: local.nickname, region: local.region, cityCode: local.cityCode, birthYear: local.birthYear || getBirthYear(local.age), enrollmentStatus: toEnrollmentCode(local.enrollmentStatus) ?? "", schoolName: local.schoolName, employmentStatus: toEmploymentCode(local.employmentStatus) ?? "", militaryStatus: toMilitaryCode(local.militaryStatus) ?? "", incomeBracket: local.incomeBracket, optional: savedOptionalAnswers(local.optional), replaceOptional: true };
     setDraft(next);
     // 출생연도만 저장된 회원은 연도를 미리 골라 둔 채 월·일을 고르게 한다
     setBirthDate(p?.birth_date ?? "");
@@ -90,30 +90,31 @@ export default function ProfileEdit() {
   return <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={ui.screen}>
     <ScreenHeader title="내 정보 수정" back />
     <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
-      <View style={styles.field}><Text style={s.label}>닉네임</Text><TextInput value={draft.nickname} onChangeText={nickname => set({ nickname })} placeholder="닉네임을 입력해 주세요" placeholderTextColor="#8894A1" accessibilityLabel="닉네임 (필수)" maxLength={NICKNAME_MAX} style={[s.input, nicknameMissing && { borderWidth: 1, borderColor: "#F75B2B" }]} />
+      <View style={styles.field}><FieldLabel title="닉네임" /><TextInput value={draft.nickname} onChangeText={nickname => set({ nickname })} placeholder="닉네임을 입력해 주세요" placeholderTextColor={fig.color.inkMuted} accessibilityLabel="닉네임 (필수)" maxLength={NICKNAME_MAX} style={[s.input, nicknameMissing && { borderWidth: 1, borderColor: fig.color.orange }]} />
         {nicknameMissing && <Text accessibilityRole="alert" style={styles.error}>닉네임을 입력해 주세요. (1–{NICKNAME_MAX}자)</Text>}</View>
-      <View style={styles.field}><Text style={s.label}>거주지역</Text><RegionField region={draft.region} cityCode={draft.cityCode} onChange={(region, cityCode) => set({ region, cityCode })} /></View>
-      <View style={styles.field}><Text style={s.label}>생년월일</Text><BirthDatePicker value={birthDate} onChange={value => { setBirthDate(value); setBirthDateTouched(true); }} fallbackYear={draft.birthYear || null} showError={dob.showError} />
+      <View style={styles.field}><FieldLabel title="거주지역" /><RegionField region={draft.region} cityCode={draft.cityCode} onChange={(region, cityCode) => set({ region, cityCode })} /></View>
+      <View style={styles.field}><FieldLabel title="생년월일" /><BirthDatePicker value={birthDate} onChange={value => { setBirthDate(value); setBirthDateTouched(true); }} fallbackYear={draft.birthYear || null} showError={dob.showError} />
         {dob.hint && <Text style={styles.hint}>{BIRTH_DATE_HINTS[dob.hint]}</Text>}</View>
-      <View style={styles.field}><Text style={s.label}>학적 상태</Text>
+      <View style={styles.field}><FieldLabel title="학적 상태" />
         <EnrollmentPicker compact value={{ status: draft.enrollmentStatus, schoolType }} onChange={next => { setSchoolType(next.schoolType); setDraft(current => current && pickEnrollment(current, next.status)); }} />
       </View>
-      {!!draft.enrollmentStatus && <View style={styles.field}><Text style={s.label}>대학 (선택)</Text><SchoolPicker value={draft.schoolName} onChange={schoolName => set({ schoolName })} homeRegion={findRegion(draft.region)?.code} /></View>}
-      <View style={styles.field}><Text style={s.label}>취업 상태 (선택)</Text><EmploymentOptions value={draft.employmentStatus} onChange={employmentStatus => set({ employmentStatus })} /></View>
-      <View style={styles.field}><Text style={s.label}>학자금 지원구간 (선택)</Text><IncomeBracketSelect value={draft.incomeBracket} onChange={incomeBracket => set({ incomeBracket })} /></View>
-      <OptionalConditions value={draft.optional ?? savedOptionalAnswers(null)} onChange={optional => set({ optional })} />
+      {!!draft.enrollmentStatus && <View style={styles.field}><FieldLabel title="대학" hint="(선택)" /><SchoolPicker value={draft.schoolName} onChange={schoolName => set({ schoolName })} homeRegion={findRegion(draft.region)?.code} /></View>}
+      <WorkAndServiceFields employment={draft.employmentStatus} military={draft.militaryStatus ?? ""} onEmployment={employmentStatus => set({ employmentStatus })} onMilitary={militaryStatus => set({ militaryStatus })} labelStyle={styles.label} />
+      {/* The same sections as onboarding 08 소득 정보 (166:1520) */}
+      <IncomeFields bracket={draft.incomeBracket} onBracket={incomeBracket => set({ incomeBracket })} optional={draft.optional ?? savedOptionalAnswers(null)} onOptional={optional => set({ optional })} />
+      <OptionalConditions part="household" value={draft.optional ?? savedOptionalAnswers(null)} onChange={optional => set({ optional })} />
       {!!error && <Text style={styles.error}>{error}</Text>}
     </ScrollView>
-    <View style={[styles.footer, { paddingBottom: insets.bottom + 8 }]}>
-      <Pressable accessibilityRole="button" accessibilityState={{ disabled: !canSave }} disabled={!canSave && !tooYoung} onPress={() => tooYoung ? underAge.offer() : void save()} style={[styles.button, !canSave && { backgroundColor: "#8894A1" }]}><Text style={ui.primaryButtonText}>{busy ? "저장 중…" : "저장"}</Text></Pressable>
+    <View style={[onboardingFooter.bar, { paddingBottom: footerBottom(insets.bottom) }]}>
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: !canSave }} disabled={!canSave && !tooYoung} onPress={() => tooYoung ? underAge.offer() : void save()} style={[onboardingFooter.button, !canSave && { backgroundColor: fig.color.disabled }]}><Text style={onboardingFooter.text}>{busy ? "저장 중…" : "저장"}</Text></Pressable>
     </View>
   </KeyboardAvoidingView>;
 }
+// Labels, fields and chips in the roles of the review page: section label 166:1527, field 173:743, 08 소득 정보 166:1520.
 const styles = StyleSheet.create({
-  content: { paddingHorizontal: 16, paddingTop: 20, paddingBottom: 32, gap: 28 },
+  content: { paddingHorizontal: 16, paddingTop: 24, paddingBottom: 32, gap: 28 },
   field: { gap: 10 },
-  error: { color: "#F75B2B", fontSize: 12, lineHeight: 18 },
-  hint: { color: "#8894A1", fontSize: 12, lineHeight: 18 },
-  footer: { paddingHorizontal: 15, paddingTop: 8, borderTopWidth: 1, borderTopColor: "#F1F1F1" },
-  button: { height: 48, borderRadius: 12, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center" },
+  label: { ...fig.text.bold15, color: fig.color.black },
+  error: { ...fig.text.body12, color: fig.color.orange },
+  hint: { ...fig.text.body12, color: fig.color.inkMuted },
 });

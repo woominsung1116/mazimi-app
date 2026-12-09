@@ -383,9 +383,10 @@ test("manage, vault and assistant buttons use the shared pressed-state Tappable 
   assert.equal((read("app/document-vault.tsx").match(/<Pressable/g) ?? []).length, 2);
 });
 
-test("비서: no tab of its own (Figma 34065:6364 has five); it opens from a home banner slide, guests see it with one nudge (item 3)", () => {
+test("비서: no tab of its own (tab bar 170:1027 has four); it opens from a home banner slide, guests see it with one nudge (item 3)", () => {
   const tabs = read("app/(tabs)/_layout.tsx");
   assert.match(tabs, /name="agent" options=\{\{ title: "비서", href: null \}\}/, "the screen stays routable at /agent, without a tab");
+  assert.match(tabs, /name="manage" options=\{\{ title: "관심 혜택", href: null \}\}/, "관심 혜택 stays routable at /manage (마이페이지 links to it), without a tab");
   assert.doesNotMatch(tabs, /Ionicons|sparkles/, "only Figma icons in the tab bar");
   const order = [...tabs.matchAll(/Tabs\.Screen name="([a-z]+)"/g)].map(m => m[1]);
   assert.deepEqual(order, ["index", "explore", "agent", "manage", "vault", "profile"]);

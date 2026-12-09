@@ -333,8 +333,8 @@ test("the privacy policy states the assistant periods and 시행일 the server a
   assert.match(policy, /동의하지 않은 회원의 대화는 학습, 평가, 오류 분석 등 어떤 자료로도 내보내지 않으며/);
   // 2026 작성지침 생성형 AI 부록: inputs and their period, training and its opt-out, reporting an answer.
   assert.match(policy, /최대 300자를 대화 기록으로 저장하고, 제3조의 기간 동안 보관합니다/);
-  // Before the training starts the server neither asks nor records (review delta MEDIUM): the toggle follows it.
-  assert.match(read("app/(tabs)/profile.tsx"), /disabled=\{!consent\.data\?\.available \|\| saveConsent\.isPending\}/);
+  // Before the training starts the server neither asks nor records (review delta MEDIUM): the setting follows it.
+  assert.match(read("app/ai-training-settings.tsx"), /const disabled = !data\?\.available \|\| save\.isPending;/);
   assert.match(policy, /AI 비서의 답변이 틀리거나 부적절하면 제14조의 연락처로 알려 주세요/);
   // Behaviour events rest on 정당한 이익 with its balancing statement (legal review 2026-12-09).
   assert.match(policy, /근거: 개인정보 보호법 제15조 제1항 제6호\./);
@@ -342,11 +342,11 @@ test("the privacy policy states the assistant periods and 시행일 the server a
   const basis = policy.slice(policy.indexOf("근거: 개인정보 보호법 제15조 제1항 제6호."), policy.indexOf("</Para>", policy.indexOf("근거: 개인정보 보호법 제15조 제1항 제6호."))).replace(/\s+/g, " ");
   assert.match(basis, /상당한 관련이 있고 합리적인 범위를 초과하지 아니하며/);
   assert.match(basis, /명백하게 정보주체의 권리보다 우선하는 경우/);
-  // One wording for where the training consent is changed (owner decision 2026-12-09: 설정).
-  assert.match(read("lib/aiTrainingConsent.ts"), /AI_TRAINING_SETTING_PLACE = `설정의 \$\{AI_TRAINING_SETTING\}`/);
+  // One wording for where the training consent is changed (마지미 UI 검토안 18: 마이페이지 > 계정 관리).
+  assert.match(read("lib/aiTrainingConsent.ts"), /AI_TRAINING_SETTING_PLACE = `마이페이지 > 계정 관리의 \$\{AI_TRAINING_SETTING\}`/);
   for (const file of ["app/privacy-policy.tsx", "app/ai-training-consent.tsx", "components/AiTrainingConsentDialog.tsx", "app/terms.tsx"]) {
     const text = read(file);
-    assert.doesNotMatch(text, /마이페이지(?:의|에서)[^"`]{0,10}(?:AI 비서 학습|언제든 변경)/, `${file} names the old place`);
+    assert.doesNotMatch(text, /(?:마이페이지(?:의|에서)|설정의)[^"`]{0,10}(?:AI 비서 학습|언제든 변경)/, `${file} names an old place`);
   }
   assert.doesNotMatch(policy, /제15조 제3항/, "no use of every member's conversations without the consent");
   // Training files: only what scripts/agent-usage-export.sh guarantees (review round 2, M2), one wording.

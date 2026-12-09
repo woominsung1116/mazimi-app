@@ -52,7 +52,7 @@ export default function EnrollmentPicker({ value, onChange, compact = false }: {
     <View accessibilityRole="radiogroup" accessibilityLabel="학적 상태" style={styles.grid}>
       {ENROLLMENT_CHOICES.map(choice => { const checked = active === choice; return <Pressable key={choice.title} accessibilityRole="radio" accessibilityLabel={`${choice.title}, ${choice.description}`} accessibilityState={{ checked }} onPress={() => { if (!checked) onChange(chooseEnrollment(choice.value, value)); }} style={({ pressed }) => [compact ? [s.option, styles.chip] : styles.card, checked && (compact ? s.selected : styles.selected), pressed && !checked && styles.pressed]}>
         {!compact && <View style={styles.imageCircle}><Image source={choice.image} resizeMode="contain" style={styles.image} /></View>}
-        <Text style={[compact ? styles.chipTitle : styles.title, checked && styles.selectedText]}>{choice.title}</Text>
+        <Text style={compact ? [s.optionText, checked && s.optionTextSelected] : [styles.title, checked && styles.selectedText]}>{choice.title}</Text>
         {!compact && <Text style={[styles.description, checked && styles.selectedText]}>{choice.description}</Text>}
       </Pressable>; })}
     </View>
@@ -64,14 +64,15 @@ export default function EnrollmentPicker({ value, onChange, compact = false }: {
           if (followUp.patch.schoolType) onChange({ ...value, schoolType: checked ? "" : followUp.patch.schoolType });
           else onChange({ ...value, ...followUp.patch });
         }} style={({ pressed }) => [s.option, styles.segment, checked && s.selected, pressed && !checked && styles.pressed]}>
-          <Text style={[styles.segmentText, checked && styles.selectedText]}>{followUp.label}</Text>
+          <Text style={[s.optionText, checked && s.optionTextSelected]}>{followUp.label}</Text>
         </Pressable>; })}
       </View>
     </View>}
   </View>;
 }
 
-// Figma 학적 34003:2694: cards 34003:2744 (picked) / 34003:2750, art circle 34003:2746.
+// Figma 12 학업·취업·군 복무 166:1727: cards 166:1749 (picked) / 166:1728, art circle 166:1729.
+// The compact chips and the follow-up choices use the review page's chips (173:720 / 173:725).
 const C = fig.color, K = fig.component, T = fig.text;
 const styles = StyleSheet.create({
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 12 },
@@ -82,11 +83,9 @@ const styles = StyleSheet.create({
   imageCircle: { width: K.choice.art, height: K.choice.art, borderRadius: 56, padding: 6, backgroundColor: C.secondary4, alignItems: "center", justifyContent: "center" },
   image: { width: K.choice.artImage, height: K.choice.artImage },
   title: { ...T.semibold13, color: C.black, textAlign: "center" },
-  chipTitle: { ...T.body13, color: C.black },
   description: { ...T.body11, color: C.deepGray, textAlign: "center", marginTop: -8 },
   selectedText: { color: C.secondary },
-  followUp: { gap: 12, padding: 16, borderRadius: K.choice.radius, backgroundColor: C.secondary4, borderWidth: 1, borderColor: C.secondary4 },
-  row: { flexDirection: "row", gap: 8 },
-  segment: { flex: 1, alignItems: "center", backgroundColor: C.white },
-  segmentText: { ...T.body13, color: C.black, textAlign: "center" },
+  followUp: { gap: 12, padding: 16, borderRadius: 16, backgroundColor: C.secondary4 },
+  row: { flexDirection: "row", gap: 10 },
+  segment: { flex: 1, alignItems: "center" },
 });

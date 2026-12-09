@@ -54,14 +54,15 @@ export default function ConsentGateScreen() {
     </View>
   </View>;
 }
-// Figma 32002:1000: sheet, rows 32002:1007 / 32002:1013, buttons 32002:1033 / 32002:1035.
+// Figma 32002:1000: sheet, rows 32002:1007 / 32002:1013, buttons 32002:1033 / 32002:1035. Title, description
+// and button text in the review page's roles (title 173:717, description 166:1524, button 166:1597).
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.loginBackground, justifyContent: "flex-end" },
   sheet: { backgroundColor: fig.color.white, borderTopLeftRadius: fig.component.sheet.radius, borderTopRightRadius: fig.component.sheet.radius, borderWidth: 1, borderColor: fig.color.grayF1 },
   handle: { width: fig.component.sheet.handleWidth, height: fig.component.sheet.handleHeight, borderRadius: 100, backgroundColor: fig.color.grayE8, alignSelf: "center", marginTop: 12, marginBottom: 12 },
   content: { paddingHorizontal: 16 },
-  title: { ...fig.text.bold24, color: fig.color.black },
-  description: { ...fig.text.body13, color: fig.color.gray99, marginTop: 8, marginBottom: 20 },
+  title: { ...fig.text.bold20Tight, color: fig.color.ink },
+  description: { ...fig.text.body14, color: fig.color.gray66, marginTop: 4, marginBottom: 20 },
   row: { minHeight: 48, flexDirection: "row", alignItems: "center", paddingLeft: 12, borderRadius: 8 },
   all: { backgroundColor: fig.color.secondary4 },
   check: { flex: 1, minHeight: 48, flexDirection: "row", alignItems: "center", gap: 8 },
@@ -70,5 +71,5 @@ const styles = StyleSheet.create({
   actions: { flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingVertical: 8, backgroundColor: fig.color.white96, boxShadow: fig.shadow.bar },
   button: { flex: 1, boxShadow: "0px 5px 10px 0px #1A1A1A1A" },
   agree: { backgroundColor: fig.color.black }, agreeAll: { backgroundColor: fig.color.primaryBright },
-  buttonText: { ...fig.text.semibold14, color: fig.color.white },
+  buttonText: { ...fig.text.bold16, color: fig.color.white },
 });

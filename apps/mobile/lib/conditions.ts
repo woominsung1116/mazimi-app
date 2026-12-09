@@ -4,12 +4,14 @@ import { invalidateAfterWrite } from "./writeEffects";
 import { cityCodeFor, findRegion } from "@/constants/regions";
 import { useOnboardingStore } from "@/store/onboarding";
 import { useAuthStore } from "@/store/auth";
-import { toEmploymentCode, toEnrollmentCode } from "./profileCodes";
+import { toEmploymentCode, toEnrollmentCode, toMilitaryCode } from "./profileCodes";
 import { kstToday, type YearMonthDay } from "./birthDate";
 import { ANY_OPTIONAL_QUESTION_ENABLED, askedAnswers, optionalAnswersForSave, withoutOptionalAnswers, type OptionalAnswers } from "./optionalAnswers";
 
 export type ConditionDraft = {
   nickname: string; region: string; cityCode: string; birthYear: number; enrollmentStatus: string; schoolName: string; employmentStatus: string; incomeBracket: number | null;
+  /** 군 복무 상태 code ("" = 선택 안 함); omitted keeps the stored one. */
+  militaryStatus?: string;
   /** Optional answers. Onboarding merges them over the saved ones (a skip keeps it); the edit screen replaces them (a skip clears it). */
   optional?: OptionalAnswers; replaceOptional?: boolean;
 };
@@ -76,6 +78,7 @@ export async function saveConditions(client: QueryClient, userId: string | undef
       major_group: schoolChanged ? null : previous?.major_group,
       enrollment_status: toEnrollmentCode(draft.enrollmentStatus),
       employment_status: toEmploymentCode(draft.employmentStatus), income_bracket: draft.incomeBracket,
+      ...(draft.militaryStatus !== undefined && { military_status: toMilitaryCode(draft.militaryStatus) }),
       ...(ANY_OPTIONAL_QUESTION_ENABLED && draft.optional && askedAnswers(draft.replaceOptional ? draft.optional : optionalAnswersForSave(previous, draft.optional))),
     });
     client.setQueryData(["profile", "me", userId], result);
@@ -86,6 +89,6 @@ export async function saveConditions(client: QueryClient, userId: string | undef
   if (userId && useAuthStore.getState().user?.id !== userId) return true;
   const { nickname, birthYear, schoolName, incomeBracket } = draft;
   const enrollmentStatus = toEnrollmentCode(draft.enrollmentStatus) ?? "", employmentStatus = toEmploymentCode(draft.employmentStatus) ?? "";
-  useOnboardingStore.setState({ nickname, region, cityCode, birthYear, age: String(kstToday().year - birthYear), enrollmentStatus, schoolName, employmentStatus, incomeBracket, ...(ANY_OPTIONAL_QUESTION_ENABLED && draft.optional && { optional: draft.optional }) });
+  useOnboardingStore.setState({ nickname, region, cityCode, birthYear, age: String(kstToday().year - birthYear), enrollmentStatus, schoolName, employmentStatus, incomeBracket, ...(draft.militaryStatus !== undefined && { militaryStatus: toMilitaryCode(draft.militaryStatus) ?? "" }), ...(ANY_OPTIONAL_QUESTION_ENABLED && draft.optional && { optional: draft.optional }) });
   return true;
 }

@@ -120,6 +120,10 @@ test("no UI beyond the Figma design: exclusion summary, caveats, repeated notice
   for (const file of files) { const source = fs.readFileSync(file, "utf8"); for (const pattern of removed) if (pattern.test(source)) hits.push(`${path.relative(root, file)}: ${pattern}`); }
   assert.deepEqual(hits, []);
   for (const route of ["calculator", "region-compare"]) assert.ok(!fs.existsSync(path.join(root, "app", `${route}.tsx`)), `${route} has no entry point and no Figma frame`);
+  // 마지미 UI 검토안 174:1158 (owner decision 2026-12-10): 자격 조건 ends with two notes, once each; the old region caveat row they replace is gone.
+  const detail = fs.readFileSync(path.join(root, "app/programs/[id].tsx"), "utf8");
+  for (const note of ["지역과 거주 요건은 공식 공고를 확인해 주세요.", "최종 자격은 담당 기관에서 확인해요."]) assert.equal(detail.split(note).length - 1, 1, note);
+  assert.doesNotMatch(detail, /지역 제한은 공식 공고에서/);
 });
 
 // Figma gaps (2026-10-31): restored slots show real data or stay neutral.

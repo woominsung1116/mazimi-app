@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Text from '@/components/Text';
 import { LinkLabel, EmptyState, ScreenHeader, ui } from '@/components/FigmaUI';
 import { assistantStyles as s } from '@/components/AssistantUI';
+import { fig } from '@/constants/theme';
 import { api, programTypeLabel } from '@/lib/api';
 import { apiErrorText } from '@/lib/errorCopy';
 import { assistantScenarios, eligibilityLabels, profileFieldList, type AssistantScenario, type EligibilityStatus } from '@/lib/assistantTypes';
@@ -32,7 +33,7 @@ function Bundles({ userId }: { userId: string }) {
   const ids = selected.filter(id => available.has(id));
   function toggle(id: string) { setSelected(ids.includes(id) ? ids.filter(value => value !== id) : ids.length < 4 ? [...ids, id] : ids); }
   return <ScrollView contentContainerStyle={s.content}>
-    <Text style={s.title}>지금 필요한 혜택부터{"\n"}하나씩 준비해요</Text>
+    <Text style={[s.title, fig.text.bold20Tight]}>지금 필요한 혜택부터{"\n"}하나씩 준비해요</Text>
     <Tappable accessibilityRole="button" onPress={() => router.push('/assistant-search')} style={[s.card, s.selected]}><LinkLabel style={s.heading} color="#070428">질문으로 혜택 찾기</LinkLabel><Text style={s.note}>예: 부산 사는 휴학생이 받을 수 있는 장학금?</Text></Tappable>
     <View style={s.chips}>{assistantScenarios.map(item => <Tappable key={item.id} accessibilityRole="button" accessibilityState={{ selected: scenario === item.id }} onPress={() => { setScenario(item.id); setSelected([]); }} style={[s.chip, scenario === item.id && s.selected]}><Text>{item.label}</Text></Tappable>)}</View>
     {!data ? <EmptyState loading={query.isLoading} title={query.isError ? '혜택 후보를 불러오지 못했어요' : '저장한 조건으로 확인 중이에요'} description={query.isError ? apiErrorText(query.error) : undefined} action="다시 확인" onAction={() => void query.refetch()} /> : <>

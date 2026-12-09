@@ -6,6 +6,7 @@ import { useMutation } from '@tanstack/react-query';
 import Text from '@/components/Text';
 import { EmptyState, ScreenHeader, ui } from '@/components/FigmaUI';
 import { assistantStyles as s } from '@/components/AssistantUI';
+import { fig } from '@/constants/theme';
 import { api, programTypeLabel } from '@/lib/api';
 import { eligibilityLabels, profileFieldList, type EligibilityStatus } from '@/lib/assistantTypes';
 import { useAuthStore } from '@/store/auth';
@@ -30,10 +31,10 @@ function Search({ userId }: { userId: string }) {
   const data = useAuthStore.getState().user?.id === userId ? search.data : undefined;
   const filters = data ? [data.intent.region_label, data.intent.enrollment_label, ...data.intent.program_types.map(programTypeLabel), ...data.intent.keywords].filter((v): v is string => !!v) : [];
   return <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">
-    <Text style={s.title}>궁금한 혜택을{"\n"}한 문장으로 물어보세요</Text>
+    <Text style={[s.title, fig.text.bold20Tight]}>궁금한 혜택을{"\n"}한 문장으로 물어보세요</Text>
     <TextInput accessibilityLabel="혜택 찾기 질문" placeholder="찾는 혜택을 물어보세요" maxLength={500} value={question} onChangeText={setQuestion} editable={!search.isPending} onSubmitEditing={() => submit(question)} style={local.input} />
     <Pressable accessibilityRole="button" disabled={!question.trim() || search.isPending} onPress={() => submit(question)} style={[ui.primaryButton, (!question.trim() || search.isPending) && { opacity: 0.5 }]}><Text style={ui.primaryButtonText}>{search.isPending ? '찾는 중…' : '찾기'}</Text></Pressable>
-    {!data && <View style={s.chips}>{EXAMPLES.map(text => <Pressable key={text} accessibilityRole="button" disabled={search.isPending} onPress={() => submit(text)} style={s.chip}><Text>{text}</Text></Pressable>)}</View>}
+    {!data && <View style={s.chips}>{EXAMPLES.map(text => <Pressable key={text} accessibilityRole="button" disabled={search.isPending} onPress={() => submit(text)} style={[s.chip, local.chip]}><Text style={local.chipText}>{text}</Text></Pressable>)}</View>}
     {search.isError && <Text accessibilityRole="alert" style={s.notice}>{search.error.message}</Text>}
     {data && <>
       {filters.length > 0 && <View style={s.chips} accessibilityLabel="질문에서 찾은 조건">{filters.map(label => <View key={label} style={[s.chip, s.selected]}><Text>{label}</Text></View>)}</View>}
@@ -57,5 +58,8 @@ function Search({ userId }: { userId: string }) {
 }
 
 const local = StyleSheet.create({
-  input: { minHeight: 52, borderWidth: 1, borderColor: '#F1F1F1', borderRadius: 12, padding: 12, fontSize: 13, lineHeight: 20 },
+  input: { minHeight: 52, borderWidth: 1, borderColor: fig.color.grayE8, borderRadius: 16, padding: 12, fontSize: 13, lineHeight: 20 },
+  // 비서 starter chip (166:1636)
+  chip: { borderColor: fig.color.grayE8, borderRadius: 22, paddingHorizontal: 16, paddingVertical: 0 },
+  chipText: { ...fig.text.body14, color: fig.color.black },
 });

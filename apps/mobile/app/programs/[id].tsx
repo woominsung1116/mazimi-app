@@ -18,14 +18,14 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { invalidateAfterWrite } from '@/lib/writeEffects';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { api, ApiRequestError, displayTitle, type SavedProgram, type ApplicationStage, benefitConditionLinesOf, formatBenefit, summaryLinesOf, hasBenefitAmount, programTypeLabel, resolveApplyUrl } from '@/lib/api';
+import { api, ApiRequestError, displayTitle, type SavedProgram, type ApplicationStage, benefitConditionLinesOf, formatBenefit, summaryLinesOf, programTypeLabel, resolveApplyUrl } from '@/lib/api';
 import { LinkLabel, EmptyState, FigmaIcon, deadlineLabel, ui } from '@/components/FigmaUI';
 import { useAuthStore } from '@/store/auth';
 import { goBack } from '@/lib/navigation';
 import { PROFILE_RETRY_TOAST, useBenefitProfile, useProfileStatus } from '@/lib/useBenefitProfile';
 import { enablePush } from '@/lib/notifications';
 import { safeOfficialUrl } from '@/lib/assistantTypes';
-import { DEADLINE_TONE_COLORS, deadlineTone } from '@/lib/deadline';
+import { DEADLINE_TONE_COLORS, daysLeft, deadlineTone, effectiveDeadline } from '@/lib/deadline';
 import { fieldLabelOf } from '@/constants/fields';
 import { categoryStyleOf } from '@/constants/categoryStyle';
 import { fig } from '@/constants/theme';
@@ -34,10 +34,10 @@ import { NOT_FOUND_PROGRAM, errorCopy } from '@/lib/errorCopy';
 import { ALREADY_UNSAVED_TOAST, savedAfterToggle, setBookmarkToIntent } from '@/lib/bookmarkSync';
 import { REGION_UNKNOWN_LABEL, applicationMethodText, programRegionsLabel } from '@/constants/displayLabels';
 
-/** 자격 조건's region line: none for a school-scoped campus offer; "전국" for an empty (nationwide) list. */
+/** 자격 조건's region line: none for a school-scoped campus offer or an unknown list (the box's note covers it); "전국" for an empty (nationwide) list. */
 function regionLine(p: { regions: string[] | null; program_type: string }) {
   if (p.program_type === 'campus_benefit') return null;
-  if (!p.regions) return '지역 제한은 공식 공고에서 확인해 주세요.';
+  if (!p.regions) return null;
   const label = programRegionsLabel(p);
   return label ? `지역: ${label}` : REGION_UNKNOWN_LABEL;
 }
@@ -144,7 +144,7 @@ export default function ProgramDetail() {
     : <EmptyState loading={query.isLoading} title={query.isError ? '혜택 정보를 불러오지 못했어요' : '혜택을 불러오고 있어요'} description={query.isError ? errorCopy(query.error) : undefined} action={query.isError ? '다시 시도' : undefined} onAction={() => query.refetch()} />}{topBar()}</View>;
   const docs = p.required_documents ?? [];
   const regionText = regionLine(p);
-  const ageText = p.min_age != null || p.max_age != null ? `연령: ${p.min_age != null ? `만 ${p.min_age}세 이상` : ''}${p.min_age != null && p.max_age != null ? ' · ' : ''}${p.max_age != null ? `만 ${p.max_age}세 이하` : ''}` : null;
+  const ageText = p.min_age != null || p.max_age != null ? `연령: ${p.min_age != null ? `만 ${p.min_age}세 이상` : ''}${p.min_age != null && p.max_age != null ? ' - ' : ''}${p.max_age != null ? `만 ${p.max_age}세 이하` : ''}` : null;
   const benefitConditionLines = benefitConditionLinesOf(p);
   const conditions = [ageText, regionText, ...benefitConditionLines].filter((line): line is string => !!line);
   const checked = user ? conditionStatus(guidance.data?.eligibility?.checks) : null;
@@ -152,16 +152,35 @@ export default function ProgramDetail() {
   const cleanSummary = summaryLinesOf(p);
   const summaryLines = cleanSummary.length ? cleanSummary : ['공식 안내에서 지원 내용을 확인해 주세요.'];
   const applicationText = applicationMethodText(p.application_method) || '공식 신청처의 안내에 따라 신청해 주세요.';
+  // 신청 방법 table 174:707: 경로, 기간 and 문의처; the notice's own steps follow it.
+  const methodText = applicationMethodText(p.application_method);
+  // 같은 이름의 공고 신청 줄(링크 없음)은 경로 칸에 값까지 옮기고 아래 목록에서 뺀다
+  const methodLine = methodText ? p.application_procedure?.lines.find(line => line.label === methodText && line.value && !line.url) : undefined;
+  const routeText = methodLine ? `${methodLine.label} : ${methodLine.value}` : methodText || p.application_procedure?.organization || applicationText;
+  const left = effectiveDeadline(p); const days = left ? daysLeft(left) : NaN;
+  const periodText = days > 0 ? `마감까지 ${days}일 | 정확한 일정은 공고 확인` : deadlineLabel(p);
+  const contactName = p.provider_name || p.company_name;
+  const contactText = contactName ? `${contactName} | 연락처는 공고 확인` : '연락처는 공고 확인';
+  const procedureLines = p.application_procedure?.lines.filter(line => line !== methodLine) ?? [];
+  const procedure = p.application_procedure && (procedureLines.length || p.application_procedure.intro || p.application_procedure.steps.length) ? { ...p.application_procedure, organization: null, lines: procedureLines } : null;
+  const scrollTo = (label: string) => { setSelected(label); scroll.current?.scrollTo({ y: Math.max(0, (positions.current[label] ?? 500) - insets.top - TOP_BAR_HEIGHT), animated: true }); };
+  // 지원·자격·서류 요약 174:1148: a row only with its value; 자격 and 서류 lead to their sections.
+  const benefitText = formatBenefit(p);
+  const summaryRows: { label: string; value: string; section?: string }[] = [
+    ...(benefitText ? [{ label: '지원', value: benefitText }] : []),
+    ...(checked ? [{ label: '자격', value: checked.count, section: '자격 조건' }] : []),
+    { label: '서류', value: docRows?.count ?? '공고 확인 필요', section: '필요 서류' },
+  ];
   const corporate = p.program_type === 'corporate_benefit';
   // 신청 진행 단계 34065:10997: a member's own stages; until they arrive (or if they cannot), the same stages with none highlighted, never a guest's reset.
   const stages: ApplicationStage[] = user ? progress.data?.stages ?? (p.application_progress ?? []).map(stage => ({ ...stage, state: 'upcoming' as const })) : p.application_progress ?? [];
   const urgent = deadlineTone(p) === 'urgent';
   const hero = categoryStyleOf(p);
   // Figma section header 34065:10988: title, optional right note, and the round chevron when it leads somewhere.
-  const sectionHeader = (title: string, note?: string, action?: { label: string; onPress: () => void }, weight: '600' | '700' = '700', count = false) => <View style={styles.sectionHeader}>
+  const sectionHeader = (title: string, note?: string, action?: { label: string; onPress: () => void }, weight: '600' | '700' = '700', tint: string = C.primary) => <View style={styles.sectionHeader}>
     <Text style={[styles.heading, { flex: 1, fontWeight: weight }]}>{title}</Text>
-    {note ? <Text style={[styles.sectionNote, count && { color: C.primary }]}>{note}</Text> : null}
-    {action ? <Tappable accessibilityRole="button" accessibilityLabel={action.label} hitSlop={12} onPress={action.onPress} style={ui.sectionChevron}><FigmaIcon name="arrow" size={12} color={C.primary} /></Tappable> : null}
+    {note ? <Text style={styles.sectionNote}>{note}</Text> : null}
+    {action ? <Tappable accessibilityRole="button" accessibilityLabel={action.label} hitSlop={12} onPress={action.onPress} style={ui.sectionChevron}><FigmaIcon name="arrow" size={12} color={tint} /></Tappable> : null}
   </View>;
   // Row marks 34065:11034 (pass, Primary + check), 34065:11066 (fail, Orange + x), 34065:11058 (unknown, Secondary 32% + minus).
   const mark = (state: RowMark) => <View style={[styles.mark, state === 'pass' && { backgroundColor: C.primary }, state === 'fail' && { backgroundColor: C.orange }]}><FigmaIcon name={state === 'pass' ? 'check' : state === 'fail' ? 'close' : 'minus'} size={12} color={C.white} /></View>;
@@ -182,11 +201,15 @@ export default function ProgramDetail() {
           </View>
           <ApplicationResourcesCard programId={id} policy={p.application_policy} programType={p.program_type} />
           <View style={{ gap: 8 }}>{[['운영', p.provider_name || p.company_name || '공식 안내 확인'], ['기간', deadlineLabel(p)], ['나이', ageText ?? '공식 공고 확인']].map(([label, value], index) => <View key={label} style={styles.meta}><Text style={styles.metaLabel}>{label}</Text><Text style={[styles.metaValue, index === 0 && { color: C.black }, label === '기간' && urgent && { color: DEADLINE_TONE_COLORS.urgent.text, fontWeight: '600' }]}>{value}</Text></View>)}</View>
-          {/* F5.5: only a stated amount; no "혜택 확인" placeholder */}
-          {hasBenefitAmount(p) ? <View style={styles.amountRow}><Text style={styles.heading}>지원 혜택</Text><Text style={styles.amount}>{formatBenefit(p)}</Text></View> : null}
+          <View style={styles.summaryRows}>{summaryRows.map(row => {
+            const value = <><Text style={[styles.summaryValue, { color: row.section ? C.charcoal : C.green06 }]}>{row.value}</Text>{row.section ? <FigmaIcon name="arrow" size={10} color={C.charcoal} /> : null}</>;
+            return <View key={row.label} style={styles.summaryRow}><Text style={styles.summaryLabel}>{row.label}</Text>
+              {row.section ? <Tappable accessibilityRole="button" accessibilityLabel={`${row.label} ${row.value}, ${row.section} 보기`} hitSlop={{ top: 12, bottom: 12 }} onPress={() => scrollTo(row.section!)} style={styles.summaryLink}>{value}</Tappable> : value}
+            </View>;
+          })}</View>
         </View>
       </View>
-      <View style={styles.tabs}>{['지원 정보', '진행 단계', '자격 조건', '필요 서류'].map(label => <Tappable key={label} accessibilityRole="tab" accessibilityState={{ selected: selected === label }} onPress={() => { setSelected(label); scroll.current?.scrollTo({ y: Math.max(0, (positions.current[label] ?? 500) - insets.top - TOP_BAR_HEIGHT), animated: true }); }} style={[styles.tab, selected === label && styles.tabSelected]}><Text style={[styles.tabText, selected === label && styles.tabTextSelected]}>{label}</Text></Tappable>)}</View>
+      <View style={styles.tabs}>{['지원 정보', '진행 단계', '자격 조건', '필요 서류'].map(label => <Tappable key={label} accessibilityRole="tab" accessibilityState={{ selected: selected === label }} onPress={() => scrollTo(label)} style={[styles.tab, selected === label && styles.tabSelected]}><Text style={[styles.tabText, selected === label && styles.tabTextSelected]}>{label}</Text></Tappable>)}</View>
       <View onLayout={e => { positions.current['지원 정보'] = e.nativeEvent.layout.y; }} style={styles.section}>
         {sectionHeader('지원 정보')}
         <View style={{ gap: 8 }}>{summaryLines.map((line, index) => <View key={index} style={{ flexDirection: 'row', gap: 8 }}>{summaryLines.length > 1 && <View style={styles.bullet} />}<Text style={[styles.body, { flex: 1 }]}>{line}</Text></View>)}</View>
@@ -203,14 +226,16 @@ export default function ProgramDetail() {
       </View>
       {/* 34065:11019: the chevron opens 내 조건·남은 준비 확인 */}
       <View onLayout={e => { positions.current['자격 조건'] = e.nativeEvent.layout.y; }} style={styles.section}>
-        {sectionHeader('자격 조건', checked?.count ?? '확인 필요', { label: '내 조건·남은 준비 확인', onPress: () => router.push(`/benefit-assistant?programId=${id}`) }, '700', !!checked)}
+        {sectionHeader('자격 조건', checked?.count ?? '확인 필요', { label: '내 조건·남은 준비 확인', onPress: () => router.push(`/benefit-assistant?programId=${id}`) }, '700', C.charcoal)}
         <View style={styles.box}>
           {(checked?.rows ?? conditions.map(title => ({ title, note: null, mark: 'unknown' as RowMark }))).map((row, index, rows) => <View key={index} style={[styles.item, index === rows.length - 1 && styles.itemLast]}>{mark(row.mark)}<View style={{ flex: 1, gap: 4 }}><Text style={styles.itemText}>{row.title}</Text>{row.note ? <Text style={styles.itemNote}>{row.note}</Text> : null}</View></View>)}
+          {/* 자격 안내 보충 174:1158 */}
+          <View style={styles.notes}><Text style={styles.note}>지역과 거주 요건은 공식 공고를 확인해 주세요.</Text><Text style={styles.note}>최종 자격은 담당 기관에서 확인해요.</Text></View>
           <Tappable accessibilityRole="button" hitSlop={3} onPress={() => editConditions()} style={styles.outline}><Text style={styles.small}>자격 조건 수정</Text></Tappable>
         </View>
       </View>
       <View onLayout={e => { positions.current['필요 서류'] = e.nativeEvent.layout.y; }} style={styles.section}>
-        {sectionHeader('필요 서류', docRows?.count ?? undefined, { label: '서류 관리', onPress: () => router.push('/document-vault') }, '700', true)}
+        {sectionHeader('필요 서류', docRows?.count ?? undefined, { label: '서류 관리', onPress: () => router.push('/document-vault') })}
         <View style={styles.box}>
           {docs.length ? docs.map((doc, index) => { const row = docRows?.rows[index]; return <View key={doc.id} style={[styles.item, index === docs.length - 1 && styles.itemLast]}>{mark(row?.mark ?? 'unknown')}<View style={{ flex: 1, gap: 4 }}><Text style={styles.itemText}>{doc.document_name}{doc.is_required === false ? ' (해당 시)' : ''}</Text>{doc.description && <Text style={styles.itemNote}>{doc.description}</Text>}{row?.note ? <Text style={styles.itemNote}>{row.note}</Text> : null}{row?.issue && <Tappable accessibilityRole="link" hitSlop={8} onPress={() => router.push(`/document-vault?issue=${row.issue}`)}><LinkLabel>서류 발급하기</LinkLabel></Tappable>}</View></View>; }) : <Text style={styles.body}>{documentTextLines(p).join('\n') || '공식 신청처에서 제출 대상 여부와 필요 서류를 확인해 주세요.'}</Text>}
           {(p.required_document_notes ?? []).map((note, index) => <Text key={index} style={ui.muted}>※ {note}</Text>)}
@@ -221,14 +246,15 @@ export default function ProgramDetail() {
       </View>
       <View style={styles.section}>
         {sectionHeader('신청 방법', undefined, { label: destinationButtonLabel(p.application_policy?.destination?.label), onPress: application })}
-        <ApplicationProcedureBody procedure={p.application_procedure} fallback={applicationText} />
+        <View style={styles.method}>{[['신청 경로', routeText], ['신청 기간', periodText], ['문의처', contactText]].map(([label, value]) => <View key={label} style={styles.methodRow}><Text style={styles.methodLabel}>{label}</Text><Text style={styles.methodValue}>{value}</Text></View>)}</View>
+        {procedure ? <ApplicationProcedureBody procedure={procedure} fallback={applicationText} /> : null}
         <Tappable accessibilityRole="button" hitSlop={3} onPress={application} style={styles.outline}><Text style={styles.small}>{destinationButtonLabel(p.application_policy?.destination?.label)}</Text></Tappable>
         {!!message && <Text accessibilityRole="alert" style={ui.muted}>{message}</Text>}
       </View>
     </ScrollView>
     {topBar(displayTitle(p))}
     <UndoToast toast={toast.toast} onHide={toast.hide} style={{ bottom: Math.max(insets.bottom, 12) + 76 }} />
-    <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 12) }]}><Tappable accessibilityRole="switch" accessibilityLabel="마감 알림" accessibilityState={{ checked: alertOn }} disabled={!!user && alertPreference.isLoading} loading={alerts.isPending || member.waiting === 'alert'} onPress={() => member.run('alert', () => login.prompt(GUEST_ALERT_REASON), !alertOn)} style={[styles.bell, alertOn && styles.bellOn]}><FigmaIcon name="bell" size={24} color={alertOn ? fig.color.primary : fig.color.grayE1} /><View pointerEvents="none" style={styles.bellTip}><Text numberOfLines={1} style={styles.bellTipText}>마감 알림</Text></View></Tappable><Tappable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${id}`)} style={[ui.primaryButton, styles.cta]} feedback="opacity"><Text style={ui.primaryButtonText}>{p.application_policy?.workflow.no_application_required ? "혜택 이용 조건 확인" : "신청 준비하기"}</Text></Tappable></View>
+    <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 12) }]}><Tappable accessibilityRole="switch" accessibilityLabel="마감 알림" accessibilityState={{ checked: alertOn }} disabled={!!user && alertPreference.isLoading} loading={alerts.isPending || member.waiting === 'alert'} onPress={() => member.run('alert', () => login.prompt(GUEST_ALERT_REASON), !alertOn)} style={styles.bell}><FigmaIcon name="bell" size={20} color={alertOn ? C.primary : C.deepGray} /><Text numberOfLines={1} style={[styles.bellText, alertOn && { color: C.primary }]}>{alertOn ? '알림 켜짐' : '마감 알림'}</Text></Tappable><Tappable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${id}`)} style={[ui.primaryButton, styles.cta]} feedback="opacity"><Text style={ui.primaryButtonText}>{p.application_policy?.workflow.no_application_required ? "혜택 이용 조건 확인" : "신청 준비하기"}</Text></Tappable></View>
     <BenefitSummarySheet program={p} visible={summaryOpen} onClose={() => setSummaryOpen(false)} conditions={conditions} applicationText={applicationText} onOfficial={() => { setSummaryOpen(false); return corporate ? sourcePage() : official(); }} />
     {login.dialog}
     {confirm.dialog}
@@ -250,28 +276,34 @@ const styles = StyleSheet.create({
   providerText: { ...T.semibold12, color: C.deepGray, marginLeft: 'auto', maxWidth: 190 },
   title: { ...T.bold18, color: C.title },
   meta: { flexDirection: 'row', gap: 12 }, metaLabel: { width: 80, ...T.body13, color: C.deepGray }, metaValue: { flex: 1, ...T.body13, color: C.gray66 },
-  amountRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' }, amount: { ...T.bold20, color: C.secondary },
+  // 지원·자격·서류 요약 174:1148
+  summaryRows: { paddingTop: 6, paddingBottom: 7, gap: 6 }, summaryRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  summaryLabel: { width: 82, ...T.body13, color: C.slate2 }, summaryValue: { ...T.bold13, flexShrink: 1 }, summaryLink: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 },
   heading: { ...T.bold14, color: C.black },
-  // Tabs 34065:10958
+  // Tabs 166:1198
   tabs: { flexDirection: 'row' }, tab: { flex: 1, height: 46, alignItems: 'center', justifyContent: 'center', borderBottomWidth: 1, borderBottomColor: C.secondary8 }, tabSelected: { borderBottomWidth: 2, borderBottomColor: C.black },
-  tabText: { ...T.body12, color: C.gray66 }, tabTextSelected: { ...T.semibold12, color: C.black },
+  tabText: { ...T.body13, color: C.charcoal }, tabTextSelected: { ...T.bold13, color: C.ink },
   // Sections 34065:10967 / 34065:11019
   section: { padding: 16, gap: 8, borderBottomWidth: 4, borderBottomColor: C.grayF7 },
-  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 }, sectionNote: { ...T.semibold12, color: C.deepGray },
+  sectionHeader: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 }, sectionNote: { ...T.semibold12, color: C.charcoal }, // 166:1247
   body: { ...T.body13, color: C.gray66 }, bullet: { width: 4, height: 4, borderRadius: 2, backgroundColor: C.secondary32, marginTop: 8 },
   outline: { height: 38, borderWidth: 1, borderColor: C.grayE8, backgroundColor: C.white, borderRadius: K.badge.radius, alignItems: 'center', justifyContent: 'center', marginTop: 4 }, small: { ...T.bold12, color: C.gray66 },
   box: { borderWidth: 1, borderColor: C.grayF1, borderRadius: 12, padding: 16, gap: 16, backgroundColor: C.white },
   item: { flexDirection: 'row', gap: 8, paddingBottom: 12, borderBottomWidth: 1, borderColor: C.grayF1 }, itemLast: { borderBottomWidth: 0, paddingBottom: 0 },
   mark: { width: 16, height: 16, borderRadius: 10, padding: 2, backgroundColor: C.secondary32, marginTop: 2, alignItems: 'center', justifyContent: 'center' }, // 34065:11058
   itemText: { ...T.semibold13, color: C.black, flexShrink: 1 }, itemNote: { ...T.body11, color: C.gray66 },
+  notes: { paddingVertical: 6, gap: 6 }, note: { ...T.body12, color: C.slate2 }, // 174:1158
+  // 신청 경로 및 문의처 174:707
+  method: { paddingHorizontal: 16, gap: 7 }, methodRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  methodLabel: { width: 77, ...T.body12, color: C.slate2 }, methodValue: { flex: 1, ...T.body13, color: C.charcoal },
   // Stepper 34065:10997
   stepper: { borderWidth: 1, borderColor: C.grayF1, borderRadius: 12, backgroundColor: C.white, paddingTop: 16, paddingHorizontal: 16, paddingBottom: 8, gap: 12 },
   stepRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 24, gap: 2 }, step: { width: 20, height: 20, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, stepNumber: { ...T.badge10, color: C.white, textAlign: 'center' },
   connector: { flex: 1, height: 1, borderRadius: 1 },
   stepLabels: { flexDirection: 'row', gap: 12 }, stepLabel: { flex: 1, ...T.semibold12, textAlign: 'center' },
-  // Bottom bar 34065:11178
+  // Bottom bar 166:1296, 마감 알림 179:907
   cta: { flex: 1, backgroundColor: C.navy, boxShadow: fig.shadow.card },
   bottom: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 16, paddingTop: 8, borderTopWidth: 1, borderColor: C.secondary4, backgroundColor: C.white96, borderTopLeftRadius: 16, borderTopRightRadius: 16, boxShadow: fig.shadow.bar },
-  bell: { width: 52, height: 52, borderWidth: 1, borderColor: C.grayE8, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: C.white, boxShadow: fig.shadow.badgeInner }, bellOn: { borderColor: C.primary, backgroundColor: C.secondary4 },
-  bellTip: { position: 'absolute', top: -24, left: -6, width: 65, height: 28, paddingHorizontal: 8, borderRadius: 12, backgroundColor: C.navy, justifyContent: 'center' }, bellTipText: { ...T.semibold13, color: C.white }, // 34065:11183
+  bell: { width: 72, height: 48, borderWidth: 1, borderColor: C.grayE8, borderRadius: 12, alignItems: 'center', justifyContent: 'center', gap: 2, backgroundColor: C.white },
+  bellText: { ...T.caption11, color: C.gray66 },
 });

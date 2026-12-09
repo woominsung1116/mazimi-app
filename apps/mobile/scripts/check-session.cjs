@@ -261,7 +261,7 @@ test("no evidence UI: users never see source labels, 공고 데이터, 지역 �
   }
   assert.deepEqual(offenders, []);
   // What stays: the honest status words. The repeated "최종 조건은 공식 공고에서" line is gone
-  // from the detail, its sheet and the benefit assistant (Figma 34065:10914 has no such line).
+  // from the detail, its sheet and the benefit assistant; the detail's only notes are 자격 안내 보충 174:1158.
   const detail = read("app/programs/[id].tsx");
   assert.match(detail, /확인 필요/);
   for (const file of ["app/programs/[id].tsx", "components/BenefitSummarySheet.tsx", "app/benefit-assistant.tsx"]) assert.doesNotMatch(read(file), /FINAL_CHECK_LINE/, file);
@@ -560,7 +560,7 @@ function loadOptionalConditions() {
   new Function("require", "module", "exports", source)(name => {
     if (name === "@/lib/optionalAnswers") return optional.exports;
     if (name === "react-native") return { StyleSheet: { create: x => x }, Linking: {}, Pressable: "Pressable", View: "View" };
-    if (name === "@/constants/theme") return { colors: {} };
+    if (name === "@/constants/theme") return { colors: {}, fig: { color: {}, text: {} } };
     if (name === "./OnboardingFrame") return { onboardingStyle: {} };
     if (name === "react/jsx-runtime") return { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }) };
     return {};
@@ -572,8 +572,10 @@ test("default flags: only 소득 구간 is asked, with neutral copy; saves send 
   const rendered = loadOptionalConditions()({ value: skippedAnswers, onChange() {} });
   assert.notEqual(rendered, null, "the income question is on by default");
   const copy = JSON.stringify(rendered);
-  assert.ok(copy.includes("선택 질문이에요. 답하면 소득 조건이 있는 혜택을 더 정확히 걸러드려요."));
-  assert.ok(copy.includes("소득 구간 (기준 중위소득 %)"));
+  // Figma 08 소득 정보: the label and its hint, the chips, no intro or help paragraph.
+  assert.ok(copy.includes("소득 구간") && copy.includes("기준 중위소득 % (선택)"));
+  assert.ok(copy.includes("잘 모르겠어요"));
+  assert.ok(!copy.includes("선택 질문이에요"));
   for (const hidden of ["무주택 여부", "혼인·자녀", "자녀 수"]) assert.ok(!copy.includes(hidden), `${hidden} stays hidden`);
   assert.ok(!copy.includes("혜택이 늘어"));
   const { conditions, saves } = loadConditions();

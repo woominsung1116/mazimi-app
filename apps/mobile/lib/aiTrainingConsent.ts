@@ -6,9 +6,10 @@
  * Bump with the text, together with the server's assistant_training_consent_version(). */
 export const AI_TRAINING_CONSENT_VERSION = 1;
 
-/** The 마이페이지 toggle, and the one way every text names where it is (owner decision 2026-12-09: 설정). */
+/** The setting screen (app/ai-training-settings.tsx), and the one way every text names where it is
+ * (마지미 UI 검토안 18: 마이페이지 > 계정 관리). */
 export const AI_TRAINING_SETTING = "AI 비서 학습 데이터 활용";
-export const AI_TRAINING_SETTING_PLACE = `설정의 ${AI_TRAINING_SETTING}`;
+export const AI_TRAINING_SETTING_PLACE = `마이페이지 > 계정 관리의 ${AI_TRAINING_SETTING}`;
 
 /** Where the training files are and when a member's lines or an expired file leave them: only what
  * scripts/agent-usage-export.sh guarantees (train-prep prunes before every use; nothing else is promised). */
@@ -42,9 +43,15 @@ export function popupDecision(choice: PopupChoice): AiTrainingConsentDecision {
   return { status: POPUP_STATUS[choice], version: AI_TRAINING_CONSENT_VERSION, source: "popup" };
 }
 
-/** The settings toggle: on grants, off withdraws. */
-export function settingsDecision(on: boolean): AiTrainingConsentDecision {
-  return { status: on ? "granted" : "withdrawn", version: AI_TRAINING_CONSENT_VERSION, source: "settings" };
+/** A choice on the settings screen: 허용하기 grants; 허용하지 않기 withdraws a grant and denies anything
+ * else (the server takes `withdrawn` only over a grant). `current` defaults to a grant (a toggle that is on). */
+export function settingsDecision(allow: boolean, current: AiTrainingConsentStatus | null = "granted"): AiTrainingConsentDecision {
+  return { status: allow ? "granted" : current === "granted" ? "withdrawn" : "denied", version: AI_TRAINING_CONSENT_VERSION, source: "settings" };
+}
+
+/** 현재 상태 on the settings screen. */
+export function settingsStatusLabel(status: AiTrainingConsentStatus | null | undefined): string {
+  return status === "granted" ? "허용" : status === "denied" || status === "withdrawn" ? "허용 안 함" : "미결정";
 }
 
 /**

@@ -76,13 +76,13 @@ export const MEDIAN_INCOME_TABLE_URL = "https://www.mohw.go.kr/menu.es?mid=a1070
 
 export const INCOME_MEDIAN_BANDS: { value: IncomeMedianBand; label: string }[] = [
   { value: "le50", label: "50% 이하" },
-  { value: "le60", label: "50% 초과 ~ 60% 이하" },
-  { value: "le100", label: "60% 초과 ~ 100% 이하" },
-  { value: "le120", label: "100% 초과 ~ 120% 이하" },
-  { value: "le150", label: "120% 초과 ~ 150% 이하" },
-  { value: "le180", label: "150% 초과 ~ 180% 이하" },
+  { value: "le60", label: "50% 초과~60% 이하" },
+  { value: "le100", label: "60% 초과~100% 이하" },
+  { value: "le120", label: "100% 초과~120% 이하" },
+  { value: "le150", label: "120% 초과~150% 이하" },
+  { value: "le180", label: "150% 초과~180% 이하" },
   { value: "gt180", label: "180% 초과" },
-  { value: "unknown", label: "모름" },
+  { value: "unknown", label: "잘 모르겠어요" },
 ];
 
 export const OPTIONAL_COPY = {
@@ -101,7 +101,7 @@ export const OPTIONAL_COPY = {
   /** Intro when the income question is the only one shown. */
   incomeIntro: "선택 질문이에요. 답하면 소득 조건이 있는 혜택을 더 정확히 걸러드려요.",
   incomeTitle: "소득 구간 (기준 중위소득 %)",
-  incomeHelp: "가구 소득이 기준 중위소득의 몇 %인지 공식 표에서 확인해 골라 주세요. 모르면 '모름'을 고르거나 건너뛰어도 돼요.",
+  incomeHelp: "가구 소득이 기준 중위소득의 몇 %인지 공식 표에서 확인해 골라 주세요. 모르면 '잘 모르겠어요'를 고르거나 건너뛰어도 돼요.",
   incomeLink: "기준 중위소득 표 보기 (보건복지부)",
   skip: "건너뛰기",
 } as const;

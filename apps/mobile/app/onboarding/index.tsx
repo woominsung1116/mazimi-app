@@ -29,7 +29,7 @@ export default function Onboarding() {
       birthYear: p.birth_year ?? 0, birthDate: p.birth_date ?? "",
       age: p.birth_year ? String(new Date().getFullYear() - p.birth_year) : "",
       enrollmentStatus: p.enrollment_status ?? "", schoolName: p.school_name ?? "", schoolType: p.school_type ?? "",
-      employmentStatus: p.employment_status ?? "", incomeBracket: p.income_bracket,
+      employmentStatus: p.employment_status ?? "", militaryStatus: p.military_status ?? "", incomeBracket: p.income_bracket,
       optional: savedOptionalAnswers(p),
     });
   }, [profile.data, user]);
@@ -43,7 +43,7 @@ export default function Onboarding() {
   const [showError, setShowError] = useState(false);
   const missing = !validNickname(nickname);
   return <OnboardingFrame title="어떻게 불러드릴까요?" description="마지미에서 사용할 닉네임을 알려주세요." busy={loading} disabled={failed || missing} onBlocked={failed ? undefined : () => setShowError(true)} next={() => router.push(mode === "edit" ? "/onboarding/step1?mode=edit" : "/onboarding/step1")}>
-    <TextInput value={nickname} onChangeText={value => { setNickname(value); if (validNickname(value)) setShowError(false); }} onBlur={() => setShowError(missing)} editable={!loading && !failed} placeholder="닉네임을 입력해 주세요" placeholderTextColor="#8894A1" accessibilityLabel="닉네임 (필수)" aria-invalid={showError && missing} maxLength={NICKNAME_MAX} style={[s.input, showError && missing && { borderWidth: 1, borderColor: "#F75B2B" }]} />
+    <TextInput value={nickname} onChangeText={value => { setNickname(value); if (validNickname(value)) setShowError(false); }} onBlur={() => setShowError(missing)} editable={!loading && !failed} placeholder="닉네임을 입력해 주세요" placeholderTextColor="#657281" accessibilityLabel="닉네임 (필수)" aria-invalid={showError && missing} maxLength={NICKNAME_MAX} style={[s.input, showError && missing && { borderWidth: 1, borderColor: "#F75B2B" }]} />
     {showError && missing && <Text accessibilityRole="alert" style={{ marginTop: -20, fontSize: 12, lineHeight: 18, color: "#F75B2B" }}>닉네임을 입력해 주세요. (1–{NICKNAME_MAX}자)</Text>}
     {failed && <Pressable accessibilityRole="button" onPress={() => void profile.refetch()}><Text style={s.note}>저장된 정보를 불러오지 못했어요. 눌러서 다시 시도해 주세요.</Text></Pressable>}
   </OnboardingFrame>;

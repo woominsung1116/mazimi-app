@@ -23,7 +23,7 @@
 use super::goals::Refusal;
 use super::ToolResult;
 use mazimi_core::agent::ToolName;
-use mazimi_core::external_info::{ApprovedCard, ExternalNote, FSS_FINLIFE};
+use mazimi_core::external_info::{ApprovedCard, ExternalNote, FSS_FINLIFE, PRODUCT_ANSWER};
 
 /// What a goal asks about money products, if anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +183,9 @@ pub fn fits_listing(ask: FinanceAsk, results: &[ToolResult]) -> bool {
 /// The 금융 field key (`mazimi_core::categories`).
 const FINANCE_FIELD: &str = "finance";
 
-/// Add the card (and its note) to a composed answer.
+/// Add the card (and its note) to a composed answer. A product question
+/// that listed nothing and searched nothing gets the card as its answer
+/// ([`PRODUCT_ANSWER`]), in place of a refusal or a no-plan reply.
 pub fn attach(
     message: &mut super::AgentMessage,
     ask: FinanceAsk,
@@ -192,6 +194,9 @@ pub fn attach(
 ) {
     message.external_info = vec![ApprovedCard(&FSS_FINLIFE)];
     message.external_note = note_for(ask, results, related);
+    if message.external_note == Some(ExternalNote::NotRecommended) {
+        message.answer = PRODUCT_ANSWER.to_owned();
+    }
 }
 
 #[cfg(test)]
@@ -285,7 +290,7 @@ mod tests {
     /// Round-2 review: a listing of other fields drops the card ("신한은행
     /// 장학금" lists scholarships); a 금융 listing ("학자금대출 이자 지원")
     /// keeps it with no note; a product search that found nothing says
-    /// so rather than "직접 추천하지 않아요".
+    /// so rather than "추천하기 어려워요".
     #[test]
     fn the_card_follows_what_the_answer_lists() {
         assert_eq!(finance_ask("신한은행 장학금"), Some(FinanceAsk::Product));
@@ -426,8 +431,24 @@ mod tests {
         );
         assert_eq!(
             sent["external_note"],
-            "※ 마지미는 일반 금융상품을 직접 추천하지 않아요."
+            "※ 금융 관련 규정상 특정 예·적금 상품을 추천하기 어려워요."
         );
+        assert_eq!(
+            sent["answer"],
+            "예·적금 금리와 가입 조건은 아래에서 비교할 수 있어요."
+        );
+        assert_eq!(sent["external_info"][0]["title"], "예·적금 상품 비교");
+        assert_eq!(
+            sent["external_info"][0]["assistant_button"],
+            "비교 사이트 열기"
+        );
+        // A savings goal keeps its own answer.
+        let mut saving = crate::agent::AgentMessage {
+            answer: "청년 자산형성 정책을 찾았어요.".into(),
+            ..Default::default()
+        };
+        attach(&mut saving, FinanceAsk::Saving, &[], None);
+        assert_eq!(saving.answer, "청년 자산형성 정책을 찾았어요.");
         // Without a card the fields are absent (older apps see nothing new).
         let plain = serde_json::to_value(crate::agent::AgentMessage::default()).unwrap();
         assert!(plain.get("external_info").is_none() && plain.get("external_note").is_none());

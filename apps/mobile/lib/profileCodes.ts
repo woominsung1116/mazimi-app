@@ -8,6 +8,25 @@ export type EnrollmentCode = (typeof ENROLLMENT_CODES)[number];
 export const EMPLOYMENT_CODES = ["employed", "new_hire", "unemployed", "preparing", "self_employed", "student", "other"] as const;
 export type EmploymentCode = (typeof EMPLOYMENT_CODES)[number];
 
+/** military_status; null is unanswered. */
+export const MILITARY_CODES = ["none", "planned", "serving", "discharged"] as const;
+export type MilitaryStatus = (typeof MILITARY_CODES)[number];
+
+export const MILITARY_LABELS: Record<MilitaryStatus, string> = {
+  none: "해당 없음", planned: "복무 예정", serving: "복무 중", discharged: "전역",
+};
+
+/** A known military_status code, else null. */
+export function toMilitaryCode(value: string | null | undefined): MilitaryStatus | null {
+  return (MILITARY_CODES as readonly string[]).includes(value ?? "") ? value as MilitaryStatus : null;
+}
+
+/** Korean label for a military_status value; "" when unanswered or unknown. */
+export function militaryLabel(value: string | null | undefined): string {
+  const code = toMilitaryCode(value);
+  return code ? MILITARY_LABELS[code] : "";
+}
+
 export const ENROLLMENT_LABELS: Record<EnrollmentCode, string> = {
   enrolled: "재학", on_leave: "휴학", graduated: "졸업", research_student: "수료 후 연구생",
 };

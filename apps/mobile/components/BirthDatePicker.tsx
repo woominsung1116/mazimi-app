@@ -6,8 +6,8 @@ import { colors, fig } from "@/constants/theme";
 import { BIRTH_DATE_MESSAGES, birthDateProblem, kstToday, manAge, MIN_MAN_AGE, parseBirthDate } from "@/lib/birthDate";
 import { INCOMPLETE_DATE } from "@/lib/vaultDates";
 
-/** The onboarding input box (OnboardingFrame `input`), without its text styles: the dropdown is a view. */
-const box = { height: fig.component.input.height, borderRadius: fig.component.input.radius, backgroundColor: fig.color.secondary4, paddingHorizontal: fig.component.input.paddingHorizontal };
+/** The onboarding input box (OnboardingFrame `input`, field 173:743), without its text styles: the dropdown is a view. */
+const box = { height: 44, borderRadius: fig.component.input.radius, backgroundColor: fig.color.chipFill, paddingHorizontal: fig.component.input.paddingHorizontal };
 
 /**
  * 연·월·일을 하나씩 고르는 생년월일 선택 (DateSelect). 네이티브와 웹에서 같은 드롭다운을 쓴다.

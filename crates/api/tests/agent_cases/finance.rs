@@ -6,7 +6,7 @@ use super::*;
 
 const FSS_URL: &str = "https://finlife.fss.or.kr/";
 const NOTES: [&str; 4] = [
-    "※ 마지미는 일반 금융상품을 직접 추천하지 않아요.",
+    "※ 금융 관련 규정상 특정 예·적금 상품을 추천하기 어려워요.",
     "※ 현재 확인된 관련 혜택이 없어요.",
     "※ 현재 신청 가능한 관련 혜택이 없어요.",
     "※ 정확한 안내를 위해 공식 정보 페이지로 연결해 드려요.",
@@ -59,7 +59,7 @@ async fn finance_questions_get_the_official_card_and_bank_rows_never_show() {
     assert_eq!(response.status(), 404);
 
     let conv = conversation(&base, &token, None).await;
-    // A product ranking or pick: the card, and the "직접 추천하지 않아요" note
+    // A product ranking or pick: the card, and the "추천하기 어려워요" note
     // when nothing internal is listed.
     for text in [
         "금리가 가장 높은 은행은?",
@@ -73,7 +73,8 @@ async fn finance_questions_get_the_official_card_and_bank_rows_never_show() {
         let card = card(&view).unwrap_or_else(|| panic!("{text}: no card {view}"));
         assert_eq!(card["url"], FSS_URL, "{text}");
         assert_eq!(card["category_label"], "외부 금융정보 서비스");
-        assert_eq!(card["title"], "일반 은행 예·적금 정보");
+        assert_eq!(card["title"], "예·적금 상품 비교");
+        assert_eq!(card["assistant_button"], "비교 사이트 열기");
         assert_eq!(card["institution"], "금융감독원");
         assert!(card.get("eligibility_status").is_none() && card.get("program_id").is_none());
         let note = &view["message"]["external_note"];
@@ -88,7 +89,12 @@ async fn finance_questions_get_the_official_card_and_bank_rows_never_show() {
             // A product search that found nothing says so.
             assert_eq!(note, NOTES[1], "{text}: {view}");
         } else {
+            // Nothing listed or searched: the card is the answer.
             assert_eq!(note, NOTES[0], "{text}: {view}");
+            assert_eq!(
+                view["message"]["answer"], "예·적금 금리와 가입 조건은 아래에서 비교할 수 있어요.",
+                "{text}: {view}"
+            );
         }
         assert!(
             !view.to_string().contains(&bank.to_string()),
