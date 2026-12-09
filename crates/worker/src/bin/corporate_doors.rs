@@ -116,7 +116,7 @@ fn fixtures(dir: &std::path::Path, registry: &Registry, today: NaiveDate) -> Res
             let brand = name_of(offer.brand_id);
             out.push_str(&format!(
                 "  accepted: {} | {} | {:?}{}{}\n",
-                offer.title(&grantor.name),
+                offer.title(&grantor.name, &brand),
                 brand,
                 offer.tiers,
                 offer

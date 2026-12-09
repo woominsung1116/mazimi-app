@@ -5,8 +5,11 @@
 //! - an offer seen on two reads at least [`STABLE_AFTER`] apart becomes a
 //!   programme of its grantor (review H3: provider, company and sponsor
 //!   are the grantor; the redeem brand is `redeemable_at`; no logo), titled
-//!   by the template, with the condition from the grantor's holder key plus
-//!   the row's verbatim restriction (C2), ending at its stated end (KST);
+//!   with title, summary and condition in our own words from its structured
+//!   reading ([`door_display`]: the grantor's holder template, the redeem
+//!   brand, the value only when the row states nothing beyond it), ending
+//!   at its stated end (KST), and the row's line kept only as internal
+//!   `display_evidence`;
 //! - the same (issuer, redeem brand, value kind) already published by
 //!   another door is not published twice (H6);
 //! - the same row with a new period moves the end date (H8);
@@ -79,17 +82,103 @@ struct LedgerRow {
     starts_on: Option<NaiveDate>,
 }
 
-/// The display condition (review C2): the grantor's holder template, then
-/// the row's restriction verbatim.
-pub fn condition(
+/// The display condition of an issuer's offer (review C2, 12-09 MEDIUM-3):
+/// the grantor's holder template, never page text. `restricted`: the page
+/// narrows it further (an issuer line, a row's restriction), which the
+/// condition says in our words; the page's own line stays internal.
+pub fn condition(holder: &mazimi_core::holder::Holder, grantor: &str, restricted: bool) -> String {
+    let template = holder.field.condition_template(grantor);
+    if restricted {
+        format!("{template} · {DETAILS_ON_PAGE}")
+    } else {
+        template
+    }
+}
+
+/// The condition's note for an offer the page narrows beyond its template.
+pub const DETAILS_ON_PAGE: &str = "세부 조건은 공식 페이지에서 확인";
+
+/// One hub offer's stored reading (the ledger row).
+pub struct DoorReading<'a> {
+    pub quote: &'a str,
+    pub restriction: Option<&'a str>,
+    pub value_kind: &'a str,
+    pub value: &'a str,
+    pub upper_bound: bool,
+    pub tiers: &'a str,
+    pub ends_on: Option<NaiveDate>,
+}
+
+/// What a hub offer shows.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DoorDisplay {
+    pub title: String,
+    pub summary: String,
+    pub condition: String,
+}
+
+/// A hub offer's public text, in our own words from its structured reading
+/// (review 12-09 HIGH-1, MEDIUM-3): no row text in title, summary or
+/// condition. The value is shown only when the row states nothing beyond
+/// its brand, value and the word 할인 ([`super::rows::qualifier`]) and has
+/// no restriction; otherwise the summary says a discount exists and leaves
+/// condition and amount to the official page, and the condition carries
+/// [`DETAILS_ON_PAGE`]. Mirrored by
+/// 20261209600002_corporate_display_evidence_split.sql.
+pub fn door_display(
     holder: &mazimi_core::holder::Holder,
     grantor: &str,
-    restriction: Option<&str>,
-) -> String {
+    brand: &str,
+    row: &DoorReading<'_>,
+) -> DoorDisplay {
+    let won = row.value_kind == "krw";
+    let restricted = row.restriction.is_some_and(|r| !r.trim().is_empty())
+        || !super::rows::qualifier(row.quote, brand, won, row.value, row.upper_bound).is_empty();
+    let number = if won {
+        format!("{}원", super::rows::group_thousands(row.value))
+    } else {
+        format!("{}%", row.value)
+    };
+    let number = if row.upper_bound {
+        format!("최대 {number}")
+    } else {
+        number
+    };
+    let tiers = match row.tiers {
+        "every_tier_minimum" => super::rows::TierReading::EveryTierMinimum,
+        "every_tier_same" => super::rows::TierReading::EveryTierSame,
+        _ => super::rows::TierReading::Untiered,
+    };
+    let brand = brand.trim();
+    let shown = (!restricted).then_some(number.as_str());
+    let title = super::rows::title_for(grantor, brand, shown, tiers);
     let template = holder.field.condition_template(grantor);
-    match restriction.map(str::trim).filter(|r| !r.is_empty()) {
-        Some(r) => format!("{template} · {r}"),
-        None => template,
+    let place = if brand.is_empty() {
+        String::new()
+    } else {
+        format!("{brand}에서 ")
+    };
+    let mut summary = match shown {
+        Some(number) => format!("{template}은 {place}{number} 할인을 받을 수 있습니다."),
+        None => format!(
+            "{template}은 {place}할인 혜택을 받을 수 있습니다. 조건과 금액은 공식 페이지에서 확인해 주세요."
+        ),
+    };
+    if shown.is_some() && tiers == super::rows::TierReading::EveryTierMinimum {
+        summary.push_str(" 등급마다 할인이 다르며, 가장 낮은 등급 기준입니다.");
+    }
+    if let Some(end) = row.ends_on {
+        summary.push_str(&format!(
+            " {}년 {}월 {}일까지입니다.",
+            end.format("%Y"),
+            end.format("%-m"),
+            end.format("%-d")
+        ));
+    }
+    DoorDisplay {
+        title,
+        summary,
+        condition: condition(holder, grantor, restricted),
     }
 }
 
@@ -372,17 +461,34 @@ async fn write_programme(
     holder: &mazimi_core::holder::Holder,
     candidate: Uuid,
 ) -> Result<Uuid> {
-    let tiers = match row.tiers.as_str() {
-        "every_tier_minimum" => super::rows::TierReading::EveryTierMinimum,
-        "every_tier_same" => super::rows::TierReading::EveryTierSame,
-        _ => super::rows::TierReading::Untiered,
-    };
-    let title = super::rows::title_for(&door.grantor_name, &row.quote, tiers);
-    let condition = condition(holder, &door.grantor_name, row.restriction.as_deref());
-    let summary = match row.restriction.as_deref() {
+    // The row's line as the hub shows it: internal evidence, never shown.
+    let evidence = match row.restriction.as_deref() {
         Some(r) => format!("{} ({r})", row.quote),
         None => row.quote.clone(),
     };
+    let brand: String = sqlx::query_scalar("SELECT name FROM brands WHERE id = $1")
+        .bind(row.redeem_brand_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .unwrap_or_default();
+    let DoorDisplay {
+        title,
+        summary,
+        condition,
+    } = door_display(
+        holder,
+        &door.grantor_name,
+        &brand,
+        &DoorReading {
+            quote: &row.quote,
+            restriction: row.restriction.as_deref(),
+            value_kind: &row.value_kind,
+            value: &row.value,
+            upper_bound: row.upper_bound,
+            tiers: &row.tiers,
+            ends_on: row.ends_on,
+        },
+    );
     let source_id = format!("door:{}:{}", door.id, &row.offer_key[..24]);
     let program: Uuid = match row.program_id {
         Some(existing) => {
@@ -390,7 +496,9 @@ async fn write_programme(
                 "UPDATE programs SET is_active = true, program_status = 'always_open', source_health = 'current',
                                      retired_at = NULL, retirement_reason = NULL,
                                      title = $2, summary = $3, eligibility_condition = $4,
-                                     benefit_valid_until = $5, source_verified_at = now(), updated_at = now()
+                                     benefit_valid_until = $5, source_verified_at = now(), updated_at = now(),
+                                     normalized_payload = COALESCE(normalized_payload, '{}'::jsonb)
+                                         || jsonb_build_object('display_evidence', $6::text)
                  WHERE id = $1",
             )
             .bind(existing)
@@ -398,6 +506,7 @@ async fn write_programme(
             .bind(&summary)
             .bind(&condition)
             .bind(row.ends_on.and_then(end_of_kst_day))
+            .bind(&evidence)
             .execute(&mut **tx)
             .await?;
             existing
@@ -419,7 +528,8 @@ async fn write_programme(
         .bind(&door.entry_url)
         .bind(&condition)
         .bind(row.ends_on.and_then(end_of_kst_day))
-        .bind(json!({"display": "verbatim", "door": {"door_id": door.id, "offer_key": row.offer_key, "tiers": row.tiers}}))
+        .bind(json!({"display": "verbatim", "display_evidence": evidence,
+                     "door": {"door_id": door.id, "offer_key": row.offer_key, "tiers": row.tiers}}))
         .bind(json!({"door_offer": {"quote": row.quote, "restriction": row.restriction, "value_kind": row.value_kind,
                                     "value": row.value, "upper_bound": row.upper_bound}}))
         .fetch_one(&mut **tx)
@@ -779,4 +889,115 @@ pub async fn rediscover(
         tx.commit().await?;
     }
     Ok(replaced)
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::{door_display, DoorReading};
+
+    fn reading<'a>(
+        quote: &'a str,
+        kind: &'a str,
+        value: &'a str,
+        upper: bool,
+        tiers: &'a str,
+    ) -> DoorReading<'a> {
+        DoorReading {
+            quote,
+            restriction: None,
+            value_kind: kind,
+            value,
+            upper_bound: upper,
+            tiers,
+            ends_on: None,
+        }
+    }
+
+    /// Review 12-09: a door offer's public text is written from its
+    /// structured reading, never the hub's row line, and shows the value only
+    /// when the row states nothing beyond brand, value and 할인.
+    #[test]
+    fn a_door_offer_is_shown_in_our_own_words() {
+        let holder = mazimi_core::holder::Holder::parse("telecom_carrier:skt").expect("holder key");
+        let plain = door_display(
+            &holder,
+            "SK텔레콤",
+            "공차",
+            &reading("공차 10% 할인", "discount_percent", "10", false, "untiered"),
+        );
+        assert_eq!(plain.title, "SK텔레콤 · 공차 10% 할인");
+        assert_eq!(
+            plain.summary,
+            "SK텔레콤 휴대폰 이용 고객은 공차에서 10% 할인을 받을 수 있습니다."
+        );
+        assert_eq!(plain.condition, "SK텔레콤 휴대폰 이용 고객");
+        let mut tiered = reading(
+            "CGV 최대 4,000원 할인",
+            "krw",
+            "4000",
+            true,
+            "every_tier_minimum",
+        );
+        tiered.ends_on = chrono::NaiveDate::from_ymd_opt(2026, 12, 31);
+        let tiered = door_display(&holder, "SK텔레콤", "CGV", &tiered);
+        assert_eq!(
+            tiered.title,
+            "SK텔레콤 · CGV 최대 4,000원 할인 (등급별 최솟값)"
+        );
+        assert_eq!(
+            tiered.summary,
+            "SK텔레콤 휴대폰 이용 고객은 CGV에서 최대 4,000원 할인을 받을 수 있습니다. 등급마다 할인이 다르며, 가장 낮은 등급 기준입니다. 2026년 12월 31일까지입니다."
+        );
+        // A qualifier, a restriction or a brand printed under another name
+        // narrows the offer: no number, no row text, the page decides.
+        let card = mazimi_core::holder::Holder::parse("card_issuers:kb").expect("holder key");
+        for (holder, grantor, brand, quote, restriction) in [
+            (&holder, "SK텔레콤", "공차", "공차 할인형 10% 할인", None),
+            (
+                &card,
+                "KB국민카드",
+                "LG전자",
+                "LGE.COM 특정품목 7% 청구할인",
+                None,
+            ),
+            (
+                &card,
+                "KB국민카드",
+                "쿠팡",
+                "쿠팡 10% 할인 가맹점 첫결제 고객",
+                None,
+            ),
+            (
+                &card,
+                "KB국민카드",
+                "쿠팡",
+                "쿠팡 10% 할인",
+                Some("온라인 결제 시"),
+            ),
+        ] {
+            let mut row = reading(quote, "discount_percent", "10", false, "untiered");
+            row.restriction = restriction;
+            let shown = door_display(holder, grantor, brand, &row);
+            assert_eq!(shown.title, format!("{grantor} · {brand} 할인"), "{quote}");
+            assert!(
+                !shown.summary.chars().any(|c| c.is_ascii_digit()),
+                "{shown:?}"
+            );
+            assert!(
+                shown
+                    .summary
+                    .ends_with("조건과 금액은 공식 페이지에서 확인해 주세요."),
+                "{shown:?}"
+            );
+            assert!(
+                shown.condition.ends_with(super::DETAILS_ON_PAGE),
+                "{shown:?}"
+            );
+            for text in [&shown.title, &shown.summary, &shown.condition] {
+                for word in ["할인형", "특정품목", "첫결제", "온라인", "LGE.COM"] {
+                    assert!(!text.contains(word), "{text}");
+                }
+            }
+        }
+    }
 }

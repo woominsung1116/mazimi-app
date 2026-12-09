@@ -122,21 +122,74 @@ impl RowOffer {
         }
     }
 
-    /// The title: see [`title_for`].
-    pub fn title(&self, grantor: &str) -> String {
-        title_for(grantor, &self.quote, self.tiers)
+    /// The title: see [`title_for`]. `brand`: the redeem brand's registry
+    /// name.
+    pub fn title(&self, grantor: &str, brand: &str) -> String {
+        let shown = qualifier(
+            &self.quote,
+            brand,
+            self.kind == ValueKind::Won,
+            &self.value,
+            self.upper_bound,
+        )
+        .is_empty()
+        .then(|| self.value_text());
+        title_for(grantor, brand, shown.as_deref(), self.tiers)
     }
 }
 
-/// The hub offer title: `{grantor} · {row line}`, the line exactly as the
-/// row shows it (its restriction — "특정품목", "가맹점 첫결제 고객",
-/// "최대" — stays with the value), and `(등급별 최솟값)` when tiers differ
-/// and the statement is the lowest tier's. Never starts with the redeem
-/// brand (the issuer trigger, 20261107000001).
-pub fn title_for(grantor: &str, line: &str, tiers: TierReading) -> String {
-    match tiers {
-        TierReading::EveryTierMinimum => format!("{grantor} · {line} (등급별 최솟값)"),
-        _ => format!("{grantor} · {line}"),
+/// What a hub row states beyond its brand, its value and the word 할인
+/// (review 12-09 HIGH-1): the row line with the redeem brand's registry
+/// name, the stored value (and `최대` for an upper bound) and every `할인`
+/// taken out, keeping only letters and digits (ASCII and Hangul syllables).
+/// Empty: the number stands alone and may be shown. Anything left ("할인형",
+/// "특정품목", "신규 가입 고객", a brand printed under another name) narrows
+/// the offer, so the number is not shown in our words. A won value matches
+/// with or without thousands separators. Mirrored by
+/// 20261209600002_corporate_display_evidence_split.sql; the equivalence
+/// test runs both on the same rows.
+pub fn qualifier(quote: &str, brand: &str, won: bool, value: &str, upper_bound: bool) -> String {
+    let mut rest = quote.to_string();
+    let brand = brand.trim();
+    if !brand.is_empty() {
+        rest = rest.replace(brand, " ");
+    }
+    let number = if won {
+        let digits: Vec<String> = value
+            .chars()
+            .map(|c| regex::escape(&c.to_string()))
+            .collect();
+        format!(r"{}\s*원", digits.join(",?"))
+    } else {
+        format!(r"{}\s*%", regex::escape(value))
+    };
+    if let Ok(pattern) = Regex::new(&format!(r"(^|[^0-9.,]){number}")) {
+        rest = pattern.replace_all(&rest, "${1} ").into_owned();
+    }
+    if upper_bound {
+        rest = rest.replace("최대", " ");
+    }
+    rest.replace("할인", " ")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || ('가'..='힣').contains(c))
+        .collect()
+}
+
+/// The hub offer title from structured values (review 12-09 MEDIUM-3: no
+/// row text in a title): `{grantor} · {brand} {value} 할인`, with
+/// `(등급별 최솟값)` when tiers differ and the value is the lowest tier's;
+/// `{grantor} · {brand} 할인` when the row narrows the offer (`shown` is
+/// `None`, see [`qualifier`]). Never starts with the redeem brand (the
+/// issuer trigger, 20261107000001).
+pub fn title_for(grantor: &str, brand: &str, shown: Option<&str>, tiers: TierReading) -> String {
+    let what = [brand.trim(), shown.unwrap_or_default(), "할인"]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    match (shown, tiers) {
+        (Some(_), TierReading::EveryTierMinimum) => format!("{grantor} · {what} (등급별 최솟값)"),
+        _ => format!("{grantor} · {what}"),
     }
 }
 

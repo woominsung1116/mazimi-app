@@ -59,6 +59,8 @@ pub enum ServiceError {
     RetirementNoteRequired,
     #[error("the offer is held by a publisher opt-out")]
     PublisherOptOut,
+    #[error("a curated offer has no page evidence yet")]
+    CuratedWithoutEvidence,
     #[error("source review storage operation failed")]
     Storage(#[from] sqlx::Error),
     #[error("source review operational-event update failed")]
@@ -143,6 +145,38 @@ pub async fn review_program_source(
     }
     if monitor.verification_state != "current" && hold.is_none() {
         return Err(ServiceError::InvalidState);
+    }
+
+    // A curated row (text written by a person) on an evidence-watched
+    // source: approving it re-baselines its facts on the page as it reads
+    // now (`evidence::rebaseline_curated`), so the next evidence pass adopts
+    // and confirms them instead of hiding the row again. With no fact at
+    // all there is nothing to confirm and the next pass would hide it, so it
+    // stays held until a fresh extraction has recorded its first facts.
+    let (curated, evidence_auto, facts) = sqlx::query_as::<_, (bool, bool, i64)>(
+        "SELECT COALESCE(p.normalized_payload->>'display' = 'curated', false),
+                EXISTS (SELECT 1 FROM program_source_monitors m
+                        WHERE m.program_id = p.id AND m.candidate_id = $2
+                          AND m.verification_mode = 'evidence_auto'),
+                (SELECT count(*) FROM corporate_offer_facts f
+                 WHERE f.program_id = p.id AND f.status <> 'retired')
+         FROM programs p WHERE p.id = $1",
+    )
+    .bind(command.program_id)
+    .bind(command.candidate_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    let rebaseline = curated && evidence_auto && command.resolution != Resolution::Retired;
+    if rebaseline && facts == 0 {
+        return Err(ServiceError::CuratedWithoutEvidence);
+    }
+    if rebaseline {
+        mazimi_worker::corporate_auto::evidence::rebaseline_curated(
+            &mut tx,
+            command.program_id,
+            command.candidate_id,
+        )
+        .await?;
     }
 
     let resolution = command.resolution.as_str();

@@ -1640,6 +1640,12 @@ fn map_source_review_error(error: SourceReviewServiceError) -> ApiError {
                 json!({ "error": "This offer is held by a publisher opt-out; lift the opt-out instead" }),
             ),
         ),
+        SourceReviewServiceError::CuratedWithoutEvidence => (
+            StatusCode::CONFLICT,
+            Json(
+                json!({ "error": "This curated offer has no page evidence yet; it stays held until a fresh extraction records it" }),
+            ),
+        ),
         SourceReviewServiceError::Storage(error) => crate::errors::internal_error(error),
         SourceReviewServiceError::OperationalEvent(error) => crate::errors::internal_error(error),
     }

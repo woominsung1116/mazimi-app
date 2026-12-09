@@ -208,6 +208,20 @@ pub fn program_buttons(
 }
 
 /// The route to the checklist screen ("체크리스트").
+/// Where a notice answer's passages come from: "공고 원문" only when every
+/// passage is a collected notice's original text (`Passage::original`); a
+/// row written in our own words (a corporate offer) is "등록된 공고 내용".
+fn quoted_from(answer: &Value) -> &'static str {
+    let original = answer["passages"]
+        .as_array()
+        .is_some_and(|passages| passages.iter().all(|p| p["original"] == true));
+    if original {
+        "공고 원문"
+    } else {
+        "등록된 공고 내용"
+    }
+}
+
 fn checklist_route(id: Uuid) -> SuggestedAction {
     SuggestedAction {
         kind: "prepare_application".into(),
@@ -399,7 +413,8 @@ fn sentence(result: &ToolResult) -> Option<String> {
                     .count();
                 if others > 0 {
                     line.push_str(&format!(
-                        " 다른 질문은 공고 원문에서 관련 문장 {others}개를 그대로 옮겼어요."
+                        " 다른 질문은 {}에서 관련 문장 {others}개를 그대로 옮겼어요.",
+                        quoted_from(answer)
                     ));
                 }
                 return Some(line);
@@ -410,7 +425,8 @@ fn sentence(result: &ToolResult) -> Option<String> {
                 format!("‘{title}’ 공고에서 관련 문장을 찾지 못했어요. 공식 공고를 확인해 주세요.")
             } else {
                 format!(
-                    "‘{title}’ 공고 원문에서 관련 문장 {}개를 그대로 옮겼어요.",
+                    "‘{title}’ {}에서 관련 문장 {}개를 그대로 옮겼어요.",
+                    quoted_from(answer),
                     answer["passages"].as_array().map_or(0, Vec::len)
                 )
             }
@@ -1209,6 +1225,22 @@ mod tests {
             "{:?}",
             message.suggested_actions
         );
+    }
+
+    /// Review 12-09: a notice answer calls its passages 원문 only when each
+    /// is a collected notice's original; a row written in our own words
+    /// (a curated corporate offer, "마지미에 등록된 공고 내용") is not.
+    #[test]
+    fn a_curated_row_is_never_quoted_as_the_original() {
+        use serde_json::json;
+        let original = json!({"passages": [{"source_label": "온통청년 · 요약", "original": true}]});
+        // A label is display text; the flag decides.
+        let ours = json!({"passages": [{"source_label": "공고 원문 · 요약", "original": false}]});
+        let mixed = json!({"passages": [{"source_label": "온통청년 · 요약", "original": true},
+                                        {"source_label": "등록 내용 · 조건", "original": false}]});
+        assert_eq!(super::quoted_from(&original), "공고 원문");
+        assert_eq!(super::quoted_from(&ours), "등록된 공고 내용");
+        assert_eq!(super::quoted_from(&mixed), "등록된 공고 내용");
     }
 
     /// The calendar button offers exactly what `add_to_calendar` cards

@@ -396,8 +396,10 @@ async fn hub_offer_written_as_sponsor_and_redeem() {
     let Some((program, title, provider, company, logo, official, condition, health)) = row else {
         panic!("공차 was never published: {second:?}");
     };
-    // The row line (review H-2): the membership type stays with the value.
-    assert_eq!(title, "SK텔레콤 · 공차 할인형 10% 할인");
+    // Review 12-09 HIGH-1, MEDIUM-3: the row states a membership type
+    // ("할인형") beyond brand and value, so neither title nor summary shows
+    // the number; the row line stays internal.
+    assert_eq!(title, "SK텔레콤 · 공차 할인");
     assert_eq!(
         (provider.as_str(), company.as_str()),
         ("SK텔레콤", "SK텔레콤")
@@ -405,8 +407,30 @@ async fn hub_offer_written_as_sponsor_and_redeem() {
     assert_eq!(logo, None);
     assert_eq!(official, url);
     assert!(!official.contains('?'), "no affiliate parameter");
-    assert_eq!(condition.as_deref(), Some("SK텔레콤 휴대폰 이용 고객"));
+    assert_eq!(
+        condition.as_deref(),
+        Some("SK텔레콤 휴대폰 이용 고객 · 세부 조건은 공식 페이지에서 확인")
+    );
     assert_eq!(health, "current");
+    // Review 12-09: the public summary is ours; the hub's row line is
+    // internal evidence.
+    let (summary, evidence): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT summary, normalized_payload->>'display_evidence' FROM programs WHERE id = $1",
+    )
+    .bind(program)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        summary.as_deref(),
+        Some("SK텔레콤 휴대폰 이용 고객은 공차에서 할인 혜택을 받을 수 있습니다. 조건과 금액은 공식 페이지에서 확인해 주세요.")
+    );
+    assert!(
+        evidence
+            .as_deref()
+            .is_some_and(|e| e.contains("할인형 10% 할인")),
+        "{evidence:?}"
+    );
     let links: Vec<String> = sqlx::query_scalar(
         "SELECT b.name || ':' || pb.relationship_type FROM program_brands pb JOIN brands b ON b.id = pb.brand_id
          WHERE pb.program_id = $1 ORDER BY 1",

@@ -3,7 +3,7 @@
 
 use super::registry::tests::fixture_registry;
 use super::registry::Registry;
-use super::rows::{read_hub, row_period, HubRead, RowOffer, TierReading, ValueKind};
+use super::rows::{qualifier, read_hub, row_period, HubRead, RowOffer, TierReading, ValueKind};
 use chrono::NaiveDate;
 use uuid::Uuid;
 
@@ -93,8 +93,8 @@ fn t_membership_rows_are_read_by_tier() {
     assert_eq!(baskin.value, "30");
     assert_eq!(baskin.tiers, TierReading::EveryTierMinimum);
     assert_eq!(
-        baskin.title("SK텔레콤"),
-        "SK텔레콤 · 배스킨라빈스 할인형 싱글레귤러 30% 할인(1,290원) (등급별 최솟값)"
+        baskin.title("SK텔레콤", "배스킨라빈스"),
+        "SK텔레콤 · 배스킨라빈스 할인"
     );
     // The hidden tier letters, the badges, the other tier, the 적립형 group
     // and the "자세히 보기" button never enter the line; the membership type
@@ -154,10 +154,11 @@ fn kb_rows_bind_whole_names_and_read_their_period() {
     // the row does (review M-4: the online store, not every LG전자 shop).
     let lge = offer(&read, &registry, "LG전자").expect("LGE.COM row");
     assert_eq!(lge.quote, "LGE.COM 특정품목 7% 청구할인");
-    // The restriction stays in the title with its value.
+    // The row narrows the offer (an online store, specific items): the
+    // title names brand and discount, no row text and no number.
     assert_eq!(
-        lge.title("KB국민카드"),
-        "KB국민카드 · LGE.COM 특정품목 7% 청구할인"
+        lge.title("KB국민카드", "LG전자"),
+        "KB국민카드 · LG전자 할인"
     );
     // SSG닷컴 starts 11.19: not yet.
     assert_eq!(rejected(&read, &registry, "SSG닷컴"), ["not_started"]);
@@ -384,11 +385,16 @@ fn the_saved_hub_pages_accept_exactly_these_lines() {
     ] {
         let read = read_hub(&fixture(file), &registry, id(&registry, grantor), today());
         for o in &read.offers {
+            // The reading (row line and tier label), not the title, which
+            // is written from structured values.
+            let tier = if o.tiers == TierReading::EveryTierMinimum {
+                " (등급별 최솟값)"
+            } else {
+                ""
+            };
             lines.push(format!(
-                "{} | {:?} | {:?}",
-                o.title(grantor),
-                o.starts,
-                o.ends
+                "{grantor} · {}{tier} | {:?} | {:?}",
+                o.quote, o.starts, o.ends
             ));
         }
     }
@@ -639,8 +645,8 @@ fn a_sibling_restriction_stays_with_the_value() {
     );
     let read = kb_page(&rows);
     assert_eq!(
-        offer(&read, &registry, "쿠팡").map(|o| o.title("KB국민카드")),
-        Some("KB국민카드 · 쿠팡 10% 할인 신규 가입 고객".to_string())
+        offer(&read, &registry, "쿠팡").map(|o| o.title("KB국민카드", "쿠팡")),
+        Some("KB국민카드 · 쿠팡 할인".to_string())
     );
     assert_eq!(rejected(&read, &registry, "옥션"), ["statement_too_long"]);
 }
@@ -726,4 +732,48 @@ fn list_links_never_leave_the_host_or_follow_a_script() {
     }
     let good = format!("<ul>{}</ul>", rows(&|i| format!("/news/{i}")));
     assert_eq!(super::rows::row_links(&good, &page, 40).len(), 6);
+}
+
+/// Review 12-09 HIGH-1: what a row states beyond brand, value and 할인.
+#[test]
+fn a_qualifier_is_whatever_the_row_says_beyond_brand_value_and_discount() {
+    assert_eq!(qualifier("공차 10% 할인", "공차", false, "10", false), "");
+    assert_eq!(
+        qualifier("CGV 최대 4,000원 할인", "CGV", true, "4000", true),
+        ""
+    );
+    assert_eq!(
+        qualifier("CGV 최대 4000 원 할인", "CGV", true, "4000", true),
+        ""
+    );
+    assert_eq!(
+        qualifier("공차 9.5% 할인!", "공차", false, "9.5", false),
+        ""
+    );
+    assert_eq!(
+        qualifier("공차 할인형 10% 할인", "공차", false, "10", false),
+        "형"
+    );
+    assert_eq!(
+        qualifier("쿠팡 최대 50% 즉시할인", "쿠팡", false, "50", true),
+        "즉시"
+    );
+    // "최대" is part of the value only when stored as an upper bound.
+    assert_eq!(
+        qualifier("공차 최대 10% 할인", "공차", false, "10", false),
+        "최대"
+    );
+    // Another value, another number, a brand printed under another name.
+    assert_eq!(
+        qualifier("공차 110% 할인", "공차", false, "10", false),
+        "110"
+    );
+    assert_eq!(
+        qualifier("CGV 4,000원 할인 (1만원 이상)", "CGV", true, "4000", false),
+        "1만원이상"
+    );
+    assert_eq!(
+        qualifier("LGE.COM 7% 할인", "LG전자", false, "7", false),
+        "LGECOM"
+    );
 }

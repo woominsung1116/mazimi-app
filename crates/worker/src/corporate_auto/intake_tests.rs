@@ -97,11 +97,13 @@ fn a_real_offer_passes_with_a_verbatim_display() {
     )
     .unwrap();
     assert_eq!(checked.title, "Ableton 학생 50% 할인");
+    // The page's sentence is internal evidence; the summary is ours.
     assert!(
-        checked.summary.contains("50% discount"),
+        checked.evidence.contains("50% discount"),
         "{}",
-        checked.summary
+        checked.evidence
     );
+    assert!(!checked.summary.contains("원문"), "{}", checked.summary);
     assert!(checked.offer.audience.contains(&"student"));
     assert!(checked
         .quotes
@@ -551,14 +553,24 @@ async fn a_new_offer_waits_a_day_then_publishes_hidden_for_the_evidence_job() {
     // Live: a hidden programme the evidence job owns.
     pass(&pool, Mode::Live, &[c]).await;
     assert_eq!(last(&pool, c).await, ("published".into(), "publish".into()));
-    let (program_id, active, title, summary, status): (Uuid, bool, String, String, String) = sqlx::query_as(
-        "SELECT id, is_active, title, summary, program_status FROM programs WHERE source_id = 'intake:' || $1::text",
+    let (program_id, active, title, summary, status, evidence): (Uuid, bool, String, String, String, Option<String>) = sqlx::query_as(
+        "SELECT id, is_active, title, summary, program_status, normalized_payload->>'display_evidence'
+         FROM programs WHERE source_id = 'intake:' || $1::text",
     )
     .bind(c).fetch_one(&pool).await.unwrap();
     assert!(!active, "nothing is shown before the evidence job confirms");
     assert_eq!(status, "review_required");
     assert_eq!(title, "Ableton 학생 50% 할인");
-    assert!(summary.contains("50% discount"));
+    // Review 12-09: a newly published offer's public summary is our Korean
+    // sentence; the quoted page text lives only in the internal evidence.
+    assert!(!summary.contains("원문"), "{summary}");
+    assert!(!summary.contains("50% discount"), "{summary}");
+    assert!(
+        evidence
+            .as_deref()
+            .is_some_and(|e| e.contains("원문:") && e.contains("50% discount")),
+        "{evidence:?}"
+    );
     let (mode, state): (String, String) = sqlx::query_as(
         "SELECT verification_mode, verification_state FROM program_source_monitors WHERE program_id = $1",
     )
@@ -1018,8 +1030,10 @@ fn restricting_clauses_are_carried_verbatim_as_notes() {
     ] {
         let checked = decide(&plain_page(&format!("{OFFER}{extra}")), "https://www.ableton.com/en/shop/education/", "Ableton")
             .unwrap_or_else(|e| panic!("{label}: {e}"));
-        assert!(checked.summary.contains("Students get a 50% discount"), "{label}: {}", checked.summary);
-        assert!(checked.summary.contains(condition), "{label} lost its condition: {}", checked.summary);
+        // Carried in the internal evidence; the public summary is ours.
+        assert!(checked.evidence.contains("Students get a 50% discount"), "{label}: {}", checked.evidence);
+        assert!(checked.evidence.contains(condition), "{label} lost its condition: {}", checked.evidence);
+        assert!(!checked.summary.contains("원문"), "{label}: {}", checked.summary);
     }
     // A long page is no reason to refuse.
     let long = plain_page(&format!(
@@ -1033,8 +1047,8 @@ fn restricting_clauses_are_carried_verbatim_as_notes() {
     )
     .unwrap();
     assert!(
-        !checked.summary.contains("instruments, effects"),
-        "only claims and conditions are shown"
+        !checked.evidence.contains("instruments, effects"),
+        "only claims and conditions are kept"
     );
 }
 
@@ -1331,10 +1345,10 @@ fn someone_elses_offer_is_not_the_pages_offer() {
     let checked = decide(&imgbot, "https://imgbot.net/github-students", "Imgbot").unwrap();
     assert!(
         checked
-            .summary
+            .evidence
             .contains("Free image optimization for students"),
         "{}",
-        checked.summary
+        checked.evidence
     );
 }
 
@@ -2166,7 +2180,7 @@ async fn a_door_page_publishes_its_issuer_offer_through_intake() {
     );
     assert_eq!(
         condition.as_deref(),
-        Some("SK텔레콤 휴대폰 이용 고객 · 대상: T 멤버십 할인형 고객")
+        Some("SK텔레콤 휴대폰 이용 고객 · 세부 조건은 공식 페이지에서 확인")
     );
     assert_eq!(scope.as_deref(), Some("general"));
     // The lead never claims a student audience the page does not name.
@@ -2309,7 +2323,7 @@ async fn brand_scope_offer_returns_after_hold() {
     assert!(active, "restored by the publish gate");
     assert_eq!(
         condition.as_deref(),
-        Some("SK텔레콤 휴대폰 이용 고객 · 대상: T 멤버십 할인형 고객")
+        Some("SK텔레콤 휴대폰 이용 고객 · 세부 조건은 공식 페이지에서 확인")
     );
     retire(&pool, &f).await;
 }

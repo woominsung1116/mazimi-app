@@ -150,9 +150,11 @@ async fn issuer_seeds_are_hidden_issuer_offers_with_their_condition_and_evidence
             !active && status == "review_required",
             "{title}: hidden until confirmed"
         );
+        // Written in our words by 20261209600001 (the seed stored the
+        // page's sentence).
         assert_eq!(
             condition.as_deref(),
-            Some("만 34세 이하 베스트/ 라이트 요금제 가입 고객님께 제공됩니다.")
+            Some("만 34세 이하 SK텔레콤 베스트, 라이트 요금제 이용 고객")
         );
         assert!(
             brands.contains(&"SK텔레콤:sponsor".to_string()),

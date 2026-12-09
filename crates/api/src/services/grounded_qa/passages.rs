@@ -74,6 +74,9 @@ pub struct Passage {
     pub section: PassageSection,
     pub kind: PassageKind,
     pub source_label: String,
+    /// The passage is a collected public notice's own text (its label says
+    /// 공고 원문); false for a row in our own words and for a record.
+    pub original: bool,
     pub captured_at: Option<DateTime<Utc>>,
     /// Set when an operator approved a quote inside this passage.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -228,6 +231,7 @@ impl Builder<'_> {
                 section,
                 kind: PassageKind::OfficialText,
                 source_label: source_label.clone(),
+                original: crate::services::evidence::is_original(self.program),
                 captured_at: self.program.last_synced_at,
                 approved_at: None,
             });
@@ -287,6 +291,7 @@ fn records(program: &Program) -> Vec<Passage> {
         section,
         kind: PassageKind::Record,
         source_label: format!("마지미 등록 정보 · {label}"),
+        original: false,
         captured_at: Some(program.updated_at),
         approved_at: None,
     };
@@ -417,6 +422,7 @@ pub fn build(program: &Program, evidence: &[CheckEvidence]) -> Vec<Passage> {
             section,
             kind: PassageKind::ApprovedQuote,
             source_label: item.source_label.clone(),
+            original: crate::services::evidence::is_original(program),
             captured_at: item.captured_at,
             approved_at: item.approved_at,
         });

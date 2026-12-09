@@ -582,6 +582,14 @@ pub enum Published {
     Refused(String),
     /// Side-table rows shown on the detail page that cannot be re-checked.
     SideData(Vec<String>),
+    /// A curated row (`display = 'curated'`): the new evidence replaced its
+    /// facts and monitor baseline, its text stayed, and it waits hidden
+    /// under a `curated_review` hold for a person to approve the text
+    /// against the page.
+    HeldForReview {
+        program_id: Uuid,
+        facts: usize,
+    },
 }
 
 impl Published {
@@ -591,6 +599,10 @@ impl Published {
                 json!({"outcome": "restored", "program_id": program_id, "facts": facts})
             }
             Self::Refused(reason) => json!({"outcome": "refused", "reason": reason}),
+            Self::HeldForReview { program_id, facts } => {
+                json!({"outcome": "held_for_review", "reason": CURATED_HELD,
+                       "program_id": program_id, "facts": facts})
+            }
             Self::SideData(tables) => {
                 json!({"outcome": "refused", "reason": "unverified_side_data",
                                              "side_tables": tables})
@@ -727,22 +739,32 @@ pub fn verify_public_fields(
     page_text: &str,
     page_url: &str,
 ) -> Result<(), String> {
-    verify_fields(programme, offer, quotes, "", page_text, page_url, false)
+    verify_fields(programme, offer, quotes, "", page_text, page_url, None)
 }
 
-/// Gate 4 for the verbatim display (§25): the shown title carries no value
-/// or claim and the shown summary is the page's own sentences; every other
-/// public field is checked as in [`verify_public_fields`].
+/// Gate 4 for the verbatim display (§25, §28): the shown title carries no
+/// value or claim, the shown summary is exactly the Korean template of the
+/// facts ([`korean_summary`]), and `evidence` (the internal record of
+/// [`compose_display`], never shown) holds the page's own sentences and
+/// every condition, checked by [`display_invariant`]; every other public
+/// field is checked as in [`verify_public_fields`].
 pub fn verify_verbatim_fields(
     programme: &PublicProgramme,
     offer: &Offer,
     quotes: &[&str],
+    evidence: &str,
     page_html: &str,
     page_text: &str,
     page_url: &str,
 ) -> Result<(), String> {
     verify_fields(
-        programme, offer, quotes, page_html, page_text, page_url, true,
+        programme,
+        offer,
+        quotes,
+        page_html,
+        page_text,
+        page_url,
+        Some(evidence),
     )
 }
 
@@ -762,10 +784,12 @@ pub fn summary_quotes(offer: &Offer) -> Vec<&str> {
 }
 
 /// The part of a stored condition the page must show (verify finding F5):
-/// under brand scope with an issuer the condition is `{template} · {issuer
-/// line}`; the template is server text, re-derived from the issuer's
-/// holder key and compared, and only the issuer line is the page's. Any
-/// other condition is the page's whole.
+/// under brand scope with an issuer the condition is the issuer's holder
+/// template, now followed by our note that the page states the details
+/// (`doors::lifecycle::condition`, review 12-09 MEDIUM-3) and, on rows
+/// written before, by the issuer line. Template and note are server text,
+/// re-derived and compared; only an issuer line is the page's. Any other
+/// condition is the page's whole.
 fn condition_page_part(text: &str, offer: &Offer) -> Result<String, ()> {
     let (Some(_), Some(issuer)) = (&offer.scope_brand, &offer.issuer) else {
         return Ok(text.to_string());
@@ -776,6 +800,7 @@ fn condition_page_part(text: &str, offer: &Offer) -> Result<String, ()> {
         return Err(());
     };
     match rest.strip_prefix(" · ") {
+        Some(super::doors::lifecycle::DETAILS_ON_PAGE) => Ok(String::new()),
         Some(line) => Ok(line.to_string()),
         None if rest.is_empty() => Ok(String::new()),
         None => Err(()),
@@ -789,7 +814,7 @@ fn verify_fields(
     page_html: &str,
     page_text: &str,
     page_url: &str,
-    verbatim: bool,
+    evidence: Option<&str>,
 ) -> Result<(), String> {
     let refuse = |field: &str| Err(format!("unverified_field:{field}"));
     for (field, empty) in [
@@ -822,7 +847,7 @@ fn verify_fields(
         programme.title,
         programme.summary.as_deref().unwrap_or("")
     );
-    if verbatim {
+    if let Some(evidence) = evidence {
         let page = PageEvidence::from_visible_text(page_text);
         // The title is `{brand} {audience} {value}` from the facts; the brand
         // may carry digits (1Password, 11번가), nothing else may.
@@ -841,24 +866,34 @@ fn verify_fields(
         if !quotes.iter().all(|q| page.contains(q)) {
             return refuse("summary");
         }
-        if let Err(reason) =
-            display_invariant(summary, offer, page_html, page_text, &summary_quotes(offer))
-        {
+        if let Err(reason) = display_invariant(
+            evidence,
+            offer,
+            page_html,
+            page_text,
+            &summary_quotes(offer),
+        ) {
             return Err(format!("unverified_field:summary:{reason}"));
         }
+        // The public summary is our own Korean sentence only; the page's
+        // sentences stay in the evidence.
+        if korean_summary(offer).ok().as_deref() != Some(summary.trim()) {
+            return Err("unverified_field:summary:not_the_template".into());
+        }
         let aged = programme.min_age.is_some() || programme.max_age.is_some();
-        if audience_narrowed(summary, &offer.audience, aged) {
+        if audience_narrowed(evidence, &offer.audience, aged) {
             return Err("unverified_field:summary:audience_narrowed".into());
         }
     } else {
         displayed_values_evidenced(&displayed, quotes)?;
     }
-    let displayed = if verbatim {
-        displayed
-            .split_once(NOTES_LABEL)
-            .map_or(displayed.clone(), |(shown, _)| shown.to_string())
-    } else {
-        displayed
+    let displayed = match evidence {
+        Some(evidence) => {
+            let read = format!("{} {evidence}", programme.title);
+            read.split_once(NOTES_LABEL)
+                .map_or(read.clone(), |(claims, _)| claims.to_string())
+        }
+        None => displayed,
     };
     let audience: BTreeSet<&str> = offer.audience.iter().copied().collect();
     if super::bootstrap::audience_codes(&displayed)
@@ -867,7 +902,7 @@ fn verify_fields(
     {
         return refuse("audience");
     }
-    if !verbatim {
+    if evidence.is_none() {
         displayed_values_bound(&displayed, quotes, &offer.audience)?;
     }
     let page = PageEvidence::from_visible_text(page_text);
@@ -992,10 +1027,11 @@ pub(crate) fn is_question(text: &str) -> bool {
     DISPLAY_QUESTION.is_match(text)
 }
 
-/// Opens the original text of the offer's facts in a shown summary (§28):
+/// Opens the original text of the offer's facts in the display evidence
+/// (§28, internal, never shown):
 /// `{Korean summary} 원문: {fact sentences} 유의사항(원문): {conditions}`.
 pub const ORIGINAL_LABEL: &str = "원문:";
-/// Opens the offer's conditions, word for word, in a shown summary.
+/// Opens the offer's conditions, word for word, in the display evidence.
 pub const NOTES_LABEL: &str = "유의사항(원문):";
 
 /// The Korean word for whom the offer is for.
@@ -1782,8 +1818,10 @@ fn covering_sentences(lines: &[String], quote: &str) -> Option<Vec<String>> {
     )
 }
 
-/// The shown summary (§28): the Korean summary composed from the facts
-/// ([`korean_summary`]), then [`ORIGINAL_LABEL`] and the whole page
+/// The display evidence (§28), an internal record kept in
+/// `normalized_payload.display_evidence` and never shown (the public
+/// summary is [`korean_summary`] alone): the Korean summary composed from
+/// the facts, then [`ORIGINAL_LABEL`] and the whole page
 /// sentences that state each fact, then [`NOTES_LABEL`] and every condition
 /// of the offer ([`offer_condition`]) in its section, word for word. Refused only when a fact is not in the
 /// section (`fact_missing`), when a restriction cannot be shown word for
@@ -1952,8 +1990,9 @@ pub async fn publish(
     // display-only opt-out, or a programme created after it). Matched as
     // intake matches: the opt-out's source domains (or the host under its
     // domain), and the URL prefix on the source or the page read.
-    let Some((retired, optout)) = sqlx::query_as::<_, (bool, bool)>(
+    let Some((retired, curated, optout)) = sqlx::query_as::<_, (bool, bool, bool)>(
         "SELECT (p.retirement_reason IS NOT NULL OR p.program_status = 'closed'),
+                COALESCE(p.normalized_payload->>'display' = 'curated', false),
                 EXISTS (SELECT 1 FROM program_source_holds h WHERE h.program_id = p.id
                         AND h.resolved_at IS NULL AND h.hold_reason = 'publisher_optout')
                 OR EXISTS (
@@ -2032,7 +2071,7 @@ pub async fn publish(
     let Some(page_html) = page_html else {
         return Ok(Published::Refused("page_html_missing".into()));
     };
-    let display = match compose_display(page_html, offer) {
+    let evidence = match compose_display(page_html, offer) {
         Ok(text) => text,
         Err(reason) => return Ok(Published::Refused(format!("display:{reason}"))),
     };
@@ -2041,17 +2080,51 @@ pub async fn publish(
         Ok(title) => title,
         Err(reason) => return Ok(Published::Refused(format!("display:{reason}"))),
     };
-    shown.summary = Some(display);
+    shown.summary = match korean_summary(offer) {
+        Ok(summary) => Some(summary),
+        Err(reason) => return Ok(Published::Refused(format!("display:{reason}"))),
+    };
     shown.benefit_amount_monthly = None;
     shown.benefit_amount_semester = None;
     shown.benefit_amount_once = None;
-    if let Err(reason) =
-        verify_verbatim_fields(&shown, offer, &quotes, page_html, page_text, page_url)
-    {
+    // A curated row's own text columns were written by a person and are not
+    // the page's: the extraction is verified as it would stand alone.
+    if curated {
+        shown.eligibility_condition = None;
+        shown.application_method = None;
+        shown.submission_documents = None;
+        shown.screening_method = None;
+        shown.application_steps = None;
+        shown.benefit_conditions = None;
+    }
+    if let Err(reason) = verify_verbatim_fields(
+        &shown, offer, &quotes, &evidence, page_html, page_text, page_url,
+    ) {
         return Ok(Published::Refused(reason));
     }
 
     let mut savepoint = tx.begin().await?;
+    // A curated row's title, summary and conditions were written by a
+    // person (`display = 'curated'`); no automatic path rewrites or shows
+    // them. The verified extraction still becomes its evidence (facts and
+    // monitor baseline), so after a person approves the text in a source
+    // review the next evidence pass confirms it instead of hiding it again.
+    if curated {
+        hold_curated_for_review(
+            &mut savepoint,
+            candidate_id,
+            program_id,
+            &quotes,
+            page_hash,
+            &evidence,
+        )
+        .await?;
+        savepoint.commit().await?;
+        return Ok(Published::HeldForReview {
+            program_id,
+            facts: quotes.len(),
+        });
+    }
     match write_and_restore(
         &mut savepoint,
         candidate_id,
@@ -2059,6 +2132,7 @@ pub async fn publish(
         &quotes,
         page_hash,
         &shown,
+        &evidence,
     )
     .await?
     {
@@ -2088,25 +2162,42 @@ async fn write_and_restore(
     quotes: &[&str],
     page_hash: Option<&str>,
     shown: &PublicProgramme,
+    evidence: &str,
 ) -> Result<std::result::Result<(), String>> {
+    // The page's sentences go to the internal evidence, never the summary;
+    // a curated row is never rewritten.
     let shown_written = sqlx::query(
         "UPDATE programs SET title = $2, summary = $3, benefit_amount_monthly = NULL,
                 benefit_amount_semester = NULL, benefit_amount_once = NULL,
                 normalized_payload = COALESCE(normalized_payload, '{}'::jsonb)
-                    || jsonb_build_object('display', 'verbatim'),
+                    || jsonb_build_object('display', 'verbatim', 'display_evidence', $4::text),
                 updated_at = now()
-         WHERE id = $1",
+         WHERE id = $1 AND normalized_payload->>'display' IS DISTINCT FROM 'curated'",
     )
     .bind(program_id)
     .bind(&shown.title)
     .bind(&shown.summary)
+    .bind(evidence)
     .execute(&mut **tx)
     .await?
     .rows_affected();
     if shown_written != 1 {
         return Ok(Err("restore_not_applied:display".into()));
     }
-    // The new evidence replaces the old; old facts are retired, not deleted.
+    if let Err(reason) = replace_facts(tx, program_id, quotes).await? {
+        return Ok(Err(reason));
+    }
+    restore(tx, candidate_id, program_id, page_hash).await
+}
+
+/// The new evidence replaces the old: old facts are retired, not deleted,
+/// and each quote is written as a published fact with no baseline, which
+/// the next evidence run adopts under the page it reads.
+async fn replace_facts(
+    tx: &mut Transaction<'_, Postgres>,
+    program_id: Uuid,
+    quotes: &[&str],
+) -> Result<std::result::Result<(), String>> {
     let old_quotes: Vec<String> = sqlx::query_scalar(
         "UPDATE corporate_offer_facts SET status = 'retired', last_outcome = 'superseded_by_reextract',
                 updated_at = now()
@@ -2148,7 +2239,83 @@ async fn write_and_restore(
             return Ok(Err("restore_not_applied:fact".into()));
         }
     }
-    restore(tx, candidate_id, program_id, page_hash).await
+    Ok(Ok(()))
+}
+
+/// The `reason` of [`Published::HeldForReview`].
+pub(crate) const CURATED_HELD: &str = "curated_held_for_review";
+
+/// A curated row's half of a publish: the facts and the monitor baseline
+/// take the new evidence (the page's sentences go to the internal
+/// `display_evidence`), the public text is left as written, and the row
+/// stays hidden under a `curated_review` hold, which only a source review
+/// lifts ([`super::reverify::ONLY_OWN_FLOW_LIFTS`]).
+async fn hold_curated_for_review(
+    tx: &mut Transaction<'_, Postgres>,
+    candidate_id: Uuid,
+    program_id: Uuid,
+    quotes: &[&str],
+    page_hash: Option<&str>,
+    evidence: &str,
+) -> Result<()> {
+    if let Err(reason) = replace_facts(tx, program_id, quotes).await? {
+        anyhow::bail!("curated rebaseline failed: {reason}");
+    }
+    let check_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO benefit_source_checks (candidate_id, check_kind, content_hash, error_summary, review_status)
+         VALUES ($1, 'changed', $2, $3, 'pending') RETURNING id",
+    )
+    .bind(candidate_id)
+    .bind(page_hash)
+    .bind(CURATED_HELD)
+    .fetch_one(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO program_source_holds (program_id, candidate_id, source_check_id, hold_reason,
+                                           previous_is_active, previous_program_status)
+         SELECT p.id, $2, $3, 'curated_review', p.is_active, p.program_status FROM programs p WHERE p.id = $1
+         ON CONFLICT (program_id, candidate_id) WHERE resolved_at IS NULL
+         DO UPDATE SET hold_reason = 'curated_review', source_check_id = EXCLUDED.source_check_id",
+    )
+    .bind(program_id)
+    .bind(candidate_id)
+    .bind(check_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE programs
+         SET is_active = false, program_status = 'review_required',
+             normalized_payload = COALESCE(normalized_payload, '{}'::jsonb)
+                 || jsonb_build_object('display_evidence', $2::text),
+             updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(program_id)
+    .bind(evidence)
+    .execute(&mut **tx)
+    .await?;
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT quote_key FROM corporate_offer_facts WHERE program_id = $1 AND status <> 'retired' ORDER BY quote_key",
+    )
+    .bind(program_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE program_source_monitors
+         SET verification_state = 'current', evidence_page_hash = $3, evidence_verified_at = now(),
+             verified_at = now(), review_due_at = now() + make_interval(days => $5),
+             evidence_set_hash = $4, change_detected_at = NULL, last_error = NULL, updated_at = now()
+         WHERE program_id = $1 AND candidate_id = $2 AND verification_mode = 'evidence_auto'",
+    )
+    .bind(program_id)
+    .bind(candidate_id)
+    .bind(page_hash)
+    .bind(hex(&Sha256::digest(keys.join(",").as_bytes())))
+    .bind(EVIDENCE_MAX_AGE_DAYS as i32)
+    .execute(&mut **tx)
+    .await?;
+    crate::source_monitoring::refresh_program_health(tx, candidate_id).await?;
+    Ok(())
 }
 
 /// The `benefit_source_checks.error_summary` of a fresh-extraction
@@ -2412,7 +2579,7 @@ mod r5_gate {
         let programme = PublicProgramme {
             program_type: "corporate_benefit".into(),
             title: korean_title(brand, &offer).map_err(|r| format!("title:{r}"))?,
-            summary: Some(display.clone()),
+            summary: Some(korean_summary(&offer).map_err(|r| format!("summary:{r}"))?),
             official_url: Some("https://shop.example.com/student".into()),
             application_method: None,
             eligibility_condition: None,
@@ -2439,6 +2606,7 @@ mod r5_gate {
             &programme,
             &offer,
             &quotes,
+            &display,
             html,
             &visible_text(html),
             "https://shop.example.com/student",

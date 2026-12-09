@@ -1179,18 +1179,26 @@ async fn live_publishes_only_when_the_scan_ran_and_every_shown_value_is_stated()
     let f = fixture(&pool, &serve(Site::new(offer_page(20, false))).await).await;
     let s = pass_scan(&pool, &[&f], VerifyMode::Live, Some(test_scan)).await;
     assert_eq!(s.published, 1, "{:?}", proposals(&pool, &f).await[0].gates);
-    let (title, summary): (String, Option<String>) =
-        sqlx::query_as("SELECT title, summary FROM programs WHERE id = $1")
-            .bind(f.program_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    // §28: the title is the Korean template of the page's facts.
+    let (title, summary, evidence): (String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT title, summary, normalized_payload->>'display_evidence' FROM programs WHERE id = $1",
+    )
+    .bind(f.program_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // §28: the title is the Korean template of the page's facts; the page's
+    // own sentence is internal evidence, the summary our Korean sentence.
     assert_eq!(title, "픽스처카페 대학생 20% 할인");
+    assert!(
+        evidence
+            .as_deref()
+            .is_some_and(|s| s.contains("전 메뉴 20% 할인")),
+        "{evidence:?}"
+    );
     assert!(
         summary
             .as_deref()
-            .is_some_and(|s| s.contains("전 메뉴 20% 할인")),
+            .is_some_and(|s| s.contains("20% 할인") && !s.contains("원문")),
         "{summary:?}"
     );
     cleanup(&pool, &f).await;
@@ -1709,10 +1717,21 @@ async fn a_published_offer_shows_the_page_sentence_verbatim() {
     .await
     .unwrap();
     assert_eq!(row.0, "픽스처카페 대학생 10% 할인");
-    // §28: the Korean template, then the fact's own whole sentence (the page
-    // has no condition to carry).
+    // §28, review 12-09: the public summary is the Korean template alone;
+    // the fact's own whole sentence is internal evidence, never shown.
     assert_eq!(
         row.1.as_deref(),
+        Some("대학생은 10% 할인 혜택을 받을 수 있습니다. 자격 확인: 학생증.")
+    );
+    let evidence: Option<String> = sqlx::query_scalar(
+        "SELECT normalized_payload->>'display_evidence' FROM programs WHERE id = $1",
+    )
+    .bind(f.program_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        evidence.as_deref(),
         Some("대학생은 10% 할인 혜택을 받을 수 있습니다. 자격 확인: 학생증. 원문: 대학생은 학생증 제시 시 전 메뉴 10% 할인 혜택을 받을 수 있습니다.")
     );
     assert_eq!(
@@ -1722,6 +1741,136 @@ async fn a_published_offer_shows_the_page_sentence_verbatim() {
     );
     assert_eq!(row.5.as_deref(), Some("verbatim"));
     cleanup(&pool, &f).await;
+}
+
+/// Review 12-09 HIGH-2: a row a person wrote (`display = 'curated'`) is
+/// never rewritten by publishing, but its fresh extraction becomes its
+/// evidence: the facts and monitor baseline are replaced, the text stays,
+/// and it waits hidden under a `curated_review` hold that no evidence pass
+/// lifts. Once a person approves it (the source review's re-baseline,
+/// `evidence::rebaseline_curated`, and the hold resolved), the next evidence
+/// pass confirms it on the page and it stays shown.
+#[tokio::test]
+async fn a_curated_row_takes_new_evidence_and_waits_for_a_person() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let f = fixture(&pool, &serve(Site::new(offer_page(10, false))).await).await;
+    sqlx::query(
+        "UPDATE programs SET title = '픽스처카페 학생 할인', summary = '사람이 쓴 요약입니다.',
+                normalized_payload = COALESCE(normalized_payload, '{}'::jsonb)
+                    || jsonb_build_object('display', 'curated', 'conditions', '사람이 쓴 조건')
+         WHERE id = $1",
+    )
+    .bind(f.program_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let read = || {
+        sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<String>)>(
+            "SELECT title, summary, normalized_payload->>'conditions', normalized_payload->>'display'
+             FROM programs WHERE id = $1",
+        )
+        .bind(f.program_id)
+        .fetch_one(&pool)
+    };
+    let shown = || {
+        sqlx::query_scalar::<_, bool>("SELECT is_active FROM programs WHERE id = $1")
+            .bind(f.program_id)
+            .fetch_one(&pool)
+    };
+    let open_holds = || {
+        sqlx::query_scalar::<_, Vec<String>>(
+            "SELECT COALESCE(array_agg(hold_reason ORDER BY hold_reason), '{}') FROM program_source_holds
+             WHERE program_id = $1 AND resolved_at IS NULL",
+        )
+        .bind(f.program_id)
+        .fetch_one(&pool)
+    };
+    let text = read().await.unwrap();
+    let s = pass_scan(&pool, &[&f], VerifyMode::Live, Some(test_scan)).await;
+    assert_eq!(s.published, 0, "{:?}", s.outcomes);
+    let p = &proposals(&pool, &f).await[0];
+    assert_eq!(
+        p.gates["publish"]["outcome"], "held_for_review",
+        "{:?}",
+        p.gates
+    );
+    assert_eq!(read().await.unwrap(), text, "the text a person wrote stays");
+    assert!(!shown().await.unwrap());
+    assert_eq!(open_holds().await.unwrap(), ["curated_review"]);
+    // The old quote is retired; the page's sentences are the new facts and
+    // the internal evidence.
+    let (live, retired, evidence): (i64, i64, Option<String>) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM corporate_offer_facts WHERE program_id = $1 AND status = 'published'
+                   AND evidence_source = 'reextract'),
+                (SELECT count(*) FROM corporate_offer_facts WHERE program_id = $1 AND status = 'retired'),
+                (SELECT normalized_payload->>'display_evidence' FROM programs WHERE id = $1)",
+    )
+    .bind(f.program_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(live > 0 && retired == 1, "{live} {retired}");
+    assert!(evidence.is_some_and(|e| e.contains("10%")));
+
+    // An evidence pass confirms the new facts but never lifts the hold.
+    evidence_pass(&pool, &f).await;
+    assert!(!shown().await.unwrap());
+    assert_eq!(open_holds().await.unwrap(), ["curated_review"]);
+
+    // A person approves it (what the source review does).
+    let mut tx = pool.begin().await.unwrap();
+    let rebaselined =
+        crate::corporate_auto::evidence::rebaseline_curated(&mut tx, f.program_id, f.candidate_id)
+            .await
+            .unwrap();
+    assert_eq!(rebaselined as i64, live);
+    sqlx::query(
+        "UPDATE program_source_holds SET resolved_at = now(), resolution = 'confirmed_unchanged'
+         WHERE program_id = $1 AND resolved_at IS NULL",
+    )
+    .bind(f.program_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE programs SET is_active = true, program_status = 'always_open', retirement_reason = NULL
+         WHERE id = $1",
+    )
+    .bind(f.program_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    // The next evidence pass keeps it shown, its text untouched.
+    evidence_pass(&pool, &f).await;
+    assert!(shown().await.unwrap(), "re-hidden after approval");
+    assert!(open_holds().await.unwrap().is_empty());
+    assert_eq!(read().await.unwrap(), text);
+    cleanup(&pool, &f).await;
+}
+
+async fn evidence_pass(pool: &PgPool, f: &Fixture) {
+    sqlx::query(
+        "UPDATE corporate_evidence_targets SET next_check_at = now() WHERE candidate_id = $1",
+    )
+    .bind(f.candidate_id)
+    .execute(pool)
+    .await
+    .unwrap();
+    crate::corporate_auto::evidence::run_with(
+        pool,
+        VerifyMode::Live,
+        &LoopbackHttp::new(UA),
+        Some(vec![f.candidate_id]),
+        Some(std::time::Duration::from_millis(5)),
+    )
+    .await
+    .unwrap();
 }
 
 /// Review M3: publishing checks the opt-out record itself, not only a hold.

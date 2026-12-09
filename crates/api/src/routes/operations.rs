@@ -92,6 +92,13 @@ pub struct SourceReviewResponse {
     pub source_health: String,
     pub source_review_due_at: Option<DateTime<Utc>>,
     pub open_hold_count: i64,
+    /// `curated` (text a person wrote) or `verbatim` (written by the
+    /// worker); admin-only, like everything in this queue.
+    pub display: Option<String>,
+    /// The page's own sentences behind the shown text
+    /// (`normalized_payload.display_evidence`), for the reviewer to check
+    /// the text against; never served on a public route.
+    pub display_evidence: Option<String>,
 }
 
 /// GET /api/v1/admin/program-maintenance
@@ -256,7 +263,9 @@ pub async fn get_program_maintenance(
         "SELECT program.id AS program_id, program.title, program.provider_name,
                 program.source_health, program.source_review_due_at,
                 (SELECT count(*) FROM program_source_holds hold
-                 WHERE hold.program_id = program.id AND hold.resolved_at IS NULL) AS open_hold_count
+                 WHERE hold.program_id = program.id AND hold.resolved_at IS NULL) AS open_hold_count,
+                program.normalized_payload->>'display' AS display,
+                program.normalized_payload->>'display_evidence' AS display_evidence
          FROM programs program
          WHERE program.source_type IN ('corporate_official','university_official')
            AND (

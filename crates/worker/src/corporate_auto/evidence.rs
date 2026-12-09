@@ -2786,6 +2786,45 @@ pub fn fresh_anchors(
     }
 }
 
+/// How long a curated fact re-baselined by a person's approval may wait
+/// for the evidence pass to adopt it (the pass is scheduled at once).
+pub const CURATED_ADOPT_WITHIN_DAYS: i32 = 7;
+
+/// A person approved a curated row (`display = 'curated'`) in a source
+/// review: its facts are re-baselined on the page as it reads now (window,
+/// shadow window, fingerprint and pending section dropped, a fresh adoption
+/// window, published), and its source is checked at once, so the next
+/// evidence pass adopts and confirms them instead of hiding the row again.
+/// A quote the page no longer states still fails there. Returns the facts
+/// re-baselined.
+pub async fn rebaseline_curated(
+    tx: &mut Transaction<'_, Postgres>,
+    program_id: Uuid,
+    candidate_id: Uuid,
+) -> std::result::Result<u64, sqlx::Error> {
+    let facts = sqlx::query(
+        "UPDATE corporate_offer_facts
+         SET status = 'published', window_signature = NULL, shadow_window_signature = NULL,
+             anchors = anchors - 'fingerprint' - 'pending_section',
+             adopt_before = now() + make_interval(days => $2),
+             last_outcome = NULL, updated_at = now()
+         WHERE program_id = $1 AND status <> 'retired'",
+    )
+    .bind(program_id)
+    .bind(CURATED_ADOPT_WITHIN_DAYS)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    sqlx::query(
+        "UPDATE corporate_evidence_targets SET next_check_at = now(), updated_at = now()
+         WHERE candidate_id = $1",
+    )
+    .bind(candidate_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(facts)
+}
+
 /// P2's entry point: re-baselines one stored fact from a fresh extraction
 /// ([`fresh_anchors`]). Writes only the fact's anchors; the offer returns
 /// on the next evidence pass, through the normal confirmation and restore.
@@ -3532,7 +3571,7 @@ async fn restore_confirmed(tx: &mut Transaction<'_, Postgres>, candidate_id: Uui
                AND EXISTS (SELECT 1 FROM program_source_monitors m WHERE m.program_id = p.id AND m.candidate_id = $1)
                AND NOT EXISTS (SELECT 1 FROM program_source_monitors m
                                WHERE m.program_id = p.id AND m.verification_state NOT IN ('current', 'retired'))
-               -- reverify::ONLY_OWN_FLOW_LIFTS (a publisher opt-out).
+               -- reverify::ONLY_OWN_FLOW_LIFTS (a publisher opt-out, a curated review).
                AND NOT EXISTS (SELECT 1 FROM program_source_holds o
                                WHERE o.program_id = p.id AND o.resolved_at IS NULL
                                  AND o.hold_reason = ANY($2))

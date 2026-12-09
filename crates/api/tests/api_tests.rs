@@ -4493,6 +4493,163 @@ async fn monitored_source_change_hides_and_review_restores_program() {
         .expect("source domain fixture cleanup");
 }
 
+/// Review 12-09 HIGH-2: a curated corporate row (text a person wrote)
+/// held for review. The admin queue shows the page evidence behind it
+/// (admin only); a review before any fact exists is refused, since the next
+/// evidence pass would hide it again; once it has facts, approving it
+/// re-baselines them on the page as it reads (window and fingerprint
+/// dropped, a fresh adoption window, checked at once) and shows it.
+#[tokio::test]
+async fn approving_a_curated_row_rebaselines_its_facts_and_needs_one() {
+    let _catalog_guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let client = Client::new();
+    let (_, admin_token) = create_test_admin(&base).await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .expect("test DB connection");
+    let unique = Uuid::new_v4().simple().to_string();
+    let domain = format!("curated-{unique}.example.com");
+    let source_url = format!("https://{domain}/students");
+    let domain_id = insert_manual_review_domain(&pool, &domain, &source_url).await;
+    let (program_id, candidate_id) =
+        insert_monitored_program(&pool, domain_id, &source_url, None, 1, 7).await;
+    sqlx::query(
+        "UPDATE programs SET is_active = false, program_status = 'review_required',
+                normalized_payload = jsonb_build_object('display', 'curated',
+                    'display_evidence', 'Students get 10% off.')
+         WHERE id = $1",
+    )
+    .bind(program_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE program_source_monitors SET verification_mode = 'evidence_auto',
+                verification_state = 'change_detected'
+         WHERE program_id = $1",
+    )
+    .bind(program_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO program_source_holds (program_id, candidate_id, hold_reason, previous_is_active,
+                                           previous_program_status)
+         VALUES ($1, $2, 'curated_review', true, 'always_open')",
+    )
+    .bind(program_id)
+    .bind(candidate_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO corporate_evidence_targets (candidate_id, next_check_at)
+         VALUES ($1, now() + interval '7 days')",
+    )
+    .bind(candidate_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let queue: Value = client
+        .get(format!("{base}/api/v1/admin/program-maintenance?limit=100"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let item = queue["source_reviews"]["items"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|i| i["program_id"] == program_id.to_string())
+        })
+        .cloned()
+        .expect("held curated row in the admin review queue");
+    assert_eq!(item["display"], "curated");
+    assert_eq!(item["display_evidence"], "Students get 10% off.");
+
+    let review = || {
+        client
+            .put(format!(
+                "{base}/api/v1/admin/programs/{program_id}/source-verification"
+            ))
+            .bearer_auth(&admin_token)
+            .json(
+                &json!({"candidate_id": candidate_id, "resolution": "confirmed_unchanged",
+                          "note": "관리자가 공식 페이지와 문구를 대조"}),
+            )
+            .send()
+    };
+    let refused = review().await.unwrap();
+    assert_eq!(
+        refused.status(),
+        409,
+        "no fact yet: the next pass would hide it"
+    );
+    let still_held: (bool, i64) = sqlx::query_as(
+        "SELECT p.is_active, (SELECT count(*) FROM program_source_holds h
+                             WHERE h.program_id = p.id AND h.resolved_at IS NULL)
+         FROM programs p WHERE p.id = $1",
+    )
+    .bind(program_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(still_held, (false, 1));
+
+    // A fact whose baseline went stale (window and fingerprint of the old
+    // page, hidden by the evidence pass).
+    sqlx::query(
+        "INSERT INTO corporate_offer_facts (program_id, fact_type, quote, quote_key, evidence_source, status,
+                                           window_signature, anchors, adopt_before)
+         VALUES ($1, 'presence', 'Students get 10% off.', repeat('e', 64), 'test', 'hidden',
+                 'old-window', '{\"fingerprint\": {\"digest\": \"old\"}, \"previous_quotes\": [\"x\"]}',
+                 now() - interval '30 days')",
+    )
+    .bind(program_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let approved = review().await.unwrap();
+    assert_eq!(approved.status(), 200);
+    let body: Value = approved.json().await.unwrap();
+    assert_eq!(body["is_active"], true);
+    let fact: (String, Option<String>, Value, bool, bool) = sqlx::query_as(
+        "SELECT f.status, f.window_signature, f.anchors, f.adopt_before > now(),
+                (SELECT t.next_check_at <= now() FROM corporate_evidence_targets t WHERE t.candidate_id = $2)
+         FROM corporate_offer_facts f WHERE f.program_id = $1",
+    )
+    .bind(program_id)
+    .bind(candidate_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        fact,
+        (
+            "published".into(),
+            None,
+            json!({"previous_quotes": ["x"]}),
+            true,
+            true
+        )
+    );
+
+    sqlx::query("DELETE FROM corporate_evidence_targets WHERE candidate_id = $1")
+        .bind(candidate_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    cleanup_monitored_fixture(&pool, &[program_id], &[candidate_id], domain_id).await;
+}
+
 /// Non-crawlable verified official domain, as every seeded brand site is.
 async fn insert_manual_review_domain(pool: &sqlx::PgPool, domain: &str, reference: &str) -> Uuid {
     sqlx::query_scalar::<_, Uuid>(

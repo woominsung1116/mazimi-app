@@ -24,7 +24,7 @@ fn run(name: &str, brand: &str, html: &str, url: &str) {
     let title = korean_title(brand, &offer).unwrap_or_default();
     let summary = verbatim_summary(&summary_quotes(&offer));
     let p = programme(&title, &summary, url, m, o);
-    let verdict = verify_verbatim_fields(&p, &offer, &quotes, html, &visible_text(html), url);
+    let verdict = verify_verbatim_fields(&p, &offer, &quotes, &summary, html, &visible_text(html), url);
     println!("R5V {name} scan={scan:?} verify={verdict:?} title={title:?} summary={summary:?} monthly={m:?} once={o:?}");
 }
 fn page(body: &str) -> String {
@@ -89,7 +89,7 @@ fn probe_r5_cost() {
                     ScanVerdict::Clean => {
                         let (m, o) = grammar_amounts(&quotes);
                         let p = programme(&korean_title(&brand, &offer).unwrap_or_default(), &verbatim_summary(&summary_quotes(&offer)), url, m, o);
-                        match verify_verbatim_fields(&p, &offer, &quotes, &html, &visible_text(&html), url) {
+                        match verify_verbatim_fields(&p, &offer, &quotes, p.summary.as_deref().unwrap_or(""), &html, &visible_text(&html), url) {
                             Ok(()) => { println!("R5COST_OK {:?} title={:?} summary={:?} m={m:?} o={o:?}", e["title"], p.title, p.summary); "publish".into() }
                             Err(r) => format!("verify:{r}"),
                         }

@@ -1262,10 +1262,13 @@ async fn data_fix_migration_applied_the_audited_values() {
     .await
     .unwrap();
     assert_eq!(gongcha, (false, Some("provider_withdrawn".into())));
-    let backups: i64 = sqlx::query_scalar("SELECT count(*) FROM corporate_audit_fix_backup")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    // This migration's own keys; later fixes prefix theirs with their date.
+    let backups: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM corporate_audit_fix_backup WHERE fix_key !~ '^[0-9]{8}:'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
     assert_eq!(backups, 6);
 }
 
@@ -3811,6 +3814,868 @@ async fn fixes_20261026_apply_once_and_keep_every_user_row() {
         .await
         .unwrap();
     clean(pool).await;
+}
+
+// ── the 23 published offers of the 2026-12-08 planning instructions ───────
+
+const FIXES_20261209: &str =
+    include_str!("../../../../infra/migrations/20261209600001_corporate_published_23_fixes.sql");
+
+fn fixes_20261209() -> Vec<Value> {
+    let start = FIXES_20261209.find("$spec$").expect("spec start") + "$spec$".len();
+    let end = start + FIXES_20261209[start..].find("$spec$").expect("spec end");
+    serde_json::from_str(&FIXES_20261209[start..end]).expect("spec is JSON")
+}
+
+const CHECK_20261209: &str =
+    include_str!("../../../../scripts/sql/check-20261209-corporate-23.sql");
+
+/// Every published offer of the instructions has one fix, and the text it
+/// writes quotes no page: no `원문` label, no Latin sentence. Every fix names
+/// the page it was read from (URL, time, and the body's sha256, or `403, not
+/// read`); a page not read gives no number and sends the user to it. The
+/// gate script and the migration header list the same 24 keys.
+#[test]
+fn fixes_20261209_cover_the_23_offers_in_our_own_words() {
+    let spec = fixes_20261209();
+    let shown: std::collections::BTreeSet<&str> = spec
+        .iter()
+        .filter(|f| f["kind"] != "retire_duplicate")
+        .map(|f| f["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(shown.len(), 23);
+    let texts = |fix: &Value| -> Vec<(String, String)> {
+        ["title", "summary", "conditions", "eligibility"]
+            .into_iter()
+            .filter_map(|field| Some((field.to_string(), fix[field].as_str()?.to_string())))
+            .collect()
+    };
+    for fix in spec.iter().filter(|f| f["kind"] != "retire_duplicate") {
+        for (field, text) in texts(fix) {
+            assert!(!text.contains("원문"), "{}: {field}", fix["key"]);
+            // Product names stay as written; no English clause does.
+            assert!(
+                !text.split(' ').collect::<Vec<_>>().windows(5).any(|w| w
+                    .iter()
+                    .all(|word| word.chars().all(|c| c.is_ascii_alphabetic()))),
+                "{}: {field} reads like a copied sentence: {text}",
+                fix["key"]
+            );
+        }
+    }
+    let number = regex::Regex::new(r"\d[\d,.]*").unwrap();
+    let mut keys = Vec::new();
+    for fix in &spec {
+        let key = fix["key"].as_str().unwrap();
+        keys.push(key.to_string());
+        let evidence = &fix["evidence"];
+        let url = evidence["url"].as_str().unwrap_or_default();
+        assert!(url.starts_with("https://"), "{key}: {evidence}");
+        assert!(
+            evidence["read_at"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("2026-12-09T")),
+            "{key}: {evidence}"
+        );
+        let read = evidence["sha256"]
+            .as_str()
+            .is_some_and(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(
+            read || evidence["status"] == "403, not read",
+            "{key}: {evidence}"
+        );
+        // Review 12-09 MEDIUM-4: every number shown on a read page has the
+        // page sentence that states it (`supports`, kept in the backup).
+        if read && fix["kind"] == "edit" {
+            let supports = evidence["supports"].as_array().cloned().unwrap_or_default();
+            for support in &supports {
+                assert!(
+                    support["sentence"]
+                        .as_str()
+                        .is_some_and(|s| !s.trim().is_empty()),
+                    "{key}: {support}"
+                );
+            }
+            let shown: Vec<&str> = supports
+                .iter()
+                .filter_map(|s| s["shown"].as_str())
+                .collect();
+            for (field, text) in texts(fix) {
+                for found in number.find_iter(&text) {
+                    let n = found.as_str().trim_end_matches(['.', ',']);
+                    assert!(
+                        shown.iter().any(|s| s.contains(n)),
+                        "{key}: {field}: {n} has no supporting page sentence"
+                    );
+                }
+            }
+        }
+        if !read {
+            // The page-free text: no number, and where to check.
+            for field in ["title", "summary", "conditions"] {
+                if let Some(text) = fix[field].as_str() {
+                    assert!(
+                        !text.chars().any(|c| c.is_ascii_digit()),
+                        "{key}: {field}: {text}"
+                    );
+                }
+            }
+            assert!(
+                fix["summary"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("공식 페이지"),
+                "{key}"
+            );
+        }
+    }
+    assert_eq!(keys.len(), 24);
+    for key in &keys {
+        assert!(
+            CHECK_20261209.contains(&format!("\"{key}\"")),
+            "gate script: {key}"
+        );
+        let header = &FIXES_20261209[..FIXES_20261209.find("DO $fix$").unwrap()];
+        assert!(
+            header.contains(&format!("\"{key}\"")),
+            "migration header: {key}"
+        );
+    }
+}
+
+async fn insert_fixture_programme(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pid: Uuid,
+    title: &str,
+    summary: &str,
+    url: &str,
+    active: bool,
+    status: &str,
+) {
+    sqlx::query(
+        "INSERT INTO programs(id,program_type,source_type,source_id,title,summary,provider_name,official_url,
+                              program_status,provider_kind,benefit_category,is_active,source_health,regions,
+                              application_method,normalized_payload)
+         VALUES($1,'corporate_benefit','corporate_official',$2,$3,$4,'픽스처',$5,$6,'corporate','discount',$7,
+                'current',ARRAY[]::text[],'원문: Apply online.',
+                jsonb_build_object('display','verbatim','conditions','유의사항(원문): Students only.'))",
+    )
+    .bind(pid)
+    .bind(format!("fixture:{pid}"))
+    .bind(title)
+    .bind(summary)
+    .bind(url)
+    .bind(status)
+    .bind(active)
+    .execute(&mut **tx)
+    .await
+    .unwrap();
+}
+
+/// The migration on fixture rows for all 24 fixes: copied text gone from
+/// every public field and each rewritten row marked `curated`, Miro hidden
+/// but kept, Canva watched on its new page and hidden until an admin
+/// confirms it, held #42 retired with its monitors and holds closed
+/// and every user's bookmark left where it was, a drifted row left alone
+/// (and named by the applied-count gate), the page evidence in each backup,
+/// and a second run a no-op. Runs in a transaction that is rolled back, so
+/// the shared test database keeps its seeded rows.
+#[tokio::test]
+async fn fixes_20261209_apply_once_hide_without_deleting_and_quote_nothing() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let id = |s: &str| -> Uuid { s.parse().unwrap() };
+    let (nike, spotify, miro, canva, held, cgv, ni) = (
+        id("5fa3af29-0c99-489b-8ebd-1ef063bf25b4"),
+        id("0daf688b-691c-44d6-9e5a-f3ea9f481a34"),
+        id("b2fbd760-a129-4f0f-80e2-a1faeeaf6f93"),
+        id("17ef92b6-d906-43af-a843-f764c1dc7098"),
+        id("0247bfc3-d6d2-404b-a43b-2da5fd54b4be"),
+        id("7a1c2e30-6b1f-4f7e-9d61-0c3e9a5b1101"),
+        id("71438af3-b041-49f8-8391-1bb98b8679a0"),
+    );
+    let seeded = [cgv, id("7a1c2e30-6b1f-4f7e-9d61-0c3e9a5b1102")];
+    let spec = fixes_20261209();
+    let fixture_ids: Vec<Uuid> = spec
+        .iter()
+        .map(|f| id(f["id"].as_str().unwrap()))
+        .filter(|pid| !seeded.contains(pid))
+        .collect();
+    let mut tx = pool.begin().await.unwrap();
+    // The migration ran when the database was built: start from no fix.
+    sqlx::query("DELETE FROM corporate_audit_fix_backup WHERE fix_key LIKE '20261209:%'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM programs WHERE id = ANY($1)")
+        .bind(&fixture_ids)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let quoted = "대학생은 10% 할인 혜택을 받을 수 있습니다. 원문: Students get 10% off. 유의사항(원문): Some products are excluded.";
+    for fix in &spec {
+        let pid = id(fix["id"].as_str().unwrap());
+        if seeded.contains(&pid) {
+            continue;
+        }
+        let (url, active, status) = if pid == spotify {
+            // Drifted: its page is no longer the one the instructions name.
+            (
+                "https://open.spotify.com/student".to_string(),
+                true,
+                "always_open",
+            )
+        } else if pid == canva {
+            (
+                "https://www.canva.com/education/".to_string(),
+                true,
+                "always_open",
+            )
+        } else if pid == held {
+            (
+                fix["evidence"]["url"].as_str().unwrap().to_string(),
+                false,
+                "review_required",
+            )
+        } else {
+            (
+                fix["evidence"]["url"].as_str().unwrap().to_string(),
+                true,
+                "always_open",
+            )
+        };
+        insert_fixture_programme(&mut tx, pid, "픽스처 혜택", quoted, &url, active, status).await;
+    }
+    // The movie offer #42 overlaps is shown.
+    sqlx::query(
+        "UPDATE programs SET is_active = true, program_status = 'always_open', source_health = 'current' WHERE id = $1",
+    )
+    .bind(cgv)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    // Canva is watched on its Education page, with one quote as evidence;
+    // #42 is watched there too (any page will do for a fixture), with an
+    // open hold.
+    let education: Uuid = sqlx::query_scalar(
+        "SELECT id FROM benefit_source_candidates WHERE canonical_url = 'https://www.canva.com/education/'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    for pid in [canva, held] {
+        sqlx::query(
+            "INSERT INTO program_source_monitors (program_id, candidate_id, verification_state, verified_at, review_due_at, verification_mode)
+             VALUES ($1, $2, 'current', now(), now() + interval '7 days', 'evidence_auto')",
+        )
+        .bind(pid)
+        .bind(education)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO program_source_holds (program_id, candidate_id, hold_reason, previous_is_active, previous_program_status)
+         VALUES ($1, $2, 'verification_overdue', false, 'always_open')",
+    )
+    .bind(held)
+    .bind(education)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO corporate_offer_facts (program_id, fact_type, quote, quote_key, evidence_source)
+         VALUES ($1, 'presence', 'Canva for Education is free', repeat('a', 64), 'test')",
+    )
+    .bind(canva)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    // One user saved #42 and Miro; another saved #42 and the movie offer.
+    let mut users = Vec::new();
+    for _ in 0..2 {
+        users.push(
+            sqlx::query_scalar::<_, Uuid>(
+                "INSERT INTO users(auth_provider,auth_provider_id,role) VALUES('test',$1,'user') RETURNING id",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap(),
+        );
+    }
+    let saved = [
+        (users[0], held),
+        (users[0], miro),
+        (users[1], held),
+        (users[1], cgv),
+    ];
+    for (u, p) in saved {
+        sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+            .bind(u)
+            .bind(p)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+
+    sqlx::raw_sql(FIXES_20261209)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+    type Row = (
+        bool,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+    );
+    let row = |pid: Uuid| {
+        sqlx::query_as::<_, Row>(
+            "SELECT is_active, program_status, retirement_reason, normalized_payload->>'duplicate_of',
+                    title, summary, official_url, normalized_payload->>'display' FROM programs WHERE id = $1",
+        )
+        .bind(pid)
+    };
+    let n = row(nike).fetch_one(&mut *tx).await.unwrap();
+    assert!(n.0, "an edited offer stays shown");
+    assert!(
+        n.5.starts_with("나이키 대학생 할인 프로그램에서"),
+        "{}",
+        n.5
+    );
+    assert_eq!(n.7.as_deref(), Some("curated"));
+    let s = row(spotify).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(s.5, quoted, "a drifted row is left alone");
+    assert_eq!(s.7.as_deref(), Some("verbatim"));
+
+    // The applied-count gate names the skipped row.
+    let gate: Value = sqlx::query_scalar(CHECK_20261209.trim().trim_end_matches(';'))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        (&gate["applied"], &gate["expected"], &gate["missing"]),
+        (
+            &serde_json::json!(23),
+            &serde_json::json!(24),
+            &serde_json::json!(["spotify"])
+        )
+    );
+
+    // The page evidence is in the backup, for anyone to check.
+    let recorded: Value = sqlx::query_scalar(
+        "SELECT after->'evidence' FROM corporate_audit_fix_backup WHERE fix_key = '20261209:nike'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let nike_fix = spec.iter().find(|f| f["key"] == "nike").unwrap();
+    assert_eq!(recorded, nike_fix["evidence"]);
+
+    let m = row(miro).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!((m.0, m.2.as_deref()), (false, Some("manual")));
+    let c = row(canva).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(
+        (
+            c.0,
+            c.1.as_str(),
+            c.2.as_deref(),
+            c.4.as_str(),
+            c.6.as_deref()
+        ),
+        (
+            false,
+            "review_required",
+            None,
+            "Canva for Campus 대학 도입 학생 이용",
+            Some("https://www.canva.com/for-campus/")
+        )
+    );
+    let watched: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT c.canonical_url, m.verification_state, m.verification_mode
+         FROM program_source_monitors m JOIN benefit_source_candidates c ON c.id = m.candidate_id
+         WHERE m.program_id = $1 ORDER BY 1",
+    )
+    .bind(canva)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        watched,
+        [
+            (
+                "https://www.canva.com/education/".into(),
+                "retired".into(),
+                "evidence_auto".into()
+            ),
+            (
+                "https://www.canva.com/for-campus/".into(),
+                "review_due".into(),
+                "evidence_auto".into()
+            ),
+        ]
+    );
+    let review_holds = |pid: Uuid| {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT (SELECT count(*) FROM program_source_holds WHERE program_id = $1 AND resolved_at IS NULL
+                       AND previous_is_active AND hold_reason = 'curated_review'),
+                    (SELECT count(*) FROM corporate_offer_facts WHERE program_id = $1 AND status <> 'retired')",
+        )
+        .bind(pid)
+    };
+    assert_eq!(
+        review_holds(canva).fetch_one(&mut *tx).await.unwrap(),
+        (1, 0),
+        "held until its first facts and an admin review"
+    );
+    // The evidence pass looks at the new page at once and, finding no fact,
+    // queues it for the fresh extraction that records its first facts.
+    let queued: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM corporate_evidence_targets t JOIN benefit_source_candidates c
+                        ON c.id = t.candidate_id
+                        WHERE c.canonical_url = 'https://www.canva.com/for-campus/' AND t.next_check_at <= now())",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert!(queued);
+
+    // Native Instruments: its page read on 12-09 states the rate, so an
+    // ordinary curated edit, shown.
+    let i = row(ni).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(
+        (i.0, i.4.as_str(), i.7.as_deref()),
+        (
+            true,
+            "Native Instruments 360 학생 50% 할인",
+            Some("curated")
+        )
+    );
+
+    // #42: retired, no longer watched, nothing left to review.
+    let h = row(held).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(
+        (h.0, h.2.as_deref(), h.3.as_deref()),
+        (false, Some("duplicate"), Some(cgv.to_string().as_str()))
+    );
+    let (live_monitors, open_holds): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM program_source_monitors WHERE program_id = $1 AND verification_state <> 'retired'),
+                (SELECT count(*) FROM program_source_holds WHERE program_id = $1 AND resolved_at IS NULL)",
+    )
+    .bind(held)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!((live_monitors, open_holds), (0, 0));
+    assert!(row(cgv).fetch_one(&mut *tx).await.unwrap().0);
+
+    // Hidden rows are not listed; no row is deleted; every bookmark stays
+    // exactly where the user saved it.
+    let listed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM current_programs WHERE id = ANY($1)")
+            .bind(vec![miro, canva, held])
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    assert_eq!(listed, 0);
+    let mut all = fixture_ids.clone();
+    all.extend(seeded);
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM programs WHERE id = ANY($1)")
+        .bind(&all)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(kept, all.len() as i64);
+    let mut bookmarks: Vec<(Uuid, Uuid)> =
+        sqlx::query_as("SELECT user_id, program_id FROM user_bookmarks WHERE user_id = ANY($1)")
+            .bind(&users)
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap();
+    bookmarks.sort();
+    let mut expected = saved.to_vec();
+    expected.sort();
+    assert_eq!(bookmarks, expected);
+
+    // No copied text in any public field of the 23 (the drifted fixture
+    // aside), whether shown or hidden, and every rewritten row is curated.
+    let ids: Vec<Uuid> = spec
+        .iter()
+        .filter(|f| f["kind"] != "retire_duplicate")
+        .map(|f| id(f["id"].as_str().unwrap()))
+        .filter(|pid| *pid != spotify)
+        .collect();
+    let quoting: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM programs WHERE id = ANY($1)
+           AND (concat_ws(' ', title, summary, eligibility_condition, application_method, submission_documents,
+                          screening_method, application_steps::text, normalized_payload->>'conditions') LIKE '%원문%'
+                OR normalized_payload->>'display' IS DISTINCT FROM 'curated')",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    assert!(quoting.is_empty(), "{quoting:?}");
+
+    // A second run changes nothing.
+    let snapshot_sql = "SELECT jsonb_agg(to_jsonb(p) - 'search_tsv' ORDER BY p.id) FROM programs p WHERE p.id = ANY($1)";
+    let before: Value = sqlx::query_scalar(snapshot_sql)
+        .bind(&all)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let backups: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM corporate_audit_fix_backup WHERE fix_key LIKE '20261209:%'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::raw_sql(FIXES_20261209)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let after: Value = sqlx::query_scalar(snapshot_sql)
+        .bind(&all)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+    let again: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM corporate_audit_fix_backup WHERE fix_key LIKE '20261209:%'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(again, backups);
+
+    tx.rollback().await.unwrap();
+}
+
+async fn door_texts(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, pid: Uuid) -> (String, String) {
+    sqlx::query_as("SELECT title, summary FROM programs WHERE id = $1")
+        .bind(pid)
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap()
+}
+
+const SPLIT_20261209: &str = include_str!(
+    "../../../../infra/migrations/20261209600002_corporate_display_evidence_split.sql"
+);
+
+/// 20261209600002 on fixture rows: an auto-published summary keeps its
+/// Korean part and the quoted rest moves to display_evidence; a hub offer's
+/// title, summary and condition become exactly what `door_display` writes
+/// now (a row with a qualifier or a restriction without its number), its
+/// row line the evidence; a summary of any other shape, a hub offer with no
+/// ledger row, a shown row with no evidence and a curated row are left as
+/// they are (and the gate lists them);
+/// every changed row is backed up first; a second run is a no-op.
+#[tokio::test]
+async fn display_split_20261209_moves_quotes_out_of_public_summaries() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM corporate_audit_fix_backup WHERE fix_key LIKE '20261209-display:%'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands (name, normalized_name, source_type, source_id, discovery_priority)
+         VALUES ('픽스처카페', '픽스처카페', 'test', 'split-20261209', 10)
+         ON CONFLICT (source_type, source_id) DO UPDATE SET updated_at = now() RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let quoted = "대학생은 10% 할인 혜택을 받을 수 있습니다. 원문: Students get 10% off. 유의사항(원문): Some products are excluded.";
+    // A hub (door) of a grantor with a holder key, as the door job keeps it.
+    let grantor: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands (name, normalized_name, source_type, source_id, discovery_priority, holder_field, holder_value)
+         VALUES ('픽스처텔레콤', '픽스처텔레콤', 'test', 'split-20261209-grantor', 10, 'telecom_carrier', 'skt')
+         ON CONFLICT (source_type, source_id) DO UPDATE SET updated_at = now() RETURNING id",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let domain: Uuid = sqlx::query_scalar(
+        "INSERT INTO benefit_source_domains (brand_id, organization_name, domain, source_role, crawl_allowed,
+                                            verification_status, verification_reference, verified_at,
+                                            compliance_status, collection_mode)
+         VALUES ($1, 'test', $2, 'benefit_provider', false, 'verified', 'test', now(), 'pending', 'manual_review')
+         RETURNING id",
+    )
+    .bind(grantor)
+    .bind(format!("split-{}.example", Uuid::new_v4().simple()))
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let hub: Uuid = sqlx::query_scalar(
+        "INSERT INTO corporate_doors (domain_id, entry_url, grantor_brand_id, kind)
+         VALUES ($1, $2, $3, 'hub_rows') RETURNING id",
+    )
+    .bind(domain)
+    .bind(format!(
+        "https://split-{}.example/hub",
+        Uuid::new_v4().simple()
+    ))
+    .bind(grantor)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let ids: Vec<Uuid> = (0..9).map(|_| Uuid::new_v4()).collect();
+    let (verbatim, odd, curated, unread, bare) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+    // Hub offers with their ledger rows: (programme, quote, restriction,
+    // value kind, value, bound, tiers, end).
+    let doors = [
+        (
+            ids[5],
+            "픽스처카페 10% 할인",
+            None,
+            "discount_percent",
+            "10",
+            false,
+            "untiered",
+            None,
+        ),
+        (
+            ids[6],
+            "픽스처카페 할인형 10% 할인",
+            None,
+            "discount_percent",
+            "10",
+            false,
+            "untiered",
+            None,
+        ),
+        (
+            ids[7],
+            "픽스처카페 최대 4,000원 할인",
+            None,
+            "krw",
+            "4000",
+            true,
+            "every_tier_minimum",
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 31),
+        ),
+        (
+            ids[8],
+            "픽스처카페 10% 할인",
+            Some("가맹점 첫결제 고객"),
+            "discount_percent",
+            "10",
+            false,
+            "untiered",
+            None,
+        ),
+    ];
+    for (pid, summary, payload) in [
+        (verbatim, quoted, json!({"display": "verbatim"})),
+        (
+            odd,
+            "원문: Students get 10% off.",
+            json!({"display": "verbatim"}),
+        ),
+        (curated, quoted, json!({"display": "curated"})),
+        // A hub offer with no ledger row, and an automatically shown row
+        // with no evidence and no 원문: both listed by the gate.
+        (
+            unread,
+            "공차 10% 할인",
+            json!({"display": "verbatim", "door": {"tiers": "untiered"}}),
+        ),
+        (
+            bare,
+            "Students get 10% off.",
+            json!({"display": "verbatim"}),
+        ),
+    ]
+    .into_iter()
+    .chain(doors.iter().map(|d| {
+        (
+            d.0,
+            d.1,
+            json!({"display": "verbatim", "door": {"tiers": d.6}}),
+        )
+    })) {
+        sqlx::query(
+            "INSERT INTO programs(id,program_type,source_type,source_id,title,summary,provider_name,official_url,
+                                  program_status,provider_kind,benefit_category,is_active,source_health,regions,
+                                  eligibility_condition,normalized_payload)
+             VALUES($1,'corporate_benefit','corporate_official',$2,$3,$3,'픽스처텔레콤','https://example.com/x',
+                    'review_required','corporate','discount',false,'review_due',ARRAY[]::text[],
+                    '픽스처텔레콤 휴대폰 이용 고객 · 가맹점 첫결제 고객',$4)",
+        )
+        .bind(pid)
+        .bind(format!("fixture:{pid}"))
+        .bind(summary)
+        .bind(&payload)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    for (i, (pid, quote, restriction, kind, value, bound, tiers, end)) in doors.iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO corporate_door_offers (door_id, redeem_brand_id, offer_key, issuer_brand_id, value_kind, value,
+                                               upper_bound, tiers, quote, restriction, ends_on, program_id)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+        )
+        .bind(hub)
+        .bind(brand)
+        .bind(format!("{i:064x}"))
+        .bind(grantor)
+        .bind(kind)
+        .bind(value)
+        .bind(bound)
+        .bind(tiers)
+        .bind(quote)
+        .bind(restriction)
+        .bind(end)
+        .bind(pid)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+
+    sqlx::raw_sql(SPLIT_20261209)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+
+    let read = |pid: Uuid| {
+        sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
+            "SELECT summary, normalized_payload->>'display_evidence', normalized_payload->>'display'
+             FROM programs WHERE id = $1",
+        )
+        .bind(pid)
+    };
+    let v = read(verbatim).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(
+        v,
+        (
+            Some("대학생은 10% 할인 혜택을 받을 수 있습니다.".into()),
+            Some(quoted.into()),
+            Some("verbatim".into())
+        )
+    );
+    // The hub offers read exactly as the worker writes them now (review
+    // HIGH-1, MEDIUM-3): the same rule in SQL and in Rust, qualifier rows
+    // included.
+    let skt = mazimi_core::holder::Holder::parse("telecom_carrier:skt").unwrap();
+    for (pid, quote, restriction, kind, value, bound, tiers, end) in doors {
+        let shown: (String, String, String, String) = sqlx::query_as(
+            "SELECT title, summary, eligibility_condition, normalized_payload->>'display_evidence'
+             FROM programs WHERE id = $1",
+        )
+        .bind(pid)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        let rust = crate::corporate_auto::doors::lifecycle::door_display(
+            &skt,
+            "픽스처텔레콤",
+            "픽스처카페",
+            &crate::corporate_auto::doors::lifecycle::DoorReading {
+                quote,
+                restriction,
+                value_kind: kind,
+                value,
+                upper_bound: bound,
+                tiers,
+                ends_on: end,
+            },
+        );
+        assert_eq!(
+            (shown.0.as_str(), shown.1.as_str(), shown.2.as_str()),
+            (
+                rust.title.as_str(),
+                rust.summary.as_str(),
+                rust.condition.as_str()
+            ),
+            "{quote} {restriction:?}"
+        );
+        // The row line stays internal; none of it is shown.
+        assert_eq!(shown.3, quote);
+        for word in ["할인형", "첫결제"] {
+            assert!(!shown.0.contains(word) && !shown.1.contains(word) && !shown.2.contains(word));
+        }
+    }
+    let plain = door_texts(&mut tx, ids[5]).await;
+    assert_eq!(plain.0, "픽스처텔레콤 · 픽스처카페 10% 할인");
+    for qualified in [ids[6], ids[8]] {
+        let (title, summary) = door_texts(&mut tx, qualified).await;
+        assert_eq!(title, "픽스처텔레콤 · 픽스처카페 할인");
+        assert!(!summary.contains("10%"), "{summary}");
+    }
+    // Left as they are.
+    for pid in [odd, unread, curated, bare] {
+        let (summary, evidence, _) = read(pid).fetch_one(&mut *tx).await.unwrap();
+        assert!(evidence.is_none(), "{pid}");
+        assert!(summary.is_some(), "{pid}");
+    }
+    assert_eq!(
+        read(curated)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+            .0
+            .as_deref(),
+        Some(quoted)
+    );
+    let gate: Value = sqlx::query_scalar(CHECK_20261209.trim().trim_end_matches(';'))
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let listed: Vec<Uuid> = gate["still_quoting"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().parse().unwrap())
+        .filter(|pid| ids.contains(pid))
+        .collect();
+    let mut expected = vec![odd, curated, unread, bare];
+    expected.sort();
+    assert_eq!(listed, expected, "the gate names what is still quoting");
+    let backups: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT program_id FROM corporate_audit_fix_backup WHERE fix_key LIKE '20261209-display:%' ORDER BY program_id",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    let mut moved = vec![verbatim, ids[5], ids[6], ids[7], ids[8]];
+    moved.sort();
+    assert_eq!(backups, moved);
+    let before: Value = sqlx::query_scalar(
+        "SELECT jsonb_agg(to_jsonb(p) - 'search_tsv' ORDER BY p.id) FROM programs p WHERE p.id = ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::raw_sql(SPLIT_20261209)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let after: Value = sqlx::query_scalar(
+        "SELECT jsonb_agg(to_jsonb(p) - 'search_tsv' ORDER BY p.id) FROM programs p WHERE p.id = ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(after, before);
+    tx.rollback().await.unwrap();
 }
 
 /// The census contract accepts every probed direct row (policy
