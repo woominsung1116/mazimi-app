@@ -13,11 +13,52 @@ export function cardStatus(item: Pick<RecommendationItem, "verified" | "eligibil
   return item.eligibility_status === "pass" ? "pass" : "unknown";
 }
 
-/** A saved row's card status: cardStatus of its recommendation item, undefined when there is none
- * (or the recommendations have not loaded), so the card keeps its own default. */
-export function savedCardStatus(items: readonly Pick<RecommendationItem, "program_id" | "verified" | "eligibility_status">[] | undefined, sectionEnabled: boolean, programId: string): CardStatus | undefined {
-  const item = items?.find(candidate => candidate.program_id === programId);
-  return item ? cardStatus(item, sectionEnabled) : undefined;
+/** The server's card status (mazimi_core ConditionStatus, rule 2026-12-09). */
+export type ConditionStatus =
+  | { status: "all_met" | "partial"; met: number; total: number }
+  | { status: "failed" | "none" };
+
+/** What a card's 자격 상태 cell shows: the line, and its tone ("verified" only for 조건 확인됨). */
+export interface CardEligibility {
+  tone: "verified" | "met" | "open";
+  label: string;
+}
+
+/** The one copy table of the server's status. */
+export function conditionStatusLabel(status: ConditionStatus): string {
+  switch (status.status) {
+    case "all_met": return "모든 확인 조건 충족";
+    case "failed": return "신청 조건 미충족";
+    case "partial": return `${status.met}/${status.total} 충족`;
+    case "none": return "신청 조건 직접 확인";
+  }
+}
+
+/** A card with no status from the server (a guest, statuses still loading). */
+export const UNCHECKED_ELIGIBILITY: CardEligibility = { tone: "open", label: conditionStatusLabel({ status: "none" }) };
+
+/** Wording of a server older than condition_status. */
+const LEGACY_LABEL: Record<CardStatus, string> = { verified: "조건 확인됨", pass: "일부 조건 맞음", unknown: "공고 확인 필요" };
+
+/** A card's 자격 상태 from a server status alone (the explore list's rows). */
+export function statusEligibility(status: ConditionStatus | undefined): CardEligibility | undefined {
+  if (!status) return undefined;
+  return { tone: status.status === "all_met" ? "met" : "open", label: conditionStatusLabel(status) };
+}
+
+/** A recommendation card's 자격 상태: the server's status line; 조건 확인됨 keeps its highlight. */
+export function cardEligibility(item: Pick<RecommendationItem, "verified" | "eligibility_status" | "condition_status">, sectionEnabled: boolean): CardEligibility {
+  const status = cardStatus(item, sectionEnabled);
+  const tone = status === "verified" ? "verified" : status === "pass" || item.condition_status?.status === "all_met" ? "met" : "open";
+  return { tone, label: item.condition_status ? conditionStatusLabel(item.condition_status) : LEGACY_LABEL[status] };
+}
+
+/** A saved row's card from its status (useConditionStatuses): 조건 확인됨 keeps its highlight while the
+ * server sorts those first; a hidden row shows its own failed status, never a default. */
+export function savedStatusEligibility(entry: { condition_status: ConditionStatus; verified: boolean } | undefined, sectionEnabled: boolean): CardEligibility | undefined {
+  if (!entry) return undefined;
+  if (entry.verified && sectionEnabled) return { tone: "verified", label: conditionStatusLabel(entry.condition_status) };
+  return statusEligibility(entry.condition_status);
 }
 
 export interface Sections<T> {

@@ -250,6 +250,9 @@ async fn start_test_server() -> String {
 
     migrate_once().await;
 
+    // Cases insert rows and list them at once: the recommendation catalogue
+    // reads its digest on every request here (production: every 30 s).
+    std::env::set_var("RECOMMENDATION_CACHE_CHECK_SECS", "0");
     serve_test_app(api::build_app_with_env(
         pool,
         JWT_SECRET.to_string(),
@@ -782,6 +785,48 @@ async fn deadline_sort_uses_all_expiration_fields_before_undated_programs() {
         );
     }
     assert_eq!(titles, ["application", "validity", "explicit", "undated"]);
+    sqlx::query("DELETE FROM programs WHERE program_type=$1")
+        .bind(&category)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+}
+
+/// A copy retired as a cross-source duplicate keeps its old links: the
+/// detail by its id answers with the row it was merged into.
+#[tokio::test]
+async fn a_retired_duplicate_id_opens_the_kept_program() {
+    let _catalog_guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let category = format!("duplicate_detail_{}", Uuid::new_v4());
+    let winner: Uuid = sqlx::query_scalar("INSERT INTO programs (title,source_type,program_type,program_status,is_active) VALUES ('kept','manual',$1,'active',true) RETURNING id")
+        .bind(&category).fetch_one(&pool).await.unwrap();
+    let loser: Uuid = sqlx::query_scalar("INSERT INTO programs (title,source_type,program_type,program_status,is_active,retirement_reason,normalized_payload) VALUES ('copy','manual',$1,'active',false,'duplicate',jsonb_build_object('duplicate_of',$2::text)) RETURNING id")
+        .bind(&category).bind(winner).fetch_one(&pool).await.unwrap();
+    let other: Uuid = sqlx::query_scalar("INSERT INTO programs (title,source_type,program_type,program_status,is_active,retirement_reason) VALUES ('closed','manual',$1,'active',false,'manual') RETURNING id")
+        .bind(&category).fetch_one(&pool).await.unwrap();
+    let client = Client::new();
+    let detail = |id: Uuid| client.get(format!("{base}/api/v1/programs/{id}")).send();
+    let response = detail(loser).await.unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["id"], winner.to_string());
+    assert_eq!(body["title"], "kept");
+    // Any other retired row is still gone.
+    assert_eq!(detail(other).await.unwrap().status(), 404);
+    // The kept row closes: the old link is gone too, not the copy.
+    sqlx::query("UPDATE programs SET is_active=false, retirement_reason='manual' WHERE id=$1")
+        .bind(winner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(detail(loser).await.unwrap().status(), 404);
     sqlx::query("DELETE FROM programs WHERE program_type=$1")
         .bind(&category)
         .execute(&pool)
@@ -5992,7 +6037,21 @@ async fn campus_catalog_covers_regions_and_respects_leave_status() {
     assert!(schools
         .iter()
         .all(|s| s["region"] == "busan" || s["region"] == "daegu"));
-    let enrolled: Value = client
+    // A school's own offers are listed for the school saved in a member's
+    // profile only (audit 2026-12-09 #9); a guest naming the school sees the
+    // common offers, flagged `school_required`.
+    let (member, token, _) = create_test_user(&base).await;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE user_profiles SET school_name = 'pusan' WHERE user_id = $1")
+        .bind(member)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let guest: Value = client
         .get(format!("{base}/api/v1/campus/programs"))
         .query(&[("school", "pusan"), ("enrollment_status", "enrolled")])
         .send()
@@ -6001,15 +6060,34 @@ async fn campus_catalog_covers_regions_and_respects_leave_status() {
         .json()
         .await
         .unwrap();
-    let leave: Value = client
+    assert_eq!(guest["school_required"], true);
+    assert_eq!(guest["school_total"], 0);
+    assert!(!guest["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["program_type"] == "campus_benefit"));
+    let enrolled: Value = client
         .get(format!("{base}/api/v1/campus/programs"))
-        .query(&[("school", "pusan"), ("enrollment_status", "on_leave")])
+        .bearer_auth(&token)
+        .query(&[("enrollment_status", "enrolled")])
         .send()
         .await
         .unwrap()
         .json()
         .await
         .unwrap();
+    let leave: Value = client
+        .get(format!("{base}/api/v1/campus/programs"))
+        .bearer_auth(&token)
+        .query(&[("enrollment_status", "on_leave")])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(enrolled["school_required"], false);
     assert!(enrolled["items"]
         .as_array()
         .unwrap()
@@ -6025,6 +6103,62 @@ async fn campus_catalog_covers_regions_and_respects_leave_status() {
         .unwrap()
         .iter()
         .any(|p| p["title"].as_str().unwrap().contains("Microsoft")));
+}
+
+/// Audit 2026-12-09 #1, #8: explore reads each listed row's card status
+/// from the saved profile of the token's user (never a parameter), bounded
+/// and validated, and private.
+#[tokio::test]
+async fn recommendation_statuses_are_the_token_users_and_bounded() {
+    let base = start_test_server().await;
+    let client = Client::new();
+    let url = format!("{base}/api/v1/recommendations/status");
+    let id = Uuid::new_v4();
+    let unauthenticated = client
+        .get(&url)
+        .query(&[("ids", id.to_string())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauthenticated.status(), 401);
+    let (_, token, _) = create_test_user(&base).await;
+    let response = client
+        .get(&url)
+        .bearer_auth(&token)
+        .query(&[
+            ("ids", format!("{id},{id}")),
+            ("user_id", Uuid::new_v4().to_string()),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers()["cache-control"].to_str().unwrap(),
+        "private, no-store"
+    );
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(
+        body["items"],
+        json!([{"program_id": id, "condition_status": {"status": "none"}, "verified": false}])
+    );
+    assert!(body["verified_section_enabled"].is_boolean());
+    let too_many = (0..101)
+        .map(|_| Uuid::new_v4().to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for bad in ["", "not-a-uuid", too_many.as_str()] {
+        let response = client
+            .get(&url)
+            .bearer_auth(&token)
+            .query(&[("ids", bad)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "{bad:.40}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["code"], "invalid_ids");
+    }
 }
 
 #[tokio::test]

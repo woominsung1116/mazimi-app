@@ -3,7 +3,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use sqlx::PgPool;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
@@ -2955,6 +2955,763 @@ mod lifecycle_tests {
         }
     }
 
+    /// 온통청년 ↔ 보조금24 by 서비스ID: the copy `canonical::preferred` keeps stays
+    /// listed, the other is retired behind it and its users' bookmarks,
+    /// alerts and states follow it, merged where a user had both. An
+    /// unchanged or changed re-fetch keeps the loser retired; it returns only
+    /// when the pair breaks. A record citing the service for another region
+    /// scope stays its own row.
+    #[tokio::test]
+    async fn a_youth_center_copy_of_a_gov24_service_is_retired_and_its_users_follow() {
+        let pool = test_pool().await;
+        let run = Uuid::new_v4();
+        sqlx::query("INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind) VALUES($1,'youth_center','running',now(),'renormalization')")
+            .bind(run).execute(&pool).await.unwrap();
+        let service = format!("SVC{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let youth_id = format!("yc_gov24_{}", Uuid::new_v4().simple());
+        let other_id = format!("yc_gov24_other_{}", Uuid::new_v4().simple());
+        let mut payload = youth_payload("0057002", "");
+        payload["plcyNo"] = json!(youth_id);
+        payload["plcyNm"] = json!("고성군 청년 취업수당");
+        payload["aplyUrlAddr"] = json!(format!(
+            "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{service}?Mcode=1"
+        ));
+        let norm = normalize("youth_center", &youth_id, &payload, &HashSet::new());
+        // The 보조금24 row of that service: another title, same regions,
+        // closed for now; rule conditions and a verified application link.
+        let gov: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,provider_name,regions,program_status,is_active) \
+             VALUES('policy','gov_benefits',$1,'고성군 청년 취업 장려금','강원특별자치도 고성군',$2,'closed',true) RETURNING id",
+        )
+        .bind(&service)
+        .bind(&norm.regions)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO eligibility_rules(program_id,rule_json) VALUES($1,'{\"all\":[]}')",
+        )
+        .bind(gov)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO program_apply_link_scans(program_id,outcome,input_hash) VALUES($1,'verified',repeat('a',64))")
+            .bind(gov).execute(&pool).await.unwrap();
+        let record = |source_id: &str, payload: &serde_json::Value| RawRecord {
+            source_id: source_id.to_owned(),
+            content_hash: crate::sources::content_hash(payload),
+            payload: payload.clone(),
+        };
+        let sync = |record: RawRecord| {
+            let pool = pool.clone();
+            async move {
+                let caches = load_dedup_caches(&pool, "youth_center").await;
+                assert!(
+                    caches.recheck,
+                    "a loaded service cache re-checks every record"
+                );
+                process_record(
+                    &pool,
+                    "youth_center",
+                    run,
+                    &record,
+                    &caches,
+                    &HashSet::new(),
+                    RecordOrigin::FreshFetch,
+                )
+                .await
+                .unwrap();
+            }
+        };
+        let state = |source_id: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (bool, Option<String>, Option<String>)>(
+                    "SELECT is_active, retirement_reason, normalized_payload->>'duplicate_of' \
+                     FROM programs WHERE source_type='youth_center' AND source_id=$1",
+                )
+                .bind(source_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        // While the 보조금24 row is closed, the 온통청년 row is listed and saved.
+        sync(record(&youth_id, &payload)).await;
+        assert_eq!(state(youth_id.clone()).await, (true, None, None));
+        let youth: Uuid = sqlx::query_scalar(
+            "SELECT id FROM programs WHERE source_type='youth_center' AND source_id=$1",
+        )
+        .bind(&youth_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut users = Vec::new();
+        for _ in 0..2 {
+            let id: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            users.push(id);
+        }
+        let (both, only) = (users[0], users[1]);
+        // `both` saved both copies: an older bookmark, a disabled alert and an
+        // older state on the 보조금24 row, newer ones on the 온통청년 row.
+        for (program, age) in [(gov, "2 days"), (youth, "1 hour")] {
+            sqlx::query(&format!("INSERT INTO user_bookmarks(user_id,program_id,created_at) VALUES($1,$2,now()-interval '{age}')"))
+                .bind(both).bind(program).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO alert_deliveries(user_id,program_id,alert_type,alert_date) VALUES($1,$2,'d3','2026-12-01')")
+                .bind(both).bind(program).execute(&pool).await.unwrap();
+        }
+        sqlx::query("INSERT INTO alert_subscriptions(user_id,program_id,enabled,updated_at) VALUES($1,$2,false,now()-interval '2 days'),($1,$3,true,now())")
+            .bind(both).bind(gov).bind(youth).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO user_program_states(user_id,program_id,state,updated_at) VALUES($1,$2,'interested',now()-interval '2 days'),($1,$3,'applied',now())")
+            .bind(both).bind(gov).bind(youth).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+            .bind(only)
+            .bind(youth)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO alert_subscriptions(user_id,program_id) VALUES($1,$2)")
+            .bind(only)
+            .bind(youth)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // The 보조금24 row opens: it has the rule conditions and the link, so
+        // it is kept and the 온통청년 copy goes behind it.
+        sqlx::query("UPDATE programs SET program_status='active' WHERE id=$1")
+            .bind(gov)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sync(record(&youth_id, &payload)).await;
+        let retired = (false, Some("duplicate".into()), Some(gov.to_string()));
+        assert_eq!(state(youth_id.clone()).await, retired);
+        let count = |sql: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>(sql)
+                    .bind(youth)
+                    .bind(gov)
+                    .bind(both)
+                    .bind(only)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        let on_loser = "SELECT (SELECT count(*) FROM user_bookmarks WHERE program_id=$1) \
+             + (SELECT count(*) FROM alert_subscriptions WHERE program_id=$1) \
+             + (SELECT count(*) FROM alert_deliveries WHERE program_id=$1) \
+             + (SELECT count(*) FROM user_program_states WHERE program_id=$1) \
+             + 0*(SELECT count(*) FROM users WHERE id IN ($2,$3,$4))";
+        assert_eq!(
+            count(on_loser).await,
+            0,
+            "nothing stays on the retired copy"
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM user_bookmarks WHERE program_id=$2 AND user_id IN ($3,$4) AND $1 IS NOT NULL").await,
+            2,
+            "one bookmark per user on the kept row"
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM alert_deliveries WHERE program_id=$2 AND user_id=$3 AND $1 IS NOT NULL AND $4 IS NOT NULL").await,
+            1,
+            "an alert already made for the day is not made twice"
+        );
+        let (enabled, state_after): (bool, String) = sqlx::query_as(
+            "SELECT a.enabled, s.state FROM alert_subscriptions a \
+             JOIN user_program_states s ON s.user_id=a.user_id AND s.program_id=a.program_id \
+             WHERE a.user_id=$1 AND a.program_id=$2",
+        )
+        .bind(both)
+        .bind(gov)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(enabled, "an alert either copy had on stays on");
+        assert_eq!(state_after, "applied", "the newer state is kept");
+        let archived: Vec<(String, serde_json::Value)> = sqlx::query_as(
+            "SELECT table_name, row_data FROM program_merge_archive WHERE user_id=$1 AND loser_program_id=$2 ORDER BY table_name",
+        )
+        .bind(both)
+        .bind(youth)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let tables: Vec<&str> = archived.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(
+            tables,
+            [
+                "alert_deliveries",
+                "alert_subscriptions",
+                // Captured by the state trigger for each copy.
+                "application_program_snapshots",
+                "user_bookmarks",
+                "user_program_states"
+            ],
+            "every collision keeps the other row in the archive"
+        );
+        assert!(archived
+            .iter()
+            .any(|(t, row)| t == "user_program_states" && row["state"] == "interested"));
+        assert_eq!(
+            count("SELECT count(*) FROM alert_subscriptions WHERE program_id=$2 AND user_id=$4 AND $1 IS NOT NULL AND $3 IS NOT NULL").await,
+            1,
+            "a user with only the retired copy keeps the alert"
+        );
+
+        // Re-ingestion, unchanged and changed: the loser stays retired.
+        sync(record(&youth_id, &payload)).await;
+        assert_eq!(state(youth_id.clone()).await, retired);
+        let mut changed = payload.clone();
+        changed["plcySprtCn"] = json!("지원 내용이 바뀐 공고");
+        sync(record(&youth_id, &changed)).await;
+        assert_eq!(
+            state(youth_id.clone()).await,
+            retired,
+            "a re-upsert never reactivates it"
+        );
+
+        // The same service cited by a record of another region scope: kept.
+        let mut other = payload.clone();
+        other["plcyNo"] = json!(other_id);
+        other["plcyNm"] = json!("서울 청년 취업수당");
+        other["zipCd"] = json!("04524");
+        sync(record(&other_id, &other)).await;
+        assert_eq!(state(other_id.clone()).await, (true, None, None));
+
+        // The pair breaks (the 보조금24 row closes): the 온통청년 row returns.
+        sqlx::query("UPDATE programs SET program_status='closed' WHERE id=$1")
+            .bind(gov)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sync(record(&youth_id, &changed)).await;
+        assert_eq!(state(youth_id.clone()).await, (true, None, None));
+
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+            .bind(&users)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_items WHERE run_id=$1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_runs WHERE id=$1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id=$1 OR (source_type='youth_center' AND source_id = ANY($2))")
+            .bind(gov)
+            .bind(vec![youth_id.clone(), other_id.clone()])
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "DELETE FROM source_snapshots WHERE source_name='youth_center' AND source_id = ANY($1)",
+        )
+        .bind(vec![youth_id, other_id])
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+
+    /// A chain W → Y → G: a 복지로 row retired behind the 온통청년 row follows
+    /// it behind the 보조금24 row when Y loses, and a later 복지로 run that
+    /// matches Y retires its record behind G, never behind the hidden Y.
+    #[tokio::test]
+    async fn a_welfare_copy_behind_a_retired_youth_row_ends_at_the_final_winner() {
+        let pool = test_pool().await;
+        let run = Uuid::new_v4();
+        sqlx::query("INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind) VALUES($1,'youth_center','running',now(),'renormalization')")
+            .bind(run).execute(&pool).await.unwrap();
+        let service = format!("SVC{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let youth_id = format!("yc_chain_{}", Uuid::new_v4().simple());
+        let mut payload = youth_payload("0057002", "");
+        payload["plcyNo"] = json!(youth_id);
+        payload["plcyNm"] = json!("고성군 청년 취업수당");
+        payload["aplyUrlAddr"] = json!(format!(
+            "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{service}"
+        ));
+        let norm = normalize("youth_center", &youth_id, &payload, &HashSet::new());
+        let gov: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,provider_name,regions,program_status,is_active) \
+             VALUES('policy','gov_benefits',$1,'고성군 청년 취업 장려금','강원특별자치도 고성군',$2,'closed',true) RETURNING id",
+        )
+        .bind(&service)
+        .bind(&norm.regions)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO eligibility_rules(program_id,rule_json) VALUES($1,'{\"all\":[]}')",
+        )
+        .bind(gov)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO program_apply_link_scans(program_id,outcome,input_hash) VALUES($1,'verified',repeat('c',64))")
+            .bind(gov).execute(&pool).await.unwrap();
+        let record = RawRecord {
+            source_id: youth_id.clone(),
+            content_hash: crate::sources::content_hash(&payload),
+            payload: payload.clone(),
+        };
+        let sync = || {
+            let pool = pool.clone();
+            let record = record.clone();
+            async move {
+                let caches = load_dedup_caches(&pool, "youth_center").await;
+                process_record(
+                    &pool,
+                    "youth_center",
+                    run,
+                    &record,
+                    &caches,
+                    &HashSet::new(),
+                    RecordOrigin::FreshFetch,
+                )
+                .await
+                .unwrap();
+            }
+        };
+        sync().await;
+        let youth: Uuid = sqlx::query_scalar(
+            "SELECT id FROM programs WHERE source_type='youth_center' AND source_id=$1 AND is_active",
+        )
+        .bind(&youth_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        // W: a 복지로 row already retired behind Y.
+        let welfare_id = format!("nw_chain_{}", Uuid::new_v4().simple());
+        let welfare: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,regions,program_status,is_active,retirement_reason,normalized_payload) \
+             VALUES('policy','national_welfare',$1,'고성군 청년 취업수당',$2,'active',false,'duplicate',jsonb_build_object('duplicate_of',$3::text)) RETURNING id",
+        )
+        .bind(&welfare_id)
+        .bind(&norm.regions)
+        .bind(youth)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        // G opens and wins: Y goes behind G, and so does W.
+        sqlx::query("UPDATE programs SET program_status='active' WHERE id=$1")
+            .bind(gov)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sync().await;
+        let points_at = |id: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Option<String>>(
+                    "SELECT normalized_payload->>'duplicate_of' FROM programs WHERE id=$1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        assert_eq!(points_at(youth).await, Some(gov.to_string()));
+        assert_eq!(
+            points_at(welfare).await,
+            Some(gov.to_string()),
+            "W ends at G"
+        );
+        let root: Uuid = sqlx::query_scalar("SELECT program_duplicate_root($1)")
+            .bind(youth)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(root, gov);
+        // A 복지로 run still sees the hidden Y, and retires behind G.
+        let caches = load_dedup_caches(&pool, "national_welfare").await;
+        assert!(caches.youth.as_ref().unwrap().iter().any(|e| e.id == youth));
+        assert_eq!(caches.root(youth), gov);
+        assert_eq!(caches.root(gov), gov);
+
+        sqlx::query("DELETE FROM ingestion_items WHERE run_id=$1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_runs WHERE id=$1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id IN ($1,$2,$3)")
+            .bind(gov)
+            .bind(youth)
+            .bind(welfare)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "DELETE FROM source_snapshots WHERE source_name='youth_center' AND source_id=$1",
+        )
+        .bind(&youth_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+
+    /// The kept copy follows `canonical::preferred` from either side: an
+    /// 온통청년 row with rule conditions and a verified link keeps a 보조금24 row
+    /// without them out, and the users of the 보조금24 row follow.
+    #[tokio::test]
+    async fn the_youth_center_copy_is_kept_when_it_carries_more() {
+        let pool = test_pool().await;
+        let run = Uuid::new_v4();
+        sqlx::query("INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind) VALUES($1,'youth_center','running',now(),'renormalization')")
+            .bind(run).execute(&pool).await.unwrap();
+        let service = format!("SVC{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let youth_id = format!("yc_keep_{}", Uuid::new_v4().simple());
+        let mut payload = youth_payload("0057002", "");
+        payload["plcyNo"] = json!(youth_id);
+        payload["plcyNm"] = json!("고성군 청년 취업수당");
+        payload["aplyUrlAddr"] = json!(format!(
+            "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{service}"
+        ));
+        let norm = normalize("youth_center", &youth_id, &payload, &HashSet::new());
+        let gov: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,provider_name,regions,program_status,is_active) \
+             VALUES('policy','gov_benefits',$1,'고성군 청년 취업 장려금','강원특별자치도 고성군',$2,'active',true) RETURNING id",
+        )
+        .bind(&service)
+        .bind(&norm.regions)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let user: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+            .bind(user)
+            .bind(gov)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The 온통청년 row exists with a rule and a verified link.
+        let record = RawRecord {
+            source_id: youth_id.clone(),
+            content_hash: crate::sources::content_hash(&payload),
+            payload: payload.clone(),
+        };
+        let caches = DedupCaches::default();
+        process_record(
+            &pool,
+            "youth_center",
+            run,
+            &record,
+            &caches,
+            &HashSet::new(),
+            RecordOrigin::FreshFetch,
+        )
+        .await
+        .unwrap();
+        let youth: Uuid = sqlx::query_scalar(
+            "SELECT id FROM programs WHERE source_type='youth_center' AND source_id=$1",
+        )
+        .bind(&youth_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO eligibility_rules(program_id,rule_json) VALUES($1,'{\"all\":[]}')",
+        )
+        .bind(youth)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO program_apply_link_scans(program_id,outcome,input_hash) VALUES($1,'verified',repeat('b',64))")
+            .bind(youth).execute(&pool).await.unwrap();
+
+        let caches = load_dedup_caches(&pool, "youth_center").await;
+        process_record(
+            &pool,
+            "youth_center",
+            run,
+            &record,
+            &caches,
+            &HashSet::new(),
+            RecordOrigin::FreshFetch,
+        )
+        .await
+        .unwrap();
+        let rows: Vec<(Uuid, bool, Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT id, is_active, normalized_payload->>'duplicate_of', normalized_payload->>'duplicate_by' \
+             FROM programs WHERE id IN ($1,$2) ORDER BY source_type",
+        )
+        .bind(gov)
+        .bind(youth)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    gov,
+                    false,
+                    Some(youth.to_string()),
+                    Some("youth_center".into())
+                ),
+                (youth, true, None, None),
+            ]
+        );
+        let followed: Option<Uuid> =
+            sqlx::query_scalar("SELECT program_id FROM user_bookmarks WHERE user_id=$1")
+                .bind(user)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+        assert_eq!(followed, Some(youth), "the bookmark follows the kept row");
+
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_items WHERE run_id=$1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_runs WHERE id=$1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id IN ($1,$2)")
+            .bind(gov)
+            .bind(youth)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "DELETE FROM source_snapshots WHERE source_name='youth_center' AND source_id=$1",
+        )
+        .bind(&youth_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+    }
+
+    /// A 보조금24 record that is closed, though it carries rule conditions
+    /// and a verified link, takes no live 온통청년 copy down: from either
+    /// side, run after run, nothing is retired and no user row moves.
+    #[tokio::test]
+    async fn a_closed_gov24_row_never_retires_a_live_youth_center_copy() {
+        let pool = test_pool().await;
+        let service = format!("SVC{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let youth_id = format!("yc_live_{}", Uuid::new_v4().simple());
+        let mut runs = Vec::new();
+        for source in ["youth_center", "gov_benefits"] {
+            let run = Uuid::new_v4();
+            sqlx::query("INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind) VALUES($1,$2,'running',now(),'renormalization')")
+                .bind(run).bind(source).execute(&pool).await.unwrap();
+            runs.push(run);
+        }
+        let mut youth_payload = youth_payload("0057002", "");
+        youth_payload["plcyNo"] = json!(youth_id);
+        youth_payload["plcyNm"] = json!("고성군 청년 취업수당");
+        youth_payload["aplyUrlAddr"] = json!(format!(
+            "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{service}"
+        ));
+        let youth_norm = normalize("youth_center", &youth_id, &youth_payload, &HashSet::new());
+        let gov_payload = json!({
+            "서비스ID": service, "서비스명": "고성군 청년 취업수당",
+            "소관기관명": "강원특별자치도 고성군",
+            "지원대상": "만 19~39세 청년",
+            "신청기한": "2025.6.11. ~ 2025.6.24.",
+        });
+        let record = |source_id: &str, payload: &serde_json::Value| RawRecord {
+            source_id: source_id.to_owned(),
+            content_hash: crate::sources::content_hash(payload),
+            payload: payload.clone(),
+        };
+        let sync = |source: &'static str, run: Uuid, record: RawRecord, load: bool| {
+            let pool = pool.clone();
+            async move {
+                let caches = if load {
+                    load_dedup_caches(&pool, source).await
+                } else {
+                    DedupCaches::default()
+                };
+                process_record(
+                    &pool,
+                    source,
+                    run,
+                    &record,
+                    &caches,
+                    &HashSet::new(),
+                    RecordOrigin::FreshFetch,
+                )
+                .await
+                .unwrap();
+            }
+        };
+        sync(
+            "youth_center",
+            runs[0],
+            record(&youth_id, &youth_payload),
+            false,
+        )
+        .await;
+        sync(
+            "gov_benefits",
+            runs[1],
+            record(&service, &gov_payload),
+            false,
+        )
+        .await;
+        let id = |source: &'static str, source_id: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT id FROM programs WHERE source_type=$1 AND source_id=$2",
+                )
+                .bind(source)
+                .bind(source_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let youth = id("youth_center", youth_id.clone()).await;
+        let gov = id("gov_benefits", service.clone()).await;
+        let gov_regions: Vec<String> =
+            sqlx::query_scalar("SELECT regions FROM programs WHERE id=$1")
+                .bind(gov)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            gov_regions, youth_norm.regions,
+            "one scope: the pair matches"
+        );
+        sqlx::query(
+            "INSERT INTO eligibility_rules(program_id,rule_json) VALUES($1,'{\"all\":[]}')",
+        )
+        .bind(gov)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO program_apply_link_scans(program_id,outcome,input_hash) VALUES($1,'verified',repeat('c',64))")
+            .bind(gov).execute(&pool).await.unwrap();
+        let user: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+            .bind(user)
+            .bind(youth)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let rows = || {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (bool, Option<String>, Option<String>)>(
+                    "SELECT is_active, retirement_reason, normalized_payload->>'duplicate_of' \
+                     FROM programs WHERE id IN ($1,$2) ORDER BY source_type",
+                )
+                .bind(gov)
+                .bind(youth)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let gov_state = rows().await[0].clone();
+        assert_ne!(gov_state.1.as_deref(), Some("duplicate"));
+        for round in 0..2 {
+            sync(
+                "gov_benefits",
+                runs[1],
+                record(&service, &gov_payload),
+                true,
+            )
+            .await;
+            let after = rows().await;
+            assert_eq!(
+                after[0], gov_state,
+                "round {round}: the 보조금24 row is as it was"
+            );
+            assert_eq!(
+                after[1],
+                (true, None, None),
+                "round {round}: the 온통청년 row stays live"
+            );
+            sync(
+                "youth_center",
+                runs[0],
+                record(&youth_id, &youth_payload),
+                true,
+            )
+            .await;
+            assert_eq!(rows().await[1], (true, None, None), "round {round}");
+        }
+        let (bookmarked, archived): (Option<Uuid>, i64) = sqlx::query_as(
+            "SELECT (SELECT program_id FROM user_bookmarks WHERE user_id=$1), \
+                    (SELECT count(*) FROM program_merge_archive WHERE user_id=$1)",
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (bookmarked, archived),
+            (Some(youth), 0),
+            "no user row moves"
+        );
+
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_items WHERE run_id = ANY($1)")
+            .bind(&runs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_runs WHERE id = ANY($1)")
+            .bind(&runs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id IN ($1,$2)")
+            .bind(gov)
+            .bind(youth)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM source_snapshots WHERE (source_name,source_id) IN (('youth_center',$1),('gov_benefits',$2))")
+            .bind(&youth_id)
+            .bind(&service)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
     /// HIGH 3/4: a 복지로 row that already exists when its 온통청년 copy
     /// appears is retired, not left live beside it, even with an unchanged
     /// payload; it returns when the 온통청년 intake closes (0057003 keeps
@@ -3281,9 +4038,69 @@ async fn process_record(
     // 3b. Cross-source duplicates (see `DedupCaches::find_duplicate`). The
     // welfare row is kept current but retired with `duplicate_of`, so it can
     // return as soon as the row it duplicates leaves `current_programs`.
+    if let Some(DuplicateOf::Service(entry)) =
+        caches.find_duplicate(source_name, &record.payload, &norm)
+    {
+        let (program_id, kept) = settle_service_pair(
+            pool,
+            source_name,
+            record,
+            &norm,
+            entry,
+            current_normalizer_version,
+            origin,
+            processed || row_missing,
+        )
+        .await?;
+        let (item_program, item_status) = if kept {
+            (
+                program_id,
+                if content_changed {
+                    "upserted"
+                } else if processed || row_missing {
+                    "renormalized"
+                } else {
+                    "unchanged"
+                },
+            )
+        } else {
+            (entry.id, entry.item_status)
+        };
+        sqlx::query(
+            "INSERT INTO ingestion_items \
+                 (id, run_id, source_id, program_id, status, created_at) \
+             VALUES ($1, $2, $3, $4, $5, now()) \
+             ON CONFLICT (run_id, source_id) DO UPDATE \
+                 SET status = EXCLUDED.status, program_id = EXCLUDED.program_id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(run_id)
+        .bind(&record.source_id)
+        .bind(item_program)
+        .bind(item_status)
+        .execute(pool)
+        .await?;
+        mark_snapshot_normalized(
+            pool,
+            source_name,
+            &record.source_id,
+            current_normalizer_version,
+        )
+        .await?;
+        return Ok(if content_changed {
+            ProcessOutcome::Changed
+        } else if processed || row_missing {
+            ProcessOutcome::Renormalized
+        } else {
+            ProcessOutcome::Unchanged
+        });
+    }
     if let Some(dup) = caches.find_duplicate(source_name, &record.payload, &norm) {
+        let target = caches.root(dup.id());
         if let DuplicateOf::YouthCenter(entry) = dup {
-            prefer_bokjiro_link(pool, &norm, entry).await?;
+            if target == entry.id {
+                prefer_bokjiro_link(pool, &norm, entry).await?;
+            }
         }
         // Read before the transaction: it must not wait on a second
         // connection while holding one.
@@ -3305,7 +4122,20 @@ async fn process_record(
             )
             .await?;
         }
-        retire_as_duplicate(&mut tx, source_name, &record.source_id, dup.id()).await?;
+        retire_as_duplicate(&mut tx, source_name, &record.source_id, target).await?;
+        let retired: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM programs WHERE source_type = $1 AND source_id = $2 \
+               AND NOT is_active AND retirement_reason = 'duplicate' \
+               AND normalized_payload->>'duplicate_of' = $3",
+        )
+        .bind(source_name)
+        .bind(&record.source_id)
+        .bind(target.to_string())
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(loser) = retired {
+            crate::canonical::merge_user_data(&mut tx, loser, target).await?;
+        }
         tx.commit().await?;
         sqlx::query(
             "INSERT INTO ingestion_items \
@@ -3317,7 +4147,7 @@ async fn process_record(
         .bind(Uuid::new_v4())
         .bind(run_id)
         .bind(&record.source_id)
-        .bind(dup.id())
+        .bind(target)
         .bind(dup.item_status())
         .execute(pool)
         .await?;
@@ -3541,6 +4371,164 @@ async fn prefer_bokjiro_link(
     Ok(())
 }
 
+/// One record of an 온통청년 ↔ 보조금24 pair: upsert its row with its rule
+/// conditions when the snapshot changed or the row is missing (`write`), so
+/// both rows are judged on current data. With both rows visible, keep the
+/// copy [`crate::canonical::pick_winner`] picks: the other is retired behind
+/// it (`duplicate_of`, `duplicate_by` = this source) and its users' data
+/// moves to it, in one transaction. With a side hidden nothing is grouped.
+/// Returns the record's row id and whether it is the one kept.
+#[allow(clippy::too_many_arguments)]
+async fn settle_service_pair(
+    pool: &PgPool,
+    source_name: &str,
+    record: &RawRecord,
+    norm: &NormalizedProgram,
+    other: &ServiceEntry,
+    normalizer_version: i32,
+    origin: RecordOrigin,
+    write: bool,
+) -> Result<(Uuid, bool)> {
+    // An unchanged snapshot whose row exists is not rewritten.
+    let own = if write {
+        let program_status = effective_program_status(pool, source_name, record, norm).await?;
+        let own = upsert_program(
+            pool,
+            source_name,
+            record,
+            norm,
+            program_status,
+            normalizer_version,
+            origin,
+        )
+        .await?;
+        sync_source_rule(pool, own, &norm.source_rule_conditions).await?;
+        own
+    } else {
+        sqlx::query_scalar("SELECT id FROM programs WHERE source_type = $1 AND source_id = $2")
+            .bind(source_name)
+            .bind(&record.source_id)
+            .fetch_one(pool)
+            .await?
+    };
+
+    let mut tx = pool.begin().await?;
+    let (Some(own_facts), Some(other_facts)) = (
+        crate::canonical::load_facts(&mut tx, own).await?,
+        crate::canonical::load_facts(&mut tx, other.id).await?,
+    ) else {
+        return Ok((own, true));
+    };
+    // The pair as it stands: one row already retired behind the other.
+    let settled: Option<Uuid> = sqlx::query_scalar(
+        "SELECT CASE WHEN id = $1 THEN $2 ELSE $1 END FROM programs \
+         WHERE id IN ($1, $2) AND NOT is_active AND retirement_reason = 'duplicate' \
+           AND normalized_payload->>'duplicate_of' = (CASE WHEN id = $1 THEN $2 ELSE $1 END)::text \
+         LIMIT 1",
+    )
+    .bind(own)
+    .bind(other.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    // Only two rows users could both see are one service shown twice. With
+    // one side closed or out of its window nothing is retired or merged, and
+    // the row retired behind the other earlier comes back (its own data only).
+    if !crate::canonical::both_visible(&own_facts, &other_facts) {
+        if settled == Some(other.id) {
+            restore_from_duplicate(&mut *tx, source_name, &record.source_id).await?;
+        } else if settled == Some(own) {
+            restore_from_duplicate_by_id(&mut tx, other.id, &other_facts.source_type).await?;
+        }
+        tx.commit().await?;
+        return Ok((own, true));
+    }
+    let winner = crate::canonical::pick_winner(&own_facts, &other_facts, settled);
+    let kept = winner == own;
+    let loser = if kept { other.id } else { own };
+    let other_source = other_facts.source_type.as_str();
+    if kept {
+        restore_from_duplicate(&mut *tx, source_name, &record.source_id).await?;
+    } else {
+        restore_from_duplicate_by_id(&mut tx, other.id, other_source).await?;
+    }
+    let retired = retire_row_as_duplicate(&mut tx, loser, winner, source_name).await?;
+    if retired {
+        crate::canonical::merge_user_data(&mut tx, loser, winner).await?;
+        // Rows retired behind the loser now end at the winner (a 복지로
+        // copy of the 온통청년 row follows it behind the 보조금24 row).
+        let behind: Vec<Uuid> = sqlx::query_scalar(
+            "UPDATE programs SET normalized_payload = normalized_payload \
+                 || jsonb_build_object('duplicate_of', $2::text), updated_at = now() \
+             WHERE NOT is_active AND retirement_reason = 'duplicate' \
+               AND normalized_payload->>'duplicate_of' = $1::text AND id <> $2 \
+             RETURNING id",
+        )
+        .bind(loser)
+        .bind(winner)
+        .fetch_all(&mut *tx)
+        .await?;
+        for id in behind {
+            crate::canonical::merge_user_data(&mut tx, id, winner).await?;
+        }
+    }
+    tx.commit().await?;
+    Ok((own, kept))
+}
+
+/// [`restore_from_duplicate`] of a row by id.
+async fn restore_from_duplicate_by_id(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    source_type: &str,
+) -> Result<bool> {
+    let source_id: Option<String> =
+        sqlx::query_scalar("SELECT source_id FROM programs WHERE id = $1 AND source_type = $2")
+            .bind(id)
+            .bind(source_type)
+            .fetch_optional(&mut **tx)
+            .await?;
+    match source_id {
+        Some(source_id) => restore_from_duplicate(&mut **tx, source_type, &source_id).await,
+        None => Ok(false),
+    }
+}
+
+/// [`retire_as_duplicate`] of a row by id, tagged with the source whose run
+/// retired it. Returns whether the row is now retired behind `target`.
+async fn retire_row_as_duplicate(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: Uuid,
+    target: Uuid,
+    by: &str,
+) -> Result<bool> {
+    sqlx::query(
+        "UPDATE programs SET is_active = false, \
+             retired_at = CASE WHEN is_active OR retired_at IS NULL THEN now() ELSE retired_at END, \
+             retirement_reason = 'duplicate', \
+             normalized_payload = COALESCE(normalized_payload, '{}'::jsonb) \
+                 || jsonb_build_object('duplicate_of', $2::text, 'duplicate_by', $3::text), \
+             updated_at = now() \
+         WHERE id = $1 \
+           AND (is_active OR retirement_reason IN ('expired', 'source_removed', 'duplicate')) \
+           AND (is_active OR retirement_reason <> 'duplicate' \
+                OR normalized_payload->>'duplicate_of' IS DISTINCT FROM $2::text)",
+    )
+    .bind(id)
+    .bind(target.to_string())
+    .bind(by)
+    .execute(&mut **tx)
+    .await?;
+    let retired: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM programs WHERE id = $1 AND NOT is_active \
+           AND retirement_reason = 'duplicate' AND normalized_payload->>'duplicate_of' = $2)",
+    )
+    .bind(id)
+    .bind(target.to_string())
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(retired)
+}
+
 /// Retire a welfare row as a duplicate of `target`. Live rows and automatic
 /// closures (`expired`, `source_removed`, which ingestion may reopen) are
 /// tagged; operator holds are never touched. A row already retired for the
@@ -3556,7 +4544,7 @@ async fn retire_as_duplicate(
              retired_at = CASE WHEN is_active OR retired_at IS NULL THEN now() ELSE retired_at END, \
              retirement_reason = 'duplicate', \
              normalized_payload = COALESCE(normalized_payload, '{}'::jsonb) \
-                 || jsonb_build_object('duplicate_of', $3::text), \
+                 || jsonb_build_object('duplicate_of', $3::text, 'duplicate_by', $1::text), \
              updated_at = now() \
          WHERE source_type = $1 AND source_id = $2 \
            AND (is_active OR retirement_reason IN ('expired', 'source_removed', 'duplicate')) \
@@ -3574,8 +4562,15 @@ async fn retire_as_duplicate(
 /// Undo [`retire_as_duplicate`]. A row whose own window ended (or whose
 /// status is closed) while it was hidden comes back as `expired`, which a
 /// later fresh fetch with a new window reopens like any other expiry.
-/// Returns whether the row became active.
-async fn restore_from_duplicate(pool: &PgPool, source_name: &str, source_id: &str) -> Result<bool> {
+/// Users' data moved to the winner when the row was retired
+/// (`canonical::merge_user_data`) stays on the winner: the restored row
+/// starts with none, and no merge is undone. Returns whether the row became
+/// active.
+async fn restore_from_duplicate<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    source_name: &str,
+    source_id: &str,
+) -> Result<bool> {
     let restored: Option<bool> = sqlx::query_scalar(
         "WITH r AS ( \
              SELECT id, program_status <> 'closed' \
@@ -3589,14 +4584,14 @@ async fn restore_from_duplicate(pool: &PgPool, source_name: &str, source_id: &st
              program_status = CASE WHEN r.open THEN p.program_status ELSE 'closed' END, \
              retirement_reason = CASE WHEN r.open THEN NULL ELSE 'expired' END, \
              retired_at = CASE WHEN r.open THEN NULL ELSE p.retired_at END, \
-             normalized_payload = p.normalized_payload - 'duplicate_of', \
+             normalized_payload = p.normalized_payload - 'duplicate_of' - 'duplicate_by', \
              updated_at = now() \
          FROM r WHERE p.id = r.id \
          RETURNING p.is_active",
     )
     .bind(source_name)
     .bind(source_id)
-    .fetch_optional(pool)
+    .fetch_optional(executor)
     .await?;
     Ok(restored == Some(true))
 }
@@ -6194,11 +7189,13 @@ async fn load_youth_center_cache(pool: &PgPool) -> Result<Vec<YouthCenterCacheEn
         Option<String>,
         Option<String>,
         Option<Vec<String>>,
-    )> = sqlx::query_as(
-        "SELECT id, title, official_url, provider_name, \
-                raw_payload->>'rgtrHghrkInstCdNm', regions \
-         FROM current_programs WHERE source_type = 'youth_center'",
-    )
+    )> = sqlx::query_as(&format!(
+        "SELECT p.id, p.title, p.official_url, p.provider_name, \
+                p.raw_payload->>'rgtrHghrkInstCdNm', p.regions \
+         FROM programs p WHERE p.source_type = $1 AND {}",
+        WELFARE_TARGET_SQL
+    ))
+    .bind("youth_center")
     .fetch_all(pool)
     .await?;
 
@@ -6398,17 +7395,26 @@ pub(crate) struct DedupCaches {
     youth: Option<Vec<YouthCenterCacheEntry>>,
     /// national/local welfare ↔ 보조금24 (title and jurisdiction).
     gov: Option<Vec<GovCacheEntry>>,
+    /// 온통청년 ↔ 보조금24, both ways: the other source's rows (see
+    /// [`ServiceEntry`]).
+    services: Option<ServiceCache>,
+    /// A welfare record's match that is itself a retired duplicate, to the
+    /// visible row its chain ends at (`program_duplicate_root`): the record
+    /// is retired behind that row, never behind a hidden one.
+    roots: HashMap<Uuid, Uuid>,
     /// Every cache this source uses loaded, so "no match" is authoritative:
     /// each record is re-checked on every run, unchanged or not, and an
     /// earlier duplicate retirement that no longer matches is undone.
     recheck: bool,
 }
 
-/// Which visible row a welfare record duplicates.
+/// Which row of another source a record duplicates.
 #[derive(Clone, Copy)]
 enum DuplicateOf<'a> {
     YouthCenter(&'a YouthCenterCacheEntry),
     GovBenefits(&'a GovCacheEntry),
+    /// 온통청년 ↔ 보조금24, either way.
+    Service(&'a ServiceEntry),
 }
 
 impl DuplicateOf<'_> {
@@ -6416,6 +7422,7 @@ impl DuplicateOf<'_> {
         match self {
             Self::YouthCenter(e) => e.id,
             Self::GovBenefits(e) => e.id,
+            Self::Service(e) => e.id,
         }
     }
 
@@ -6423,11 +7430,17 @@ impl DuplicateOf<'_> {
         match self {
             Self::YouthCenter(_) => "duplicate_of_youth_center",
             Self::GovBenefits(_) => "duplicate_of_gov_benefits",
+            Self::Service(e) => e.item_status,
         }
     }
 }
 
 impl DedupCaches {
+    /// The row a welfare record matching `id` is retired behind.
+    fn root(&self, id: Uuid) -> Uuid {
+        self.roots.get(&id).copied().unwrap_or(id)
+    }
+
     /// 온통청년 first (national_welfare only), then 보조금24.
     fn find_duplicate(
         &self,
@@ -6435,6 +7448,11 @@ impl DedupCaches {
         payload: &serde_json::Value,
         norm: &NormalizedProgram,
     ) -> Option<DuplicateOf<'_>> {
+        if matches!(source_name, "youth_center" | "gov_benefits") {
+            let services = self.services.as_ref()?;
+            let own = ServiceEntry::of_record(source_name, payload, norm, &services.bundled)?;
+            return find_service_duplicate(&own, &services.rows).map(DuplicateOf::Service);
+        }
         if let Some(entry) = self.youth.as_deref().and_then(|cache| {
             let jurisdiction = welfare_jurisdiction(source_name, payload, norm)?;
             find_youth_center_duplicate(&norm.title, &jurisdiction, &norm.regions, cache)
@@ -6466,12 +7484,390 @@ async fn load_dedup_caches(pool: &PgPool, source_name: &str) -> DedupCaches {
             })
             .ok();
     }
+    if matches!(source_name, "national_welfare" | "local_welfare") {
+        let roots: std::result::Result<Vec<(Uuid, Uuid)>, sqlx::Error> = sqlx::query_as(
+            "SELECT p.id, program_duplicate_root(p.id) FROM programs p \
+             WHERE p.source_type IN ('youth_center', 'gov_benefits') \
+               AND NOT p.is_active AND p.retirement_reason = 'duplicate'",
+        )
+        .fetch_all(pool)
+        .await;
+        match roots {
+            Ok(rows) => caches.roots = rows.into_iter().filter(|(a, b)| a != b).collect(),
+            Err(e) => {
+                warn!(source = source_name, error = %e, "failed to load duplicate roots, continuing without dedup");
+                caches.youth = None;
+                caches.gov = None;
+            }
+        }
+    }
+    if matches!(source_name, "youth_center" | "gov_benefits") {
+        caches.services = load_service_cache(pool, source_name)
+            .await
+            .inspect_err(|e| {
+                warn!(source = source_name, error = %e, "failed to load the 온통청년/보조금24 dedup cache, continuing without dedup");
+            })
+            .ok();
+    }
     caches.recheck = match source_name {
         "national_welfare" => caches.youth.is_some() && caches.gov.is_some(),
         "local_welfare" => caches.gov.is_some(),
+        "youth_center" | "gov_benefits" => caches.services.is_some(),
         _ => false,
     };
     caches
+}
+
+// ── Cross-source duplicate detection (온통청년 ↔ 보조금24) ───────────────────
+//
+// 온통청년 (youth_center) lists many national and local youth services that
+// 보조금24 (gov_benefits) also lists. The pair is checked from both sources'
+// runs, and `canonical::preferred` decides which copy stays. Two rows are one
+// service when they resolve to the same residence regions (neither unknown)
+// and either
+//   (a) the 온통청년 record links to the 보조금24 detail page of the service
+//       (`gov.kr/…/rcvfvrSvc/dtlEx/{서비스ID}` or `?svcId={서비스ID}`), the
+//       보조금24 row's source_id, preferred over (b): as its application link
+//       (aplyUrlAddr) that is the identity; as a reference link
+//       (refUrlAddr1/2) only with a jurisdiction prefix or the same title
+//       key as well, since a policy may cite an unrelated 보조금24 page; or
+//   (b) the titles are identical after [`cross_source_title_key`] and one
+//       jurisdiction names the other as a prefix ("보건복지부" and
+//       "보건복지부청년정책과"; the 온통청년 주관기관 or 등록 상위기관 against
+//       보조금24's 소관기관명), within one exact scope: nationwide, or the
+//       same 시·군·구 list (`region_districts`, collected on both).
+// A record linking two services, or a 서비스ID linked by two 온통청년 rows, is
+// a bundle, not a copy: (a) ignores it. Two rows matching one record is
+// ambiguous and merges nothing. Same-named 시·군·구 programmes stay apart: their
+// districts differ. The losing row is retired, never deleted; user data moved
+// to the winner stays there if the pair later breaks.
+
+/// The other source's rows, and the 서비스IDs that are bundles.
+pub(crate) struct ServiceCache {
+    rows: Vec<ServiceEntry>,
+    /// 서비스IDs linked by two or more 온통청년 rows: no row's identity.
+    bundled: HashSet<String>,
+}
+
+/// One row of the pair, from the stored row or the record being synced.
+pub(crate) struct ServiceEntry {
+    id: Uuid,
+    /// 보조금24 서비스IDs that are the row's identity: its own source_id, or
+    /// the one an 온통청년 record names as its application link.
+    service_ids: Vec<String>,
+    /// The 서비스ID an 온통청년 record only cites (refUrlAddr1/2): a match
+    /// needs a jurisdiction prefix or the same title key as well.
+    ref_ids: Vec<String>,
+    title_key: String,
+    /// [`compact`] jurisdiction names.
+    jurisdictions: Vec<String>,
+    /// Resolved residence regions, sorted.
+    regions: Vec<String>,
+    /// 시·군·구 codes, sorted (`programs.region_districts`; `None` = not
+    /// collected).
+    districts: Option<Vec<String>>,
+    /// `ingestion_items.status` of a record this row keeps out.
+    item_status: &'static str,
+}
+
+/// Every 서비스ID an 온통청년 payload links to.
+fn all_linked_service_ids(payload: &serde_json::Value) -> BTreeSet<String> {
+    ["aplyUrlAddr", "refUrlAddr1", "refUrlAddr2"]
+        .into_iter()
+        .filter_map(|k| payload[k].as_str())
+        .filter_map(gov24_service_id)
+        .collect()
+}
+
+/// The one 서비스ID an 온통청년 payload may be a copy of: it links exactly
+/// one service, and no other 온통청년 row links that one (`bundled`).
+/// Returned as (identity, cited): the identity when aplyUrlAddr names it,
+/// otherwise cited by a reference link only.
+fn linked_service_ids(
+    payload: &serde_json::Value,
+    bundled: &HashSet<String>,
+) -> (Vec<String>, Vec<String>) {
+    let ids = all_linked_service_ids(payload);
+    // Links to two services: a bundle, not one copy of either.
+    let id = match ids.into_iter().collect::<Vec<_>>().as_slice() {
+        [id] if !bundled.contains(id) => id.clone(),
+        _ => return (Vec::new(), Vec::new()),
+    };
+    let applies = payload["aplyUrlAddr"]
+        .as_str()
+        .and_then(gov24_service_id)
+        .is_some_and(|apply| apply == id);
+    if applies {
+        (vec![id], Vec::new())
+    } else {
+        (Vec::new(), vec![id])
+    }
+}
+
+/// 서비스IDs linked by two or more 온통청년 rows still in the catalogue
+/// (anything but `source_removed`). Both sources' runs read it from the
+/// same rows, so they agree on which links are identities.
+async fn load_bundled_service_ids(pool: &PgPool) -> Result<HashSet<String>> {
+    let links: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('aplyUrlAddr', raw_payload->'aplyUrlAddr', \
+                'refUrlAddr1', raw_payload->'refUrlAddr1', 'refUrlAddr2', raw_payload->'refUrlAddr2') \
+         FROM programs WHERE source_type = 'youth_center' \
+           AND retirement_reason IS DISTINCT FROM 'source_removed'",
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut seen = HashSet::new();
+    let mut bundled = HashSet::new();
+    for id in links.iter().flat_map(all_linked_service_ids) {
+        if !seen.insert(id.clone()) {
+            bundled.insert(id);
+        }
+    }
+    Ok(bundled)
+}
+
+fn jurisdictions_of<'a>(names: impl IntoIterator<Item = Option<&'a str>>) -> Vec<String> {
+    names
+        .into_iter()
+        .flatten()
+        .map(compact)
+        .filter(|n| n.chars().count() >= 2)
+        .collect()
+}
+
+impl ServiceEntry {
+    /// The record being synced (its row id is not needed to match).
+    fn of_record(
+        source_name: &str,
+        payload: &serde_json::Value,
+        norm: &NormalizedProgram,
+        bundled: &HashSet<String>,
+    ) -> Option<Self> {
+        // The same scope filter the other side applies to this row.
+        let scoped = gov_cache_entry(
+            Uuid::nil(),
+            &norm.title,
+            None,
+            Some(norm.regions.clone()),
+            norm.applicant_types.clone(),
+        )?;
+        let ((service_ids, ref_ids), jurisdictions) = match source_name {
+            "youth_center" => (
+                linked_service_ids(payload, bundled),
+                jurisdictions_of([
+                    norm.provider_name.as_deref(),
+                    payload["rgtrHghrkInstCdNm"].as_str(),
+                ]),
+            ),
+            "gov_benefits" => (
+                (vec![norm_source_id(payload)?], Vec::new()),
+                jurisdictions_of([norm.provider_name.as_deref()]),
+            ),
+            _ => return None,
+        };
+        Some(Self {
+            id: Uuid::nil(),
+            service_ids,
+            ref_ids,
+            title_key: scoped.title_key,
+            jurisdictions,
+            regions: scoped.regions,
+            districts: sorted_districts(norm.region_districts.clone()),
+            item_status: "",
+        })
+    }
+
+    fn same_service(&self, other: &Self) -> Option<bool> {
+        let unknown = |r: &[String]| r.iter().any(|r| r == crate::regions::UNKNOWN);
+        if self.regions != other.regions || unknown(&self.regions) {
+            return None;
+        }
+        let identity =
+            |a: &Self, b: &Self| a.service_ids.iter().any(|id| b.service_ids.contains(id));
+        let cites = |a: &Self, b: &Self| a.ref_ids.iter().any(|id| b.service_ids.contains(id));
+        if identity(self, other) {
+            return Some(true);
+        }
+        let prefix = self.jurisdictions.iter().any(|a| {
+            other
+                .jurisdictions
+                .iter()
+                .any(|b| a.starts_with(b.as_str()) || b.starts_with(a.as_str()))
+        });
+        let same_title = self.title_key.chars().count() >= 3 && self.title_key == other.title_key;
+        // A cited page is the service only when the names agree as well.
+        if (cites(self, other) || cites(other, self)) && (prefix || same_title) {
+            return Some(true);
+        }
+        // A title names a service only within one exact scope: the same
+        // 시·군·구 list, or nationwide. A 도 programme and a 시 programme of the
+        // same name and 도 differ in their districts.
+        let same_scope = self.regions.is_empty()
+            || (self.districts.is_some() && self.districts == other.districts);
+        (same_title && prefix && same_scope).then_some(false)
+    }
+}
+
+fn sorted_districts(districts: Option<Vec<String>>) -> Option<Vec<String>> {
+    districts.map(|mut d| {
+        d.sort();
+        d.dedup();
+        d
+    })
+}
+
+/// 보조금24's 서비스ID of a payload.
+fn norm_source_id(payload: &serde_json::Value) -> Option<String> {
+    payload["서비스ID"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+/// The one row `own` duplicates: a 서비스ID match first, then a title and
+/// jurisdiction match; two candidates at the same level merge nothing.
+fn find_service_duplicate<'a>(
+    own: &ServiceEntry,
+    cache: &'a [ServiceEntry],
+) -> Option<&'a ServiceEntry> {
+    let mut by_id = Vec::new();
+    let mut by_title = Vec::new();
+    for entry in cache {
+        match own.same_service(entry) {
+            Some(true) => by_id.push(entry),
+            Some(false) => by_title.push(entry),
+            None => {}
+        }
+    }
+    let one = |found: Vec<&'a ServiceEntry>| (found.len() == 1).then(|| found[0]);
+    if by_id.is_empty() {
+        one(by_title)
+    } else {
+        one(by_id)
+    }
+}
+
+/// The other source's rows a record of `source_name` may duplicate: the
+/// visible ones, and those this source itself retired as duplicates of its
+/// own rows (so a kept record keeps finding them, see `release_retired_by`).
+async fn load_service_cache(pool: &PgPool, source_name: &str) -> Result<ServiceCache> {
+    let bundled = load_bundled_service_ids(pool).await?;
+    let other = if source_name == "youth_center" {
+        "gov_benefits"
+    } else {
+        "youth_center"
+    };
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        Option<String>,
+        Option<Vec<String>>,
+        Option<Vec<String>>,
+        Option<Vec<String>>,
+        serde_json::Value,
+    )> = sqlx::query_as(&format!(
+        "SELECT p.id, p.source_id, p.title, p.provider_name, p.regions, p.region_districts, p.applicant_types, \
+                jsonb_build_object('aplyUrlAddr', p.raw_payload->'aplyUrlAddr', \
+                    'refUrlAddr1', p.raw_payload->'refUrlAddr1', \
+                    'refUrlAddr2', p.raw_payload->'refUrlAddr2', \
+                    'rgtrHghrkInstCdNm', p.raw_payload->'rgtrHghrkInstCdNm') \
+         FROM programs p WHERE p.source_type = $1 AND p.source_id IS NOT NULL AND {}",
+        duplicate_candidate_sql("p")
+    ))
+    .bind(other)
+    .bind(source_name)
+    .fetch_all(pool)
+    .await?;
+    let rows: Vec<ServiceEntry> = rows
+        .into_iter()
+        .filter_map(
+            |(id, source_id, title, provider, regions, districts, applicants, links)| {
+                // A row hidden by scope or not for individuals takes no copy down.
+                let gov = gov_cache_entry(id, &title, provider.clone(), regions, applicants)?;
+                let ((service_ids, ref_ids), jurisdictions, item_status) =
+                    if other == "gov_benefits" {
+                        (
+                            (vec![source_id.trim().to_owned()], Vec::new()),
+                            jurisdictions_of([provider.as_deref()]),
+                            "duplicate_of_gov_benefits",
+                        )
+                    } else {
+                        (
+                            linked_service_ids(&links, &bundled),
+                            jurisdictions_of([
+                                provider.as_deref(),
+                                links["rgtrHghrkInstCdNm"].as_str(),
+                            ]),
+                            "duplicate_of_youth_center",
+                        )
+                    };
+                Some(ServiceEntry {
+                    id,
+                    service_ids,
+                    ref_ids,
+                    title_key: gov.title_key,
+                    jurisdictions,
+                    regions: gov.regions,
+                    districts: sorted_districts(districts),
+                    item_status,
+                })
+            },
+        )
+        .collect();
+    Ok(ServiceCache { rows, bundled })
+}
+
+/// The 온통청년 and 보조금24 rows a welfare record may be retired behind
+/// (alias `p`): visible ones, and retired duplicates whose chain ends at a
+/// visible row (a 복지로 copy of an 온통청년 row that is itself a copy of a
+/// 보조금24 row goes behind the 보조금24 row; see `DedupCaches::root`).
+const WELFARE_TARGET_SQL: &str = "(p.id IN (SELECT id FROM current_programs) \
+     OR (NOT p.is_active AND p.retirement_reason = 'duplicate' \
+         AND program_duplicate_root(p.id) IN (SELECT id FROM current_programs)))";
+
+/// The rows of a source a record may be matched against (alias `alias`):
+/// visible ones (`current_programs`), and rows the source `$2` retired as
+/// duplicates of its own records while they are otherwise open, so the
+/// record keeps seeing the copy it keeps out.
+fn duplicate_candidate_sql(alias: &str) -> String {
+    format!(
+        "({a}.id IN (SELECT id FROM current_programs) \
+          OR ({a}.retirement_reason = 'duplicate' \
+              AND {a}.normalized_payload->>'duplicate_by' = $2 \
+              AND {a}.program_status NOT IN ('closed', 'review_required') \
+              AND (LEAST({a}.benefit_valid_until, {a}.deadline_at, {a}.application_end_at) IS NULL \
+                   OR LEAST({a}.benefit_valid_until, {a}.deadline_at, {a}.application_end_at) > now())))",
+        a = alias
+    )
+}
+
+/// The 보조금24 서비스ID a link names: `…/rcvfvrSvc/dtlEx/{id}` or a
+/// `svcId={id}` query, on gov.kr or one of its subdomains over http(s).
+fn gov24_service_id(link: &str) -> Option<String> {
+    let url = reqwest::Url::parse(link.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host != "gov.kr" && !host.ends_with(".gov.kr") {
+        return None;
+    }
+    let valid = |id: &str| {
+        (6..=40).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let mut segments = url.path_segments()?;
+    if segments.any(|s| s.eq_ignore_ascii_case("dtlEx")) {
+        if let Some(id) = segments.next().filter(|id| valid(id)) {
+            return Some(id.to_owned());
+        }
+    }
+    url.query_pairs()
+        .find(|(k, _)| k.eq_ignore_ascii_case("svcId"))
+        .map(|(_, v)| v.trim().to_owned())
+        .filter(|id| valid(id))
 }
 
 // ── Cross-source duplicate detection (welfare ↔ gov_benefits) ───────────────
@@ -6502,10 +7898,12 @@ async fn load_gov_benefits_cache(pool: &PgPool) -> Result<Vec<GovCacheEntry>> {
         Option<String>,
         Option<Vec<String>>,
         Option<Vec<String>>,
-    )> = sqlx::query_as(
-        "SELECT id, title, provider_name, regions, applicant_types FROM programs \
-         WHERE id IN (SELECT id FROM current_programs WHERE source_type = 'gov_benefits')",
-    )
+    )> = sqlx::query_as(&format!(
+        "SELECT p.id, p.title, p.provider_name, p.regions, p.applicant_types FROM programs p \
+         WHERE p.source_type = $1 AND {}",
+        WELFARE_TARGET_SQL
+    ))
+    .bind("gov_benefits")
     .fetch_all(pool)
     .await?;
     Ok(rows
@@ -6737,6 +8135,7 @@ async fn insert_source_rule(
 #[cfg(test)]
 mod cross_source_tests {
     use super::*;
+    use serde_json::json;
 
     fn gov(title: &str, provider: &str, regions: &[&str]) -> GovCacheEntry {
         GovCacheEntry {
@@ -6745,6 +8144,211 @@ mod cross_source_tests {
             provider: compact(provider),
             regions: regions.iter().map(|r| r.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn a_gov24_link_names_its_service_id() {
+        for (link, id) in [
+            ("https://www.gov.kr/portal/rcvfvrSvc/dtlEx/305000000174", Some("305000000174")),
+            ("https://www.gov.kr/portal/rcvfvrSvc/dtlEx/WII000001131?Mcode=11166", Some("WII000001131")),
+            (" http://gov.kr/portal/rcvfvrSvc/dtlEx/000000465790/ ", Some("000000465790")),
+            ("https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl/?svcSeq=2147905&svcId=319000000167", Some("319000000167")),
+            // Not a service page, or not gov.kr.
+            ("https://www.gov.kr/portal/rcvfvrSvc/svcFind/svcSearchAll", None),
+            ("https://evilgov.kr/portal/rcvfvrSvc/dtlEx/305000000174", None),
+            ("https://www.gov.kr.example.com/portal/rcvfvrSvc/dtlEx/305000000174", None),
+            ("https://www.youthcenter.go.kr/youthPolicy/ythPlcyTotalSearch?svcId=305000000174", None),
+            ("ftp://www.gov.kr/portal/rcvfvrSvc/dtlEx/305000000174", None),
+            ("https://www.gov.kr/portal/rcvfvrSvc/dtlEx/1", None),
+            ("", None),
+        ] {
+            assert_eq!(gov24_service_id(link).as_deref(), id, "{link}");
+        }
+    }
+
+    fn service(
+        ids: &[&str],
+        title: &str,
+        jurisdictions: &[&str],
+        regions: &[&str],
+        districts: Option<&[&str]>,
+    ) -> ServiceEntry {
+        ServiceEntry {
+            id: Uuid::new_v4(),
+            service_ids: ids.iter().map(|s| s.to_string()).collect(),
+            ref_ids: Vec::new(),
+            title_key: cross_source_title_key(title),
+            jurisdictions: jurisdictions.iter().map(|j| compact(j)).collect(),
+            regions: regions.iter().map(|s| s.to_string()).collect(),
+            districts: districts.map(|d| d.iter().map(|s| s.to_string()).collect()),
+            item_status: "duplicate_of_gov_benefits",
+        }
+    }
+
+    #[test]
+    fn a_youth_center_record_links_one_service_id() {
+        let link = |id: &str| format!("https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{id}");
+        let none = HashSet::new();
+        let empty = (Vec::<String>::new(), Vec::<String>::new());
+        // A reference link only cites the service.
+        let payload = json!({"refUrlAddr1": link("305000000174"), "aplyUrlAddr": ""});
+        assert_eq!(
+            linked_service_ids(&payload, &none),
+            (vec![], vec!["305000000174".to_owned()])
+        );
+        // Links to two services: a bundle, not one copy of either.
+        let two = json!({"refUrlAddr1": link("305000000174"), "refUrlAddr2": link("305000000999")});
+        assert_eq!(linked_service_ids(&two, &none), empty);
+        // The application link is the identity; the same service twice is one.
+        let same = json!({"aplyUrlAddr": link("305000000174"), "refUrlAddr2": format!("{}?x=1", link("305000000174"))});
+        assert_eq!(
+            linked_service_ids(&same, &none),
+            (vec!["305000000174".to_owned()], vec![])
+        );
+        // A service two 온통청년 rows link to is no row's identity.
+        let bundled: HashSet<String> = ["305000000174".to_owned()].into();
+        assert_eq!(linked_service_ids(&payload, &bundled), empty);
+    }
+
+    /// 온통청년 ↔ 보조금24: the URL-derived 서비스ID, else title + jurisdiction
+    /// prefix + the same scope; same-named 시·군·구 programmes stay apart.
+    #[test]
+    fn youth_center_and_gov24_rows_pair_by_service_id_or_title_within_one_scope() {
+        let busan = ["busan"];
+        let gov = service(
+            &["305000000174"],
+            "부산 청년 기쁨두배통장",
+            &["부산광역시"],
+            &busan,
+            Some(&[]),
+        );
+        // 서비스ID: another title, same regions.
+        let youth = service(
+            &["305000000174"],
+            "기쁨두배통장 2026",
+            &["부산광역시청년정책과"],
+            &busan,
+            None,
+        );
+        assert_eq!(youth.same_service(&gov), Some(true));
+        assert_eq!(gov.same_service(&youth), Some(true), "symmetric");
+        // Only cited (refUrlAddr): the names must agree as well.
+        let mut cited = service(
+            &[],
+            "기쁨두배통장 2026",
+            &["부산광역시청년정책과"],
+            &busan,
+            None,
+        );
+        cited.ref_ids = vec!["305000000174".into()];
+        assert_eq!(cited.same_service(&gov), Some(true), "jurisdiction prefix");
+        assert_eq!(gov.same_service(&cited), Some(true), "symmetric");
+        // A nationwide policy citing an unrelated 보조금24 page is no copy.
+        let national_page = service(&["135200000777"], "기초연금", &["보건복지부"], &[], None);
+        let mut citing = service(&[], "청년 일자리 도약 장려금", &["고용노동부"], &[], None);
+        citing.ref_ids = vec!["135200000777".into()];
+        assert_eq!(citing.same_service(&national_page), None);
+        assert_eq!(national_page.same_service(&citing), None);
+        // The same 서비스ID cited by a record of another region scope: a top-up.
+        let seoul = service(
+            &["305000000174"],
+            "서울 청년 통장",
+            &["서울특별시"],
+            &["seoul"],
+            None,
+        );
+        assert_eq!(seoul.same_service(&gov), None);
+        let unknown = service(
+            &["305000000174"],
+            "x",
+            &[],
+            &[crate::regions::UNKNOWN],
+            None,
+        );
+        assert_eq!(unknown.same_service(&unknown), None);
+
+        // Title + jurisdiction prefix, nationwide: 보건복지부 ⊂ 보건복지부 청년정책과.
+        let national_gov = service(
+            &["135200005001"],
+            "청년마음건강지원사업",
+            &["보건복지부"],
+            &[],
+            None,
+        );
+        let national_youth = service(
+            &[],
+            "2026년 청년마음건강지원",
+            &["보건복지부 청년정책과"],
+            &[],
+            None,
+        );
+        assert_eq!(national_youth.same_service(&national_gov), Some(false));
+        assert_eq!(national_gov.same_service(&national_youth), Some(false));
+        // Another ministry: no prefix.
+        let other_ministry = service(&[], "청년마음건강지원", &["고용노동부"], &[], None);
+        assert_eq!(other_ministry.same_service(&national_gov), None);
+
+        // Same-named 시·군·구 programmes of one 도: different districts.
+        let yongin = service(
+            &[],
+            "청년 이사비 지원사업",
+            &["경기도 용인시"],
+            &["gyeonggi"],
+            Some(&["41460"]),
+        );
+        let pyeongtaek = service(
+            &[],
+            "청년 이사비 지원",
+            &["경기도 평택시"],
+            &["gyeonggi"],
+            Some(&["41220"]),
+        );
+        let province = service(
+            &[],
+            "청년 이사비 지원",
+            &["경기도"],
+            &["gyeonggi"],
+            Some(&[]),
+        );
+        assert_eq!(yongin.same_service(&pyeongtaek), None);
+        assert_eq!(
+            province.same_service(&yongin),
+            None,
+            "경기도 is a prefix of 경기도용인시, not the same scope"
+        );
+        // Districts not collected: no title match below nationwide.
+        let unscoped = service(
+            &[],
+            "청년 이사비 지원",
+            &["경기도 용인시"],
+            &["gyeonggi"],
+            None,
+        );
+        assert_eq!(unscoped.same_service(&yongin), None);
+        let same_city = service(
+            &[],
+            "청년 이사비 지원",
+            &["경기도용인시청"],
+            &["gyeonggi"],
+            Some(&["41460"]),
+        );
+        assert_eq!(same_city.same_service(&yongin), Some(false));
+
+        // One row per record, a 서비스ID match first; two at one level: none.
+        let cache = [gov, national_gov];
+        assert_eq!(
+            find_service_duplicate(&youth, &cache).map(|e| e.id),
+            Some(cache[0].id)
+        );
+        assert_eq!(
+            find_service_duplicate(&national_youth, &cache).map(|e| e.id),
+            Some(cache[1].id)
+        );
+        let twins = [
+            service(&[], "청년마음건강지원", &["보건복지부"], &[], None),
+            service(&[], "청년마음건강지원", &["보건복지부"], &[], None),
+        ];
+        assert!(find_service_duplicate(&national_youth, &twins).is_none());
     }
 
     #[test]
@@ -7553,6 +9157,7 @@ mod duplicate_dry_run {
             youth: Some(youth),
             gov: Some(gov),
             recheck: true,
+            ..Default::default()
         };
         let local = DedupCaches {
             youth: None,
@@ -7567,6 +9172,7 @@ mod duplicate_dry_run {
                     .collect()
             }),
             recheck: true,
+            ..Default::default()
         };
         let now = Utc::now();
         let mut counts: BTreeMap<String, i64> = BTreeMap::new();
@@ -7586,7 +9192,7 @@ mod duplicate_dry_run {
                 (None, Some(d)) => format!("create retired ({})", d.item_status()),
                 (None, None) => "create live".into(),
                 (Some(c), Some(d)) => {
-                    let target = d.id().to_string();
+                    let target = caches.root(d.id()).to_string();
                     let automatic =
                         matches!(c.reason.as_deref(), Some("expired" | "source_removed"));
                     if c.is_active {
@@ -7630,5 +9236,88 @@ mod duplicate_dry_run {
         for (key, value) in &counts {
             println!("{value:>7}  {key}");
         }
+    }
+}
+
+/// The 온통청년 ↔ 보조금24 pairs the next runs would group, read with the
+/// pipeline's own matchers from a database in a read-only session (every
+/// statement refused a write). One tab-separated line per pair: match
+/// (`id` = 서비스ID, application or corroborated reference link; `title` =
+/// title + jurisdiction + scope), whether both rows are visible (a pair with
+/// a hidden side is left alone), the row that would stay, the row that would
+/// be retired, and both titles.
+///
+/// `SERVICE_PAIR_DRY_RUN_URL=postgres://… cargo test -p mazimi-worker --lib
+/// service_pair_dry_run -- --ignored --nocapture`
+#[cfg(test)]
+mod service_pair_dry_run {
+    use super::*;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use std::str::FromStr;
+
+    #[tokio::test]
+    #[ignore = "needs SERVICE_PAIR_DRY_RUN_URL"]
+    async fn service_pair_dry_run() {
+        let Ok(url) = std::env::var("SERVICE_PAIR_DRY_RUN_URL") else {
+            return;
+        };
+        let options = PgConnectOptions::from_str(&url)
+            .expect("database URL")
+            .options([("default_transaction_read_only", "on")]);
+        let pool = PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("connect");
+        // Seen from the 온통청년 side: its records against the 보조금24 rows.
+        let gov_rows = load_service_cache(&pool, "youth_center").await.unwrap();
+        let youth_rows = load_service_cache(&pool, "gov_benefits").await.unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let title = |id: Uuid| {
+            sqlx::query_scalar::<_, String>("SELECT title FROM programs WHERE id = $1").bind(id)
+        };
+        let mut pairs = 0;
+        println!("match\tboth_visible\tkept\tretired\tkept_title\tretired_title");
+        for youth in &youth_rows.rows {
+            let Some(gov) = find_service_duplicate(youth, &gov_rows.rows) else {
+                continue;
+            };
+            let kind = if youth.same_service(gov) == Some(true) {
+                "id"
+            } else {
+                "title"
+            };
+            let (Some(y), Some(g)) = (
+                crate::canonical::load_facts(&mut conn, youth.id)
+                    .await
+                    .unwrap(),
+                crate::canonical::load_facts(&mut conn, gov.id)
+                    .await
+                    .unwrap(),
+            ) else {
+                continue;
+            };
+            let settled: Option<Uuid> = sqlx::query_scalar(
+                "SELECT CASE WHEN id = $1 THEN $2 ELSE $1 END FROM programs \
+                 WHERE id IN ($1, $2) AND NOT is_active AND retirement_reason = 'duplicate' \
+                   AND normalized_payload->>'duplicate_of' = (CASE WHEN id = $1 THEN $2 ELSE $1 END)::text \
+                 LIMIT 1",
+            )
+            .bind(y.id)
+            .bind(g.id)
+            .fetch_optional(&mut *conn)
+            .await
+            .unwrap();
+            let kept = crate::canonical::pick_winner(&y, &g, settled);
+            let retired = if kept == y.id { g.id } else { y.id };
+            println!(
+                "{kind}\t{}\t{kept}\t{retired}\t{}\t{}",
+                crate::canonical::both_visible(&y, &g),
+                title(kept).fetch_one(&mut *conn).await.unwrap(),
+                title(retired).fetch_one(&mut *conn).await.unwrap(),
+            );
+            pairs += 1;
+        }
+        eprintln!("{pairs} pairs");
     }
 }

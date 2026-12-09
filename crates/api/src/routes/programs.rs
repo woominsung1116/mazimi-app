@@ -940,16 +940,33 @@ pub async fn get_program(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ProgramDetail>, (StatusCode, Json<Value>)> {
-    // Fetch the program row
-    let program = sqlx::query_as::<_, Program>(&format!(
-        "SELECT {PROGRAM_COLUMNS} \
-         FROM current_programs WHERE id = $1 AND is_active = true AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())"
-    ))
-    .bind(id)
-    .fetch_optional(&pool)
-    .await
-    .map_err(db_error)?
-    .ok_or_else(|| {
+    // Fetch the program row. A copy retired as a duplicate answers with the
+    // row its chain ends at (`program_duplicate_root`, the same hop limit
+    // the worker uses), so an old link keeps working.
+    let fetch = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, Program>(&format!(
+                "SELECT {PROGRAM_COLUMNS} \
+                 FROM current_programs WHERE id = $1 AND is_active = true AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())"
+            ))
+            .bind(id)
+            .fetch_optional(&pool)
+            .await
+        }
+    };
+    let mut program = fetch(id).await.map_err(db_error)?;
+    if program.is_none() {
+        let root: Option<Uuid> = sqlx::query_scalar("SELECT program_duplicate_root($1)")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .map_err(db_error)?;
+        if let Some(root) = root.filter(|root| *root != id) {
+            program = fetch(root).await.map_err(db_error)?;
+        }
+    }
+    let program = program.ok_or_else(|| {
         (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Program not found" })),

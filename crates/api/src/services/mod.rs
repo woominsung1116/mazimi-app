@@ -18,6 +18,7 @@ pub(crate) mod evidence;
 pub mod form_templates;
 pub mod grounded_qa;
 pub(crate) mod profile_validation;
+pub(crate) mod recommendation_cache;
 pub mod recommendations;
 pub mod relevance;
 pub mod required_documents;

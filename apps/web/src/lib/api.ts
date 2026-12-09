@@ -342,12 +342,29 @@ export interface RecommendationItem {
   title_display?: string | null;
   program_type: string;
   match_score: number;
+  /** The card's status line (conditionStatusLabel). Absent on older servers. */
+  condition_status?: ConditionStatus;
   benefit_amount_monthly: number | null;
   benefit_amount_semester: number | null;
   deadline: string | null;
   reasons: string[];
   missing_checks: string[];
   official_url: string | null;
+}
+
+/** The server's card status (mazimi_core ConditionStatus, rule 2026-12-09). */
+export type ConditionStatus =
+  | { status: "all_met" | "partial"; met: number; total: number }
+  | { status: "failed" | "none" };
+
+/** The one copy table of the server's status. */
+export function conditionStatusLabel(status: ConditionStatus | undefined): string {
+  switch (status?.status) {
+    case "all_met": return "모든 확인 조건 충족";
+    case "failed": return "신청 조건 미충족";
+    case "partial": return `${status.met}/${status.total} 충족`;
+    default: return "신청 조건 직접 확인";
+  }
 }
 
 /** Why a considered programme was left out of the list (server label included). */

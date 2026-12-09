@@ -19,11 +19,20 @@ const CLIENT_SOURCES = [
 // Server strings reach users as reasons, summaries and check details.
 const SERVER_SOURCES = ["crates/api/src/services", "crates/core/src/rule_engine.rs", "crates/core/src/condition_review"];
 
+// The card status line of the server's condition_status (product rule 2026-12-09), worded in one
+// table per client: counts of the checked conditions, never a claim that the user qualifies.
+const STATUS_LINE = "condition_status copy table: counts of checked conditions, not an eligibility claim.";
 // file + a snippet that must contain the whole match. Line numbers drift; snippets do not.
 const CLIENT_ALLOW = [
   { file: "apps/mobile/app/privacy-policy.tsx", text: "조건 충족 여부와 금액, 기간은 AI 모델이 아니라", reason: "Explains how results are computed; not a claim about the user." },
   { file: "apps/mobile/app/terms.tsx", text: "조건 충족 여부, 금액, 기간은 AI의 문장이 아니라", reason: "Explains how results are computed; not a claim about the user." },
   { file: "apps/mobile/app/(tabs)/profile.tsx", text: "푸시 알림을 받을 수 있어요", reason: "About receiving push notifications, not benefits." },
+  { file: "apps/mobile/lib/verifiedSections.ts", text: 'return "모든 확인 조건 충족";', reason: STATUS_LINE },
+  { file: "apps/mobile/lib/verifiedSections.ts", text: 'return "신청 조건 미충족";', reason: STATUS_LINE },
+  { file: "apps/mobile/lib/verifiedSections.ts", text: "`${status.met}/${status.total} 충족`", reason: STATUS_LINE },
+  { file: "apps/web/src/lib/api.ts", text: 'return "모든 확인 조건 충족";', reason: STATUS_LINE },
+  { file: "apps/web/src/lib/api.ts", text: 'return "신청 조건 미충족";', reason: STATUS_LINE },
+  { file: "apps/web/src/lib/api.ts", text: "`${status.met}/${status.total} 충족`", reason: STATUS_LINE },
 ];
 // Server lines a claim pattern may match without being drawn ({ file, text,
 // reason }). Empty: the answer validator no longer holds a phrase blocklist.

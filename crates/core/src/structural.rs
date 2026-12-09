@@ -454,9 +454,22 @@ pub fn structural_checks_at(
     }
     if let Some(statuses) = enrollment_statuses(program) {
         let mut c = check(CheckKind::Enrollment, RuleVerdict::Unknown);
+        // Both sides compare as canonical codes: a list written "재학" admits
+        // a profile saved as "enrolled", and a value neither side's vocabulary
+        // knows ("졸업예정자" before it was mapped) is no contradiction.
+        let listed: Vec<&str> = statuses
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(crate::canonical_enrollment_status)
+            .collect();
         match profile.enrollment_status.filter(|s| !s.is_empty()) {
             None => c.missing_field = Some("enrollment_status"),
-            Some(s) => c.status = verdict(statuses.iter().any(|v| v.as_str() == Some(s))),
+            Some(s) => match crate::canonical_enrollment_status(s) {
+                Some(mine) if listed.contains(&mine) => c.status = RuleVerdict::Pass,
+                Some(_) if listed.len() == statuses.len() => c.status = RuleVerdict::Fail,
+                // An unread answer, or a listed status no code covers.
+                _ => {}
+            },
         }
         checks.push(c);
     }
@@ -1039,5 +1052,54 @@ mod tests {
             district(&p, "gyeongnam", Some("48250")).unwrap().status,
             RuleVerdict::Pass
         );
+    }
+
+    /// Audit 2026-12-09 (미검증 졸업예정자): the enrollment list and the
+    /// profile compare as canonical codes. An exact string match failed a
+    /// profile saved as "enrolled" against a list written "재학", and failed
+    /// every profile against a status the vocabulary does not know.
+    #[test]
+    fn enrollment_lists_compare_canonical_codes() {
+        let decide = |listed: Value, mine: Option<&str>| {
+            let mut p = test_program("policy");
+            p.normalized_payload = Some(json!({ "enrollment_statuses": listed }));
+            let profile = StructuralProfile {
+                enrollment_status: mine,
+                ..Default::default()
+            };
+            structural_checks(&p, None, &profile)
+                .into_iter()
+                .find(|c| c.kind == CheckKind::Enrollment)
+                .unwrap()
+                .status
+        };
+        assert_eq!(decide(json!(["재학"]), Some("enrolled")), RuleVerdict::Pass);
+        assert_eq!(
+            decide(json!(["enrolled"]), Some("졸업예정")),
+            RuleVerdict::Pass
+        );
+        assert_eq!(
+            decide(json!(["enrolled", "재학"]), Some("on_leave")),
+            RuleVerdict::Fail
+        );
+        assert_eq!(
+            decide(json!(["휴학"]), Some("graduated")),
+            RuleVerdict::Fail
+        );
+        // A listed status no code covers: never a contradiction.
+        assert_eq!(
+            decide(json!(["졸업예정자"]), Some("enrolled")),
+            RuleVerdict::Unknown
+        );
+        assert_eq!(
+            decide(json!(["재학", "졸업예정자"]), Some("graduated")),
+            RuleVerdict::Unknown
+        );
+        // An answer the vocabulary does not know: unknown, not fail.
+        assert_eq!(
+            decide(json!(["enrolled"]), Some("모름")),
+            RuleVerdict::Unknown
+        );
+        assert_eq!(decide(json!(["enrolled"]), None), RuleVerdict::Unknown);
     }
 }

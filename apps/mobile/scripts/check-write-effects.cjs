@@ -156,7 +156,7 @@ test('screens read with the keys the map names', () => {
     'app/applications.tsx': ['["applications", user?.id]'],
     'app/(tabs)/manage.tsx': ['["saved", user?.id]'],
     'app/(tabs)/profile.tsx': ['["profile", "me", user?.id]', '["saved", user?.id]', '["applications", user?.id]'],
-    'lib/catalogue.ts': ['["recommend", profile, user?.id]'],
+    'lib/catalogue.ts': ['["recommend", profile, user?.id, limit ?? "all"]', '["recommend", "status", profile, user?.id, chunk]'],
     'app/assistant.tsx': ["['assistant-bundle', userId, scenario]"],
     'app/compare.tsx': ["['assistant-compare', userId, selection]"],
     'app/(tabs)/explore.tsx': ['["programs", filters', '["corporate-categories", user?.id, chipFilters]'],

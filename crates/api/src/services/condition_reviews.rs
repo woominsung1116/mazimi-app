@@ -1179,8 +1179,11 @@ mod tests {
                          "value": ["preparing", "student", "unemployed"],
                          "origin": "source_codes", "weight": 20});
         let mut rule = source_rule(&json!({"all": [job]}));
+        // A ranking-only condition (`severity: label`): a contradicted notice
+        // condition hides the row on its own (audit 2026-12-09 #2), so the
+        // drop is tested against one that only ranks.
         rule.rule_json = json!({"all": [
-            {"field": "income_bracket", "op": "lte", "value": 5}, job]});
+            {"field": "income_bracket", "op": "lte", "value": 5, "severity": "label"}, job]});
         let prog = policy(Uuid::new_v4(), &json!({"regions": ALL_SIDOS}));
         let who = person(
             30,

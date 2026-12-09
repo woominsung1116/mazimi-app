@@ -20,10 +20,12 @@ type AmountRow = Pick<RecommendationItem, "verified" | "eligibility_status"> & {
  * candidates may not be combinable. Only 조건 확인됨 rows count (cardStatus with the result's own
  * `verified_section_enabled`): the hero invites an application, so it never quotes a row the server
  * has not confirmed. null when no such row states an amount (the hero keeps the count). */
-export function largestStatedAmount(result: { verified_section_enabled?: boolean; items: readonly AmountRow[] } | undefined): string | null {
+export function largestStatedAmount(result: { verified_section_enabled?: boolean; items: readonly AmountRow[]; largest_amount_item?: AmountRow } | undefined): string | null {
   const sectionEnabled = result?.verified_section_enabled === true;
   let best: { yearly: number; label: string } | null = null;
-  for (const item of result?.items ?? []) {
+  // A page (`limit`) carries the server's pick of the whole list as largest_amount_item.
+  const rows = [...(result?.largest_amount_item ? [result.largest_amount_item] : []), ...(result?.items ?? [])];
+  for (const item of rows) {
     if (item.program_type === "corporate_benefit" || cardStatus(item, sectionEnabled) !== "verified") continue;
     const monthly = item.benefit_amount_monthly ?? 0, semester = item.benefit_amount_semester ?? 0;
     const options = [

@@ -814,6 +814,10 @@ fn build_app_with_options(
             post(routes::state::upsert_state),
         )
         .route("/api/v1/recommendations", get(routes::recommend::mine))
+        .route(
+            "/api/v1/recommendations/status",
+            get(routes::recommend::statuses),
+        )
         .route("/api/v1/dashboard", get(routes::dashboard::get_dashboard))
         .route("/api/v1/alerts", get(routes::alerts::list_alerts))
         .route(

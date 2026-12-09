@@ -856,10 +856,11 @@ async fn campus_offers_reach_only_their_own_school() {
             titles
         }
     };
-    // A guest names the school picked at onboarding.
-    assert_eq!(campus("부산대학교").await, ["부산대"]);
-    assert_eq!(campus("부산대").await, ["부산대"], "an alias");
-    assert_eq!(campus("경성대학교").await, ["경성대"]);
+    // A guest's school is anyone's claim (audit 2026-12-09 #9): naming one
+    // unlocks no school's own offers.
+    assert_eq!(campus("부산대학교").await, Vec::<String>::new());
+    assert_eq!(campus("부산대").await, Vec::<String>::new(), "an alias");
+    assert_eq!(campus("경성대학교").await, Vec::<String>::new());
     assert_eq!(campus("동명대학교").await, Vec::<String>::new());
 
     // A signed-in member gets the school saved in their profile, whatever
@@ -932,7 +933,7 @@ async fn campus_offers_reach_only_their_own_school() {
     )
     .await;
     assert_eq!(status, 200);
-    assert_eq!(body["school_total"], 1, "{body}");
+    assert_eq!(body["school_total"], 0, "{body}");
 
     for query in [
         vec![("q", tag)],
@@ -1024,15 +1025,11 @@ async fn the_campus_tab_shows_common_offers_to_a_member_without_a_school() {
         )
     };
 
-    // Guest: the school named at onboarding plus the common offers.
+    // Guest: the common offers only, flagged school_required; the school
+    // named at onboarding unlocks none of its own (audit 2026-12-09 #9).
     assert_eq!(
         summary(&campus("부산대학교", None).await),
-        (
-            vec!["Figma".to_owned(), "부산대".to_owned()],
-            1,
-            1,
-            json!(false)
-        )
+        (vec!["Figma".to_owned()], 0, 1, json!(true))
     );
     // Guest with a school that is no university: nothing, as before.
     let body = campus("없는대학교", None).await;

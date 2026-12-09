@@ -37,7 +37,7 @@ pub(crate) const BASE_PROFILE: [&str; 14] = [
 /// `null` clears one. `newlywed` is written with `marital_status`;
 /// `birth_date` has its own rule (below). The group flags are three-state
 /// (`null` = not answered, `false` = "no").
-pub(crate) const KEEP_WHEN_ABSENT: [&str; 12] = [
+pub(crate) const KEEP_WHEN_ABSENT: [&str; 13] = [
     "homeless_household",
     "marital_status",
     "children_count",
@@ -51,6 +51,8 @@ pub(crate) const KEEP_WHEN_ABSENT: [&str; 12] = [
     "is_multicultural_family",
     "is_low_income_household",
     "veteran_family",
+    // 성별: no installed build asks it (audit 2026-12-09 #9, server side).
+    "gender",
 ];
 
 /// POST /api/v1/profile
@@ -150,11 +152,11 @@ pub async fn save_profile(
             has_disability, is_multicultural_family, is_low_income_household,
             veteran_family, preferred_categories, school_type, age_band,
             nickname, homeless_household, marital_status, newlywed, children_count,
-            income_median_band, birth_date, telecom_carrier, card_issuers, pay_apps, updated_at
+            income_median_band, birth_date, telecom_carrier, card_issuers, pay_apps, gender, updated_at
         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
                   COALESCE($14, false), COALESCE($15, false), COALESCE($16, false),
                   COALESCE($17, false), $18,$19,$20,$21,
-                  $22,$23,$24,$25,$26,$27,$33,$34,$35, now())
+                  $22,$23,$24,$25,$26,$27,$33,$34,$35,$44, now())
         ON CONFLICT (user_id) DO UPDATE SET
             birth_year = EXCLUDED.birth_year,
             birth_date = CASE
@@ -212,6 +214,7 @@ pub async fn save_profile(
             card_issuers = CASE WHEN $37 THEN EXCLUDED.card_issuers
                                 ELSE user_profiles.card_issuers END,
             pay_apps = CASE WHEN $38 THEN EXCLUDED.pay_apps ELSE user_profiles.pay_apps END,
+            gender = CASE WHEN $45 THEN EXCLUDED.gender ELSE user_profiles.gender END,
             profile_version = user_profiles.profile_version + 1,
             updated_at = now()
         "#,
@@ -259,6 +262,8 @@ pub async fn save_profile(
     .bind(present[9])
     .bind(present[10])
     .bind(present[11])
+    .bind(&input.gender)
+    .bind(present[12])
     .execute(&pool)
     .await
     .map_err(crate::errors::internal_error)?;

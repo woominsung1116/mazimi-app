@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------
 
 import type { IncomeMedianBand, MaritalStatus } from "./optionalAnswers";
+import type { ConditionStatus } from "./verifiedSections";
 import { useAuthStore } from "../store/auth";
 import type { BenefitGuidance, AssistantBriefing, AssistantBundle, AssistantScenario, AssistantSearch, AssistantTopic, BenefitComparison } from './assistantTypes';
 import type { AgentConversation, AgentConversationSummary, AgentRun, AgentStatus, Decision, ProactiveSettings, StartedRun } from './agentTypes';
@@ -398,6 +399,8 @@ export interface RecommendationItem {
   official_url: string | null;
   /** Eligibility citations; absent when none. */
   evidence?: CheckEvidence[];
+  /** The card's status line (lib/verifiedSections conditionStatusLabel). Absent on older servers. */
+  condition_status?: ConditionStatus;
   /** Checks the server evaluated: total = met + unknown + failed. Never an eligibility claim. Absent on older servers. */
   conditions_total?: number;
   conditions_met?: number;
@@ -428,6 +431,8 @@ export interface RecommendationResult {
   verified_count?: number;
   /** Server flag: clients may show the 조건 확인됨 / 확인 필요 sections. */
   verified_section_enabled?: boolean;
+  /** The 조건 확인됨 row with the largest stated amount, whatever `limit` served. Absent on older servers. */
+  largest_amount_item?: RecommendationItem;
 }
 
 /** POST /api/v1/recommend/preview request body — matches Rust ProfileInput */
@@ -852,10 +857,11 @@ export const api = {
    * later fetches go straight to the preview instead of a 404 first (M3).
    * 409 profile_required surfaces as an ApiRequestError with status 409.
    */
-  getRecommendations: async (profile: ProfileInput, scope: RecommendScope = "youth"): Promise<RecommendationResult> => {
+  getRecommendations: async (profile: ProfileInput, scope: RecommendScope = "youth", limit?: number): Promise<RecommendationResult> => {
     if (Date.now() < recommendationsRouteMissingUntil) return api.getRecommendPreview(profile, scope);
     try {
-      return await request<RecommendationResult>(`/api/v1/recommendations?scope=${scope === "all" ? "all" : "youth"}`);
+      // `limit`: the first N items; totals still count the whole list (an older server sends every item).
+      return await request<RecommendationResult>(`/api/v1/recommendations?scope=${scope === "all" ? "all" : "youth"}${limit ? `&limit=${limit}` : ""}`);
     } catch (error) {
       if (error instanceof ApiRequestError && (error.status === 404 || error.status === 405)) {
         recommendationsRouteMissingUntil = Date.now() + RECOMMENDATIONS_CAPABILITY_TTL_MS;
@@ -864,6 +870,10 @@ export const api = {
       throw error;
     }
   },
+
+  /** The card status of each id for the saved profile, as the full list decides it (at most 100 ids). */
+  getConditionStatuses: (ids: string[]): Promise<{ items: { program_id: string; condition_status: ConditionStatus; verified?: boolean }[]; verified_section_enabled?: boolean }> =>
+    request(`/api/v1/recommendations/status?ids=${ids.map(encodeURIComponent).join(",")}`),
 
   // ── Dashboard ─────────────────────────────────────────────────────────────
 

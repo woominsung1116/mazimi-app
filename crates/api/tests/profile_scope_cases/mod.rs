@@ -189,15 +189,39 @@ async fn campus_replay_requires_the_selected_university_and_respects_enrollment_
         (Some(alias.as_str()), Some("재학"), true),
         (Some(school_id.as_str()), Some("on_leave"), false),
     ] {
-        let response = client.post(format!("{base}/api/v1/recommend/preview?scope=all"))
-            .json(&json!({"birth_year":2000,"region_code":"busan","school_name":school,"enrollment_status":status}))
-            .send().await.unwrap();
+        // The school saved in a member's profile decides (audit 2026-12-09
+        // #9); the anonymous preview reads no school at all.
+        let (user, token, _) = create_test_user(&base).await;
+        sqlx::query(
+            "UPDATE user_profiles SET school_name=$2, enrollment_status=$3 WHERE user_id=$1",
+        )
+        .bind(user)
+        .bind(school)
+        .bind(status)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let response = client
+            .get(format!("{base}/api/v1/recommendations?scope=all"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
         assert_eq!(response.status(), 200);
         let body: Value = response.json().await.unwrap();
         assert_eq!(
             response_contains_program(&body, id),
             eligible,
             "school={school:?} status={status:?}"
+        );
+        let response = client.post(format!("{base}/api/v1/recommend/preview?scope=all"))
+            .json(&json!({"birth_year":2000,"region_code":"busan","school_name":school,"enrollment_status":status}))
+            .send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        let body: Value = response.json().await.unwrap();
+        assert!(
+            !response_contains_program(&body, id),
+            "guest school={school:?}"
         );
     }
     sqlx::query("DELETE FROM programs WHERE id=$1")
@@ -422,7 +446,7 @@ async fn every_answer_beyond_the_base_profile_is_kept_when_a_save_omits_it() {
         "children_count": 2, "income_median_band": "le100", "telecom_carrier": "skt",
         "card_issuers": ["kb"], "pay_apps": ["payco"], "kosaf_support_bracket": 3,
         "has_disability": false, "is_multicultural_family": true,
-        "is_low_income_household": false, "veteran_family": true
+        "is_low_income_household": false, "veteran_family": true, "gender": "female"
     });
     let mut first = json!({"birth_year": 2000, "region_code": "busan"});
     first
@@ -548,6 +572,9 @@ async fn holder_answers_are_kept_when_absent_and_validated() {
         json!({"card_issuers": ["kb", "kb"]}),
         json!({"card_issuers": ["visa"]}),
         json!({"pay_apps": "payco"}),
+        // 성별 takes GENDERS only (audit 2026-12-09 #9).
+        json!({"gender": "other"}),
+        json!({"gender": "F"}),
     ] {
         let mut body = json!({"birth_year": 2001, "region_code": "busan"});
         for (k, v) in bad.as_object().unwrap() {

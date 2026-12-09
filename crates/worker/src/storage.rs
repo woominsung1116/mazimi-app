@@ -1147,6 +1147,79 @@ mod tests {
         // The list holds nothing stale.
         let stale: Vec<&&str> = REVIEWED.iter().filter(|t| !seen.contains(**t)).collect();
         assert!(stale.is_empty(), "no longer deleted: {stale:?}");
+
+        // SQL functions the worker calls that delete rows (directly or through
+        // another function, latest migration definition), each with its
+        // review. `merge_program_user_data` removes a user's row only where
+        // the same user has one on the kept programme, archived whole in
+        // program_merge_archive by the deleting statement: the reviewed
+        // exception to "user data is never deleted" (migration 20261209960002).
+        const REVIEWED_FUNCTIONS: &[&str] = &["merge_program_user_data"];
+        let mut migrations: Vec<_> = std::fs::read_dir(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../infra/migrations"),
+        )
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "sql"))
+        .collect();
+        migrations.sort();
+        let define = regex::Regex::new(
+            r"(?i)CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?([a-z_0-9]+)\s*\(",
+        )
+        .unwrap();
+        let mut bodies = std::collections::HashMap::new();
+        for file in &migrations {
+            let sql = std::fs::read_to_string(file).unwrap();
+            let starts: Vec<_> = define
+                .captures_iter(&sql)
+                .map(|c| (c.get(0).unwrap().start(), c[1].to_lowercase()))
+                .collect();
+            for (i, (start, name)) in starts.iter().enumerate() {
+                let end = starts.get(i + 1).map_or(sql.len(), |next| next.0);
+                bodies.insert(name.clone(), sql[*start..end].to_lowercase());
+            }
+        }
+        let mut deleting: std::collections::BTreeSet<String> = bodies
+            .iter()
+            .filter(|(_, body)| body.contains("delete from"))
+            .map(|(name, _)| name.clone())
+            .collect();
+        loop {
+            let more: Vec<String> = bodies
+                .iter()
+                .filter(|(name, body)| {
+                    !deleting.contains(*name)
+                        && deleting.iter().any(|d| body.contains(&format!("{d}(")))
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            deleting.extend(more);
+        }
+        let mut called = std::collections::BTreeSet::new();
+        for file in &files {
+            let source = without_tests(&std::fs::read_to_string(file).unwrap()).to_lowercase();
+            for name in &deleting {
+                if source.contains(&format!("{name}(")) {
+                    called.insert(name.clone());
+                }
+            }
+        }
+        let unreviewed: Vec<&String> = called
+            .iter()
+            .filter(|f| !REVIEWED_FUNCTIONS.contains(&f.as_str()))
+            .collect();
+        assert!(
+            unreviewed.is_empty(),
+            "unreviewed deleting functions: {unreviewed:?}"
+        );
+        let stale: Vec<&&str> = REVIEWED_FUNCTIONS
+            .iter()
+            .filter(|f| !called.contains(**f))
+            .collect();
+        assert!(stale.is_empty(), "no longer called: {stale:?}");
     }
 
     /// User data and the catalogue are never retention targets, nor is any
