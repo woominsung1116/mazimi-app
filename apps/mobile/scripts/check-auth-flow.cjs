@@ -559,7 +559,7 @@ test("a members-only tap while the session restores is kept and replayed through
   assert.match(hook, /PENDING_ERROR_TOAST = "연결을 확인하고 있어요\. 연결되면 다시 눌러 주세요\."/);
   // Every members-only tap goes through it, with the live handler and a readiness gate where the action depends on data.
   for (const [file, patterns] of [
-    ["app/programs/[id].tsx", [/loading=\{bookmark\.isPending \|\| member\.waiting === 'save'\}/, /loading=\{alerts\.isPending \|\| member\.waiting === 'alert'\}/, /router\.push\(benefitProfile \? '\/profile-edit' : '\/onboarding\?mode=edit'\);\n\s*\}, ready: profileStatus\.state !== 'loading' \}/]],
+    ["app/programs/[id].tsx", [/disabled=\{bookmark\.isPending\} loading=\{member\.waiting === 'save'\}/, /loading=\{alerts\.isPending \|\| member\.waiting === 'alert'\}/, /router\.push\(benefitProfile \? '\/profile-edit' : '\/onboarding\?mode=edit'\);\n\s*\}, ready: profileStatus\.state !== 'loading' \}/]],
     ["components/MyDocumentItems.tsx", [/loading=\{member\.waiting === "add"\} onPress=\{\(\) => member\.run\("add", onGuest\)\}/]],
     ["app/document-vault.tsx", [/useMemberAction\(\{ add: \{ run: \(\) => setShowAddModal\(true\) \} \}\)/]],
     ["app/(tabs)/index.tsx", [/reco: \{ run: goRecommendation, ready: profileStatus\.state !== "loading"/, /\{member\.toastElement\}/]],

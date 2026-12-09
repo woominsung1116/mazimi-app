@@ -107,9 +107,11 @@ export default function ProgramDetail() {
   const topBar = (title?: string) => <View style={[styles.topBar, { paddingTop: insets.top + 8 }, pastHero && styles.topBarSolid]}>
     <Tappable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => goBack(router)} style={styles.topButton}><FigmaIcon name="back" size={20} color={fig.color.primaryBright} /></Tappable>
     <Text numberOfLines={1} accessibilityElementsHidden={!pastHero} importantForAccessibility={pastHero ? 'auto' : 'no-hide-descendants'} style={[styles.topTitle, !pastHero && { opacity: 0 }]}>{title ?? ''}</Text>
-    {p ? <Tappable accessibilityRole="button" accessibilityLabel={isSaved ? '관심 혜택 해제' : '관심 혜택 저장'} accessibilityState={{ selected: !!isSaved }} loading={bookmark.isPending || member.waiting === 'save'} onPress={() => member.run('save', () => login.prompt(GUEST_SAVE_REASON), !isSaved)} style={styles.topButton}><FigmaIcon name="bookmarkMono" size={20} color={isSaved ? fig.color.primary : fig.color.grayC8} /></Tappable> : <View style={{ width: 44 }} />}
+    {p ? <Tappable accessibilityRole="button" accessibilityLabel={isSaved ? '관심 혜택 해제' : '관심 혜택 저장'} accessibilityState={{ selected: !!isSaved }} disabled={bookmark.isPending} loading={member.waiting === 'save'} onPress={() => member.run('save', () => login.prompt(GUEST_SAVE_REASON), !isSaved)} style={styles.topButton}><FigmaIcon name="bookmarkMono" size={20} color={shownSaved ? fig.color.primary : fig.color.grayC8} /></Tappable> : <View style={{ width: 44 }} />}
   </View>;
   const isSaved = saved.data?.items.some(item => item.id === id);
+  // 저장 요청이 도는 동안 스피너 대신 누른 뜻대로 아이콘을 먼저 바꾼다
+  const shownSaved = bookmark.isPending ? bookmark.variables : isSaved;
   // 찜 is a server toggle: a tap's intent ("saved" / "not saved") is applied only
   // once the saved list has loaded, and only if it is not already true.
   const saveOnce = (want: unknown) => {
@@ -233,7 +235,7 @@ const STAGE_LABEL = { done: C.black, current: C.primary, upcoming: C.deepGray } 
 const styles = StyleSheet.create({
   // Photo header 34065:11165
   topBar: { position: 'absolute', top: 0, left: 0, right: 0, paddingHorizontal: 4, paddingBottom: 6, flexDirection: 'row', alignItems: 'center', gap: 8 }, topBarSolid: { backgroundColor: K.floatingHeader.backgroundColor, borderBottomWidth: 1, borderBottomColor: C.grayF1 },
-  topButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' }, topTitle: { flex: 1, ...T.bold16, color: C.black, textAlign: 'center' },
+  topButton: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' }, topTitle: { flex: 1, ...T.bold16, color: C.black, textAlign: 'center' },
   // Sheet 34065:10920 and summary 34065:10924
   sheet: { marginTop: -20, backgroundColor: C.white, borderTopLeftRadius: K.sheet.radius, borderTopRightRadius: K.sheet.radius, paddingTop: 12 }, grip: { width: K.sheet.handleWidth, height: K.sheet.handleHeight, borderRadius: 100, backgroundColor: C.grayE8, alignSelf: 'center', marginBottom: 16 },
   summary: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16, gap: 12, borderBottomWidth: 4, borderBottomColor: C.grayF7 },
