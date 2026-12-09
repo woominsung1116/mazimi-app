@@ -11,7 +11,9 @@ const ts = require("typescript");
 
 const root = path.resolve(__dirname, "..");
 const tokens = JSON.parse(fs.readFileSync(path.join(root, "constants/figma-tokens.json"), "utf8"));
-const palette = new Set(tokens.palette);
+// The review page (마지미 UI 검토안) adds values the .fig lacks; they are allowed alongside it.
+const review = JSON.parse(fs.readFileSync(path.join(root, "constants/figma-review-tokens.json"), "utf8"));
+const palette = new Set([...tokens.palette, ...review.palette]);
 const c = tokens.components;
 
 function loadTheme() {
@@ -23,7 +25,7 @@ function loadTheme() {
 const { fig } = loadTheme();
 
 // Source files that draw UI. Generated data and the legal text bodies carry no styles of their own.
-const SKIP = new Set(["constants/districts.generated.ts", "constants/universities.json", "constants/figma-tokens.json"]);
+const SKIP = new Set(["constants/districts.generated.ts", "constants/universities.json", "constants/figma-tokens.json", "constants/figma-review-tokens.json"]);
 function sources() {
   const out = [];
   const walk = dir => {
@@ -101,7 +103,7 @@ test("category colours (user decision 2026-10-31): very light tiles, accents rea
 const probe = (text, rel = "components/Probe.tsx") => [{ rel, text }];
 const mustCatch = (scan, probes) => { for (const text of probes) assert.notDeepEqual(scan(probe(text)), [], `guard misses: ${text}`); };
 
-const sizes = new Set(tokens.font_sizes), weights = new Set(tokens.font_weights.map(String)), heights = new Set(tokens.line_heights);
+const sizes = new Set([...tokens.font_sizes, ...review.font_sizes]), weights = new Set(tokens.font_weights.map(String)), heights = new Set([...tokens.line_heights, ...review.line_heights]);
 function scanTextValues(list) {
   const bad = [];
   for (const { rel, text } of list) {
@@ -113,10 +115,10 @@ function scanTextValues(list) {
 }
 test("font sizes, weights and line heights are .fig text values", () => {
   assert.deepEqual(scanTextValues(files), [], "text values outside the .fig (use fig.text in constants/theme.ts)");
-  mustCatch(scanTextValues, ["{ fontSize: 15, lineHeight: 20 }", "{ fontSize: 13, lineHeight: 21 }", '{ fontWeight: "800" }', "{ fontWeight: 800 }"]);
+  mustCatch(scanTextValues, ["{ fontSize: 21, lineHeight: 20 }", "{ fontSize: 13, lineHeight: 21 }", '{ fontWeight: "800" }', "{ fontWeight: 800 }"]);
 });
 
-const styles = new Set(tokens.text_styles);
+const styles = new Set([...tokens.text_styles, ...review.text_styles]);
 const themeTypography = (() => { const m = {}; const source = ts.transpileModule(fs.readFileSync(path.join(root, "constants/theme.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText; const module = { exports: {} }; new Function("require", "module", "exports", source)(() => ({}), module, module.exports); return module.exports.typography; })();
 // typography.fontSize.md / typography.fontWeight.bold are written out so token-written styles are checked too.
 const resolveTokens = block => block
@@ -148,7 +150,7 @@ function scanTextStyles(list) {
 }
 test("every text style has a line height, and literal size/weight/height together are a .fig text style", () => {
   assert.deepEqual(scanTextStyles(files), [], "size/weight/line-height combinations outside the .fig (use fig.text)");
-  mustCatch(scanTextStyles, ["{ fontSize: 13 }", "{ fontSize: typography.fontSize.xs }", "{ fontSize: size, color }", "{ fontSize: 13, lineHeight: undefined }", "{ fontSize: typography.fontSize.sm, fontWeight: typography.fontWeight.bold, lineHeight: 20 }", "{ ...T.body13, fontSize: 16, lineHeight: 20 }", '{ fontSize: 13, fontWeight: "700", lineHeight: 20 }', "{ fontSize: 13, fontWeight: 700, lineHeight: 20 }"]);
+  mustCatch(scanTextStyles, ["{ fontSize: 13 }", "{ fontSize: typography.fontSize.xs }", "{ fontSize: size, color }", "{ fontSize: 13, lineHeight: undefined }", "{ fontSize: typography.fontSize.sm, fontWeight: typography.fontWeight.bold, lineHeight: 24 }", "{ ...T.body13, fontSize: 16, lineHeight: 20 }", '{ fontSize: 13, fontWeight: "700", lineHeight: 24 }', "{ fontSize: 13, fontWeight: 700, lineHeight: 24 }"]);
 });
 
 // The UI page strokes at 0.5, 1, 2 and 4 px only, all solid.
@@ -178,7 +180,7 @@ test("stroke widths are .fig stroke weights, never hairline or dashed", () => {
   mustCatch(scanStrokes, ["{ borderWidth: 1.5 }", "{ borderLeftWidth: 3 }", "{ borderWidth: StyleSheet.hairlineWidth }", "{ borderWidth: W }", "{ borderTopWidth: active ? 3 : 1 }", "{ borderWidth: on ? (a ? 2 : 1.5) : 0 }", "{ borderWidth: Math.max(1, size * 0.04) }", "{ borderWidth: w * 2 }", '{ borderStyle: "dashed" }', 'const dash = "dashed"; const s = { borderStyle: dash };']);
 });
 
-const radii = new Set(tokens.radii.map(r => Math.round(r * 2) / 2));
+const radii = new Set([...tokens.radii, ...review.radii].map(r => Math.round(r * 2) / 2));
 function scanRadii(list) {
   const bad = [];
   for (const { rel, text } of list.filter(f => /^(app|components)\//.test(f.rel))) {
@@ -263,8 +265,8 @@ function scanComposed(list) {
 test("text styles composed from several blocks are still .fig text styles", () => {
   assert.deepEqual(scanComposed(files), [], "a composed style outside the .fig");
   mustCatch(scanComposed, [
-    'const styles = StyleSheet.create({ label: { fontSize: 13, lineHeight: 20 }, selected: { fontWeight: "700" } });\n<Text style={[styles.label, on && styles.selected]} />',
-    'const s = StyleSheet.create({ a: { ...T.body13 }, b: { fontWeight: 700 } });\n<Text style={[s.a, s.b]} />',
+    'const styles = StyleSheet.create({ label: { fontSize: 13, lineHeight: 24 }, selected: { fontWeight: "700" } });\n<Text style={[styles.label, on && styles.selected]} />',
+    'const s = StyleSheet.create({ a: { ...T.body16 }, b: { fontWeight: 600 } });\n<Text style={[s.a, s.b]} />',
   ]);
 });
 
@@ -312,7 +314,7 @@ const style = node => ({ fontSize: node.fontSize, fontWeight: String(node.fontWe
 test("theme text styles equal the frames they name", () => {
   const pairs = { label9: c.inputLabel, caption10: c.heroNote, badge10: c.deadlineBadgeText, body11: c.tabLabelActive, badge11: c.typeBadgeText, meta12: c.alertTime, body12: c.cardMeta, medium12: c.listToggleText, semibold12: c.statusLabel, bold12: c.listCount, body13: c.cardSummary, medium13: c.loginCaption, semibold13: c.tabSelectedText, bold14: c.buttonPrimaryText, body16: c.sheetOptionText, medium16: c.sheetOptionSelectedText, bold16: c.cardTitle, bold18: c.sectionTitle, bold20: c.stepTitle, bold24: c.heroAmount };
   for (const [key, node] of Object.entries(pairs)) assert.deepEqual(fig.text[key], style(node), `fig.text.${key} = ${node.id}`);
-  for (const [key, value] of Object.entries(fig.text)) assert.ok(tokens.text_styles.includes(`${value.fontSize}/${value.fontWeight}/${value.lineHeight}`), `fig.text.${key} is a .fig text style`);
+  for (const [key, value] of Object.entries(fig.text)) assert.ok(styles.has(`${value.fontSize}/${value.fontWeight}/${value.lineHeight}`), `fig.text.${key} is a .fig text style`);
 });
 
 test("shared component tokens equal their Figma nodes", () => {

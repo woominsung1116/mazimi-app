@@ -61,6 +61,35 @@ const color = {
   tileScholarship: "#E2F9E8", // #CEF5D8 + 40% white, 34065:6201
   tileBenefit: "#EBF9E2", // #DEF5CE + 40% white, 34065:6213
   tileGift: "#E2F9F9", // #CEF5F5 + 40% white, 34065:6225
+  // 마지미 UI 검토안 (constants/figma-review-tokens.json)
+  ink: "#161638", // titles and labels 173:717
+  inkMuted: "#657281", // placeholder and note 173:740
+  slate: "#5E6D78", // description 172:759
+  slate2: "#637080", // summary label 174:1148
+  gray67: "#667385", // version 166:1359
+  charcoal: "#454952", // selected chip 173:725, toggle on, detail tabs
+  sliderFill: "#4A4D55", // slider 166:1536
+  chipFill: "#F3F8F6", // chip and field 173:720
+  chipLine: "#E6ECE9", // chip 173:720
+  divider: "#E8EFEC", // 180:896
+  mintFill: "#F1F8F4", // card 172:710
+  mintLine: "#E5ECE9", // header line, outline button 172:710
+  mintLine2: "#E4ECE8", // sort menu 175:1024
+  deepGreen: "#087B56", // status 172:710, 179:900
+  green06: "#06835A", // 지원 value 174:1148
+  danger: "#A43843", // 회원 탈퇴 172:710
+  iconTile: "#ECEEF2", // icon tile 174:899
+  stageCheck: "#EDF0F3", // 자격 확인 badge 166:1451
+  stageCheckText: "#485867",
+  stagePrep: "#E5F5ED", // 서류 준비 badge 166:1451
+  stagePrepText: "#006648",
+  badgeGray: "#F7F7F7", // 0/5 준비 badge, card divider 166:1451
+  categoryBlue: "#496BAA", // 취업 chip 166:1451
+  closeGray: "#626A75", // hide × 176:890
+  dimPopup: "#11182778", // 이어 신청 dim 172:831
+  dimConsent: "#15183273", // AI 학습 동의 dim 172:847
+  navy50: "#191A5480", // disabled send 166:1620
+  white80: "#FFFFFFCC", // login tagline 166:1598
 } as const;
 
 // ---------------------------------------------------------------------------
@@ -91,6 +120,23 @@ const text = {
   bold18: t(18, "700", 28), // 34065:6194
   bold20: t(20, "700", 32), // 34002:3815
   bold24: t(24, "700", 36), // 34065:6177
+  // 마지미 UI 검토안
+  info9: t(9, "700", 12), // "i" 166:1547
+  caption11: t(11, "400", 12), // 마감 알림 179:907
+  bold11: t(11, "700", 14), // stage badge 166:1451
+  body12Loose: t(12, "400", 20), // © 166:1598
+  bold12Tight: t(12, "700", 16), // 진행 단계 166:1451
+  bold13: t(13, "700", 20), // 선택 해제 166:1532
+  bold13Loose: t(13, "700", 22), // sender 166:1653
+  body14: t(14, "400", 20), // description 166:1524
+  body14Loose: t(14, "400", 22), // answer 166:1653
+  bold14Loose: t(14, "700", 22), // status tab 166:1451
+  bold15: t(15, "700", 20), // section label 166:1528
+  bold15Loose: t(15, "700", 22), // card title 166:1451
+  bold17: t(17, "700", 24), // header title 172:759
+  bold18Tight: t(18, "700", 26), // popup title 172:831
+  bold19: t(19, "700", 28), // page title 172:759
+  bold20Tight: t(20, "700", 28), // title 166:1620
 } as const;
 
 /** Figma DROP_SHADOW as a CSS box shadow (React Native 0.76+ and react-native-web). */
@@ -99,6 +145,8 @@ const shadow = {
   bar: "0px -5px 20px 0px #00000005", // 34002:3829
   badge: "0px 7px 12px 3px #0000000F", // 34065:6240
   badgeInner: "inset 4px 4px 14px 0px #FFFFFF33", // 34065:2938
+  knob: "0px 2px 6px 0px #00000029", // slider knob 166:1537
+  loginButton: "0px 4px 6px 0px #0000001F", // provider buttons 166:1598
 } as const;
 
 // ---------------------------------------------------------------------------
