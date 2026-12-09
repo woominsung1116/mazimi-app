@@ -247,8 +247,16 @@ async fn start_test_server() -> String {
 
     migrate_once().await;
 
-    let app = api::build_app_with_env(pool, JWT_SECRET.to_string(), "local".to_string());
+    serve_test_app(api::build_app_with_env(
+        pool,
+        JWT_SECRET.to_string(),
+        "local".to_string(),
+    ))
+    .await
+}
 
+/// Serves `app` on a random port and returns its base URL.
+async fn serve_test_app(app: axum::Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("Failed to bind random port");
@@ -6485,8 +6493,12 @@ async fn login_configuration_is_public_only_as_availability_flags() {
         .json()
         .await
         .unwrap();
-    assert_eq!(result.as_object().unwrap().len(), 2);
-    assert!(result["kakao"].is_boolean() && result["google"].is_boolean());
+    assert_eq!(result.as_object().unwrap().len(), 3);
+    assert!(
+        result["kakao"].is_boolean()
+            && result["google"].is_boolean()
+            && result["apple"].is_boolean()
+    );
     if result["google"] == false {
         let response = client
             .get(format!(
@@ -6499,6 +6511,450 @@ async fn login_configuration_is_public_only_as_availability_flags() {
         assert_eq!(response.status(), 503);
         assert!(response.headers().get("location").is_none());
     }
+}
+
+// ── Sign in with Apple, against a stand-in for Apple's endpoints ──
+
+const APPLE_BUNDLE: &str = "kr.mazimi.app";
+
+/// Signs an Apple-shaped identity token with the public RSA test fixture,
+/// whose JWKS the mock serves under kid `mazimi-test-only`.
+fn apple_identity_token(sub: &str, nonce_hash: Option<&str>) -> String {
+    use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("mazimi-test-only".into());
+    let mut claims = json!({
+        "iss": "https://appleid.apple.com",
+        "aud": APPLE_BUNDLE,
+        "sub": sub,
+        "exp": Utc::now().timestamp() + 300,
+        "iat": Utc::now().timestamp(),
+    });
+    if let Some(nonce) = nonce_hash {
+        claims["nonce"] = json!(nonce);
+    }
+    encode(
+        &header,
+        &claims,
+        &EncodingKey::from_rsa_pem(include_bytes!("fixtures/oauth-test-only.private")).unwrap(),
+    )
+    .unwrap()
+}
+
+#[derive(Clone, Default)]
+struct MockApple {
+    /// `sub` of the id_token the token endpoint returns; `None` answers 500.
+    token_sub: Option<String>,
+    /// The keys endpoint answers 500.
+    keys_down: bool,
+    /// The token endpoint answers this late.
+    token_delay: std::time::Duration,
+    /// Authorization codes posted to /auth/token.
+    codes: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    /// Form bodies posted to /auth/revoke.
+    revoked: std::sync::Arc<std::sync::Mutex<Vec<std::collections::HashMap<String, String>>>>,
+}
+
+async fn mock_apple(token_sub: Option<&str>) -> (String, MockApple) {
+    serve_mock_apple(MockApple {
+        token_sub: token_sub.map(str::to_owned),
+        ..MockApple::default()
+    })
+    .await
+}
+
+/// Serves Apple's keys, token and revoke endpoints on a random port.
+async fn serve_mock_apple(mock: MockApple) -> (String, MockApple) {
+    use axum::{
+        extract::State,
+        routing::{get, post},
+        Form, Json, Router,
+    };
+    use std::collections::HashMap;
+    let app = Router::new()
+        .route(
+            "/auth/keys",
+            get(|State(mock): State<MockApple>| async move {
+                if mock.keys_down {
+                    return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                }
+                Ok(Json(serde_json::from_str::<Value>(include_str!("fixtures/oauth-test-only.jwks.json")).unwrap()))
+            }),
+        )
+        .route(
+            "/auth/token",
+            post(|State(mock): State<MockApple>, Form(form): Form<HashMap<String, String>>| async move {
+                assert_eq!(form["client_id"], APPLE_BUNDLE);
+                assert_eq!(form["grant_type"], "authorization_code");
+                assert_eq!(form["client_secret"].split('.').count(), 3, "client_secret is a JWT");
+                mock.codes.lock().unwrap().push(form["code"].clone());
+                tokio::time::sleep(mock.token_delay).await;
+                match mock.token_sub {
+                    Some(sub) => Ok(Json(json!({
+                        "access_token": "apple-access-test",
+                        "refresh_token": "apple-refresh-test",
+                        "id_token": apple_identity_token(&sub, None),
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                    }))),
+                    None => Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR),
+                }
+            }),
+        )
+        .route(
+            "/auth/revoke",
+            post(|State(mock): State<MockApple>, Form(form): Form<HashMap<String, String>>| async move {
+                mock.revoked.lock().unwrap().push(form);
+            }),
+        )
+        .with_state(mock.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}"), mock)
+}
+
+fn apple_config(enabled: bool, with_key: bool, apple_base: &str) -> api::AppleConfig {
+    let key = with_key.then(|| {
+        api::AppleSigningKey::parse(
+            "TEAM123456",
+            "KEY1234567",
+            include_str!("fixtures/apple-test-only-es256.private"),
+        )
+        .unwrap()
+    });
+    api::AppleConfig::with_base_url(enabled, APPLE_BUNDLE, key, apple_base)
+}
+
+async fn start_apple_test_server(apple: api::AppleConfig) -> String {
+    let pool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&DATABASE_URL)
+        .await
+        .expect("Failed to connect to test database");
+    migrate_once().await;
+    serve_test_app(api::build_app_with_apple(
+        pool,
+        JWT_SECRET.to_string(),
+        "local".to_string(),
+        apple,
+    ))
+    .await
+}
+
+fn apple_sub() -> String {
+    format!("001234.{}.0123", Uuid::new_v4().simple())
+}
+
+fn raw_nonce() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+fn sha256_hex(value: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(value.as_bytes()))
+}
+
+#[tokio::test]
+async fn apple_sign_in_creates_then_returns_the_same_account() {
+    let (apple_base, _) = mock_apple(None).await;
+    let base = start_apple_test_server(apple_config(true, true, &apple_base)).await;
+    let client = Client::new();
+    let sub = apple_sub();
+    let sign_in = |nonce: String, token: String| {
+        let client = client.clone();
+        let url = format!("{base}/api/v1/auth/apple/native");
+        async move {
+            client
+                .post(url)
+                .json(&json!({"identity_token": token, "nonce": nonce}))
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let nonce = raw_nonce();
+    let first = sign_in(
+        nonce.clone(),
+        apple_identity_token(&sub, Some(&sha256_hex(&nonce))),
+    )
+    .await;
+    assert_eq!(first.status(), 200);
+    let first: Value = first.json().await.unwrap();
+    assert_eq!(first["is_new"], true);
+    assert!(first["refresh_token"].is_string());
+    let me: Value = client
+        .get(format!("{base}/api/v1/auth/me"))
+        .bearer_auth(first["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(me["provider"], "apple");
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE user_profiles SET birth_year=2000 WHERE user_id=(SELECT id FROM users WHERE auth_provider='apple' AND auth_provider_id=$1)")
+        .bind(&sub)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let nonce = raw_nonce();
+    let again = sign_in(
+        nonce.clone(),
+        apple_identity_token(&sub, Some(&sha256_hex(&nonce))),
+    )
+    .await;
+    assert_eq!(again.status(), 200);
+    let again: Value = again.json().await.unwrap();
+    assert_eq!(
+        again["is_new"], false,
+        "a returning member skips onboarding"
+    );
+    let me_again: Value = client
+        .get(format!("{base}/api/v1/auth/me"))
+        .bearer_auth(again["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(me_again["id"], me["id"]);
+    // A token presented with any nonce other than the one it was issued for.
+    let replay = sign_in(
+        raw_nonce(),
+        apple_identity_token(&sub, Some(&sha256_hex(&nonce))),
+    )
+    .await;
+    assert_eq!(replay.status(), 401);
+}
+
+#[tokio::test]
+async fn apple_sign_in_rejects_malformed_or_unverified_identity_tokens() {
+    let (apple_base, _) = mock_apple(None).await;
+    let base = start_apple_test_server(apple_config(true, true, &apple_base)).await;
+    let client = Client::new();
+    let url = format!("{base}/api/v1/auth/apple/native");
+    let nonce = raw_nonce();
+    let mut bad_signature = apple_identity_token(&apple_sub(), Some(&sha256_hex(&nonce)));
+    bad_signature.push('x');
+    for (body, expected) in [
+        (json!({"identity_token":"not-a-jwt","nonce":nonce}), 401),
+        (json!({"identity_token":bad_signature,"nonce":nonce}), 401),
+        (json!({"identity_token":"","nonce":nonce}), 400),
+        (json!({"identity_token":"a.b.c","nonce":"short"}), 400),
+        (
+            json!({"identity_token":"x".repeat(8193),"nonce":nonce}),
+            400,
+        ),
+        (
+            json!({"identity_token":"a.b.c","nonce":nonce,"authorization_code":"c"}),
+            422,
+        ),
+    ] {
+        let status = client.post(&url).json(&body).send().await.unwrap().status();
+        assert_eq!(status.as_u16(), expected, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn apple_sign_in_is_offered_only_when_switched_on_with_a_revocation_key() {
+    let (apple_base, _) = mock_apple(None).await;
+    let client = Client::new();
+    for (enabled, with_key, offered) in [
+        (true, true, true),
+        (true, false, false),
+        (false, true, false),
+    ] {
+        let base = start_apple_test_server(apple_config(enabled, with_key, &apple_base)).await;
+        let providers: Value = client
+            .get(format!("{base}/api/v1/auth/providers"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            providers["apple"], offered,
+            "enabled={enabled} key={with_key}"
+        );
+        let nonce = raw_nonce();
+        let status = client
+            .post(format!("{base}/api/v1/auth/apple/native"))
+            .json(&json!({"identity_token": apple_identity_token(&apple_sub(), Some(&sha256_hex(&nonce))), "nonce": nonce}))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(
+            status,
+            if offered { 200 } else { 503 },
+            "enabled={enabled} key={with_key}"
+        );
+    }
+}
+
+async fn insert_apple_user(sub: &str) -> (Uuid, String) {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO users(auth_provider,auth_provider_id,role,created_at,updated_at) \
+         VALUES('apple',$1,'user',now(),now()) RETURNING id",
+    )
+    .bind(sub)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    (id, api::auth::create_token(id, "user", JWT_SECRET).unwrap())
+}
+
+async fn user_exists(id: Uuid) -> bool {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE id=$1)")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+}
+
+async fn delete_account(base: &str, token: &str, body: Value) -> u16 {
+    Client::new()
+        .delete(format!("{base}/api/v1/auth/me"))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+#[tokio::test]
+async fn apple_account_deletion_revokes_the_grant_and_never_blocks_deletion() {
+    let deletion = json!({"confirmation":"회원 탈퇴","apple_authorization_code":"c0ffee.0.test"});
+    // The code's Apple ID matches the account: its refresh token is revoked.
+    // Then a code from another Apple ID: still revoked, still deleted. Then
+    // sign-in switched off: deletion of an existing member still revokes.
+    for (other_apple_id, enabled) in [(false, true), (true, true), (false, false)] {
+        let sub = apple_sub();
+        let token_sub = if other_apple_id {
+            apple_sub()
+        } else {
+            sub.clone()
+        };
+        let (apple_base, mock) = mock_apple(Some(&token_sub)).await;
+        let base = start_apple_test_server(apple_config(enabled, true, &apple_base)).await;
+        let (id, token) = insert_apple_user(&sub).await;
+        assert_eq!(delete_account(&base, &token, deletion.clone()).await, 200);
+        assert!(!user_exists(id).await);
+        let revoked = mock.revoked.lock().unwrap().clone();
+        assert_eq!(revoked.len(), 1, "other={other_apple_id} enabled={enabled}");
+        assert_eq!(revoked[0]["token"], "apple-refresh-test");
+        assert_eq!(revoked[0]["token_type_hint"], "refresh_token");
+        assert_eq!(revoked[0]["client_id"], APPLE_BUNDLE);
+        assert_eq!(
+            *mock.codes.lock().unwrap(),
+            ["c0ffee.0.test"],
+            "the app's code is forwarded"
+        );
+    }
+    // Apple's token endpoint fails, or no key is configured: nothing to
+    // revoke with, the account is deleted anyway (and a warning is logged).
+    for with_key in [true, false] {
+        let (apple_base, mock) = mock_apple(None).await;
+        let base = start_apple_test_server(apple_config(true, with_key, &apple_base)).await;
+        let (id, token) = insert_apple_user(&apple_sub()).await;
+        assert_eq!(delete_account(&base, &token, deletion.clone()).await, 200);
+        assert!(!user_exists(id).await);
+        assert!(mock.revoked.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn apple_keys_outage_refuses_sign_in_and_still_deletes_and_revokes() {
+    let sub = apple_sub();
+    let (apple_base, mock) = serve_mock_apple(MockApple {
+        token_sub: Some(sub.clone()),
+        keys_down: true,
+        ..MockApple::default()
+    })
+    .await;
+    let base = start_apple_test_server(apple_config(true, true, &apple_base)).await;
+    // No cached keys and the keys endpoint fails: nothing to verify a sign-in with.
+    let nonce = raw_nonce();
+    let status = Client::new()
+        .post(format!("{base}/api/v1/auth/apple/native"))
+        .json(&json!({"identity_token": apple_identity_token(&apple_sub(), Some(&sha256_hex(&nonce))), "nonce": nonce}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, 401);
+    // Deletion cannot verify Apple's token response either; it still revokes
+    // the grant Apple just issued and deletes the account.
+    let (id, token) = insert_apple_user(&sub).await;
+    let body = json!({"confirmation":"회원 탈퇴","apple_authorization_code":"c0ffee.1.test"});
+    assert_eq!(delete_account(&base, &token, body).await, 200);
+    assert!(!user_exists(id).await);
+    assert_eq!(*mock.codes.lock().unwrap(), ["c0ffee.1.test"]);
+    assert_eq!(mock.revoked.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn apple_revocation_gives_up_after_its_deadline_and_deletes() {
+    let sub = apple_sub();
+    let (apple_base, mock) = serve_mock_apple(MockApple {
+        token_sub: Some(sub.clone()),
+        token_delay: std::time::Duration::from_secs(5),
+        ..MockApple::default()
+    })
+    .await;
+    let mut config = apple_config(true, true, &apple_base);
+    config.revoke_timeout = std::time::Duration::from_millis(300);
+    let base = start_apple_test_server(config).await;
+    let (id, token) = insert_apple_user(&sub).await;
+    let body = json!({"confirmation":"회원 탈퇴","apple_authorization_code":"c0ffee.2.test"});
+    let started = std::time::Instant::now();
+    assert_eq!(delete_account(&base, &token, body).await, 200);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(4),
+        "waited for Apple"
+    );
+    assert!(!user_exists(id).await);
+    assert!(mock.revoked.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn apple_account_deletion_without_a_code_deletes_and_bad_input_keeps_the_account() {
+    let (apple_base, mock) = mock_apple(None).await;
+    let base = start_apple_test_server(apple_config(true, true, &apple_base)).await;
+    let (id, token) = insert_apple_user(&apple_sub()).await;
+    for bad in [json!("has space"), json!(""), json!("a".repeat(1025))] {
+        let body = json!({"confirmation":"회원 탈퇴","apple_authorization_code":bad});
+        assert_eq!(delete_account(&base, &token, body).await, 400);
+        assert!(user_exists(id).await, "a malformed code must not delete");
+    }
+    // No code (the Apple sheet is unavailable, e.g. not on iOS): revocation is
+    // skipped and logged, the account is still deleted.
+    assert_eq!(
+        delete_account(&base, &token, json!({"confirmation":"회원 탈퇴"})).await,
+        200
+    );
+    assert!(!user_exists(id).await);
+    assert!(mock.revoked.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

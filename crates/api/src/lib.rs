@@ -32,6 +32,8 @@ pub mod form_auto_import;
 pub mod payment_provider;
 mod routes;
 mod services;
+/// Sign in with Apple settings, for [`build_app_with_apple`] in tests.
+pub use routes::auth::{AppleConfig, AppleSigningKey};
 /// The search relevance reranker (flag, batch job, cache), for the eval harness.
 pub use services::relevance;
 
@@ -67,6 +69,8 @@ pub struct AppState {
     pub agent: Arc<agent::AgentRuntime>,
     /// `ANONYMOUS_PREVIEW_ENABLED`, read once when the app is built.
     pub anonymous_preview: AnonymousPreview,
+    /// Sign in with Apple settings (`APPLE_*`), read once when the app is built.
+    pub apple: Arc<routes::auth::AppleConfig>,
 }
 
 /// Whether `POST /recommend/preview` answers without a login (default on:
@@ -188,6 +192,7 @@ pub fn build_app_with_runtimes(
         assistant,
         agent,
         AnonymousPreview::from_env(),
+        routes::auth::AppleConfig::from_env(),
     )
 }
 
@@ -209,9 +214,33 @@ pub fn build_app_with_preview(
         assistant,
         agent,
         AnonymousPreview(anonymous_preview),
+        routes::auth::AppleConfig::from_env(),
     )
 }
 
+/// [`build_app_with_env`] with Sign in with Apple settings given instead of
+/// read from the environment (tests point Apple's endpoints at a mock).
+pub fn build_app_with_apple(
+    pool: PgPool,
+    jwt_secret: String,
+    app_env: String,
+    apple: routes::auth::AppleConfig,
+) -> Router {
+    let assistant = Arc::new(assistant_provider::AssistantRuntime::from_env());
+    let agent = Arc::new(agent::AgentRuntime::from_env(assistant.clone()));
+    build_app_with_options(
+        pool,
+        jwt_secret,
+        app_env,
+        "http://localhost:8080".to_owned(),
+        assistant,
+        agent,
+        AnonymousPreview::from_env(),
+        apple,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_app_with_options(
     pool: PgPool,
     jwt_secret: String,
@@ -220,6 +249,7 @@ fn build_app_with_options(
     assistant: Arc<assistant_provider::AssistantRuntime>,
     agent: Arc<agent::AgentRuntime>,
     anonymous_preview: AnonymousPreview,
+    apple: routes::auth::AppleConfig,
 ) -> Router {
     // Off unless ASSISTANT_SEARCH_RERANK_ENABLED (and the classifier loads).
     services::relevance::spawn_when_ready(pool.clone(), agent.clone());
@@ -235,6 +265,7 @@ fn build_app_with_options(
         .expect("static outbound HTTP client configuration must be valid");
     let state = AppState {
         anonymous_preview,
+        apple: Arc::new(apple),
         assistant,
         agent,
         pool,
@@ -330,6 +361,10 @@ fn build_app_with_options(
         .route(
             "/api/v1/auth/google/exchange",
             post(routes::auth::google_exchange),
+        )
+        .route(
+            "/api/v1/auth/apple/native",
+            post(routes::auth::apple_native),
         )
         .layer(GovernorLayer::new(Arc::clone(&oauth_governor_conf)));
 

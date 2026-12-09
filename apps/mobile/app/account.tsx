@@ -5,7 +5,7 @@ import { useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import Text from "@/components/Text";
 import { ScreenHeader, ui } from "@/components/FigmaUI";
-import { ACCOUNT_DELETE_FAILED, VAULT_NOT_CLEARED, deleteAccount } from "@/lib/accountDeletion";
+import { ACCOUNT_DELETE_FAILED, VAULT_NOT_CLEARED, deleteAccount, isDeletionCancelled } from "@/lib/accountDeletion";
 import { useAuthStore } from "@/store/auth";
 import NonMemberState from "@/components/NonMemberState";
 
@@ -21,7 +21,7 @@ export default function AccountScreen() {
     setBusy(true); setError("");
     let vaultCleared;
     try { vaultCleared = await deleteAccount(user.id, cache); }
-    catch { setError(ACCOUNT_DELETE_FAILED); setBusy(false); return; }
+    catch (e) { if (!isDeletionCancelled(e)) setError(ACCOUNT_DELETE_FAILED); setBusy(false); return; }
     setBusy(false);
     if (!vaultCleared) notify("계정은 삭제됐어요", VAULT_NOT_CLEARED);
     router.replace("/login");

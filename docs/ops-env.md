@@ -22,6 +22,30 @@ Server-side settings (database, OAuth, crawler identity such as
 `CORPORATE_BOT_CONTACT_URL`) live in `.env.production` on the server; see
 `.env.production.example`.
 
+### Sign in with Apple
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `APPLE_TEAM_ID` | Apple Developer Team ID (Membership details) | none |
+| `APPLE_KEY_ID` | Key ID of a key with "Sign in with Apple" enabled (Certificates, Identifiers & Profiles → Keys) | none |
+| `APPLE_PRIVATE_KEY` | That key's `.p8` PEM; on one line, line breaks as `\n` | none |
+| `APPLE_BUNDLE_ID` | Audience Apple identity tokens must carry (the iOS bundle ID) | `kr.mazimi.app` |
+| `APPLE_SIGNIN_ENABLED` | `false` (or `0`) is a kill switch for new Apple sign-ins | on |
+
+Apple requires apps to revoke a user's Apple grant when the account is
+deleted, and revocation needs the key. So Apple sign-in is offered only when
+all three key variables are set and the PEM parses as an ES256 key (checked
+once at API startup; an unparsable key logs a warning). Otherwise
+`/auth/providers` reports `apple: false` and `POST /api/v1/auth/apple/native`
+answers 503.
+
+`APPLE_SIGNIN_ENABLED=false` stops new Apple sign-ins only. Deleting an
+existing Apple account still revokes its grant whenever the key is set.
+Revocation is best-effort: if Apple's endpoints fail or the app sends no
+code, the account is deleted anyway and the API logs
+`Apple token revocation skipped` with the reason. The App ID needs the
+"Sign in with Apple" capability.
+
 ## Mobile builds
 
 `apps/mobile/eas.json` carries no API origin. Each build profile names its EAS

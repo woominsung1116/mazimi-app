@@ -680,7 +680,8 @@ export interface CorporateCategoryCounts {
 }
 
 export const api = {
-  deleteAccount: (): Promise<{ deleted: boolean }> => request("/api/v1/auth/me", { method: "DELETE", body: JSON.stringify({ confirmation: "회원 탈퇴" }) }),
+  /** `appleAuthorizationCode`: an Apple account's fresh code, so the server can revoke the app's Apple grant. */
+  deleteAccount: (appleAuthorizationCode?: string): Promise<{ deleted: boolean }> => request("/api/v1/auth/me", { method: "DELETE", body: JSON.stringify(appleAuthorizationCode ? { confirmation: "회원 탈퇴", apple_authorization_code: appleAuthorizationCode } : { confirmation: "회원 탈퇴" }) }),
   /** Revokes the rotating refresh token, which is the credential itself. Never refreshes: ending a session must not mint one. */
   /** Revokes the refresh token; with `pushToken`, also removes this device's push row. */
   logout: (refreshToken: string, pushToken?: string | null): Promise<unknown> => request("/api/v1/auth/logout", { method: "POST", body: JSON.stringify(pushToken ? { refresh_token: refreshToken, push_token: pushToken } : { refresh_token: refreshToken }), skipRefresh: true }),
