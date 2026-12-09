@@ -3998,16 +3998,28 @@ mod tests {
         assert_eq!(page.items[0].program_id, list.items[0].program_id);
 
         // A sync that rewrites the clock and a view counter: same generation.
-        let before = generation().await;
-        sqlx::query(
-            "UPDATE programs SET last_synced_at = now(), updated_at = now(),
-                 raw_payload = raw_payload || '{\"조회수\": 99}'::jsonb WHERE id = $1",
-        )
-        .bind(busan)
-        .execute(&pool)
-        .await
-        .unwrap();
-        assert_eq!(generation().await, before, "nothing the list reads changed");
+        // The generation follows the whole shared catalogue, so a write by
+        // another test can land in between: each try writes a new counter
+        // and one unchanged generation proves it (a write that changed it
+        // would change it on every try).
+        let mut tries = 0;
+        let before = loop {
+            let before = generation().await;
+            sqlx::query(
+                "UPDATE programs SET last_synced_at = now(), updated_at = now(),
+                     raw_payload = raw_payload || jsonb_build_object('조회수', 99 + $2) WHERE id = $1",
+            )
+            .bind(busan)
+            .bind(tries)
+            .execute(&pool)
+            .await
+            .unwrap();
+            if generation().await == before {
+                break before;
+            }
+            tries += 1;
+            assert!(tries < 50, "nothing the list reads changed");
+        };
 
         // A notice rule read from the text: the row is decided on it at once.
         sqlx::query(
