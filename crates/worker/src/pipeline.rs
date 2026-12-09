@@ -4127,6 +4127,318 @@ mod lifecycle_tests {
         pool.close().await;
     }
 
+    /// The pair fixture of the bundle tests: Y1 (application link → S),
+    /// another 온통청년 row `other` (`other_apply`, its own title), and
+    /// 보조금24 G(S) with structured conditions; Y1 settled behind G.
+    struct BundleFixture {
+        pool: PgPool,
+        runs: Vec<Uuid>,
+        service: String,
+        link: String,
+        y1: RawRecord,
+        y1_row: Uuid,
+        other_id: String,
+        other_row: Uuid,
+        gov_record: RawRecord,
+        gov: Uuid,
+    }
+
+    impl BundleFixture {
+        async fn new(other_apply: bool) -> Self {
+            let pool = test_pool().await;
+            let tag: String = Uuid::new_v4()
+                .simple()
+                .to_string()
+                .chars()
+                .filter(|c| c.is_ascii_alphabetic())
+                .take(8)
+                .collect();
+            let service = format!("SVC{}", &Uuid::new_v4().simple().to_string()[..12]);
+            let link = format!("https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{service}");
+            let mut runs = Vec::new();
+            for source in ["youth_center", "gov_benefits"] {
+                let run = Uuid::new_v4();
+                sqlx::query("INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind) VALUES($1,$2,'running',now(),'renormalization')")
+                    .bind(run).bind(source).execute(&pool).await.unwrap();
+                runs.push(run);
+            }
+            let gov_payload = json!({
+                "서비스ID": service, "서비스명": format!("고성군 청년 {tag} 취업수당"),
+                "소관기관명": "강원특별자치도 고성군",
+                "지원대상": "만 19~39세 청년",
+            });
+            let gov_record = RawRecord {
+                source_id: service.clone(),
+                content_hash: crate::sources::content_hash(&gov_payload),
+                payload: gov_payload,
+            };
+            let y1 = Self::youth(
+                &format!("yc_bundle_{tag}_1"),
+                &format!("고성군 청년 {tag} 취업수당"),
+                &link,
+            );
+            let other_id = format!("yc_bundle_{tag}_2");
+            let other = Self::youth(
+                &other_id,
+                &format!("고성군 청년 {tag} 월세"),
+                if other_apply { &link } else { "" },
+            );
+            let mut fixture = Self {
+                pool,
+                runs,
+                service,
+                link,
+                y1: y1.clone(),
+                y1_row: Uuid::nil(),
+                other_id: other_id.clone(),
+                other_row: Uuid::nil(),
+                gov_record: gov_record.clone(),
+                gov: Uuid::nil(),
+            };
+            let none = DedupCaches::default();
+            fixture.process("youth_center", &y1, &none).await;
+            fixture.process("youth_center", &other, &none).await;
+            fixture.process("gov_benefits", &gov_record, &none).await;
+            fixture.y1_row = fixture.id("youth_center", &y1.source_id).await;
+            fixture.other_row = fixture.id("youth_center", &other_id).await;
+            fixture.gov = fixture.id("gov_benefits", &fixture.service.clone()).await;
+            sqlx::query(
+                "INSERT INTO eligibility_rules(program_id,rule_json) VALUES($1,'{\"all\":[]}')",
+            )
+            .bind(fixture.gov)
+            .execute(&fixture.pool)
+            .await
+            .unwrap();
+            fixture
+        }
+
+        fn youth(source_id: &str, title: &str, apply: &str) -> RawRecord {
+            let mut payload = youth_payload("0057002", "");
+            payload["plcyNo"] = json!(source_id);
+            payload["plcyNm"] = json!(title);
+            payload["aplyUrlAddr"] = json!(apply);
+            RawRecord {
+                source_id: source_id.to_owned(),
+                content_hash: crate::sources::content_hash(&payload),
+                payload,
+            }
+        }
+
+        async fn process(&self, source: &str, record: &RawRecord, caches: &DedupCaches) {
+            let run = if source == "youth_center" {
+                self.runs[0]
+            } else {
+                self.runs[1]
+            };
+            process_record(
+                &self.pool,
+                source,
+                run,
+                record,
+                caches,
+                &HashSet::new(),
+                RecordOrigin::FreshFetch,
+            )
+            .await
+            .unwrap();
+        }
+
+        async fn id(&self, source: &str, source_id: &str) -> Uuid {
+            sqlx::query_scalar("SELECT id FROM programs WHERE source_type=$1 AND source_id=$2")
+                .bind(source)
+                .bind(source_id)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap()
+        }
+
+        async fn state(&self, row: Uuid) -> (bool, Option<String>) {
+            sqlx::query_as("SELECT is_active, retirement_reason FROM programs WHERE id=$1")
+                .bind(row)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap()
+        }
+
+        /// Y1 ↔ G settle on identity: Y1 retired behind G.
+        async fn settle(&self) {
+            let caches = load_dedup_caches(&self.pool, "youth_center").await;
+            self.process("youth_center", &self.y1, &caches).await;
+            assert_eq!(
+                self.state(self.y1_row).await,
+                (false, Some("duplicate".into())),
+                "Y1 settled behind G"
+            );
+        }
+
+        async fn cleanup(self) {
+            sqlx::query("DELETE FROM ingestion_items WHERE program_id IN ($1,$2,$3)")
+                .bind(self.y1_row)
+                .bind(self.other_row)
+                .bind(self.gov)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM ingestion_items WHERE run_id = ANY($1)")
+                .bind(&self.runs)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM ingestion_runs WHERE id = ANY($1)")
+                .bind(&self.runs)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM programs WHERE id IN ($1,$2,$3)")
+                .bind(self.y1_row)
+                .bind(self.other_row)
+                .bind(self.gov)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM source_snapshots WHERE (source_name='youth_center' AND source_id IN ($1,$2)) OR (source_name='gov_benefits' AND source_id=$3)")
+                .bind(&self.y1.source_id)
+                .bind(&self.other_id)
+                .bind(&self.service)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            self.pool.close().await;
+        }
+    }
+
+    /// Review (b4ba40b, MEDIUM): last year's edition Yc (source_removed,
+    /// application link → S) and this year's Y1 (→ S, settled behind G).
+    /// The stored count leaves Yc out, so S is Y1's identity in both
+    /// sources' runs; a batch holding Yc's record (a replay page, or a run
+    /// that does not reopen it) must not count it either: Y1 stays settled
+    /// and Yc stays removed, and the next 보조금24 run changes nothing.
+    #[tokio::test]
+    async fn a_removed_row_in_the_batch_does_not_bundle_its_link() {
+        let fx = BundleFixture::new(true).await;
+        let yc_row = fx.other_row;
+        sqlx::query("UPDATE programs SET is_active=false, program_status='closed', retirement_reason='source_removed', retired_at=now() WHERE id=$1")
+            .bind(yc_row)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        fx.settle().await;
+        let yc = BundleFixture::youth(&fx.other_id, "작년 취업수당", &fx.link);
+        let batch = [yc.clone(), fx.y1.clone()];
+        let caches = load_dedup_caches_for_batch(&fx.pool, "youth_center", &batch).await;
+        for record in &batch {
+            process_record(
+                &fx.pool,
+                "youth_center",
+                fx.runs[0],
+                record,
+                &caches,
+                &HashSet::new(),
+                RecordOrigin::StoredSnapshot,
+            )
+            .await
+            .unwrap();
+        }
+        let after_batch = (fx.state(fx.y1_row).await, fx.state(yc_row).await);
+        let caches = load_dedup_caches(&fx.pool, "gov_benefits").await;
+        fx.process("gov_benefits", &fx.gov_record.clone(), &caches)
+            .await;
+        let after_gov = fx.state(fx.y1_row).await;
+        fx.cleanup().await;
+        let settled = (false, Some("duplicate".to_owned()));
+        assert_eq!(
+            after_batch,
+            (settled.clone(), (false, Some("source_removed".to_owned()))),
+            "Y1 stays settled, Yc stays removed"
+        );
+        assert_eq!(after_gov, settled, "the 보조금24 run agrees");
+    }
+
+    /// A 온통청년 source serving `records` as one incomplete fetch (no
+    /// lifecycle reconciliation touches rows it does not list).
+    struct BatchYouth(Vec<RawRecord>);
+
+    impl crate::sources::DataSource for BatchYouth {
+        fn name(&self) -> &'static str {
+            "youth_center"
+        }
+
+        async fn fetch_all(&self) -> anyhow::Result<crate::sources::SourceFetch> {
+            Ok(crate::sources::SourceFetch::unfiltered(
+                self.0.clone(),
+                false,
+            ))
+        }
+    }
+
+    /// Review (b4ba40b, LOW): M1 through `run_ingestion`, so the fresh run's
+    /// call site is what passes its records to the bundle count. Y2,
+    /// bookmarked, gains Y1's application link in this run: it stays listed
+    /// with its bookmark.
+    #[tokio::test]
+    async fn an_ingestion_run_counts_its_records_in_the_bundle() {
+        let fx = BundleFixture::new(false).await;
+        fx.settle().await;
+        let user: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+            .bind(user)
+            .bind(fx.other_row)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let y2 = BundleFixture::youth(
+            &fx.other_id,
+            &sqlx::query_scalar::<_, String>("SELECT title FROM programs WHERE id=$1")
+                .bind(fx.other_row)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap(),
+            &fx.link,
+        );
+        run_ingestion(&fx.pool, &BatchYouth(vec![y2, fx.y1.clone()]))
+            .await
+            .unwrap();
+        let state: (bool, Uuid) = sqlx::query_as(
+            "SELECT (SELECT is_active FROM programs WHERE id=$1), \
+                    (SELECT program_id FROM user_bookmarks WHERE user_id=$2)",
+        )
+        .bind(fx.other_row)
+        .bind(user)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        let run_ids: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT DISTINCT run_id FROM ingestion_items WHERE program_id IN ($1,$2)",
+        )
+        .bind(fx.other_row)
+        .bind(fx.y1_row)
+        .fetch_all(&fx.pool)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(user)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let other_row = fx.other_row;
+        fx.cleanup().await;
+        let pool = test_pool().await;
+        sqlx::query("DELETE FROM ingestion_items WHERE run_id = ANY($1)")
+            .bind(&run_ids)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        assert_eq!(
+            state,
+            (true, other_row),
+            "Y2 stays listed with its bookmark"
+        );
+    }
+
     /// Round 5 M-A: a row its own run retired behind the other source's row
     /// still counts as a peer. 온통청년 Y1 is retired behind 보조금24 G by
     /// title; a second 온통청년 row Y2 of the same name and scope appears
@@ -6050,7 +6362,10 @@ pub async fn renormalize_stored_snapshots(
             .collect();
         remaining -= records.len();
 
-        let caches = load_dedup_caches_for_batch(pool, &source_name, &records).await;
+        // A replay changes no row's listing and stores the payloads the rows
+        // already hold: the stored rows are the bundle count, as in the
+        // 보조금24 run.
+        let caches = load_dedup_caches_for_batch(pool, &source_name, &[]).await;
 
         // URL-sharing detection must consider all retained youth records, not
         // only the limited stale page, or a replay could reintroduce a known
@@ -8705,8 +9020,8 @@ async fn load_dedup_caches(pool: &PgPool, source_name: &str) -> DedupCaches {
     load_dedup_caches_for_batch(pool, source_name, &[]).await
 }
 
-/// [`load_dedup_caches`] for a run of `batch`: an 온통청년 run counts the
-/// bundled 서비스IDs with its records in place of their stored rows
+/// [`load_dedup_caches`] for a fetch of `batch`: an 온통청년 run counts the
+/// bundled 서비스IDs with its records in place of their counted stored rows
 /// ([`load_bundled_service_ids`]).
 async fn load_dedup_caches_for_batch(
     pool: &PgPool,
@@ -8871,9 +9186,12 @@ fn linked_service_ids(
 /// 서비스IDs linked by two or more 온통청년 rows still in the catalogue
 /// (anything but `source_removed`). Both sources' runs read it from the
 /// same rows, so they agree on which links are identities. `youth_batch`:
-/// the 온통청년 records of the run, each in place of its stored row (the
-/// last record of a source_id counts), so a link a record gains in this run
-/// bundles before any record of the run is matched.
+/// the records of an 온통청년 fetch. A record stands in for its stored row
+/// only when that row is counted already (the last record of a source_id
+/// wins), so a link a listed row gains in this run bundles before any record
+/// of the run is matched (review M1). A `source_removed` row, or a record
+/// with no row yet, counts from the next run, once stored: this run may not
+/// reopen or store it, and the 보조금24 run counts what is stored.
 async fn load_bundled_service_ids(
     pool: &PgPool,
     youth_batch: &[RawRecord],
@@ -8892,10 +9210,9 @@ async fn load_bundled_service_ids(
         .map(|(source_id, payload)| (source_id.clone(), all_linked_service_ids(payload)))
         .collect();
     for record in youth_batch {
-        links.insert(
-            record.source_id.clone(),
-            all_linked_service_ids(&record.payload),
-        );
+        if let Some(counted) = links.get_mut(&record.source_id) {
+            *counted = all_linked_service_ids(&record.payload);
+        }
     }
     let mut seen = HashSet::new();
     let mut bundled = HashSet::new();
