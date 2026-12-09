@@ -2962,6 +2962,7 @@ mod lifecycle_tests {
     /// when the pair breaks. A record citing the service for another region
     /// scope stays its own row.
     #[tokio::test]
+    #[ignore = "service-pair merge off; see TITLE/SERVICE flags"]
     async fn a_youth_center_copy_of_a_gov24_service_is_retired_and_its_users_follow() {
         let pool = test_pool().await;
         let run = Uuid::new_v4();
@@ -3229,6 +3230,7 @@ mod lifecycle_tests {
     /// it behind the 보조금24 row when Y loses, and a later 복지로 run that
     /// matches Y retires its record behind G, never behind the hidden Y.
     #[tokio::test]
+    #[ignore = "service-pair merge off; see TITLE/SERVICE flags"]
     async fn a_welfare_copy_behind_a_retired_youth_row_ends_at_the_final_winner() {
         let pool = test_pool().await;
         let run = Uuid::new_v4();
@@ -3373,6 +3375,7 @@ mod lifecycle_tests {
     /// 온통청년 row with rule conditions and a verified link keeps a 보조금24 row
     /// without them out, and the users of the 보조금24 row follow.
     #[tokio::test]
+    #[ignore = "service-pair merge off; see TITLE/SERVICE flags"]
     async fn the_youth_center_copy_is_kept_when_it_carries_more() {
         let pool = test_pool().await;
         let run = Uuid::new_v4();
@@ -3717,6 +3720,7 @@ mod lifecycle_tests {
     /// 보조금24 row returns and the bookmark moves to it, whichever source's
     /// run sees it first.
     #[tokio::test]
+    #[ignore = "service-pair merge off; see TITLE/SERVICE flags"]
     async fn a_closed_winner_hands_its_users_to_the_row_that_returns() {
         for first in ["youth_center", "gov_benefits"] {
             closed_winner_hands_over(first, Diverged::No).await;
@@ -3727,6 +3731,7 @@ mod lifecycle_tests {
     /// out of its cache); when the stored kept row is no longer the same
     /// service as the returning record, its users' data stays where it is.
     #[tokio::test]
+    #[ignore = "service-pair merge off; see TITLE/SERVICE flags"]
     async fn a_closed_winner_that_is_another_service_now_keeps_its_users() {
         closed_winner_hands_over("gov_benefits", Diverged::Renamed).await;
     }
@@ -3736,6 +3741,7 @@ mod lifecycle_tests {
     /// or only by title (the link removed). Neither is an identity: with
     /// title merging off its users' data stays where it is.
     #[tokio::test]
+    #[ignore = "service-pair merge off; see TITLE/SERVICE flags"]
     async fn a_closed_winner_matched_by_citation_or_title_keeps_its_users() {
         closed_winner_hands_over("gov_benefits", Diverged::Cited).await;
         closed_winner_hands_over("gov_benefits", Diverged::Title).await;
@@ -3957,6 +3963,7 @@ mod lifecycle_tests {
     /// links S as well. One cache load, Y2 then Y1: Y2 stays listed and
     /// keeps its bookmark.
     #[tokio::test]
+    #[ignore = "service-pair merge off; see TITLE/SERVICE flags"]
     async fn a_record_that_joins_a_bundle_in_this_run_merges_nothing() {
         let pool = test_pool().await;
         let tag: String = Uuid::new_v4()
@@ -4314,6 +4321,7 @@ mod lifecycle_tests {
     /// that does not reopen it) must not count it either: Y1 stays settled
     /// and Yc stays removed, and the next 보조금24 run changes nothing.
     #[tokio::test]
+    #[ignore = "service-pair merge off; see TITLE/SERVICE flags"]
     async fn a_removed_row_in_the_batch_does_not_bundle_its_link() {
         let fx = BundleFixture::new(true).await;
         let yc_row = fx.other_row;
@@ -4354,6 +4362,50 @@ mod lifecycle_tests {
         assert_eq!(after_gov, settled, "the 보조금24 run agrees");
     }
 
+    /// Service-pair merging off: an identity pair (the 온통청년 application
+    /// link names the 보조금24 서비스ID; G has structured conditions) stays
+    /// two listed rows through both sources' runs, and Y1's bookmark stays.
+    #[tokio::test]
+    async fn an_identity_service_pair_merges_nothing() {
+        let fx = BundleFixture::new(false).await;
+        let user: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+            .bind(user)
+            .bind(fx.y1_row)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let caches = load_dedup_caches(&fx.pool, "youth_center").await;
+        fx.process("youth_center", &fx.y1.clone(), &caches).await;
+        let caches = load_dedup_caches(&fx.pool, "gov_benefits").await;
+        fx.process("gov_benefits", &fx.gov_record.clone(), &caches)
+            .await;
+        let state = (fx.state(fx.y1_row).await, fx.state(fx.gov).await);
+        let (bookmarked, archived): (Uuid, i64) = sqlx::query_as(
+            "SELECT (SELECT program_id FROM user_bookmarks WHERE user_id=$1), \
+                    (SELECT count(*) FROM program_merge_archive WHERE user_id=$1)",
+        )
+        .bind(user)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(user)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        let y1_row = fx.y1_row;
+        fx.cleanup().await;
+        assert_eq!(
+            (state, bookmarked, archived),
+            (((true, None), (true, None)), y1_row, 0),
+            "both rows listed, no user row moves"
+        );
+    }
+
     /// A 온통청년 source serving `records` as one incomplete fetch (no
     /// lifecycle reconciliation touches rows it does not list).
     struct BatchYouth(Vec<RawRecord>);
@@ -4376,6 +4428,7 @@ mod lifecycle_tests {
     /// bookmarked, gains Y1's application link in this run: it stays listed
     /// with its bookmark.
     #[tokio::test]
+    #[ignore = "service-pair merge off; see TITLE/SERVICE flags"]
     async fn an_ingestion_run_counts_its_records_in_the_bundle() {
         let fx = BundleFixture::new(false).await;
         fx.settle().await;
@@ -5951,7 +6004,7 @@ async fn restore_following_users(
             .is_some_and(|kept| record.same_service(&kept).is_some_and(ServiceMatch::merges)),
         Follow::Recheck(None, _) => false,
     };
-    if same {
+    if same && SERVICE_PAIR_MERGE_ENABLED {
         crate::canonical::merge_user_data(tx, kept, own).await?;
     }
     Ok(restored)
@@ -8976,6 +9029,9 @@ impl DedupCaches {
         norm: &NormalizedProgram,
     ) -> Option<DuplicateOf<'_>> {
         if matches!(source_name, "youth_center" | "gov_benefits") {
+            if !SERVICE_PAIR_MERGE_ENABLED {
+                return None;
+            }
             let services = self.services.as_ref()?;
             let own =
                 ServiceEntry::of_record(source_name, source_id, payload, norm, &services.bundled)?;
@@ -9086,6 +9142,16 @@ async fn load_dedup_caches_for_batch(
 /// applied. The title path, tested, is kept on branch wip/reco-title-peers
 /// for turning back on.
 pub(crate) const TITLE_MERGE_ENABLED: bool = false;
+
+/// 온통청년 ↔ 보조금24 merging (owner decision, 2026-12-10: off for this
+/// release). Off: [`DedupCaches::find_duplicate`] finds no pair for either
+/// source, so no row is retired as a service-pair duplicate, no user data
+/// moves ([`crate::canonical::merge_user_data`]) and the closed-winner
+/// hand-back ([`restore_following_users`]) moves nothing. No row was ever
+/// retired that way in production (the code was never deployed), so
+/// nothing needs restoring. 복지로 copies are retired as on main, without
+/// moving user data ([`TITLE_MERGE_ENABLED`]).
+pub(crate) const SERVICE_PAIR_MERGE_ENABLED: bool = false;
 
 // ── Cross-source duplicate detection (온통청년 ↔ 보조금24) ───────────────────
 //

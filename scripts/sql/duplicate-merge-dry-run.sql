@@ -10,6 +10,12 @@
 -- `psql -X -f`; to be sure nothing can write, run it inside
 -- `BEGIN TRANSACTION READ ONLY; … ROLLBACK;`.
 --
+-- MERGING IS OFF in this release (worker SERVICE_PAIR_MERGE_ENABLED = false):
+-- no 온통청년 ↔ 보조금24 pair is grouped, no row is retired and no user row
+-- moves. Every pair listed below, `merges` included, is what the worker
+-- would do with merging turned on; it is kept to review that before turning
+-- it on.
+--
 -- Title matching is off in the worker (TITLE_MERGE_ENABLED = false): only
 -- identity pairs (the application link names the 서비스ID) group. A pair
 -- found only through a reference link is listed with match = 'cited' and
