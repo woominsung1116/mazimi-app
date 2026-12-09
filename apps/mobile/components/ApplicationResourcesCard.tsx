@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Linking, Platform, Pressable, View } from 'react-native';
+import { Platform, Pressable, View } from 'react-native';
+import { openExternal } from '@/lib/openExternalUrl';
 import Text from '@/components/Text';
 import { ui } from '@/components/FigmaUI';
 import { api, type ApiProgram, type ApplicationResource } from '@/lib/api';
@@ -31,8 +32,7 @@ export default function ApplicationResourcesCard({programId, policy, programType
     try {
       const latest = await api.getProgram(programId);
       const fresh = currentResource(latest, resource);
-      if (popup) popup.location.replace(fresh.url);
-      else await Linking.openURL(fresh.url);
+      await openExternal(fresh.url, { source: 'apply_assistant', linkKind: 'form', programId }, popup);
     } catch (e) {
       popup?.close(); setError(e instanceof Error ? e.message : '공식 자료를 열지 못했어요.');
     } finally { setBusy(false); }

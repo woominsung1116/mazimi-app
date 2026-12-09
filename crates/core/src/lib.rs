@@ -4,6 +4,7 @@ pub mod application_procedure;
 pub mod application_resources;
 pub mod application_workflow;
 pub mod audience;
+pub mod behavior;
 pub mod calendar;
 pub mod categories;
 pub mod condition_review;

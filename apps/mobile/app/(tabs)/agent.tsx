@@ -214,7 +214,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         // An approved handoff: the official page opens in the browser (the
         // opener shows its domain first). Nothing is submitted.
         const official = officialHandoffUrl(decision.confirmation);
-        if (official && sameUser()) openApplyUrl(official);
+        if (official && sameUser()) openApplyUrl(official, { source: 'assistant', linkKind: 'apply', programId: decision.confirmation.program_id });
       } else await api.rejectAgentConfirmation(confirmation.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : '처리하지 못했어요.');

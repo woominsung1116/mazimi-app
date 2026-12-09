@@ -38,7 +38,6 @@ import {
   FlatList,
   Image,
   KeyboardAvoidingView,
-  Linking,
   Modal,
   Platform,
   Pressable,
@@ -48,6 +47,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
+import { openExternal } from "@/lib/openExternalUrl";
 import Text from "@/components/Text";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -540,7 +540,7 @@ function IssuanceLink({ type, onIssue, row = false }: { type: DocumentType; onIs
   return (
     <Tappable feedback="opacity"
       style={row ? modalStyles.addPage : maskingStyles.issuerLink}
-      onPress={() => { onIssue(); void Linking.openURL(target.url).catch(() => {}); }}
+      onPress={() => { onIssue(); void openExternal(target.url, { source: 'vault', linkKind: 'issuer' }).catch(() => {}); }}
       accessibilityRole="link"
       accessibilityLabel={`${target.issuer}에서 발급받기`}
       hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
@@ -1228,7 +1228,7 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null }
                   <Text
                     accessibilityRole="link"
                     style={modalStyles.webFileNoticeLink}
-                    onPress={() => void Linking.openURL(APP_INSTALL_URL).catch(() => {})}
+                    onPress={() => void openExternal(APP_INSTALL_URL, { source: 'vault', linkKind: 'other' }).catch(() => {})}
                   >
                     마지미 앱 알아보기
                   </Text>
@@ -1604,7 +1604,7 @@ export default function DocumentVaultScreen({ embedded = false }: { embedded?: b
  <ScrollView contentContainerStyle={[ui.content,{paddingTop:12}]}><View style={vault.countRow}><Text style={vault.count}>저장된 서류 <Text style={vault.countNumber}>{filtered.length}건</Text></Text><Tappable accessibilityRole="button" accessibilityLabel="서류 추가" style={vault.add} onPress={()=>member.run("add",()=>requireLogin(router,"서류를 보관하려면 로그인해 주세요."))}><FigmaIcon name="close" size={12} color={fig.color.secondary} rotate={45} /><Text style={vault.addText}>서류 추가</Text></Tappable></View>
  {isLoading&&<ActivityIndicator color={fig.color.primary}/>}{!!error&&<Text style={vault.error}>{error}</Text>}
  {missingIds.length>0&&<View style={[vault.card,{backgroundColor:fig.color.input2}]}><Text style={vault.name}>파일이 없는 서류 {missingIds.length}건</Text><Tappable accessibilityRole="button" accessibilityLabel={`파일이 없는 서류 ${missingIds.length}건 목록에서 지우기`} onPress={()=>confirm.ask({title:"목록 정리",message:`파일이 없는 서류 ${missingIds.length}건을 목록에서 지울까요?`,confirm:"지우기",onConfirm:()=>void remove(missingIds,true)})} style={vault.inlineButton}><Text style={vault.inlineButtonText}>목록에서 지우기</Text></Tappable></View>}
- {filtered.map(doc=>{const issuer=issuerOf(doc.type);const missingFile=missing.has(doc.id);const stored=!!doc.fileUri&&!missingFile;const notice=cardNotice(doc,missingFile);return <View key={doc.id} style={[vault.card,{backgroundColor:stored?fig.color.grayF7:fig.color.input2}]}><View style={vault.cardRow}><View style={{flex:1,gap:4}}><Text style={vault.name}>{doc.name}</Text>{doc.source?.kind!=="filled_form"&&<Text style={ui.muted}>발급처: {issuer.label}</Text>}</View><Tappable onPress={()=>stored?open(doc):issuer.url&&isIssuanceUrl(issuer.url)?void Linking.openURL(issuer.url).catch(()=>{}):openSheet(null)} style={[vault.action,{backgroundColor:stored?fig.color.disabled:fig.color.blue}]}><Text style={vault.actionText}>{stored?"확인":"연결"}</Text><FigmaIcon name={stored?"check":"link"} size={12} color={stored?fig.color.white:fig.color.primary2}/></Tappable></View>
+ {filtered.map(doc=>{const issuer=issuerOf(doc.type);const missingFile=missing.has(doc.id);const stored=!!doc.fileUri&&!missingFile;const notice=cardNotice(doc,missingFile);return <View key={doc.id} style={[vault.card,{backgroundColor:stored?fig.color.grayF7:fig.color.input2}]}><View style={vault.cardRow}><View style={{flex:1,gap:4}}><Text style={vault.name}>{doc.name}</Text>{doc.source?.kind!=="filled_form"&&<Text style={ui.muted}>발급처: {issuer.label}</Text>}</View><Tappable onPress={()=>stored?open(doc):issuer.url&&isIssuanceUrl(issuer.url)?void openExternal(issuer.url,{source:'vault',linkKind:'issuer'}).catch(()=>{}):openSheet(null)} style={[vault.action,{backgroundColor:stored?fig.color.disabled:fig.color.blue}]}><Text style={vault.actionText}>{stored?"확인":"연결"}</Text><FigmaIcon name={stored?"check":"link"} size={12} color={stored?fig.color.white:fig.color.primary2}/></Tappable></View>
  {!!notice&&<View style={vault.notice}><FigmaIcon name="info" size={12} color={fig.color.skyblue}/><Text style={vault.noticeText}>확인 필요: {notice}</Text></View>}
  <View style={ui.row}><View style={{flex:1,flexDirection:"row",flexWrap:"wrap",columnGap:12}}><Text style={ui.muted}>발급일 {displayVaultDate(doc.issuedAt)}</Text>{!!doc.expiresAt&&<Text style={ui.muted}>유효기간 {displayVaultDate(doc.expiresAt)}</Text>}</View><Tappable accessibilityRole="button" accessibilityLabel={`${doc.name} 정보 수정`} onPress={()=>openSheet(doc)} style={vault.textButton}><Text style={ui.muted}>수정</Text></Tappable><Tappable accessibilityRole="button" accessibilityLabel={`${doc.name} 삭제`} onPress={()=>confirm.ask({title:"서류 삭제",message:"이 서류를 보관함에서 삭제하시겠습니까?",confirm:"삭제",onConfirm:()=>void remove([doc.id])})} style={vault.textButton}><Text style={ui.muted}>삭제</Text></Tappable></View></View>})}
  {!isLoading&&!filtered.length&&key?<Text style={[ui.muted,{textAlign:"center",paddingVertical:24}]}>검색어에 맞는 서류가 없어요</Text>:null}

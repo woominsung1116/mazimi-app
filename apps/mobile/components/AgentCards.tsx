@@ -12,6 +12,7 @@ import { issueLinkRows, noticeLink, officialPageView } from '@/lib/agentTools';
 import { canRetryCalendar } from '@/lib/calendarEvent';
 import { localRows, type LocalFill } from '@/lib/formFill/chatFill';
 import { openApplyUrl } from '@/lib/openExternalUrl';
+import { noteDetailEntry } from '@/lib/analytics';
 import { useVaultDocuments } from '@/lib/vault';
 import { vaultRows, vaultStatusLabels } from '@/lib/agentVault';
 
@@ -71,7 +72,7 @@ export function ResultCard({ result }: { result: AgentToolResult }) {
     {title ? <Text style={s.cardTitle}>{title}</Text> : null}
     {verdict ? <Text style={s.body}>{eligibilityLabels[verdict]}: {String(result.data.summary ?? '')}</Text> : null}
     {rows.map(row => <Pressable key={row.programId} accessibilityRole="button" accessibilityLabel={`${row.title} 자세히 보기`}
-      onPress={() => router.push(`/programs/${row.programId}`)} style={s.listRow}>
+      onPress={() => { noteDetailEntry('assistant', row.programId); router.push(`/programs/${row.programId}`); }} style={s.listRow}>
       {row.field || row.dDay ? <View style={s.row}>
         {row.field ? <View style={s.badge}><Text style={s.badgeText}>{row.field}</Text></View> : null}
         {row.dDay ? <View style={s.badge}><Text style={s.badgeText}>{row.dDay}</Text></View> : null}
@@ -93,19 +94,19 @@ export function ResultCard({ result }: { result: AgentToolResult }) {
       <View style={[s.badge, live.status === 'closed' ? s.badgeFail : null]}><Text style={s.badgeText}>{live.label}</Text></View>
       {live.quotes.map((q, i) => <View key={`q${i}`} style={s.quoteBlock}><Text style={s.quote}>“{q.text}”</Text></View>)}
       {live.changes.map(c => <Text key={c} style={s.body}>{c}</Text>)}
-      {live.link ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(live.link as string)}>
+      {live.link ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(live.link as string, { source: 'assistant', linkKind: 'official' })}>
         <Text style={s.outlineText}>공식 페이지 열기</Text>
       </Pressable> : null}
     </View> : null}
     {issueLinks.map(row => <View key={row.name} style={s.listRow} accessibilityLabel={`${row.name}: ${row.issuer ?? '발급처 안내 없음'}`}>
       <Text style={s.rowTitle}>{row.name}{row.issuer ? ` · ${row.issuer}` : ''}</Text>
       <Text style={s.note}>{row.guidance}</Text>
-      {row.url ? <Pressable accessibilityRole="link" accessibilityLabel={`${row.name} 발급하러 가기`} style={s.outline} onPress={() => openApplyUrl(row.url as string)}>
+      {row.url ? <Pressable accessibilityRole="link" accessibilityLabel={`${row.name} 발급하러 가기`} style={s.outline} onPress={() => openApplyUrl(row.url as string, { source: 'assistant', linkKind: 'issuer' })}>
         <Text style={s.outlineText}>발급하러 가기</Text>
       </Pressable> : null}
     </View>)}
     {issueLinks.length ? <Text style={s.note}>로그인과 발급은 공식 사이트에서 직접 해요.</Text> : null}
-    {issueLinks.some(r => !r.known) && notice ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(notice)}>
+    {issueLinks.some(r => !r.known) && notice ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(notice, { source: 'assistant', linkKind: 'official' })}>
       <Text style={s.outlineText}>공고문 열기</Text>
     </Pressable> : null}
     {passages.map(p => <View key={p.id} style={s.quoteBlock}><Text style={s.quote}>“{p.text}”</Text></View>)}
@@ -146,7 +147,7 @@ export function ConfirmationCard({ confirmation, busy, onApprove, onReject, onCa
     {confirmationNotes(confirmation, open).map(note => <Text key={note} style={s.note}>{note}</Text>)}
     {localFill ? localRows(localFill).map((row, i) => <View key={`fill-${i}`} style={s.listRow}><Text style={s.rowTitle}>{row}</Text></View>) : null}
     {localFill ? localFill.notes.map((note, i) => <Text key={`note-${i}`} style={s.note}>{note}</Text>) : null}
-    {officialHandoffUrl(confirmation) ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(officialHandoffUrl(confirmation) as string)}>
+    {officialHandoffUrl(confirmation) ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(officialHandoffUrl(confirmation) as string, { source: 'assistant', linkKind: 'apply', programId: confirmation.program_id })}>
       <Text style={s.outlineText}>공식 신청 페이지 다시 열기</Text>
     </Pressable> : null}
     {confirmationStatusLabel(confirmation) ? <Text style={s.note}>{confirmationStatusLabel(confirmation)}</Text> : null}

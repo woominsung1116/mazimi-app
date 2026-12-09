@@ -823,9 +823,39 @@ async fn main() -> anyhow::Result<()> {
             }
         })?)
         .await?;
+    // Member behaviour counts per day, rebuilt hourly from raw events
+    // (behavior_counts). The admin dashboard reads these.
+    sched
+        .add(Job::new_async("0 52 * * * *", {
+            let pool = pool.clone();
+            move |_uuid, _l| {
+                let pool = pool.clone();
+                Box::pin(async move {
+                    match mazimi_worker::behavior_counts::run(&pool).await {
+                        Ok(summary) => {
+                            tracing::info!(?summary, "behavior daily counts rebuilt");
+                            resolve_job_incident(&pool, "job:behavior_counts").await;
+                        }
+                        Err(error) => {
+                            tracing::error!(error = %error, "behavior daily counts failed");
+                            open_job_incident(
+                                &pool,
+                                "job:behavior_counts",
+                                operations::Severity::Warning,
+                                "behavior_counts",
+                                "Behavior daily count rebuild failed",
+                                serde_json::json!({}),
+                            )
+                            .await;
+                        }
+                    }
+                })
+            }
+        })?)
+        .await?;
     // Records with a fixed period in the privacy policy, hourly
     // (privacy_retention: push send results 30 days, admin access log one
-    // year).
+    // year, raw behaviour events 36 months).
     sched
         .add(Job::new_async("0 50 * * * *", {
             let pool = pool.clone();

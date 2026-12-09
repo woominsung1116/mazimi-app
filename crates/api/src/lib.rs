@@ -46,6 +46,8 @@ pub use services::relevance;
 // the vault is on-device only.
 const DEFAULT_BODY_LIMIT_BYTES: usize = 1024 * 1024; // 1 MiB
 /// Admin upload of a PDF converted from an official HWP/HWPX form.
+/// A behaviour event batch (50 small events).
+const EVENT_BODY_LIMIT_BYTES: usize = 32 * 1024;
 const DERIVED_PDF_BODY_LIMIT_BYTES: usize = mazimi_core::form_templates::MAX_DERIVED_PDF_BYTES;
 
 use payment_provider::PaymentProvider;
@@ -562,6 +564,7 @@ fn build_app_with_options(
             post(routes::corporate_pipeline::optout_lift),
         )
         .route("/api/v1/admin/stats", get(routes::admin::get_stats))
+        .route("/api/v1/admin/behavior", get(routes::events::admin_summary))
         .route("/api/v1/admin/sync", post(routes::admin::trigger_sync))
         // Inside auth_middleware, so the caller is already known.
         .route_layer(middleware::from_fn_with_state(
@@ -618,6 +621,34 @@ fn build_app_with_options(
             post(routes::stack_check::stack_check),
         )
         .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)));
+
+    // ── Behaviour events: batches of at most 50, 32 KiB. Members by token,
+    // general per-IP limit plus a per-member hourly cap in the handler. ──
+    let event_routes = Router::new()
+        .route("/api/v1/events", post(routes::events::ingest))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ))
+        .route_layer(DefaultBodyLimit::max(EVENT_BODY_LIMIT_BYTES))
+        .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)));
+    // Non-members are only counted: their own bucket (burst 10, then one
+    // batch per 6 s per IP) plus a daily cap for all senders in the handler.
+    let anonymous_event_governor_conf = std::sync::Arc::new(
+        GovernorConfigBuilder::default()
+            .per_second(6)
+            .burst_size(10)
+            .key_extractor(SmartIpKeyExtractor)
+            .finish()
+            .expect("anonymous event rate-limiter config"),
+    );
+    let anonymous_event_routes = Router::new()
+        .route(
+            "/api/v1/events/anonymous",
+            post(routes::events::ingest_anonymous),
+        )
+        .route_layer(DefaultBodyLimit::max(EVENT_BODY_LIMIT_BYTES))
+        .layer(GovernorLayer::new(anonymous_event_governor_conf));
 
     // ── Protected routes: general limit (100/min per IP) + JWT auth ──
     let protected_routes = Router::new()
@@ -780,6 +811,8 @@ fn build_app_with_options(
         .merge(admin_routes)
         .merge(public_routes)
         .merge(protected_routes)
+        .merge(event_routes)
+        .merge(anonymous_event_routes)
         // Apply security headers to every response
         .layer(middleware::from_fn_with_state(
             state.clone(),

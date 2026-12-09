@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { ActivityIndicator, Image, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View, type ImageSourcePropType, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
-import { useRouter } from "expo-router";
+import { usePathname, useRouter } from "expo-router";
+import { noteDetailEntry, sourceOfPath } from "@/lib/analytics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "./Text";
 import Tappable from "./Tappable";
@@ -138,7 +139,7 @@ const statusText: Record<CardStatus, string> = { verified: "조건 확인됨", p
  * The body is the programme's own summary (34065:2930); without one the card is title and meta only.
  */
 export function BenefitCard({ program, saved, onSave, eligibility, home = false }: { program: BenefitCardProgram; saved?: boolean; onSave?: () => void; eligibility?: CardStatus; home?: boolean }) {
-  const router = useRouter();
+  const router = useRouter(); const pathname = usePathname();
   const gone = program.available === false;
   const status = eligibility ?? "unknown";
   const urgent = deadlineTone(program) === "urgent";
@@ -146,7 +147,7 @@ export function BenefitCard({ program, saved, onSave, eligibility, home = false 
   const summary = gone ? "마감되었거나 종료된 혜택이에요." : summaryLine(program);
   const provider = program.provider_name ?? program.company_name;
   // 34059:2829: only 조건 확인됨 gets the highlighted card.
-  return <Tappable onPress={() => { if (!gone) router.push(`/programs/${program.id}`); }} accessibilityRole="button" accessibilityLabel={gone ? `${displayTitle(program)}, 마감·종료된 혜택` : `${displayTitle(program)} 상세 보기`} accessibilityState={{ disabled: gone }} style={[ui.benefitCard, home && { borderRadius: fig.component.card.radiusHome }, status === "verified" && !gone && ui.benefitCardVerified, gone && { opacity: 0.72 }]}>
+  return <Tappable onPress={() => { if (gone) return; noteDetailEntry(sourceOfPath(pathname), program.id); router.push(`/programs/${program.id}`); }} accessibilityRole="button" accessibilityLabel={gone ? `${displayTitle(program)}, 마감·종료된 혜택` : `${displayTitle(program)} 상세 보기`} accessibilityState={{ disabled: gone }} style={[ui.benefitCard, home && { borderRadius: fig.component.card.radiusHome }, status === "verified" && !gone && ui.benefitCardVerified, gone && { opacity: 0.72 }]}>
     <View style={ui.cardTop}>
       <View style={ui.row}>
         <CategoryIcon style={category} />

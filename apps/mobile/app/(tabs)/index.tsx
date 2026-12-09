@@ -25,6 +25,7 @@ import { ALL_TAB, CAMPUS_TAB, fieldLabelOf, tabQuery, type CategoryTab } from "@
 import { fig } from "@/constants/theme";
 import { useAgentEntryHidden } from "@/lib/useAgentEntry";
 import { largestStatedAmount, withObjectParticle } from "@/lib/displayCopy";
+import { noteDetailEntry } from "@/lib/analytics";
 
 /** Application states still in progress (홈 34065:6413 "신청 중인 혜택을 이어서 진행해 보세요"). */
 const IN_PROGRESS = new Set(["planning", "applying", "submission_unconfirmed"]);
@@ -125,7 +126,7 @@ export default function HomeScreen() {
       </View>
       <View style={s.section}><SectionTitle title="마감 임박 혜택" subtitle={`${IMMINENT_DAYS}일 안에 마감하는 혜택이에요`} onPress={() => router.navigate({ pathname: "/explore", params: { status: "open", sort: "deadline", category: ALL_TAB } })} />
         {imminent.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 16 }}>
-          {imminent.map(p => { const art = categoryStyleOf(p); return <Tappable key={p.id} onPress={() => router.push(`/programs/${p.id}`)} accessibilityRole="button" accessibilityLabel={`${displayTitle(p)} 상세 보기`} style={s.deadlineCard}>
+          {imminent.map(p => { const art = categoryStyleOf(p); return <Tappable key={p.id} onPress={() => { noteDetailEntry("home", p.id); router.push(`/programs/${p.id}`); }} accessibilityRole="button" accessibilityLabel={`${displayTitle(p)} 상세 보기`} style={s.deadlineCard}>
             <View style={[s.art, { backgroundColor: art.tile }]}><Image source={art.image} style={s.artImage} resizeMode="contain" accessibilityIgnoresInvertColors /><DeadlineBadge program={p} style={s.deadline} /></View>
             <View style={{ gap: 8 }}><Text style={s.category}>{fieldLabelOf(p, programTypeLabel(p.program_type))}</Text><View style={{ gap: 4 }}><Text numberOfLines={1} style={s.smallTitle}>{displayTitle(p)}</Text><Text numberOfLines={2} style={ui.muted}>{summaryLine(p) || "신청 조건을 확인해보세요"}</Text></View></View>
           </Tappable>; })}

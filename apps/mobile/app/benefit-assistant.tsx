@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { openExternal } from '@/lib/openExternalUrl';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Text from '@/components/Text';
@@ -106,7 +107,7 @@ function Guidance({ userId, programId }: { userId: string; programId: string }) 
   const remaining = data.preparation.tasks.filter(task => data.remaining_task_ids.includes(task.id));
   const sourceUrl = safeOfficialUrl(data.source.official_url);
   async function openSource() {
-    try { if (sourceUrl) await Linking.openURL(sourceUrl); }
+    try { if (sourceUrl) await openExternal(sourceUrl, { source: 'assistant', linkKind: 'official', programId }); }
     catch { setMessage('공식 안내를 열지 못했어요. 잠시 후 다시 시도해 주세요.'); }
   }
   return <ScrollView contentContainerStyle={s.content} keyboardShouldPersistTaps="handled">

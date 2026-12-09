@@ -1056,7 +1056,10 @@ mod tests {
     /// `assistant_conversations` is the assistant's own retention window
     /// (`assistant_agent.rs`), listed as found, not as a new decision.
     /// `expo_push_tickets` and `admin_access_logs` keep the periods the
-    /// privacy policy states (`privacy_retention.rs`).
+    /// privacy policy states (`privacy_retention.rs`), as do
+    /// `behavior_events` (36 months) and `behavior_anonymous_receipts`
+    /// (8 days). `behavior_daily_counts` member rows are replaced by their
+    /// rebuild from raw events (`behavior_counts.rs`), never removed.
     #[test]
     fn every_worker_delete_names_a_reviewed_table() {
         const REVIEWED: &[&str] = &[
@@ -1066,6 +1069,9 @@ mod tests {
             "assistant_notification_outbox",
             "assistant_proactive_deliveries",
             "assistant_program_fingerprints",
+            "behavior_anonymous_receipts",
+            "behavior_daily_counts",
+            "behavior_events",
             "corporate_benefit_identities",
             "corporate_door_reads",
             "corporate_offer_facts",

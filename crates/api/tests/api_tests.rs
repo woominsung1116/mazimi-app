@@ -24,6 +24,7 @@ mod applicant_review_cases;
 mod application_progress_cases;
 mod application_resource_cases;
 mod assistant_cases;
+mod behavior_event_cases;
 mod condition_review_cases;
 mod corporate_category_cases;
 mod corporate_optout_cases;

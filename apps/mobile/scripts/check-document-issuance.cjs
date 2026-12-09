@@ -92,9 +92,9 @@ test('import tagging: the sheet starts from the type the user came for, dated to
   assert.match(screen, /useState<string>\(editing\?\.name \?\? DOC_TYPE_CONFIG\[initialType\]\.label\)/, 'named after its type');
   assert.match(screen, /const type=issueParam\(issue\);if\(!type\|\|!user\?\.id\)return;router\.setParams\(\{issue:undefined\}\);openSheet\(null,type\)/, 'the route param opens the sheet once, for a signed-in member');
   assert.match(screen, /setPreset\(doc\?null:type\)/, 'an edit never takes a preset');
-  assert.match(screen, /onPress=\{\(\) => \{ onIssue\(\); void Linking\.openURL\(target\.url\)/, 'the link opens the allowlisted page in the system browser');
+  assert.match(screen, /onPress=\{\(\) => \{ onIssue\(\); void openExternal\(target\.url, \{ source: 'vault', linkKind: 'issuer' \}\)/, 'the link opens the allowlisted page in the system browser');
   assert.match(screen, /const target = issuanceTarget\(type\);\s*if \(!target\) return null;/);
-  assert.match(screen, /issuer\.url&&isIssuanceUrl\(issuer\.url\)\?void Linking\.openURL/, 'the card link is checked too');
+  assert.match(screen, /issuer\.url&&isIssuanceUrl\(issuer\.url\)\?void openExternal\(issuer\.url,/, 'the card link is checked too');
   // The masking check and the separate health consent still apply to an issued file.
   assert.match(screen, /const requiresMaskingConfirm = fileUnderNewType && !!RRN_MASKING_INFO\[selectedType\];/);
   assert.match(screen, /if\(file\)await storeVaultFile\(owner,/, 'the file is encrypted by storeVaultFile, nothing else writes it');
@@ -120,7 +120,7 @@ test('entry points: a missing or out-of-date issuable paper links to 서류 발�
   assert.match(detail, /\{row\?\.issue && <Tappable accessibilityRole="link" hitSlop=\{8\} onPress=\{\(\) => router\.push\(`\/document-vault\?issue=\$\{row\.issue\}`\)\}><LinkLabel>서류 발급하기<\/LinkLabel>/);
   const assistant = read('app/apply-assistant.tsx');
   assert.match(assistant, /const issue = found\?\.type && \(found\.status === 'missing' \|\| found\.status === 'stale'\) && issuanceTarget\(found\.type\) \? found\.type : null;/);
-  assert.match(assistant, /\{issue \? <Pressable accessibilityRole="link" onPress=\{\(\) => router\.push\(`\/document-vault\?issue=\$\{issue\}`\)\}[^\n]*\n\s*: \(task\.kind === 'document' \|\| task\.kind === 'documents_unknown'\) && <Pressable onPress=\{\(\) => router\.push\('\/document-vault'\)\}/, 'one link per row: 서류 발급하기 replaces 서류 보관함 열기');
+  assert.match(assistant, /\{issue \? <Pressable accessibilityRole="link" onPress=\{\(\) => \{ reachDocuments\(\); router\.push\(`\/document-vault\?issue=\$\{issue\}`\); \}\}[^\n]*\n\s*: \(task\.kind === 'document' \|\| task\.kind === 'documents_unknown'\) && <Pressable onPress=\{\(\) => \{ reachDocuments\(\); router\.push\('\/document-vault'\); \}\}/, 'one link per row: 서류 발급하기 replaces 서류 보관함 열기');
 });
 
 test('temp files: the pickers\' cache copies are deleted when the sheet closes; files outside the cache are never touched', async () => {

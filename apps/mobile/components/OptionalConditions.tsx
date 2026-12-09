@@ -1,5 +1,6 @@
 import React from "react";
-import { Linking, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
+import { openExternal } from "@/lib/openExternalUrl";
 import Text from "./Text";
 import { FigmaIcon, FigmaSelect } from "./FigmaUI";
 import FigmaSlider from "./FigmaSlider";
@@ -42,7 +43,7 @@ export default function OptionalConditions({ value, onChange, household = PROFIL
         <View style={{ paddingTop: 2 }}><FigmaIcon name="info" size={12} color={colors.skyblue} /></View>
         <View style={styles.guideBody}>
           <Text style={styles.note}>{T.incomeHelp}</Text>
-          <Pressable accessibilityRole="link" onPress={() => void Linking.openURL(MEDIAN_INCOME_TABLE_URL).catch(() => undefined)} hitSlop={{ top: 14, bottom: 14, left: 12, right: 12 }} style={styles.link}><Text style={styles.linkText}>{T.incomeLink}</Text><FigmaIcon name="link" size={12} color={colors.skyblue} /></Pressable>
+          <Pressable accessibilityRole="link" onPress={() => void openExternal(MEDIAN_INCOME_TABLE_URL, { source: 'other', linkKind: 'other' }).catch(() => undefined)} hitSlop={{ top: 14, bottom: 14, left: 12, right: 12 }} style={styles.link}><Text style={styles.linkText}>{T.incomeLink}</Text><FigmaIcon name="link" size={12} color={colors.skyblue} /></Pressable>
         </View>
       </View>
     </View>}

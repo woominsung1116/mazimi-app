@@ -801,6 +801,22 @@ export interface AdminStats {
   open_data_quality_issues: number;
 }
 
+/** A count from the server: 1-4 arrive as "<5" (small-cell suppression). */
+export type SuppressedCount = number | "<5";
+export interface BehaviorSummary {
+  from: string;
+  to: string;
+  cohort: "signup" | "app_open";
+  totals: { event_type: string; audience: "member" | "anonymous"; events: SuppressedCount }[];
+  /** Distinct members per event type over the range. */
+  members: { event_type: string; users: SuppressedCount }[];
+  funnel: { step: string; users: SuppressedCount; through: SuppressedCount }[];
+  /** d7 / d30 are null until the window has ended for the whole cohort week. */
+  retention: { cohort_week: string; users: SuppressedCount; d7: SuppressedCount | null; d30: SuppressedCount | null }[];
+  search_failures: { dimension: string; events: SuppressedCount }[];
+  outbound_by_source: { source: string; events: SuppressedCount }[];
+}
+
 export type OperationalEventStatus =
   | "open"
   | "acknowledged"
@@ -1085,6 +1101,8 @@ export const adminApi = {
   revertAiExtraction: (input: AiExtractionRevertInput) =>
     authRequest<AiExtractionRevertReport>("/api/v1/admin/ai-extraction/revert", {method:'POST',body:JSON.stringify(input)}),
   getStats: () => authRequest<AdminStats>("/api/v1/admin/stats"),
+  getBehavior: (params: { from: string; to: string; cohort: "signup" | "app_open" }) =>
+    authRequest<BehaviorSummary>(`/api/v1/admin/behavior?${new URLSearchParams(params)}`),
 
   triggerSync: () =>
     authRequest<{ status: string; message: string }>("/api/v1/admin/sync", {

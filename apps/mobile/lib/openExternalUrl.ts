@@ -7,8 +7,36 @@
  * public-institution domains as a phishing guardrail. We warn rather than block,
  * because legitimate scholarships live on private domains (e.g. careers.samsung.com).
  */
-import { Linking } from "react-native";
+import { Linking, Platform } from "react-native";
 import { confirmAction } from "./notify";
+import { trackEvent, type EventSource } from "./analytics";
+import type { EventAttrs } from "./eventQueue";
+
+/** Where an external link was opened from, for the one outbound_click it counts. */
+export interface OutboundClick {
+  source: EventSource;
+  linkKind: NonNullable<EventAttrs["link_kind"]>;
+  programId?: string | null;
+}
+
+/** Counts one outbound_click. Every external link the app opens goes through openExternal (or, for the in-app browser, this). */
+export function countOutboundClick(click: OutboundClick): void {
+  trackEvent("outbound_click", { source: click.source, program_id: click.programId, attrs: { link_kind: click.linkKind } });
+}
+
+/**
+ * Opens an external link in the system browser (on web: a new tab with no
+ * opener or referrer) and counts it. `popup`: a web tab opened earlier in the
+ * same tap (before an await, so the browser allows it), navigated instead.
+ * Throws when the link cannot be opened, like Linking.openURL; a failed open
+ * is not counted.
+ */
+export async function openExternal(url: string, click: OutboundClick, popup?: Window | null): Promise<void> {
+  if (popup) popup.location.replace(url);
+  else if (Platform.OS === "web") window.open(url, "_blank", "noopener,noreferrer");
+  else await Linking.openURL(url);
+  countOutboundClick(click);
+}
 
 /** Government / public-institution domain suffixes that need no extra caution. */
 const TRUSTED_GOV_SUFFIXES = [".go.kr", ".or.kr", ".ac.kr", ".gov.kr"];
@@ -41,6 +69,7 @@ interface OpenApplyUrlCallbacks {
  */
 export function openApplyUrl(
   url: string,
+  click: OutboundClick,
   { onSuccess, onError }: OpenApplyUrlCallbacks = {}
 ): void {
   const host = hostnameOf(url);
@@ -60,7 +89,7 @@ export function openApplyUrl(
         onError?.("이 링크를 열 수 없어요. 직접 검색해 주세요.");
         return;
       }
-      await Linking.openURL(url);
+      await openExternal(url, click);
       onSuccess?.();
     } catch {
       onError?.("신청 사이트를 여는 중 문제가 발생했어요.");

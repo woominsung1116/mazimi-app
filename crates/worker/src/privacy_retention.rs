@@ -6,16 +6,25 @@
 //!   tickets go with the account (foreign key ON DELETE CASCADE).
 //! - `admin_access_logs`: admin API access log, one year
 //!   (개인정보의 안전성 확보조치 기준 제8조). Only rows past the year go.
+//! - `behavior_events`: a member's raw app events, 36 months after the event
+//!   (rolling). A deleted account's events go with its pseudonym (ON DELETE
+//!   CASCADE). Daily counts (`behavior_daily_counts`) stay.
+//! - `behavior_anonymous_receipts`: ids of counted non-member events, 8 days
+//!   (the app retries an event for at most 7).
 
 use anyhow::{Context, Result};
 use sqlx::PgPool;
 
 pub const PUSH_TICKET_RETENTION_DAYS: i32 = 30;
+pub const BEHAVIOR_EVENT_RETENTION_MONTHS: i32 = 36;
+pub const ANONYMOUS_RECEIPT_RETENTION_DAYS: i32 = 8;
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RetentionSummary {
     pub push_tickets_deleted: u64,
     pub admin_access_logs_deleted: u64,
+    pub behavior_events_deleted: u64,
+    pub anonymous_receipts_deleted: u64,
 }
 
 pub async fn run(pool: &PgPool) -> Result<RetentionSummary> {
@@ -33,9 +42,28 @@ pub async fn run(pool: &PgPool) -> Result<RetentionSummary> {
             .await
             .context("admin access log retention failed")?
             .rows_affected();
+    let behavior_events_deleted = sqlx::query(
+        "DELETE FROM behavior_events WHERE occurred_at < now() - make_interval(months => $1)",
+    )
+    .bind(BEHAVIOR_EVENT_RETENTION_MONTHS)
+    .execute(pool)
+    .await
+    .context("behavior event retention failed")?
+    .rows_affected();
+    let anonymous_receipts_deleted = sqlx::query(
+        "DELETE FROM behavior_anonymous_receipts \
+         WHERE received_at < now() - make_interval(days => $1)",
+    )
+    .bind(ANONYMOUS_RECEIPT_RETENTION_DAYS)
+    .execute(pool)
+    .await
+    .context("anonymous event receipt retention failed")?
+    .rows_affected();
     Ok(RetentionSummary {
         push_tickets_deleted,
         admin_access_logs_deleted,
+        behavior_events_deleted,
+        anonymous_receipts_deleted,
     })
 }
 
@@ -119,6 +147,91 @@ mod tests {
             .unwrap();
         sqlx::query("DELETE FROM admin_access_logs WHERE admin_id=$1")
             .bind(admin)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn behavior_events_go_after_36_months_and_receipts_after_8_days() {
+        let pool = pool().await;
+        // The signup trigger gives the new member a pseudonym.
+        let user: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (auth_provider, auth_provider_id) VALUES ('test', $1) RETURNING id",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let pseudo: Uuid =
+            sqlx::query_scalar("SELECT pseudo_id FROM behavior_pseudonyms WHERE user_id=$1")
+                .bind(user)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let old = Uuid::new_v4();
+        let kept = Uuid::new_v4();
+        for (id, age) in [(old, "36 months 1 day"), (kept, "35 months 28 days")] {
+            sqlx::query(
+                "INSERT INTO behavior_events (event_id, pseudo_id, event_type, occurred_at)
+                 VALUES ($1, $2, 'app_open', now() - $3::interval)",
+            )
+            .bind(id)
+            .bind(pseudo)
+            .bind(age)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let (old_receipt, kept_receipt) = (Uuid::new_v4(), Uuid::new_v4());
+        for (id, age) in [(old_receipt, "8 days 1 hour"), (kept_receipt, "7 days")] {
+            sqlx::query(
+                "INSERT INTO behavior_anonymous_receipts (event_id, received_at)
+                 VALUES ($1, now() - $2::interval)",
+            )
+            .bind(id)
+            .bind(age)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+
+        let summary = run(&pool).await.unwrap();
+        assert!(summary.behavior_events_deleted >= 1, "{summary:?}");
+        assert!(summary.anonymous_receipts_deleted >= 1, "{summary:?}");
+
+        let left: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT event_id FROM behavior_events WHERE event_id = ANY($1) ORDER BY event_id",
+        )
+        .bind(vec![old, kept])
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(left, vec![kept], "only the event past 36 months goes");
+        let receipts: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT event_id FROM behavior_anonymous_receipts WHERE event_id = ANY($1)",
+        )
+        .bind(vec![old_receipt, kept_receipt])
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(receipts, vec![kept_receipt]);
+
+        // Account deletion takes the pseudonym and every raw event with it.
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM behavior_events WHERE pseudo_id=$1")
+                .bind(pseudo)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, 0);
+        sqlx::query("DELETE FROM behavior_anonymous_receipts WHERE event_id=$1")
+            .bind(kept_receipt)
             .execute(&pool)
             .await
             .unwrap();

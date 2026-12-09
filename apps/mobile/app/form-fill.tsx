@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Linking, Platform, Pressable, ScrollView, View, StyleSheet, useWindowDimensions, Image } from 'react-native';
+import { ActivityIndicator, Platform, Pressable, ScrollView, View, StyleSheet, useWindowDimensions, Image } from 'react-native';
+import { openExternal } from '@/lib/openExternalUrl';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -215,7 +216,7 @@ export default function FormFill() {
       try {
         const url = resolveApplyUrl(await api.getProgram(programId));
         if (!url) throw new Error('공식 신청 주소를 확인하지 못했어요. 공고를 확인해 주세요.');
-        if (popup) popup.location.replace(url); else await Linking.openURL(url);
+        await openExternal(url, { source: 'form', linkKind: 'apply', programId }, popup);
       } catch (e) { popup?.close(); setError(e instanceof Error ? e.message : '공식 페이지를 열지 못했어요.'); }
       finally { setBusy(false); }
       return;
@@ -225,7 +226,7 @@ export default function FormFill() {
     setBusy(true); setError('');
     try {
       const fresh = currentResource(await api.getProgram(programId), resource);
-      if (popup) popup.location.replace(fresh.url); else await Linking.openURL(fresh.url);
+      await openExternal(fresh.url, { source: 'form', linkKind: 'form', programId }, popup);
     } catch (e) { popup?.close(); setError(e instanceof Error ? e.message : '공식 양식을 열지 못했어요.'); }
     finally { setBusy(false); }
   }
