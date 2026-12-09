@@ -30,6 +30,7 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 use crate::auth::{AdminUser, AuthUser};
+use crate::PolicyDates;
 
 type ApiError = (StatusCode, Json<Value>);
 
@@ -243,6 +244,34 @@ fn check(batch: Batch, allowed: &[&str], now: DateTime<Utc>) -> Result<Checked, 
     Ok(Checked { events, skipped })
 }
 
+/// Events from before the policy's 시행일 are dropped: collection never
+/// precedes the text that discloses it (review M5). Dropped events count as
+/// skipped, so the app does not retry them.
+fn disclosed(checked: Checked, from: DateTime<Utc>, now: DateTime<Utc>) -> Checked {
+    let Checked {
+        events,
+        mut skipped,
+    } = checked;
+    if now < from {
+        skipped += events.len();
+        return Checked {
+            events: Vec::new(),
+            skipped,
+        };
+    }
+    let total = events.len();
+    let events: Vec<Checked1> = events
+        .into_iter()
+        .filter(|e| e.occurred_at >= from)
+        .collect();
+    skipped += total - events.len();
+    Checked { events, skipped }
+}
+
+fn nothing_stored(skipped: usize) -> Json<Value> {
+    Json(json!({ "accepted": 0, "duplicates": 0, "skipped": skipped }))
+}
+
 fn attrs_json(attrs: &Attrs) -> String {
     serde_json::to_string(attrs).unwrap_or_else(|_| "{}".into())
 }
@@ -251,9 +280,30 @@ fn attrs_json(attrs: &Attrs) -> String {
 pub async fn ingest(
     user: AuthUser,
     State(pool): State<PgPool>,
+    State(dates): State<PolicyDates>,
     Json(batch): Json<Batch>,
 ) -> Result<Json<Value>, ApiError> {
-    let Checked { events, skipped } = check(batch, MEMBER_TYPES, Utc::now())?;
+    let now = Utc::now();
+    let Checked { events, skipped } = disclosed(
+        check(batch, MEMBER_TYPES, now)?,
+        dates.behavior_events_from,
+        now,
+    );
+    if events.is_empty() {
+        // Not even the pseudonym is made.
+        return Ok(nothing_stored(skipped));
+    }
+    // A member who asked to stop (behavior_opt_outs, migration
+    // 20261209950001): accepted and dropped, so the app does not retry.
+    let opted_out: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM behavior_opt_outs WHERE user_id = $1)")
+            .bind(user.id)
+            .fetch_one(&pool)
+            .await
+            .map_err(crate::errors::internal_error)?;
+    if opted_out {
+        return Ok(nothing_stored(skipped + events.len()));
+    }
     let pseudo: Option<Uuid> = sqlx::query_scalar("SELECT behavior_pseudo_id($1)")
         .bind(user.id)
         .fetch_one(&pool)
@@ -319,9 +369,18 @@ pub async fn ingest(
 /// only; the event ids are kept 8 days so a retry is not counted twice.
 pub async fn ingest_anonymous(
     State(pool): State<PgPool>,
+    State(dates): State<PolicyDates>,
     Json(batch): Json<Batch>,
 ) -> Result<Json<Value>, ApiError> {
-    let Checked { events, skipped } = check(batch, ANONYMOUS_TYPES, Utc::now())?;
+    let now = Utc::now();
+    let Checked { events, skipped } = disclosed(
+        check(batch, ANONYMOUS_TYPES, now)?,
+        dates.behavior_events_from,
+        now,
+    );
+    if events.is_empty() {
+        return Ok(nothing_stored(skipped));
+    }
     let today: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM behavior_anonymous_receipts \
          WHERE received_at >= (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')",

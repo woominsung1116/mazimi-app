@@ -6,6 +6,15 @@
  * Bump with the text, together with the server's assistant_training_consent_version(). */
 export const AI_TRAINING_CONSENT_VERSION = 1;
 
+/** The 마이페이지 toggle, and the one way every text names where it is (owner decision 2026-12-09: 설정). */
+export const AI_TRAINING_SETTING = "AI 비서 학습 데이터 활용";
+export const AI_TRAINING_SETTING_PLACE = `설정의 ${AI_TRAINING_SETTING}`;
+
+/** Where the training files are and when a member's lines or an expired file leave them: only what
+ * scripts/agent-usage-export.sh guarantees (train-prep prunes before every use; nothing else is promised). */
+export const TRAINING_FILE_PLACE = "학습에 쓰는 운영자 기기의 정해진 작업 폴더";
+export const TRAINING_FILE_REMOVAL = "다음 학습에 쓰기 전에";
+
 export type AiTrainingConsentStatus = "granted" | "denied" | "deferred" | "withdrawn";
 
 export interface AiTrainingConsent {

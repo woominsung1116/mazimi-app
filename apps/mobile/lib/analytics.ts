@@ -16,6 +16,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Crypto from "expo-crypto";
 import { AppState } from "react-native";
+import { behaviorEventsStarted } from "../constants/legal";
 import { useAuthStore } from "../store/auth";
 import { API_BASE_URL } from "./apiBaseUrl";
 import { enqueue, flush, programId, purgeMember, settled, type EventAttrs, type QueueStorage, type WireEvent } from "./eventQueue";
@@ -88,7 +89,7 @@ async function send(events: WireEvent[], audience: "member" | "anonymous"): Prom
 
 /** Sends the queue now unless a failed send is still backing off. Safe to call any time; a running send is not doubled. */
 export async function flushEvents(): Promise<void> {
-  if (flushing || Date.now() < retryAt) return;
+  if (flushing || Date.now() < retryAt || !behaviorEventsStarted()) return;
   flushing = true;
   retry = false;
   flushMember = useAuthStore.getState().user?.id ?? null;
@@ -103,6 +104,8 @@ export async function flushEvents(): Promise<void> {
 
 /** Queues one event. Fire and forget. */
 export function trackEvent(event: BehaviorEvent, input: EventInput = {}): void {
+  // Nothing is kept or sent before collection starts (the privacy policy discloses it from then).
+  if (!behaviorEventsStarted()) return;
   const member = useAuthStore.getState().user?.id ?? null;
   if (!member && !ANONYMOUS.has(event)) return;
   const queued = {

@@ -34,7 +34,7 @@ try {
       if (!path.includes('/api/v1/')) { if (new URL(path, location.href).origin !== location.origin) throw new Error('External network disabled'); return nativeFetch(url, options); }
       let body = { items: [], total: 0, unread: 0 };
       if (path.endsWith('/auth/me')) body = { id: 'fixture-user', nickname: '테스트 사용자', role: 'user' };
-      if (path.endsWith('/assistant/agent')) body = { enabled: true, model_planner_available: false, retention_days: 30, run_timeout_secs: 60, goals: [{ kind: 'find', goal: '받을 수 있는 혜택 찾아줘', needs_program: false }] };
+      if (path.endsWith('/assistant/agent')) body = { enabled: true, model_planner_available: false, retention: { months: 12 }, retention_days: 365, run_timeout_secs: 60, goals: [{ kind: 'find', goal: '받을 수 있는 혜택 찾아줘', needs_program: false }] };
       if (path.endsWith('/my/ai-training-consent')) {
         if (options.method === 'PUT') {
           const decision = JSON.parse(options.body); window.__puts.push(decision); sessionStorage.setItem('__puts', JSON.stringify(window.__puts));
@@ -49,7 +49,7 @@ try {
   // Undecided: the popup on entry, with the policy's copy and buttons.
   await gotoApp(page, `${origin}/agent`);
   await waitText(TITLE);
-  for (const text of ['더 정확한 혜택 추천을 위해 대화 내용을 AI 학습 및 서비스 개선에 활용해도 될까요?', '동의하지 않아도 모든 기능을 이용할 수 있으며, 마이페이지에서 언제든 변경할 수 있어요.', '개인정보 활용 상세 안내', '허용하기', '나중에 결정하기', '허용하지 않기'])
+  for (const text of ['더 정확한 혜택 추천을 위해 대화 내용을 AI 비서 모델 학습에 활용해도 될까요?', '동의하지 않아도 모든 기능을 이용할 수 있으며, 설정의 AI 비서 학습 데이터 활용에서 언제든 변경할 수 있어요.', '개인정보 활용 상세 안내', '허용하기', '나중에 결정하기', '허용하지 않기'])
     assert.ok(await hasText(text), text);
   const deny = await page.locator('[role="button"]').filter({ hasText: /^\s*허용하지 않기\s*$/ }).boundingBox();
   assert.ok(deny && deny.height >= 44, `허용하지 않기 target ${deny?.height}`);

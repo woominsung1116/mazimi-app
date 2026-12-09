@@ -155,7 +155,6 @@ mod tests {
     #[tokio::test]
     async fn behavior_events_go_after_36_months_and_receipts_after_8_days() {
         let pool = pool().await;
-        // The signup trigger gives the new member a pseudonym.
         let user: Uuid = sqlx::query_scalar(
             "INSERT INTO users (auth_provider, auth_provider_id) VALUES ('test', $1) RETURNING id",
         )
@@ -163,12 +162,13 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let pseudo: Uuid =
-            sqlx::query_scalar("SELECT pseudo_id FROM behavior_pseudonyms WHERE user_id=$1")
-                .bind(user)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        // Made directly: before the policy's 시행일 the signup trigger records
+        // nothing (migration 20261209950001).
+        let pseudo: Uuid = sqlx::query_scalar("SELECT behavior_pseudo_id($1)")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         let old = Uuid::new_v4();
         let kept = Uuid::new_v4();
         for (id, age) in [(old, "36 months 1 day"), (kept, "35 months 28 days")] {

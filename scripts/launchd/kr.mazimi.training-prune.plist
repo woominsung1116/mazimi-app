@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Optional: scripts/agent-usage-export.sh prune on the operator's laptop at
+  login and daily at 12:00 (a time missed while asleep runs on wake). Nothing
+  relies on it: train-prep prunes before every training run. Install once
+  from a checkout, as the operator:
+    sed -e "s#__REPO__#$PWD#g" -e "s#__HOME__#$HOME#g" scripts/launchd/kr.mazimi.training-prune.plist > ~/Library/LaunchAgents/kr.mazimi.training-prune.plist
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/kr.mazimi.training-prune.plist
+  A failed prune exits non-zero, raises a notification and logs its reason
+  to ~/.mazimi/training-data/.prune.log.
+-->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>kr.mazimi.training-prune</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>__REPO__/scripts/agent-usage-export.sh</string>
+        <string>prune</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key>
+        <integer>12</integer>
+        <key>Minute</key>
+        <integer>0</integer>
+    </dict>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/.mazimi/training-data/.prune.log</string>
+</dict>
+</plist>

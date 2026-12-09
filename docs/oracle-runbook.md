@@ -147,6 +147,14 @@ OCI를 사용할 때 `S3_BUCKET=s3://<bucket>/<prefix>`와 함께
 make restore BACKUP=backups/wello_YYYYMMDD_HHMMSS.sql.gz
 ```
 
+### 앱 이용 기록 처리 정지 요구
+
+회원이 제14조 연락처로 앱 이용 기록의 처리 정지를 요구하면, 회원 번호를 확인한 뒤
+한 트랜잭션으로 `INSERT INTO behavior_opt_outs (user_id) VALUES ('<회원 UUID>') ON CONFLICT DO NOTHING; DELETE FROM behavior_pseudonyms WHERE user_id = '<회원 UUID>';`를
+실행한다. 그 회원의 기록은 가명 번호와 함께 지워지고(ON DELETE CASCADE), 이후
+API와 트리거는 그 회원의 가명 번호도 기록도 만들지 않는다(마이그레이션
+`20261209950001`). 날짜별 집계 건수는 회원을 알아볼 수 없어 그대로 둔다.
+
 ## 6. DNS 컷오버와 롤백
 
 컷오버 하루 전 TTL을 300초로 낮춘다. Oracle 환경 검증이 끝난 뒤 A 레코드를

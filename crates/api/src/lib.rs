@@ -53,6 +53,13 @@ const DERIVED_PDF_BODY_LIMIT_BYTES: usize = mazimi_core::form_templates::MAX_DER
 
 use payment_provider::PaymentProvider;
 
+/// The one switch for the payment API (`/api/v1/payments/*`). Off: paid
+/// plans are not offered, so the routes are not mounted and answer 404. The
+/// handlers (`routes::payment`), the provider and the subscription tables are
+/// kept for when they are; turning this on needs the payment tests back
+/// (git history of crates/api/tests/api_tests.rs) and a policy update.
+pub const PAYMENT_ROUTES_ENABLED: bool = false;
+
 // ── Shared application state ──
 //
 // `FromRef` lets Axum extract sub-states automatically, so existing handlers
@@ -74,6 +81,34 @@ pub struct AppState {
     pub anonymous_preview: AnonymousPreview,
     /// Sign in with Apple settings (`APPLE_*`), read once when the app is built.
     pub apple: Arc<routes::auth::AppleConfig>,
+    /// The privacy policy's dates the routes apply.
+    pub policy_dates: PolicyDates,
+}
+
+/// Dates from the privacy policy: [`PolicyDates::current`] in every built
+/// app; tests give others with [`build_app_with_policy_dates`] so they never
+/// depend on today's date.
+#[derive(Debug, Clone, Copy)]
+pub struct PolicyDates {
+    /// Behaviour events are stored only from this instant on.
+    pub behavior_events_from: chrono::DateTime<chrono::Utc>,
+    /// Conversations started from this instant on keep 12 months.
+    pub twelve_month_retention_from: chrono::DateTime<chrono::Utc>,
+}
+
+impl PolicyDates {
+    pub fn current() -> Self {
+        Self {
+            behavior_events_from: mazimi_core::privacy_policy::behavior_events_from(),
+            twelve_month_retention_from: mazimi_core::privacy_policy::twelve_month_retention_from(),
+        }
+    }
+}
+
+impl axum::extract::FromRef<AppState> for PolicyDates {
+    fn from_ref(state: &AppState) -> Self {
+        state.policy_dates
+    }
 }
 
 /// Whether `POST /recommend/preview` answers without a login (default on:
@@ -196,6 +231,7 @@ pub fn build_app_with_runtimes(
         agent,
         AnonymousPreview::from_env(),
         routes::auth::AppleConfig::from_env(),
+        PolicyDates::current(),
     )
 }
 
@@ -218,6 +254,30 @@ pub fn build_app_with_preview(
         agent,
         AnonymousPreview(anonymous_preview),
         routes::auth::AppleConfig::from_env(),
+        PolicyDates::current(),
+    )
+}
+
+/// [`build_app_with_env`] with the policy's dates given instead of
+/// [`PolicyDates::current`] (tests).
+pub fn build_app_with_policy_dates(
+    pool: PgPool,
+    jwt_secret: String,
+    app_env: String,
+    dates: PolicyDates,
+) -> Router {
+    let assistant = Arc::new(assistant_provider::AssistantRuntime::from_env());
+    let agent = Arc::new(agent::AgentRuntime::from_env(assistant.clone()));
+    build_app_with_options(
+        pool,
+        jwt_secret,
+        app_env,
+        "http://localhost:8080".to_owned(),
+        assistant,
+        agent,
+        AnonymousPreview::from_env(),
+        routes::auth::AppleConfig::from_env(),
+        dates,
     )
 }
 
@@ -240,6 +300,7 @@ pub fn build_app_with_apple(
         agent,
         AnonymousPreview::from_env(),
         apple,
+        PolicyDates::current(),
     )
 }
 
@@ -253,6 +314,7 @@ fn build_app_with_options(
     agent: Arc<agent::AgentRuntime>,
     anonymous_preview: AnonymousPreview,
     apple: routes::auth::AppleConfig,
+    policy_dates: PolicyDates,
 ) -> Router {
     // Off unless ASSISTANT_SEARCH_RERANK_ENABLED (and the classifier loads).
     services::relevance::spawn_when_ready(pool.clone(), agent.clone());
@@ -267,6 +329,7 @@ fn build_app_with_options(
         .build()
         .expect("static outbound HTTP client configuration must be valid");
     let state = AppState {
+        policy_dates,
         anonymous_preview,
         apple: Arc::new(apple),
         assistant,
@@ -795,19 +858,32 @@ fn build_app_with_options(
             "/api/v1/my/applications/{program_id}",
             put(routes::state::update_application),
         )
-        .route(
-            "/api/v1/payments/verify",
-            post(routes::payment::verify_payment),
-        )
-        .route(
-            "/api/v1/payments/status",
-            get(routes::payment::subscription_status),
-        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,
         ))
         .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)));
+
+    // Paid plans are not offered: the payment routes stay unmounted (404)
+    // while their code and the subscription tables are kept.
+    let payment_routes = if PAYMENT_ROUTES_ENABLED {
+        Router::new()
+            .route(
+                "/api/v1/payments/verify",
+                post(routes::payment::verify_payment),
+            )
+            .route(
+                "/api/v1/payments/status",
+                get(routes::payment::subscription_status),
+            )
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                auth_middleware,
+            ))
+            .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)))
+    } else {
+        Router::new()
+    };
 
     Router::new()
         .merge(oauth_routes)
@@ -816,6 +892,7 @@ fn build_app_with_options(
         .merge(admin_routes)
         .merge(public_routes)
         .merge(protected_routes)
+        .merge(payment_routes)
         .merge(event_routes)
         .merge(anonymous_event_routes)
         // Apply security headers to every response

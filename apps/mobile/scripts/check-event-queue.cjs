@@ -130,6 +130,41 @@ test("only a UUID is sent as a programme id", () => {
   for (const bad of ["p-1", "", null, undefined, "3f2b8c1e9a4d4e2f8b1a2c3d4e5f6a7b"]) assert.equal(Q.programId(bad), undefined, String(bad));
 });
 
+test("before collection starts nothing is queued or sent (review round 2, L-b)", async () => {
+  const queued = []; const sent = [];
+  const auth = { getState: () => ({ user: { id: "m-1" }, token: "t", isLoading: false }), subscribe: () => () => {} };
+  const module = { exports: {} };
+  const source = ts.transpileModule(read("lib/analytics.ts"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const deps = {
+    "@react-native-async-storage/async-storage": { default: {} },
+    "expo-crypto": { randomUUID: () => "id" },
+    "react-native": { AppState: { addEventListener() {} } },
+    "../constants/legal": { behaviorEventsStarted: () => false },
+    "../store/auth": { useAuthStore: auth },
+    "./apiBaseUrl": { API_BASE_URL: "" },
+    "./eventQueue": { ...Q, enqueue: async (_s, e) => { queued.push(e); }, flush: async () => { sent.push(1); } },
+  };
+  new Function("require", "module", "exports", source)(name => deps[name], module, module.exports);
+  module.exports.trackEvent("app_open");
+  await module.exports.flushEvents();
+  assert.deepEqual(queued, []);
+  assert.deepEqual(sent, []);
+  // The app's start is the server's.
+  const legal = read("constants/legal.ts");
+  const core = fs.readFileSync(path.join(root, "../../crates/core/src/privacy_policy.rs"), "utf8");
+  assert.equal(/BEHAVIOR_EVENTS_FROM = "([^"]+)"/.exec(legal)?.[1], /BEHAVIOR_EVENTS_FROM: &str = "([^"]+)"/.exec(core)?.[1]);
+  const L = loadLegal();
+  assert.equal(L.behaviorEventsStarted(new Date("2027-01-08T14:59:59Z")), false);
+  assert.equal(L.behaviorEventsStarted(new Date("2027-01-08T15:00:00Z")), true);
+});
+
+function loadLegal() {
+  const module = { exports: {} };
+  const source = ts.transpileModule(read("constants/legal.ts"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  new Function("require", "module", "exports", source)(() => ({}), module, module.exports);
+  return module.exports;
+}
+
 test("a search is counted once it settles, never per typed prefix", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const tracked = [];
@@ -137,6 +172,7 @@ test("a search is counted once it settles, never per typed prefix", (t) => {
   const module = { exports: {} };
   const source = ts.transpileModule(read("lib/analytics.ts"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const deps = {
+    "../constants/legal": { behaviorEventsStarted: () => true },
     "@react-native-async-storage/async-storage": { default: {} },
     "expo-crypto": { randomUUID: () => `id-${tracked.length}` },
     "react-native": { AppState: { addEventListener() {} } },
@@ -226,4 +262,60 @@ test("the privacy policy states the periods the code keeps", () => {
   assert.match(policy, /대응표를 운영자 서버에 함께 두므로 운영자는 기록이 어느 회원 것인지 알 수 있으며, 회원 탈퇴 시 기록과 대응표를 함께 삭제합니다/);
   assert.match(policy, /검색어 원문, AI 비서 대화 내용, 소득과 서류 내용은 넣지 않습니다/);
   assert.doesNotMatch(policy, /광고 식별자와 행동 분석 도구는/, "the old no-analytics sentence is gone");
+});
+
+test("the privacy policy states the assistant periods and 시행일 the server applies", () => {
+  const policy = read("app/privacy-policy.tsx");
+  const detail = read("app/ai-training-consent.tsx");
+  const legal = read("constants/legal.ts");
+  const core = fs.readFileSync(path.join(root, "../../crates/core/src/privacy_policy.rs"), "utf8");
+  const constant = name => new RegExp(`${name}: [^=]+= "?([^";]+)"?;`).exec(core)?.[1];
+  const effective = constant("EFFECTIVE_DATE");
+  assert.match(effective, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(/effective: "([^"]+)"/.exec(legal)?.[1], effective, "the app's 시행일 is the server's");
+  assert.match(policy, /시행일: \{effective\}/);
+  // The 12-month cutover is its own fixed date, not the 시행일 (review H1).
+  const cutover = constant("ASSISTANT_12_MONTH_RETENTION_FROM");
+  assert.equal(cutover, "2027-01-09", "the cutover never moves");
+  assert.equal(/ASSISTANT_12_MONTH_RETENTION_FROM = "([^"]+)"/.exec(legal)?.[1], cutover);
+  assert.match(policy, /const twelveMonthsFrom = koreanDate\(ASSISTANT_12_MONTH_RETENTION_FROM\)/);
+  const months = Number(constant("ASSISTANT_CONVERSATION_RETENTION_MONTHS"));
+  const previous = Number(constant("PREVIOUS_ASSISTANT_CONVERSATION_RETENTION_DAYS"));
+  const files = Number(constant("TRAINING_FILE_RETENTION_MONTHS"));
+  assert.match(policy, new RegExp(`\`AI 비서 대화 기록: 마지막 활동 후 ${months}개월\\. \\$\\{twelveMonthsFrom\\} 전에 시작한 대화는 마지막 활동 후 ${previous}일\\.`));
+  assert.match(policy, new RegExp(`마지막 활동 후 ${previous}일 → 마지막 활동 후 ${months}개월\\(\\$\\{twelveMonthsFrom\\} 전에 시작한 대화는 ${previous}일\\)`), "the change notice");
+  assert.match(policy, new RegExp(`AI 비서 학습 자료 파일\\(제9조\\): 만든 날부터 ${files}개월`));
+  for (const text of [policy, detail]) assert.match(text, new RegExp(`만든 날부터 ${files}개월이 지난 파일은 \\$\\{TRAINING_FILE_REMOVAL\\} 삭제합니다`));
+  // Consented chats serve model training only (review round 2, M6).
+  assert.match(policy, /평가 이용 없음\(학습에 동의한 회원의 대화도 AI 비서 모델 학습에만 씀\)/);
+  assert.match(policy, /동의하지 않은 회원의 대화는 학습, 평가, 오류 분석 등 어떤 자료로도 내보내지 않으며/);
+  // 2026 작성지침 생성형 AI 부록: inputs and their period, training and its opt-out, reporting an answer.
+  assert.match(policy, /최대 300자를 대화 기록으로 저장하고, 제3조의 기간\(마지막 활동 후 12개월\) 동안 보관합니다/);
+  assert.match(policy, /AI 비서의 답변이 틀리거나 부적절하면 제14조의 연락처로 알려 주세요/);
+  // Behaviour events rest on 정당한 이익 with its balancing statement (legal review 2026-12-09).
+  assert.match(policy, /근거: 개인정보 보호법 제15조 제1항 제6호\./);
+  // One wording for where the training consent is changed (owner decision 2026-12-09: 설정).
+  assert.match(read("lib/aiTrainingConsent.ts"), /AI_TRAINING_SETTING_PLACE = `설정의 \$\{AI_TRAINING_SETTING\}`/);
+  for (const file of ["app/privacy-policy.tsx", "app/ai-training-consent.tsx", "components/AiTrainingConsentDialog.tsx", "app/terms.tsx"]) {
+    const text = read(file);
+    assert.doesNotMatch(text, /마이페이지(?:의|에서)[^"`]{0,10}(?:AI 비서 학습|언제든 변경)/, `${file} names the old place`);
+  }
+  assert.doesNotMatch(policy, /제15조 제3항/, "no use of every member's conversations without the consent");
+  // Training files: only what scripts/agent-usage-export.sh guarantees (review round 2, M2), one wording.
+  const consentLib = read("lib/aiTrainingConsent.ts");
+  assert.match(consentLib, /TRAINING_FILE_PLACE = "학습에 쓰는 운영자 기기의 정해진 작업 폴더"/);
+  assert.match(consentLib, /TRAINING_FILE_REMOVAL = "다음 학습에 쓰기 전에";/);
+  const script = fs.readFileSync(path.join(root, "../../scripts/agent-usage-export.sh"), "utf8");
+  assert.match(script, /train-prep\\\|\\\|1\) require_filevault; prune; echo "\$DIR" ;;/, "train-prep checks FileVault, prunes, then names the folder");
+  for (const text of [policy, detail, consentLib]) assert.doesNotMatch(text, /학습 자료[^"`]*(?:매일|하루 한 번|켜져 있는 날)|TRAINING_FILE_REMOVAL = "[^"]*매일/, "the optional daily prune is not a promise");
+  assert.match(policy, /그 회원의 기록을 \$\{TRAINING_FILE_REMOVAL\} 파일에서 지우고/);
+  assert.match(policy, /\$\{TRAINING_FILE_PLACE\}에만 보관하고, 운영 서버에 남기거나 다른 곳에 복사하지 않습니다/);
+  assert.match(detail, /\$\{TRAINING_FILE_PLACE\}에만 보관하고 다른 곳에 복사하지 않으며/);
+  assert.match(detail, /학습 자료 파일에서도 \$\{TRAINING_FILE_REMOVAL\} 지웁니다/);
+  for (const text of [policy, detail]) assert.doesNotMatch(text, /다음 날까지|운영 서버에만 보관|운영 서버\(제6조의 Oracle\)의 정해진 폴더/);
+  // The masking list is the detail screen's (assistant_provider::redact_question), word for word (review M4).
+  const masked = /"요청 문장\(최대 300자\): 저장할 때 ([^"]+)을 가립니다\."/.exec(detail)?.[1];
+  assert.ok(masked?.includes("인증번호 뒤의 값"), masked);
+  assert.match(policy, new RegExp(`"요청 문장: ${masked.replace(/[()]/g, "\\$&")}을 가린 뒤 최대 300자`));
+  assert.match(policy, new RegExp(`요청 문장과 답변에서 ${masked.replace(/[()]/g, "\\$&")}을 가리고`));
 });

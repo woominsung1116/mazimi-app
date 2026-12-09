@@ -43,8 +43,9 @@ test("popup copy and button order are the policy's", () => {
   const dialog = read("components/AiTrainingConsentDialog.tsx");
   for (const text of [
     "더 똑똑해지는 마지미 비서",
-    "더 정확한 혜택 추천을 위해 대화 내용을 AI 학습 및 서비스 개선에 활용해도 될까요?",
-    "동의하지 않아도 모든 기능을 이용할 수 있으며, 마이페이지에서 언제든 변경할 수 있어요.",
+    // Purpose narrowed to model training (legal review 2026-12-09); the place is 설정 (owner decision 2026-12-09).
+    "더 정확한 혜택 추천을 위해 대화 내용을 AI 비서 모델 학습에 활용해도 될까요?",
+    "동의하지 않아도 모든 기능을 이용할 수 있으며, {AI_TRAINING_SETTING_PLACE}에서 언제든 변경할 수 있어요.",
     "개인정보 활용 상세 안내",
   ]) assert.ok(dialog.includes(text), text);
   const order = ["허용하기", "나중에 결정하기", "허용하지 않기"].map(label => dialog.indexOf(`>${label}<`));

@@ -797,7 +797,12 @@ async fn main() -> anyhow::Result<()> {
                 let notifier = notifier.clone();
                 Box::pin(async move {
                     use mazimi_worker::assistant_agent as agent;
-                    match agent::purge(&pool, agent::retention_days()).await {
+                    match agent::purge(
+                        &pool,
+                        mazimi_core::privacy_policy::twelve_month_retention_from(),
+                    )
+                    .await
+                    {
                         Ok(summary) => tracing::info!(?summary, "agent retention purge complete"),
                         Err(error) => {
                             tracing::error!(error = %error, "agent retention purge failed")

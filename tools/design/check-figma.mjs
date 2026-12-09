@@ -38,7 +38,8 @@ const SCREENS = [
   ["recommend", "member", "/recommendations", "34065:5283"],
   ["manage", "member", "/manage", "34059:2750", 1053],
   ["vault", "member", "/vault", "34059:3468"],
-  ["profile", "member", "/profile", "32026:3562", 986],
+  // 1030: the 설정 heading split out of 약관 및 정책 (owner decision 2026-12-09; the .fig frame still has one section).
+  ["profile", "member", "/profile", "32026:3562", 1030],
   ["notifications", "member", "/notifications", "34065:14563"],
   ["applications", "member", "/applications", "34068:3699"],
   ["detail", "member", `/programs/${programs[0].id}`, "34065:10914", 1600],
@@ -171,7 +172,11 @@ try {
     }
     const toggle = await page.getByRole("switch", { name: "마감 임박 알림" }).first().boundingBox();
     assert.ok(toggle && Math.round(toggle.width) === 36 && Math.round(toggle.height) === 20, `Figma toggle 34065:4967 is 36x20: ${toggle?.width}x${toggle?.height}`);
-    results.push("마이페이지: settings rows are 44px targets; alert toggles are the 36x20 Figma toggle.");
+    // Owner decision 2026-12-09: the toggles sit under 설정, then 약관 및 정책 (버전 정보, 약관).
+    const top = async text => (await page.getByText(text, { exact: true }).first().boundingBox())?.y ?? NaN;
+    const order = await Promise.all(["설정", "마감 임박 알림", "내 정보 변경 알림", "AI 비서 학습 데이터 활용", "약관 및 정책", "버전 정보", "이용약관", "개인정보처리방침"].map(top));
+    assert.ok(order.every((y, i) => i === 0 || y > order[i - 1]), `마이페이지 설정 then 약관 및 정책: ${order}`);
+    results.push("마이페이지: settings rows are 44px targets; alert toggles are the 36x20 Figma toggle; 설정 comes before 약관 및 정책.");
     await ctx.close();
   }
 

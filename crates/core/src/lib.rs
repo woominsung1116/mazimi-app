@@ -22,6 +22,7 @@ pub mod income;
 pub mod models;
 pub mod notice_dates;
 pub mod official_page;
+pub mod privacy_policy;
 pub mod rule_engine;
 pub mod sensitive_digits;
 pub mod source_policy;

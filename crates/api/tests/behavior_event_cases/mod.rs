@@ -4,12 +4,71 @@
 //! admin summary (403 for members, small cells as "<5").
 use super::*;
 
-async fn db() -> sqlx::PgPool {
+const COLLECTING_SINCE: &str = "2026-01-01T00:00:00Z";
+
+/// Connections on which the triggers record from `from` on (migration
+/// 20261209950001's connection setting), so no test depends on today's date.
+async fn pool_from(from: chrono::DateTime<Utc>, max: u32) -> sqlx::PgPool {
+    let options = DATABASE_URL
+        .parse::<sqlx::postgres::PgConnectOptions>()
+        .unwrap()
+        .options([("mazimi.behavior_events_from", from.to_rfc3339())]);
     PgPoolOptions::new()
-        .max_connections(2)
-        .connect(&DATABASE_URL)
+        .max_connections(max)
+        .connect_with(options)
         .await
         .unwrap()
+}
+
+/// A server collecting since 2026-01-01 (see `events_wait_for_the_start`).
+async fn collecting_server() -> String {
+    events_server(COLLECTING_SINCE.parse().unwrap()).await
+}
+
+async fn events_server(from: chrono::DateTime<Utc>) -> String {
+    let pool = pool_from(from, 5).await;
+    migrate_once().await;
+    serve_test_app(api::build_app_with_policy_dates(
+        pool,
+        JWT_SECRET.to_string(),
+        "local".to_string(),
+        api::PolicyDates {
+            behavior_events_from: from,
+            ..api::PolicyDates::current()
+        },
+    ))
+    .await
+}
+
+/// `create_test_user`, signed up on a collecting connection so the signup
+/// trigger records.
+async fn member(base: &str) -> (Uuid, String, String) {
+    let _ = base;
+    member_on(&db().await).await
+}
+
+/// A member signed up on `pool`: its trigger start applies to the signup.
+async fn member_on(pool: &sqlx::PgPool) -> (Uuid, String, String) {
+    let user: Uuid = sqlx::query_scalar(
+        "INSERT INTO users (auth_provider, auth_provider_id, role) VALUES ('test', $1, 'user') RETURNING id",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO user_profiles (user_id, birth_year, region_code) VALUES ($1, 2000, 'busan')",
+    )
+    .bind(user)
+    .execute(pool)
+    .await
+    .unwrap();
+    let token = api::auth::create_token(user, "user", JWT_SECRET).unwrap();
+    (user, token, String::new())
+}
+
+async fn db() -> sqlx::PgPool {
+    pool_from(COLLECTING_SINCE.parse().unwrap(), 2).await
 }
 
 fn event(event_type: &str) -> Value {
@@ -52,12 +111,12 @@ async fn events_of(pool: &sqlx::PgPool, user: Uuid) -> Vec<String> {
 
 #[tokio::test]
 async fn member_events_are_token_scoped_pseudonymous_and_deduplicated() {
-    let base = start_test_server().await;
+    let base = collecting_server().await;
     let pool = db().await;
     let client = Client::new();
     let url = format!("{base}/api/v1/events");
-    let (user, token, _) = create_test_user(&base).await;
-    let (other, other_token, _) = create_test_user(&base).await;
+    let (user, token, _) = member(&base).await;
+    let (other, other_token, _) = member(&base).await;
 
     let opened = event("app_open");
     let mut viewed = event("detail_view");
@@ -192,10 +251,10 @@ async fn member_events_are_token_scoped_pseudonymous_and_deduplicated() {
 
 #[tokio::test]
 async fn member_hourly_cap_answers_429() {
-    let base = start_test_server().await;
+    let base = collecting_server().await;
     let pool = db().await;
     let client = Client::new();
-    let (user, token, _) = create_test_user(&base).await;
+    let (user, token, _) = member(&base).await;
     let pseudo: Uuid = sqlx::query_scalar("SELECT behavior_pseudo_id($1)")
         .bind(user)
         .fetch_one(&pool)
@@ -221,7 +280,7 @@ async fn member_hourly_cap_answers_429() {
 
 #[tokio::test]
 async fn anonymous_events_only_count_and_are_deduplicated() {
-    let base = start_test_server().await;
+    let base = collecting_server().await;
     let pool = db().await;
     let client = Client::new();
     let url = format!("{base}/api/v1/events/anonymous");
@@ -320,13 +379,13 @@ async fn anonymous_events_only_count_and_are_deduplicated() {
 
 #[tokio::test]
 async fn saves_reports_and_results_are_recorded_by_the_server_and_leave_with_the_account() {
-    let base = start_test_server().await;
+    let base = collecting_server().await;
     let pool = db().await;
     let client = Client::new();
     let program = Uuid::new_v4();
     sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,is_active) VALUES($1,'policy','manual',$2,'행동 이벤트 테스트','active','{}',true)")
         .bind(program).bind(program.to_string()).execute(&pool).await.unwrap();
-    let (user, token, _) = create_test_user(&base).await;
+    let (user, token, _) = member(&base).await;
     let bookmark = format!("{base}/api/v1/programs/{program}/bookmark");
     for bookmarked in [true, true, false, false, true] {
         let status = client
@@ -424,11 +483,11 @@ async fn saves_reports_and_results_are_recorded_by_the_server_and_leave_with_the
 
 #[tokio::test]
 async fn admin_summary_is_admin_only_and_suppresses_small_cells() {
-    let base = start_test_server().await;
+    let base = collecting_server().await;
     let pool = db().await;
     let client = Client::new();
-    let (admin, admin_token, _) = create_test_user(&base).await;
-    let (_, member_token, _) = create_test_user(&base).await;
+    let (admin, admin_token, _) = member(&base).await;
+    let (_, member_token, _) = member(&base).await;
     sqlx::query("UPDATE users SET role='admin' WHERE id=$1")
         .bind(admin)
         .execute(&pool)
@@ -450,7 +509,7 @@ async fn admin_summary_is_admin_only_and_suppresses_small_cells() {
     // 2001-01: six members sign up and view, two save, one comes back on day 8.
     let mut members = Vec::new();
     for i in 0..6 {
-        let (user, _, _) = create_test_user(&base).await;
+        let (user, _, _) = member(&base).await;
         let pseudo: Uuid = sqlx::query_scalar("SELECT behavior_pseudo_id($1)")
             .bind(user)
             .fetch_one(&pool)
@@ -567,12 +626,12 @@ async fn admin_summary_is_admin_only_and_suppresses_small_cells() {
 
 #[tokio::test]
 async fn a_failing_statistics_write_never_blocks_the_save_it_follows() {
-    let base = start_test_server().await;
+    let base = collecting_server().await;
     let pool = db().await;
     let program = Uuid::new_v4();
     sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,is_active) VALUES($1,'policy','manual',$2,'통계 실패 테스트','active','{}',true)")
         .bind(program).bind(program.to_string()).execute(&pool).await.unwrap();
-    let (user, _, _) = create_test_user(&base).await;
+    let (user, _, _) = member(&base).await;
     // In one transaction (rolled back): every save event now fails its
     // insert; the bookmark itself must still be written.
     let mut tx = pool.begin().await.unwrap();
@@ -604,6 +663,162 @@ async fn a_failing_statistics_write_never_blocks_the_save_it_follows() {
         .execute(&pool)
         .await
         .unwrap();
+    sqlx::query("DELETE FROM programs WHERE id=$1")
+        .bind(program)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+/// Review M5: nothing is stored before collection starts (not even the
+/// pseudonym, from the API or the signup trigger, or a count), and after it
+/// an event from before the start is dropped; both answer 200 so the app does
+/// not retry. The start is injected: the test holds on any date.
+#[tokio::test]
+async fn events_wait_for_the_start() {
+    let pool = db().await;
+    let client = Client::new();
+    // The built app and the triggers start at the same fixed instant
+    // (BEHAVIOR_EVENTS_FROM).
+    let from = mazimi_core::privacy_policy::behavior_events_from();
+    assert_eq!(api::PolicyDates::current().behavior_events_from, from);
+    let migration = include_str!(
+        "../../../../infra/migrations/20261209950001_behavior_events_from_policy_date.sql"
+    );
+    assert!(migration.contains(&format!(
+        "'{}'::timestamptz",
+        from.format("%Y-%m-%d %H:%M:%S+00")
+    )));
+
+    let tomorrow = Utc::now() + Duration::days(1);
+    let base = events_server(tomorrow).await;
+    let (user, token, _) = member_on(&pool_from(tomorrow, 1).await).await;
+    let anonymous_id = Uuid::new_v4();
+    let mut anonymous = event("app_open");
+    anonymous["event_id"] = json!(anonymous_id);
+    for (url, token, body) in [
+        (
+            format!("{base}/api/v1/events"),
+            Some(token.as_str()),
+            json!({ "events": [event("app_open")] }),
+        ),
+        (
+            format!("{base}/api/v1/events/anonymous"),
+            None,
+            json!({ "events": [anonymous] }),
+        ),
+    ] {
+        let (status, answer) = post(&client, &url, token, &body).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["accepted"], 0, "{answer}");
+        assert_eq!(answer["skipped"], 1, "{answer}");
+    }
+    let pseudonyms: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM behavior_pseudonyms WHERE user_id=$1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        pseudonyms, 0,
+        "no pseudonym before the start, not even from signup"
+    );
+    let receipts: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM behavior_anonymous_receipts WHERE event_id=$1")
+            .bind(anonymous_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(receipts, 0, "no count before the start");
+
+    // Collecting since an hour ago: an event from two hours ago is dropped.
+    let base = events_server(Utc::now() - Duration::hours(1)).await;
+    let mut early = event("app_open");
+    early["occurred_at"] = json!((Utc::now() - Duration::hours(2)).to_rfc3339());
+    let (status, answer) = post(
+        &client,
+        &format!("{base}/api/v1/events"),
+        Some(&token),
+        &json!({ "events": [early, event("app_open")] }),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["accepted"], 1, "{answer}");
+    assert_eq!(answer["skipped"], 1, "{answer}");
+    assert_eq!(events_of(&pool, user).await, vec!["app_open".to_string()]);
+}
+
+/// Review round 2 (M-e): a member's 처리 정지 요구, done the runbook's way
+/// (an opt-out row, the pseudonym deleted), stops everything: the API
+/// accepts and drops the member's events, no trigger records, no pseudonym
+/// comes back; the row goes with the account.
+#[tokio::test]
+async fn an_opted_out_member_gets_no_pseudonym_or_event() {
+    let base = collecting_server().await;
+    let pool = db().await;
+    let client = Client::new();
+    let (user, token, _) = member(&base).await;
+    assert_eq!(events_of(&pool, user).await, vec!["signup".to_string()]);
+
+    sqlx::query("INSERT INTO behavior_opt_outs (user_id) VALUES ($1)")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM behavior_pseudonyms WHERE user_id = $1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (status, answer) = post(
+        &client,
+        &format!("{base}/api/v1/events"),
+        Some(&token),
+        &json!({ "events": [event("app_open"), event("app_open")] }),
+    )
+    .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["accepted"], 0, "{answer}");
+    assert_eq!(answer["skipped"], 2, "{answer}");
+
+    let program = Uuid::new_v4();
+    sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,is_active) VALUES($1,'policy','manual',$2,'처리 정지 테스트','active','{}',true)")
+        .bind(program).bind(program.to_string()).execute(&pool).await.unwrap();
+    let status = client
+        .put(format!("{base}/api/v1/programs/{program}/bookmark"))
+        .bearer_auth(&token)
+        .json(&json!({ "bookmarked": true }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, 200);
+    let pseudo: Option<Uuid> = sqlx::query_scalar("SELECT behavior_pseudo_id($1)")
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(pseudo, None);
+    let pseudonyms: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM behavior_pseudonyms WHERE user_id=$1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(pseudonyms, 0, "no pseudonym, so no event, from any path");
+
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM behavior_opt_outs WHERE user_id=$1")
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0, "the opt-out goes with the account");
     sqlx::query("DELETE FROM programs WHERE id=$1")
         .bind(program)
         .execute(&pool)

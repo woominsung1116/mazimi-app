@@ -1,5 +1,6 @@
-//! Export of assistant runs for review and retraining (`agent-usage-export`,
-//! run by scripts/agent-usage-export.sh on the production host).
+//! Export of assistant runs for retraining the assistant's model only
+//! (`agent-usage-export`,
+//! run on the production host by scripts/agent-usage-export.sh over ssh).
 //!
 //! Only runs in `assistant_training_runs` leave: users who granted AI 비서 학습
 //! 동의 on the current text version, runs created at or after that grant
@@ -13,7 +14,18 @@
 //!   상태를 휴학으로 바꿀까요?"); any other run, refused or failed, exports
 //!   both masked like every request;
 //! - the account is a number salted per export.
-use chrono::{DateTime, Utc};
+//!
+//! Stored exports live only in `~/.mazimi/training-data` on the operator's
+//! laptop (outside every checkout; the host keeps none), one file per export
+//! with its salt
+//! beside it. [`keep`] and [`expired`] are the deletion rule the privacy
+//! policy (제9조) states: a line leaves when its run is no longer one the
+//! export would print (consent withdrawn, account or conversation deleted,
+//! retention passed), and a whole file leaves 12 months after the export.
+use std::collections::HashSet;
+
+use chrono::{DateTime, Months, Utc};
+use mazimi_core::privacy_policy::TRAINING_FILE_RETENTION_MONTHS;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 
@@ -155,6 +167,48 @@ pub async fn rows(
     Ok(rows.into_iter().map(line).collect())
 }
 
+/// Whether a file exported at `exported_at` is past its retention at `now`.
+pub fn expired(exported_at: DateTime<Utc>, now: DateTime<Utc>) -> bool {
+    now.checked_sub_months(Months::new(TRAINING_FILE_RETENTION_MONTHS as u32))
+        .is_none_or(|cutoff| exported_at < cutoff)
+}
+
+/// The lines of a stored export (made with `salt`) whose run is still one
+/// the export would print. Anything else, unreadable lines included, goes.
+pub async fn keep(pool: &PgPool, salt: &str, lines: &[String]) -> Result<Vec<String>, sqlx::Error> {
+    let parsed: Vec<(&String, String, DateTime<Utc>)> = lines
+        .iter()
+        .filter_map(|line| {
+            let value: Value = serde_json::from_str(line).ok()?;
+            let user = value["user"].as_str()?.to_owned();
+            let at = serde_json::from_value::<DateTime<Utc>>(value["at"].clone()).ok()?;
+            Some((line, user, at))
+        })
+        .collect();
+    let (Some(first), Some(last)) = (
+        parsed.iter().map(|(_, _, at)| *at).min(),
+        parsed.iter().map(|(_, _, at)| *at).max(),
+    ) else {
+        return Ok(Vec::new());
+    };
+    let current: HashSet<(String, DateTime<Utc>)> = sqlx::query_as::<_, (String, DateTime<Utc>)>(
+        "SELECT left(md5($1 || user_id::text), 8), created_at FROM assistant_training_runs
+         WHERE created_at BETWEEN $2 AND $3",
+    )
+    .bind(salt)
+    .bind(first)
+    .bind(last)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .collect();
+    Ok(parsed
+        .into_iter()
+        .filter(|(_, user, at)| current.contains(&(user.clone(), *at)))
+        .map(|(line, _, _)| line.clone())
+        .collect())
+}
+
 /// How many runs since `since`: all of them (a number only) and the
 /// consented ones the export would print.
 pub async fn count(pool: &PgPool, since: DateTime<Utc>) -> Result<Value, sqlx::Error> {
@@ -245,6 +299,14 @@ mod tests {
             assert_eq!(exported["reply"], "변경하지 못했어요. 문의 [개인정보 생략]");
             assert!(!exported.to_string().contains('@'));
         }
+    }
+
+    #[test]
+    fn a_file_expires_twelve_months_after_its_export() {
+        let now = "2027-12-17T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let year_ago = "2026-12-17T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        assert!(!expired(year_ago, now));
+        assert!(expired(year_ago - chrono::Duration::seconds(1), now));
     }
 
     #[test]

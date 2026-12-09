@@ -224,19 +224,26 @@ pub struct ConversationSummary {
     pub id: Uuid,
     pub title: String,
     pub context_program_id: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub last_status: Option<String>,
     pub pending_confirmations: i64,
+    /// When the worker's purge deletes it unless it is used again
+    /// (`privacy_policy::ConversationRetention`, the purge's rule).
+    #[sqlx(default)]
+    pub expires_at: Option<DateTime<Utc>>,
 }
 
+/// `twelve_month_from`: `PolicyDates::twelve_month_retention_from`.
 pub async fn list_conversations(
     pool: &PgPool,
     user: Uuid,
+    twelve_month_from: DateTime<Utc>,
 ) -> Result<Vec<ConversationSummary>, Error> {
     let mut connection = pool.acquire().await.map_err(db)?;
     expire_due(&mut connection, user).await?;
     sqlx::query_as::<_, ConversationSummary>(
-        "SELECT c.id, c.title, c.context_program_id, c.updated_at,
+        "SELECT c.id, c.title, c.context_program_id, c.created_at, c.updated_at,
            (SELECT r.status FROM assistant_runs r WHERE r.conversation_id=c.id ORDER BY r.created_at DESC LIMIT 1) AS last_status,
            (SELECT count(*) FROM assistant_confirmations k JOIN assistant_runs r ON r.id=k.run_id
               WHERE r.conversation_id=c.id AND k.status='pending') AS pending_confirmations
@@ -247,6 +254,20 @@ pub async fn list_conversations(
     .fetch_all(&mut *connection)
     .await
     .map_err(db)
+    .map(|rows| {
+        rows.into_iter()
+            .map(|mut row| {
+                row.expires_at = Some(
+                    mazimi_core::privacy_policy::ConversationRetention::of(
+                        row.created_at,
+                        twelve_month_from,
+                    )
+                        .expires_at(row.updated_at),
+                );
+                row
+            })
+            .collect()
+    })
 }
 
 #[derive(Debug, Serialize, sqlx::FromRow)]

@@ -44,8 +44,6 @@ const FINISHED_TTL: Duration = Duration::from_secs(120);
 pub struct AgentConfig {
     /// `ASSISTANT_AGENT_ENABLED` (default off).
     pub enabled: bool,
-    /// `ASSISTANT_RETENTION_DAYS` (1..=90, default 30). The worker purges.
-    pub retention_days: u32,
     /// `ASSISTANT_AGENT_PLAN_TIMEOUT_SECS` (10..=300, default 180): one
     /// model planning call. qwen3.5:9b measured ~80 s p50 on the host.
     pub plan_timeout: Duration,
@@ -297,7 +295,6 @@ impl AgentConfig {
         ));
         Self {
             enabled: env_flag("ASSISTANT_AGENT_ENABLED"),
-            retention_days: bounded("ASSISTANT_RETENTION_DAYS", 1, 90, 30),
             plan_timeout: plan_within_run(
                 Duration::from_secs(bounded("ASSISTANT_AGENT_PLAN_TIMEOUT_SECS", 10, 300, 180)),
                 run_timeout,
@@ -328,7 +325,6 @@ impl AgentConfig {
     pub fn disabled() -> Self {
         Self {
             enabled: false,
-            retention_days: 30,
             plan_timeout: Duration::from_secs(180),
             run_timeout: Duration::from_secs(300),
             background_after: Duration::from_secs(20),

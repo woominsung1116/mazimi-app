@@ -3824,106 +3824,45 @@ async fn stack_check_rejects_too_many_ids() {
     assert_eq!(resp.status(), 400);
 }
 
-// ── Payment tests ──────────────────────────────────────────────────────────
+// ── Payment API (disabled) ─────────────────────────────────────────────────
 
+/// Paid plans are not offered: every payment path is unmounted, signed in or
+/// not, whatever the method, and the subscription tables stay.
 #[tokio::test]
-async fn payment_verify_rejects_empty_payment_id() {
+async fn payment_routes_are_unreachable() {
+    const { assert!(!api::PAYMENT_ROUTES_ENABLED) };
     let base = start_test_server().await;
     let client = Client::new();
     let (_uid, token, _) = create_test_user(&base).await;
-
-    let resp = client
-        .post(format!("{base}/api/v1/payments/verify"))
-        .bearer_auth(&token)
-        .json(&json!({
-            "payment_id": "",
-            "amount": 4900,
-            "product_type": "premium_monthly",
-        }))
-        .send()
+    let body =
+        json!({"payment_id": "test_pay_1", "amount": 4900, "product_type": "premium_monthly"});
+    for path in ["/api/v1/payments/verify", "/api/v1/payments/status"] {
+        for signed_in in [true, false] {
+            for method in [reqwest::Method::GET, reqwest::Method::POST] {
+                let mut request = client
+                    .request(method.clone(), format!("{base}{path}"))
+                    .json(&body);
+                if signed_in {
+                    request = request.bearer_auth(&token);
+                }
+                let resp = request.send().await.expect("request failed");
+                assert_eq!(resp.status(), 404, "{method} {path} signed_in={signed_in}");
+            }
+        }
+    }
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
         .await
-        .expect("request failed");
-
-    assert_eq!(resp.status(), 400);
-}
-
-#[tokio::test]
-async fn payment_verify_rejects_wrong_amount() {
-    let base = start_test_server().await;
-    let client = Client::new();
-    let (_uid, token, _) = create_test_user(&base).await;
-
-    let resp = client
-        .post(format!("{base}/api/v1/payments/verify"))
-        .bearer_auth(&token)
-        .json(&json!({
-            "payment_id": "test_pay_999",
-            "amount": 1,
-            "product_type": "premium_monthly",
-        }))
-        .send()
-        .await
-        .expect("request failed");
-
-    assert_eq!(resp.status(), 400);
-}
-
-#[tokio::test]
-async fn payment_verify_rejects_unknown_product() {
-    let base = start_test_server().await;
-    let client = Client::new();
-    let (_uid, token, _) = create_test_user(&base).await;
-
-    let resp = client
-        .post(format!("{base}/api/v1/payments/verify"))
-        .bearer_auth(&token)
-        .json(&json!({
-            "payment_id": "test_pay_000",
-            "amount": 4900,
-            "product_type": "nonexistent_plan",
-        }))
-        .send()
-        .await
-        .expect("request failed");
-
-    assert_eq!(resp.status(), 400);
-}
-
-#[tokio::test]
-async fn payment_status_returns_inactive_for_new_user() {
-    let base = start_test_server().await;
-    let client = Client::new();
-    let (_uid, token, _) = create_test_user(&base).await;
-
-    let resp = client
-        .get(format!("{base}/api/v1/payments/status"))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .expect("request failed");
-
-    assert_eq!(resp.status(), 200);
-    let body: Value = resp.json().await.expect("json");
-    assert_eq!(body["active"], false);
-}
-
-#[tokio::test]
-async fn payment_rejects_unauthenticated() {
-    let base = start_test_server().await;
-    let client = Client::new();
-
-    let resp = client
-        .post(format!("{base}/api/v1/payments/verify"))
-        .json(&json!({
-            "payment_id": "test",
-            "amount": 4900,
-            "product_type": "premium_monthly",
-        }))
-        .send()
-        .await
-        .expect("request failed");
-
-    assert_eq!(resp.status(), 401);
+        .unwrap();
+    for table in ["subscription_plans", "user_subscriptions"] {
+        let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+            .bind(format!("public.{table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(exists, "{table} is kept");
+    }
 }
 
 // ── Compliance-gated corporate benefit discovery ──

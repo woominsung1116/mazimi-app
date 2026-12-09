@@ -467,7 +467,10 @@ fn the_usage_export_runs_the_masked_consented_export() {
     .unwrap();
     // The script holds no query of its own: the binary reads the consent view.
     assert!(!script.contains("SELECT"), "{script}");
-    assert!(script.contains("agent-usage-export \"$@\""), "{script}");
+    assert!(
+        script.contains("run --rm --no-deps -T api agent-usage-export$args"),
+        "{script}"
+    );
     let source = include_str!("../../src/training_export.rs");
     let reads: Vec<&str> = source
         .match_indices("FROM assistant_")
@@ -483,10 +486,337 @@ fn the_usage_export_runs_the_masked_consented_export() {
         reads,
         vec![
             "assistant_training_runs",
+            "assistant_training_runs",
             "assistant_runs",
             "assistant_training_runs"
         ]
     );
+}
+
+/// Training files live in one fixed folder outside every checkout (review
+/// round 2, M1/L1): no repository, worktree or image can hold them, and the
+/// production host keeps none and runs no prune.
+#[test]
+fn training_files_live_only_in_the_operators_folder() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let read = |rel: &str| std::fs::read_to_string(format!("{root}/{rel}")).unwrap();
+    let script = read("scripts/agent-usage-export.sh");
+    assert!(
+        script.contains("DIR=\"$HOME/.mazimi/training-data\""),
+        "{script}"
+    );
+    assert!(!script.contains("REPO_ROOT"), "nothing under the checkout");
+    assert!(script.contains("umask 077"));
+    assert!(script.contains("tmutil addexclusion \"$DIR\""));
+    assert!(!read(".gitignore").contains("training-data"));
+    let plist = read("scripts/launchd/kr.mazimi.training-prune.plist");
+    assert!(
+        plist.contains("<string>__REPO__/scripts/agent-usage-export.sh</string>")
+            && plist.contains("<string>prune</string>")
+            && plist.contains("<string>__HOME__/.mazimi/training-data/.prune.log</string>"),
+        "{plist}"
+    );
+    assert!(!std::path::Path::new(&format!(
+        "{root}/scripts/systemd/mazimi-training-prune.service"
+    ))
+    .exists());
+    assert!(!read("scripts/deploy.sh").contains("training-prune"));
+}
+
+/// The script end to end (review H2/H3, round 2 M3/L3), the host reached
+/// through a stand-in `ssh` that runs this build's agent-usage-export, HOME
+/// a fresh folder. An export lands in ~/.mazimi/training-data with its salt
+/// (0700/0600); prune keeps only stamped export pairs (a crash's .tmp, a lone
+/// .jsonl or .salt and anything else go) and drops a withdrawn member's
+/// lines; train-prep prints the folder only when its prune succeeded;
+/// with the host unreachable prune and train-prep fail, train-prep printing
+/// nothing on stdout.
+#[tokio::test]
+async fn the_script_keeps_only_pruned_export_pairs_on_the_laptop() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let (stays, _, _) = create_test_user(&base).await;
+    let (withdraws, _, _) = create_test_user(&base).await;
+    for user in [stays, withdraws] {
+        consent(&pool, user, "granted", "interval '3 hours'").await;
+        run(&pool, user, "interval '2 hours'").await;
+    }
+
+    let work = std::env::temp_dir().join(format!("training-script-{}", Uuid::new_v4()));
+    let bin = work.join("bin");
+    let home = work.join("home");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    // `ssh [opts] -- HOST "cd DIR && sudo -n docker compose ... agent-usage-export ARGS"`:
+    // run ARGS against the test database; "down" makes the host unreachable.
+    std::fs::write(
+        bin.join("ssh"),
+        format!(
+            "#!/bin/bash\n[[ -e \"{down}\" ]] && exit 255\ncommand=\"${{@: -1}}\"\neval \"set -- ${{command#*agent-usage-export}}\"\nexec \"{exe}\" \"$@\"\n",
+            down = work.join("down").display(),
+            exe = env!("CARGO_BIN_EXE_agent-usage-export"),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("ssh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let script_with = |args: &[&str], filevault_checked: bool| {
+        let mut command = Command::new("bash");
+        if !filevault_checked {
+            command.env("MAZIMI_TRAINING_SKIP_FILEVAULT_CHECK", "1");
+        }
+        command
+            .arg(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../scripts/agent-usage-export.sh"
+            ))
+            .args(args)
+            .env("HOME", &home)
+            .env("MAZIMI_TRAINING_NOTIFY", "0")
+            .env(
+                "PATH",
+                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
+            )
+            .env("DATABASE_URL", &*DATABASE_URL)
+            .output()
+            .unwrap()
+    };
+    let script = |args: &[&str]| script_with(args, false);
+
+    // FileVault off (a stand-in fdesetup): export and train-prep refuse
+    // before touching anything.
+    std::fs::write(
+        bin.join("fdesetup"),
+        "#!/bin/bash\necho 'FileVault is Off.'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(bin.join("fdesetup"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    for args in [&["2026-01-01"][..], &["train-prep"][..]] {
+        let out = script_with(args, true);
+        assert!(!out.status.success(), "{args:?}");
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("FileVault is not on"));
+    }
+    assert!(!home.join(".mazimi").exists(), "nothing made");
+    let since = (Utc::now() - chrono::Duration::hours(3)).to_rfc3339();
+    let out = script(&[&since]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let dir = home.join(".mazimi/training-data");
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&home.join(".mazimi")), 0o700);
+    assert_eq!(mode(&dir), 0o700);
+    let names = || {
+        let mut names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let pair: Vec<String> = names()
+        .into_iter()
+        .filter(|n| n.starts_with("agent-usage-"))
+        .collect();
+    assert_eq!(pair.len(), 2, "{pair:?}");
+    let export = dir.join(&pair[0]);
+    let salt = std::fs::read_to_string(dir.join(&pair[1])).unwrap();
+    assert_eq!(mode(&export), 0o600);
+    assert_eq!(mode(&dir.join(&pair[1])), 0o600);
+    let users_in = |path: &std::path::Path| -> Vec<String> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|l| {
+                serde_json::from_str::<Value>(l).unwrap()["user"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    };
+    let hash = |user: Uuid| {
+        let pool = pool.clone();
+        let salt = salt.trim().to_owned();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT left(md5($1 || $2::text), 8)")
+                .bind(salt)
+                .bind(user)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let (stays_hash, withdraws_hash) = (hash(stays).await, hash(withdraws).await);
+    assert!(users_in(&export).contains(&withdraws_hash));
+
+    // Leftovers of a crash and stray files.
+    for junk in [
+        format!("{}.tmp", pair[0]),
+        "agent-usage-20260101T000000Z.salt".into(),
+        "agent-usage-20260102T000000Z.jsonl".into(),
+        "notes.txt".into(),
+        ".hidden".into(),
+    ] {
+        std::fs::write(dir.join(junk), "{}\n").unwrap();
+    }
+    std::fs::create_dir(dir.join("copy")).unwrap();
+    consent(&pool, withdraws, "withdrawn", "interval '1 minute'").await;
+    let out = script(&["train-prep"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("{}\n", dir.display()),
+        "train-prep prints the folder, nothing else"
+    );
+    let mut expected = vec![".lock".to_owned(), pair[0].clone(), pair[1].clone()];
+    expected.sort();
+    assert_eq!(names(), expected, "only the export pair is left");
+    let users = users_in(&export);
+    assert!(users.contains(&stays_hash));
+    assert!(!users.contains(&withdraws_hash), "withdrawn: removed");
+    assert_eq!(mode(&export), 0o600);
+
+    // The host unreachable: a file past 12 months still goes (decided from
+    // its name); prune and train-prep fail loudly for the rest, train-prep
+    // prints nothing, the current file stays.
+    std::fs::write(work.join("down"), "").unwrap();
+    let old = "agent-usage-20240101T000000Z";
+    std::fs::copy(&export, dir.join(format!("{old}.jsonl"))).unwrap();
+    std::fs::write(dir.join(format!("{old}.salt")), &salt).unwrap();
+    for args in [&["prune"][..], &["train-prep"][..]] {
+        let out = script(args);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty(), "{args:?}: nothing on stdout");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("training must not use"), "{stderr}");
+    }
+    assert_eq!(
+        names(),
+        expected,
+        "the expired pair is deleted without the host"
+    );
+    std::fs::remove_dir_all(&work).unwrap();
+}
+
+/// The export prints no run of a member who has not consented, and a stored
+/// file loses a member's lines once the consent is withdrawn or the account
+/// deleted; a file leaves 12 months after its export.
+#[tokio::test]
+async fn the_export_and_stored_files_hold_only_current_consents() {
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let (undecided, _, _) = create_test_user(&base).await;
+    let (denied, _, _) = create_test_user(&base).await;
+    consent(&pool, denied, "denied", "interval '3 hours'").await;
+    let (deferred, _, _) = create_test_user(&base).await;
+    consent(&pool, deferred, "deferred", "interval '3 hours'").await;
+    let (stays, _, _) = create_test_user(&base).await;
+    let (withdraws, _, _) = create_test_user(&base).await;
+    let (leaves, _, _) = create_test_user(&base).await;
+    let (forgets, _, _) = create_test_user(&base).await;
+    for user in [stays, withdraws, leaves, forgets] {
+        consent(&pool, user, "granted", "interval '3 hours'").await;
+    }
+    for user in [undecided, denied, deferred, stays, withdraws, leaves] {
+        run(&pool, user, "interval '2 hours'").await;
+    }
+    let forgotten = run(&pool, forgets, "interval '2 hours'").await;
+    let salt = "0123456789abcdef0123456789abcdef";
+    let hash = |user: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT left(md5($1 || $2::text), 8)")
+                .bind(salt)
+                .bind(user)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let since = Utc::now() - chrono::Duration::hours(3);
+    let exported = api::training_export::rows(&pool, since, salt)
+        .await
+        .unwrap();
+    let users: Vec<String> = exported
+        .iter()
+        .map(|l| l["user"].as_str().unwrap().to_owned())
+        .collect();
+    for user in [undecided, denied, deferred] {
+        assert!(
+            !users.contains(&hash(user).await),
+            "not consented: never exported"
+        );
+    }
+    for user in [stays, withdraws, leaves, forgets] {
+        assert!(users.contains(&hash(user).await));
+    }
+
+    let mut file: Vec<String> = exported.iter().map(Value::to_string).collect();
+    file.push("not json".into());
+    consent(&pool, withdraws, "withdrawn", "interval '1 minute'").await;
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(leaves)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM assistant_conversations WHERE id = (SELECT conversation_id FROM assistant_runs WHERE id=$1)")
+        .bind(forgotten)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let kept = api::training_export::keep(&pool, salt, &file)
+        .await
+        .unwrap();
+    let kept_users: Vec<String> = kept
+        .iter()
+        .map(|l| {
+            serde_json::from_str::<Value>(l).unwrap()["user"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect();
+    assert!(kept_users.contains(&hash(stays).await));
+    assert!(
+        !kept_users.contains(&hash(withdraws).await),
+        "withdrawn: removed"
+    );
+    assert!(
+        !kept_users.contains(&hash(leaves).await),
+        "account deleted: removed"
+    );
+    assert!(
+        !kept_users.contains(&hash(forgets).await),
+        "conversation deleted: removed"
+    );
+    assert!(
+        kept.iter().all(|l| file.contains(l)),
+        "kept lines are unchanged"
+    );
+    // Another salt matches nobody: a file's lines are checked with its own.
+    let other = api::training_export::keep(&pool, "ffffffffffffffffffffffffffffffff", &file)
+        .await
+        .unwrap();
+    assert!(other.is_empty());
+
+    let now = Utc::now();
+    assert!(!api::training_export::expired(
+        now - chrono::Duration::days(364),
+        now
+    ));
+    assert!(api::training_export::expired(
+        now - chrono::Duration::days(367),
+        now
+    ));
 }
 
 /// What the detail screen says about each exported key.
