@@ -1334,6 +1334,11 @@ async fn create_programme(
     if let Some(categorize) = CATEGORIZE {
         payload["corporate_category"] = json!(categorize(&category_text));
     }
+    // Review 12-09 round 3 H2: the page's conditions stay in the evidence;
+    // the shown text says the official page states them.
+    if let Some(note) = publish::display_conditions(&checked.evidence, condition.as_deref()) {
+        payload["conditions"] = json!(note);
+    }
     let raw = json!({"curation": {"status": "automated", "source": "corporate_intake",
                                   "official_url": checked.page_url}});
     let Some(program_id): Option<Uuid> = sqlx::query_scalar(

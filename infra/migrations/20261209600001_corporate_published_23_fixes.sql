@@ -26,9 +26,13 @@
 --   row in `evidence`: URL, time, sha256 of the response body) shows it; the
 --   page sentences that state each number shown, and each condition the
 --   instructions asked to confirm, are `evidence.supports`, copied to the
---   backup's `after.evidence` (internal, never served). Pages that answered
---   with a bot wall (Canva, Miro: `403, not read`) give no page-only number;
---   their text says "공식 페이지에서 확인".
+--   backup's `after.evidence` (internal, never served). The worker registers
+--   each of them as a fact of the row (evidence.rs seed_curated_supports),
+--   so a sentence the page stops stating holds the row for a person. Only
+--   sentences the evidence reader sees are supports: a claim resting on a
+--   collapsed panel is not shown. Pages that answered with a bot wall
+--   (Canva, Miro: `403, not read`) give no page-only number; their text says
+--   "공식 페이지에서 확인".
 -- - canva_campus: Canva for Education becomes Canva for Campus
 --   (https://www.canva.com/for-campus/). The new page is watched instead of
 --   the old one (old monitors retired; an evidence_auto monitor, the only
@@ -97,6 +101,7 @@ DECLARE
    "conditions": "Canva for Campus를 도입한 대학의 소속 학생 · 도입 여부와 이용 조건은 공식 페이지와 소속 대학에서 확인"},
   {"key": "miro_hidden", "kind": "hide", "id": "b2fbd760-a129-4f0f-80e2-a1faeeaf6f93", "host": "help.miro.com",
    "evidence": {"url": "https://help.miro.com/hc/en-us/articles/360017730473-Education-plan", "read_at": "2026-12-09T05:12:56Z", "status": "403, not read"},
+   "title": "Miro Education 플랜",
    "summary": "Miro Education 플랜 안내입니다. 현재 신청할 수 있는지는 공식 페이지에서 확인해야 합니다.",
    "note": "2026-12-09 기획 지침: 신규 Education 신청 중단 보고, 공식 안내 재확인(2026-12-09 재조회도 403) 전 비공개"},
   {"key": "ediya", "kind": "edit", "id": "b06db54b-b298-4de6-a744-da1b446f5275", "host": "members.ediya.com",
@@ -133,8 +138,8 @@ DECLARE
    "conditions": "인가된 대학, 공인 연구기관 또는 비영리 기관에 소속된 학생, 교직원, 연구자 · 연간 결제 · 세금이 추가될 수 있음"},
   {"key": "zeplin", "kind": "edit", "id": "2a3adaab-ebe9-42ed-bdc9-424fa6db6ffc", "host": "zeplin.io",
    "evidence": {"url": "https://zeplin.io/students/", "read_at": "2026-12-09T05:13:02Z", "sha256": "6fb588d0fa11280e9bca244c408a535e647656c1d96ac0acc6ceaf2f7da1f5bf", "supports": [{"shown": "Basic 3 Pack 요금제 1년 무료", "sentence": "Get the Basic, 3 pack plan free for 1 year, for being a student."}, {"shown": "Team 요금제(5석) 1년 무료", "sentence": "Get the Team Plan free, 5 seats with unlimited reviewers for 1 year, for being a student."}]},
-   "summary": "학생은 Zeplin 학생 대상 요금제를 1년 동안 무료로 이용할 수 있습니다. Basic 3 Pack 요금제와 Team 요금제(5석) 가운데 신청할 때 선택합니다.",
-   "conditions": "학생 인증 필요 · Basic 3 Pack 요금제 또는 Team 요금제(5석) 1년 무료, 요금제는 신청할 때 선택"},
+   "summary": "학생은 Zeplin 학생 대상 요금제를 1년 동안 무료로 이용할 수 있습니다. Basic 3 Pack 요금제와 Team 요금제(5석)가 있으며, 받을 수 있는 요금제는 공식 페이지에서 확인해야 합니다.",
+   "conditions": "학생 인증 필요 · Basic 3 Pack 요금제 또는 Team 요금제(5석) 1년 무료 · 요금제는 공식 페이지에서 확인"},
   {"key": "capture_one", "kind": "edit", "id": "9ba42538-3a6e-4831-ad10-02320dd21fa8", "host": "captureone.com",
    "evidence": {"url": "https://www.captureone.com/en/education", "read_at": "2026-12-09T05:13:02Z", "sha256": "1dfc0eaf508a2725284616bfd0f7094bc7769fb41a1c8cc38405938e17f04e88", "supports": [{"shown": "75%", "sentence": "For students Verify and get 75% off Capture One"}]},
    "summary": "학생 인증을 마치면 Capture One을 75% 할인된 가격에 이용할 수 있습니다. 할인되는 플랜은 공식 페이지에서 확인해야 합니다.",
@@ -170,15 +175,15 @@ DECLARE
    "summary": "음악을 공부하는 학생은 Reason+ 연간 구독이나 Reason 영구 라이선스를 50% 할인받을 수 있습니다. 이메일로 학생임을 알리고 학생증으로 확인받으면 쿠폰 코드를 받습니다.",
    "conditions": "음악을 공부하는 학생 · 이메일로 재학 중인 학교를 알리고 학생증으로 확인"},
   {"key": "skt_cgv", "kind": "edit", "id": "7a1c2e30-6b1f-4f7e-9d61-0c3e9a5b1101", "host": "m.tworld.co.kr",
-   "evidence": {"url": "https://m.tworld.co.kr/product/callplan?prod_id=NA00009829", "read_at": "2026-12-09T05:13:20Z", "sha256": "7f78b90004b877a7e93c9d7fa380a4f19f40e9db4ff8a809a3e0a51fff4d93e5", "supports": [{"shown": "만 34세 이하", "sentence": "만 34세 이하 베스트/ 라이트 요금제 가입 고객님께 제공됩니다."}, {"shown": "한 달에 1장 50%", "sentence": "CGV 영화 관람권 월 1장 50% 할인"}, {"shown": "2D 일반 영화만", "sentence": "2D 일반 영화 예매에 한해 이용하실 수 있으며, 일부 특별관/특수 콘텐츠/3D 및 4D 영화에는 적용되지 않습니다."}]},
+   "evidence": {"url": "https://m.tworld.co.kr/product/callplan?prod_id=NA00009829", "read_at": "2026-12-09T05:13:20Z", "sha256": "7f78b90004b877a7e93c9d7fa380a4f19f40e9db4ff8a809a3e0a51fff4d93e5", "supports": [{"shown": "만 34세 이하", "sentence": "만 34세 이하 베스트/ 라이트 요금제 가입 고객님께 제공됩니다."}, {"shown": "한 달에 1장 50%", "sentence": "CGV 영화 관람권 월 1장 50% 할인"}, {"shown": "T 멤버십 앱 청년 혜택 페이지에서 예매", "sentence": "T 멤버십 앱의 청년 혜택 신청 페이지"}, {"shown": "T 멤버십 앱 청년 혜택 페이지에서 예매", "sentence": "에서 커피 쿠폰 다운로드 및 영화 예매 가능"}]},
    "summary": "SK텔레콤 베스트, 라이트 요금제를 쓰는 만 34세 이하 고객은 T 멤버십 앱 청년 혜택 페이지에서 CGV 영화 관람권을 한 달에 1장 50% 할인받아 예매할 수 있습니다.",
    "eligibility": "만 34세 이하 SK텔레콤 베스트, 라이트 요금제 이용 고객",
-   "conditions": "만 34세 이하 SK텔레콤 베스트, 라이트 요금제 이용 고객 · T 멤버십 가입 · 2D 일반 영화만 해당 · T 멤버십 앱에서 예매한 경우만 할인(CGV 앱, 현장 예매 제외)"},
+   "conditions": "만 34세 이하 SK텔레콤 베스트, 라이트 요금제 이용 고객 · T 멤버십 앱 청년 혜택 페이지에서 예매 · 대상 영화와 예매 조건은 공식 페이지에서 확인"},
   {"key": "skt_roaming", "kind": "edit", "id": "7a1c2e30-6b1f-4f7e-9d61-0c3e9a5b1102", "host": "m.tworld.co.kr",
-   "evidence": {"url": "https://m.tworld.co.kr/product/callplan?prod_id=NA00009829", "read_at": "2026-12-09T05:13:20Z", "sha256": "7f78b90004b877a7e93c9d7fa380a4f19f40e9db4ff8a809a3e0a51fff4d93e5", "supports": [{"shown": "만 34세 이하", "sentence": "만 34세 이하 베스트/ 라이트 요금제 가입 고객님께 제공됩니다."}, {"shown": "연 2회 50%", "sentence": "baro 요금제 50% 할인(연 2회)"}, {"shown": "청년로밍할인 신청", "sentence": "로밍 50% 할인: baro 요금제 가입 후 해외 이용 시작 전 '청년로밍할인' 신청 필수 (연 2회)"}, {"shown": "다음 달 청구 요금에 반영", "sentence": "조건 충족 시 ‘청년로밍할인’ 상품 페이지에서 신청 필수 (다음 달 청구 요금에서 할인)"}]},
+   "evidence": {"url": "https://m.tworld.co.kr/product/callplan?prod_id=NA00009829", "read_at": "2026-12-09T05:13:20Z", "sha256": "7f78b90004b877a7e93c9d7fa380a4f19f40e9db4ff8a809a3e0a51fff4d93e5", "supports": [{"shown": "만 34세 이하", "sentence": "만 34세 이하 베스트/ 라이트 요금제 가입 고객님께 제공됩니다."}, {"shown": "연 2회 50%", "sentence": "baro 요금제 50% 할인(연 2회)"}, {"shown": "청년로밍할인 신청", "sentence": "로밍 50% 할인: baro 요금제 가입 후 해외 이용 시작 전 '청년로밍할인' 신청 필수 (연 2회)"}]},
    "summary": "SK텔레콤 베스트, 라이트 요금제를 쓰는 만 34세 이하 고객은 baro 로밍 요금제를 연 2회 50% 할인받을 수 있습니다. baro 요금제에 가입한 뒤 해외에서 쓰기 전에 청년로밍할인을 신청해야 합니다.",
    "eligibility": "만 34세 이하 SK텔레콤 베스트, 라이트 요금제 이용 고객",
-   "conditions": "만 34세 이하 SK텔레콤 베스트, 라이트 요금제 이용 고객 · 해외에서 쓰기 전에 청년로밍할인 신청 · 할인은 다음 달 청구 요금에 반영"},
+   "conditions": "만 34세 이하 SK텔레콤 베스트, 라이트 요금제 이용 고객 · 해외에서 쓰기 전에 청년로밍할인 신청"},
   {"key": "skt_duplicate", "kind": "retire_duplicate", "id": "0247bfc3-d6d2-404b-a43b-2da5fd54b4be", "host": "m.tworld.co.kr",
    "evidence": {"url": "https://m.tworld.co.kr/product/callplan?prod_id=NA00009785", "read_at": "2026-12-09T05:13:20Z", "sha256": "8ae5c76c5bbee72ef94ff2b37ae40733660214e07e1aae3b0740534edc469235"},
    "keep": "7a1c2e30-6b1f-4f7e-9d61-0c3e9a5b1101",

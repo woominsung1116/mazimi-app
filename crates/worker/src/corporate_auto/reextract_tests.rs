@@ -1148,6 +1148,14 @@ async fn live_restores_exactly_one_programme_with_source_evidence() {
     cleanup(&pool, &other).await;
 }
 
+async fn conditions(pool: &PgPool, f: &Fixture) -> Option<String> {
+    sqlx::query_scalar("SELECT normalized_payload->>'conditions' FROM programs WHERE id = $1")
+        .bind(f.program_id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn live_publishes_only_when_the_scan_ran_and_every_shown_value_is_stated() {
     let Some(pool) = db().await else {
@@ -1200,6 +1208,35 @@ async fn live_publishes_only_when_the_scan_ran_and_every_shown_value_is_stated()
             .as_deref()
             .is_some_and(|s| s.contains("20% 할인") && !s.contains("원문")),
         "{summary:?}"
+    );
+    // Review 12-09 round 3 H2: no page condition, no conditions shown.
+    assert_eq!(conditions(&pool, &f).await, None);
+    cleanup(&pool, &f).await;
+
+    // A page condition stays in the evidence; the shown conditions say, in
+    // our words, that the official page states them.
+    let f = fixture(
+        &pool,
+        &serve(Site::new(offer_page(20, false).replace(
+            "할인 혜택을 받을 수 있습니다.</p>",
+            "할인 혜택을 받을 수 있습니다.</p><p>할인은 일부 메뉴에서 제외됩니다.</p>",
+        )))
+        .await,
+    )
+    .await;
+    let s = pass_scan(&pool, &[&f], VerifyMode::Live, Some(test_scan)).await;
+    assert_eq!(s.published, 1, "{:?}", proposals(&pool, &f).await[0].gates);
+    let evidence: String = sqlx::query_scalar(
+        "SELECT normalized_payload->>'display_evidence' FROM programs WHERE id = $1",
+    )
+    .bind(f.program_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(evidence.contains("제외됩니다"), "{evidence}");
+    assert_eq!(
+        conditions(&pool, &f).await.as_deref(),
+        Some(crate::corporate_auto::doors::lifecycle::DETAILS_ON_PAGE)
     );
     cleanup(&pool, &f).await;
 
@@ -1359,7 +1396,9 @@ async fn every_public_field_must_be_verified_before_publishing() {
         (offer_page(10, false), "UPDATE programs SET submission_documents = '재학증명서' WHERE id = $1", "unverified_field:submission_documents"),
         (offer_page(10, false), "UPDATE programs SET screening_method = '서류 심사' WHERE id = $1", "unverified_field:screening_method"),
         (offer_page(10, false), "UPDATE programs SET application_steps = '[\"앱 설치\"]'::jsonb WHERE id = $1", "unverified_field:application_steps"),
-        (offer_page(10, false), "UPDATE programs SET normalized_payload = '{\"conditions\":\"1인 1회\"}'::jsonb WHERE id = $1", "unverified_field:benefit_conditions"),
+        // Review 12-09 round 3 H2: an automatic row's conditions are ours,
+        // from its evidence; a stored one the page does not back is dropped.
+        (offer_page(10, false), "UPDATE programs SET normalized_payload = '{\"conditions\":\"1인 1회\"}'::jsonb WHERE id = $1", "restored"),
         (dated.clone(), "UPDATE programs SET benefit_valid_until = '2027-01-31T14:59:59Z' WHERE id = $1", "unverified_field:benefit_valid_until"),
         (dated.clone(), "UPDATE programs SET benefit_valid_until = '2026-12-31T14:59:59Z' WHERE id = $1", "restored"),
         (dated.clone(), "SELECT $1", "unverified_field:end_date_not_shown"),
@@ -1400,6 +1439,9 @@ async fn every_public_field_must_be_verified_before_publishing() {
         if expected == "restored" {
             assert_eq!(s.published, 1, "{setup}");
             assert!(shown(&pool, &f).await.0, "{setup}");
+            if setup.contains("conditions") {
+                assert_eq!(conditions(&pool, &f).await, None, "{setup}");
+            }
         } else {
             assert_eq!(s.published, 0, "{setup}");
             assert_eq!(public_snapshot(&pool, &f).await, before, "{setup}");
@@ -1801,6 +1843,17 @@ async fn a_curated_row_takes_new_evidence_and_waits_for_a_person() {
     assert_eq!(read().await.unwrap(), text, "the text a person wrote stays");
     assert!(!shown().await.unwrap());
     assert_eq!(open_holds().await.unwrap(), ["curated_review"]);
+    // The wait is visible to operators: the source review incident is open.
+    let incident: (String, String) =
+        sqlx::query_as("SELECT status, event_type FROM operational_events WHERE fingerprint = $1")
+            .bind(format!("source_review:{}", f.candidate_id))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (incident.0.as_str(), incident.1.as_str()),
+        ("open", "corporate_curated_review_pending")
+    );
     // The old quote is retired; the page's sentences are the new facts and
     // the internal evidence.
     let (live, retired, evidence): (i64, i64, Option<String>) = sqlx::query_as(

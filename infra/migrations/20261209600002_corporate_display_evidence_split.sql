@@ -7,11 +7,21 @@
 -- corporate_audit_fix_backup first (key `20261209-display:<id>`), nothing is
 -- deleted, a row already moved is not matched again.
 --
+-- - issuer condition: an issuer's offer shown through intake (sponsor brand
+--   with a holder field, no door, not curated) whose eligibility_condition
+--   is `{holder template} · {the page's issuer line}` gets
+--   `{holder template} · 세부 조건은 공식 페이지에서 확인`
+--   (doors/lifecycle.rs condition; publish.rs condition_page_part no longer
+--   accepts a page line there). Backed up as `20261209-condition:<id>`.
 -- - verbatim: an auto-published offer (display = 'verbatim', no door) whose
 --   summary is `{Korean summary} 원문: {sentences}[ 유의사항(원문): {notes}]`
 --   keeps the Korean part as its summary; the whole old summary becomes its
---   display_evidence. A summary that holds 원문 in any other shape is left
---   as it is with a NOTICE (counted by the gate below).
+--   display_evidence. Its conditions (normalized_payload.conditions) become
+--   publish.rs display_conditions: `세부 조건은 공식 페이지에서 확인` when
+--   the old summary carried notes and the eligibility condition does not
+--   already say so, otherwise none (a quoted page condition goes). A summary
+--   that holds 원문 in any other shape is left as it is with a NOTICE
+--   (listed by the gate below).
 -- - door: a hub offer (normalized_payload ? 'door') without display_evidence
 --   gets the title, summary and condition doors/lifecycle.rs door_display
 --   writes, from the same reading: its ledger row (corporate_door_offers by
@@ -27,20 +37,17 @@
 -- Curated rows (display = 'curated', 20261209600001) are never touched.
 -- Recommendations keep both kinds 확인 필요 (display stays 'verbatim').
 --
--- Gate (run after deploy; scripts/sql/check-20261209-corporate-23.sql):
---   SELECT count(*) FROM corporate_audit_fix_backup WHERE fix_key LIKE '20261209-display:%';  -- rows moved
---   SELECT id FROM programs WHERE program_type = 'corporate_benefit'
---     AND (summary LIKE '%원문%'
---          OR ((normalized_payload ? 'door' OR normalized_payload->>'display' = 'verbatim')
---              AND NOT normalized_payload ? 'display_evidence'));
---     -- must be empty; any id listed is a skipped row to look at
+-- Gate (run after deploy): scripts/sql/check-20261209-corporate-23.sql,
+-- `still_quoting` must be empty.
 --
--- Rollback (do not run automatically):
+-- Rollback (do not run automatically; the condition backups first, as they
+-- were taken first):
 --   UPDATE programs p SET title = b.before->>'title', summary = b.before->>'summary',
 --          eligibility_condition = b.before->>'eligibility_condition',
 --          normalized_payload = b.before->'normalized_payload'
 --   FROM corporate_audit_fix_backup b
---   WHERE b.program_id = p.id AND b.fix_key LIKE '20261209-display:%';
+--   WHERE b.program_id = p.id AND b.fix_key LIKE '20261209-condition:%';
+--   -- then the same with '20261209-display:%'
 
 DO $split$
 DECLARE
@@ -54,8 +61,35 @@ DECLARE
   v_shown BOOLEAN;
   v_title TEXT;
   v_condition TEXT;
+  v_notes TEXT;
   o RECORD;
+  c_details CONSTANT TEXT := '세부 조건은 공식 페이지에서 확인';  -- lifecycle.rs DETAILS_ON_PAGE
 BEGIN
+  -- Issuer offers shown through intake: our note replaces the issuer line.
+  FOR r IN
+    SELECT p.*, t.template FROM programs p
+    JOIN program_brands pb ON pb.program_id = p.id AND pb.relationship_type = 'sponsor'
+    JOIN brands g ON g.id = pb.brand_id
+    CROSS JOIN LATERAL (SELECT CASE g.holder_field
+        WHEN 'telecom_carrier' THEN g.name || ' 휴대폰 이용 고객'
+        WHEN 'card_issuers' THEN g.name || ' 보유 고객'
+        WHEN 'pay_apps' THEN g.name || ' 결제 고객' END AS template) t
+    WHERE p.program_type = 'corporate_benefit'
+      AND NOT COALESCE(p.normalized_payload, '{}'::jsonb) ? 'door'
+      AND p.normalized_payload->>'display' IS DISTINCT FROM 'curated'
+      AND t.template IS NOT NULL
+      AND left(p.eligibility_condition, length(t.template) + 3) = t.template || ' · '
+      AND p.eligibility_condition <> t.template || ' · ' || c_details
+    ORDER BY p.id
+  LOOP
+    INSERT INTO corporate_audit_fix_backup (fix_key, program_id, before, after)
+    VALUES ('20261209-condition:' || r.id, r.id, to_jsonb(r) - 'search_tsv' - 'template',
+            jsonb_build_object('eligibility_condition', r.template || ' · ' || c_details))
+    ON CONFLICT (fix_key) DO NOTHING;
+    UPDATE programs SET eligibility_condition = r.template || ' · ' || c_details, updated_at = now()
+    WHERE id = r.id;
+  END LOOP;
+
   -- Auto-published offers.
   FOR r IN
     SELECT p.* FROM programs p
@@ -70,13 +104,24 @@ BEGIN
       RAISE NOTICE 'display split %: summary is not `{Korean} 원문: {sentences}`, left as it is', r.id;
       CONTINUE;
     END IF;
+    -- publish.rs display_conditions.
+    v_notes := CASE WHEN position('유의사항(원문):' IN r.summary) > 0
+                    THEN btrim(substring(r.summary FROM position('유의사항(원문):' IN r.summary)
+                                                       + length('유의사항(원문):'))) END;
+    v_condition := CASE WHEN COALESCE(v_notes, '') <> ''
+                         AND right(COALESCE(r.eligibility_condition, ''), length(c_details)) <> c_details
+                        THEN c_details END;
     INSERT INTO corporate_audit_fix_backup (fix_key, program_id, before, after)
     VALUES ('20261209-display:' || r.id, r.id, to_jsonb(r) - 'search_tsv',
-            jsonb_build_object('summary', btrim(v_korean), 'display_evidence', r.summary))
+            jsonb_build_object('summary', btrim(v_korean), 'display_evidence', r.summary,
+                               'conditions', v_condition))
     ON CONFLICT (fix_key) DO NOTHING;
     UPDATE programs
     SET summary = btrim(v_korean),
-        normalized_payload = normalized_payload || jsonb_build_object('display_evidence', r.summary),
+        normalized_payload = (normalized_payload - 'conditions')
+            || jsonb_build_object('display_evidence', r.summary)
+            || CASE WHEN v_condition IS NULL THEN '{}'::jsonb
+                    ELSE jsonb_build_object('conditions', v_condition) END,
         updated_at = now()
     WHERE id = r.id;
   END LOOP;
@@ -121,7 +166,7 @@ BEGIN
       v_rest := replace(v_rest, v_brand, ' ');
     END IF;
     v_pattern := CASE o.value_kind
-      WHEN 'krw' THEN array_to_string(regexp_split_to_array(o.value, ''), ',?') || '\s*원'
+      WHEN 'krw' THEN replace(array_to_string(regexp_split_to_array(o.value, ''), ',?'), '.', '\.') || '\s*원'
       ELSE replace(o.value, '.', '\.') || '\s*%'
     END;
     v_rest := regexp_replace(v_rest, '(^|[^0-9.,])' || v_pattern, '\1 ', 'g');
@@ -141,7 +186,7 @@ BEGIN
     v_title := o.grantor || ' · '
       || array_to_string(ARRAY[NULLIF(v_brand, ''), CASE WHEN v_shown THEN v_number END, '할인'], ' ')
       || CASE WHEN v_shown AND o.tiers = 'every_tier_minimum' THEN ' (등급별 최솟값)' ELSE '' END;
-    v_condition := v_template || CASE WHEN v_shown THEN '' ELSE ' · 세부 조건은 공식 페이지에서 확인' END;
+    v_condition := v_template || CASE WHEN v_shown THEN '' ELSE ' · ' || c_details END;
     v_korean := v_template || '은 '
       || CASE WHEN v_brand = '' THEN '' ELSE v_brand || '에서 ' END
       || CASE WHEN v_shown THEN v_number || ' 할인을 받을 수 있습니다.'

@@ -359,13 +359,24 @@ pub async fn publish_hub(
                 hide(&mut tx, row.id, row.program_id).await?;
                 hidden += 1;
             } else if let Some(program) = row.program_id {
-                // Confirmed by this read: the end date moves with the row (H8).
+                // Confirmed by this read: the public text and the end date
+                // follow the row as it reads now (H8, review 12-09 round 3
+                // H1), written as the first publish writes them.
+                let (shown, evidence) =
+                    door_text(&mut tx, &door.grantor_name, &row, &holder).await?;
                 sqlx::query(
-                    "UPDATE programs SET benefit_valid_until = $2, source_verified_at = now(), updated_at = now()
-                     WHERE id = $1",
+                    "UPDATE programs SET title = $2, summary = $3, eligibility_condition = $4,
+                                         benefit_valid_until = $5, source_verified_at = now(), updated_at = now(),
+                                         normalized_payload = COALESCE(normalized_payload, '{}'::jsonb)
+                                             || jsonb_build_object('display_evidence', $6::text)
+                     WHERE id = $1 AND normalized_payload->>'display' IS DISTINCT FROM 'curated'",
                 )
                 .bind(program)
+                .bind(&shown.title)
+                .bind(&shown.summary)
+                .bind(&shown.condition)
                 .bind(row.ends_on.and_then(end_of_kst_day))
+                .bind(&evidence)
                 .execute(&mut *tx)
                 .await?;
                 sqlx::query(
@@ -452,16 +463,15 @@ pub async fn publish_hub(
     Ok((published, hidden))
 }
 
-/// One hub offer as a programme (review H3, C2), shown at once: two reads
-/// a day apart stated it, and the door job re-reads it daily.
-async fn write_programme(
+/// A ledger row's public text ([`door_display`]) and its internal
+/// evidence (the row's line as the hub shows it, never shown): one source
+/// for the first publish and every confirming re-read.
+async fn door_text(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    door: &DoorRow,
+    grantor: &str,
     row: &LedgerRow,
     holder: &mazimi_core::holder::Holder,
-    candidate: Uuid,
-) -> Result<Uuid> {
-    // The row's line as the hub shows it: internal evidence, never shown.
+) -> Result<(DoorDisplay, String)> {
     let evidence = match row.restriction.as_deref() {
         Some(r) => format!("{} ({r})", row.quote),
         None => row.quote.clone(),
@@ -471,13 +481,9 @@ async fn write_programme(
         .fetch_optional(&mut **tx)
         .await?
         .unwrap_or_default();
-    let DoorDisplay {
-        title,
-        summary,
-        condition,
-    } = door_display(
+    let shown = door_display(
         holder,
-        &door.grantor_name,
+        grantor,
         &brand,
         &DoorReading {
             quote: &row.quote,
@@ -489,6 +495,26 @@ async fn write_programme(
             ends_on: row.ends_on,
         },
     );
+    Ok((shown, evidence))
+}
+
+/// One hub offer as a programme (review H3, C2), shown at once: two reads
+/// a day apart stated it, and the door job re-reads it daily.
+async fn write_programme(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    door: &DoorRow,
+    row: &LedgerRow,
+    holder: &mazimi_core::holder::Holder,
+    candidate: Uuid,
+) -> Result<Uuid> {
+    let (
+        DoorDisplay {
+            title,
+            summary,
+            condition,
+        },
+        evidence,
+    ) = door_text(tx, &door.grantor_name, row, holder).await?;
     let source_id = format!("door:{}:{}", door.id, &row.offer_key[..24]);
     let program: Uuid = match row.program_id {
         Some(existing) => {

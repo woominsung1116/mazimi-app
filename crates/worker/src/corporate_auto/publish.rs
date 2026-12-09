@@ -783,13 +783,33 @@ pub fn summary_quotes(offer: &Offer) -> Vec<&str> {
     }
 }
 
+/// The public conditions (`normalized_payload.conditions`) of an
+/// automatically shown offer (review 12-09 round 3 H2). The page's
+/// restricting clauses stay internal (after [`NOTES_LABEL`] in the display
+/// evidence); when there are any, the shown text says in our words that the
+/// official page states the conditions ([`DETAILS_ON_PAGE`]), unless the
+/// eligibility condition already says so (an issuer's offer,
+/// `doors::lifecycle::condition`). Otherwise none. The amount stays: it is
+/// the facts' own value, verified on the page. Written by publish and
+/// intake, checked by [`verify_fields`], mirrored by
+/// 20261209600002_corporate_display_evidence_split.sql.
+///
+/// [`DETAILS_ON_PAGE`]: super::doors::lifecycle::DETAILS_ON_PAGE
+pub fn display_conditions(evidence: &str, eligibility: Option<&str>) -> Option<&'static str> {
+    let details = super::doors::lifecycle::DETAILS_ON_PAGE;
+    let restricted = evidence
+        .split_once(NOTES_LABEL)
+        .is_some_and(|(_, notes)| !notes.trim().is_empty());
+    (restricted && !eligibility.is_some_and(|e| e.ends_with(details))).then_some(details)
+}
+
 /// The part of a stored condition the page must show (verify finding F5):
 /// under brand scope with an issuer the condition is the issuer's holder
-/// template, now followed by our note that the page states the details
-/// (`doors::lifecycle::condition`, review 12-09 MEDIUM-3) and, on rows
-/// written before, by the issuer line. Template and note are server text,
-/// re-derived and compared; only an issuer line is the page's. Any other
-/// condition is the page's whole.
+/// template, followed by our note that the page states the details when it
+/// narrows it (`doors::lifecycle::condition`, review 12-09 MEDIUM-3). Both
+/// are server text, re-derived and compared; a page line after the
+/// template is refused (round 3 M2: rows written before carry our note
+/// since 20261209600002). Any other condition is the page's whole.
 fn condition_page_part(text: &str, offer: &Offer) -> Result<String, ()> {
     let (Some(_), Some(issuer)) = (&offer.scope_brand, &offer.issuer) else {
         return Ok(text.to_string());
@@ -801,7 +821,7 @@ fn condition_page_part(text: &str, offer: &Offer) -> Result<String, ()> {
     };
     match rest.strip_prefix(" · ") {
         Some(super::doors::lifecycle::DETAILS_ON_PAGE) => Ok(String::new()),
-        Some(line) => Ok(line.to_string()),
+        Some(_) => Err(()),
         None if rest.is_empty() => Ok(String::new()),
         None => Err(()),
     }
@@ -939,7 +959,24 @@ fn verify_fields(
         ("application_steps", steps),
         (
             "benefit_conditions",
-            programme.benefit_conditions.iter().cloned().collect(),
+            programme
+                .benefit_conditions
+                .iter()
+                .map(|text| {
+                    // Our note is server text: shown exactly when the
+                    // evidence carries the page's conditions.
+                    if text.as_str() != super::doors::lifecycle::DETAILS_ON_PAGE {
+                        Ok(text.clone())
+                    } else if evidence.and_then(|e| {
+                        display_conditions(e, programme.eligibility_condition.as_deref())
+                    }) == Some(text.as_str())
+                    {
+                        Ok(String::new())
+                    } else {
+                        Err("unverified_field:benefit_conditions".to_string())
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?,
         ),
     ] {
         if texts
@@ -2096,6 +2133,11 @@ pub async fn publish(
         shown.screening_method = None;
         shown.application_steps = None;
         shown.benefit_conditions = None;
+    } else {
+        // An automatic row's conditions are ours, from its evidence.
+        shown.benefit_conditions =
+            display_conditions(&evidence, shown.eligibility_condition.as_deref())
+                .map(str::to_string);
     }
     if let Err(reason) = verify_verbatim_fields(
         &shown, offer, &quotes, &evidence, page_html, page_text, page_url,
@@ -2169,8 +2211,10 @@ async fn write_and_restore(
     let shown_written = sqlx::query(
         "UPDATE programs SET title = $2, summary = $3, benefit_amount_monthly = NULL,
                 benefit_amount_semester = NULL, benefit_amount_once = NULL,
-                normalized_payload = COALESCE(normalized_payload, '{}'::jsonb)
-                    || jsonb_build_object('display', 'verbatim', 'display_evidence', $4::text),
+                normalized_payload = (COALESCE(normalized_payload, '{}'::jsonb) - 'conditions')
+                    || jsonb_build_object('display', 'verbatim', 'display_evidence', $4::text)
+                    || CASE WHEN $5::text IS NULL THEN '{}'::jsonb
+                            ELSE jsonb_build_object('conditions', $5::text) END,
                 updated_at = now()
          WHERE id = $1 AND normalized_payload->>'display' IS DISTINCT FROM 'curated'",
     )
@@ -2178,6 +2222,7 @@ async fn write_and_restore(
     .bind(&shown.title)
     .bind(&shown.summary)
     .bind(evidence)
+    .bind(&shown.benefit_conditions)
     .execute(&mut **tx)
     .await?
     .rows_affected();
@@ -2315,6 +2360,16 @@ async fn hold_curated_for_review(
     .execute(&mut **tx)
     .await?;
     crate::source_monitoring::refresh_program_health(tx, candidate_id).await?;
+    // The source review queue's incident (review 12-09 round 3 LOW): open
+    // while the row waits for a person, resolved by that person's review.
+    crate::source_monitoring::record_source_review_event(
+        tx,
+        candidate_id,
+        "corporate_curated_review_pending",
+        "A curated corporate offer's page was read again; it stays hidden until a person reviews it",
+        1,
+    )
+    .await?;
     Ok(())
 }
 

@@ -3822,10 +3822,11 @@ const FIXES_20261209: &str =
     include_str!("../../../../infra/migrations/20261209600001_corporate_published_23_fixes.sql");
 
 fn fixes_20261209() -> Vec<Value> {
-    let start = FIXES_20261209.find("$spec$").expect("spec start") + "$spec$".len();
-    let end = start + FIXES_20261209[start..].find("$spec$").expect("spec end");
-    serde_json::from_str(&FIXES_20261209[start..end]).expect("spec is JSON")
+    curated_fixes_20261209().to_vec()
 }
+
+const TITLES_20261209: &str =
+    include_str!("../../../../scripts/sql/titles-20261209-corporate-23.sql");
 
 const CHECK_20261209: &str =
     include_str!("../../../../scripts/sql/check-20261209-corporate-23.sql");
@@ -4170,6 +4171,33 @@ async fn fixes_20261209_apply_once_hide_without_deleting_and_quote_nothing() {
         )
     );
 
+    // The owner's title check lists every applied row the spec gave no
+    // title, with its supporting sentences.
+    let titles: Vec<(String, Option<Value>)> = sqlx::query_as(&format!(
+        "SELECT fix_key, supports FROM ({}) t",
+        TITLES_20261209.trim().trim_end_matches(';')
+    ))
+    .fetch_all(&mut *tx)
+    .await
+    .unwrap();
+    let untitled: Vec<String> = spec
+        .iter()
+        .filter(|f| {
+            f["kind"] != "retire_duplicate" && f["title"].is_null() && f["key"] != "spotify"
+        })
+        .map(|f| format!("20261209:{}", f["key"].as_str().unwrap()))
+        .collect();
+    let mut listed: Vec<String> = titles.iter().map(|t| t.0.clone()).collect();
+    listed.sort();
+    let mut expected = untitled.clone();
+    expected.sort();
+    assert_eq!(listed, expected);
+    let nike_supports = &titles.iter().find(|t| t.0 == "20261209:nike").unwrap().1;
+    assert_eq!(
+        nike_supports.as_ref(),
+        Some(&spec.iter().find(|f| f["key"] == "nike").unwrap()["evidence"]["supports"])
+    );
+
     // The page evidence is in the backup, for anyone to check.
     let recorded: Value = sqlx::query_scalar(
         "SELECT after->'evidence' FROM corporate_audit_fix_backup WHERE fix_key = '20261209:nike'",
@@ -4356,6 +4384,31 @@ async fn fixes_20261209_apply_once_hide_without_deleting_and_quote_nothing() {
     .unwrap();
     assert_eq!(again, backups);
 
+    // Review 12-09 round 3 M3: every supporting sentence of a rewritten row
+    // becomes a published fact with no baseline, once; a row the migration
+    // skipped (Spotify, drifted) or with none (Miro) gets nothing.
+    let seeded_facts = seed_curated_supports(&mut tx).await.unwrap();
+    let supports = |key: &str| {
+        spec.iter().find(|f| f["key"] == key).unwrap()["evidence"]["supports"]
+            .as_array()
+            .map_or(0, Vec::len) as i64
+    };
+    let facts = |pid: Uuid| {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT count(*), count(*) FILTER (WHERE status = 'published' AND window_signature IS NULL
+                                                 AND adopt_before > now())
+             FROM corporate_offer_facts WHERE program_id = $1 AND evidence_source = $2",
+        )
+        .bind(pid)
+        .bind(CURATED_SUPPORTS_SOURCE)
+    };
+    let n = facts(nike).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(n, (supports("nike"), supports("nike")));
+    assert_eq!(facts(spotify).fetch_one(&mut *tx).await.unwrap().0, 0);
+    assert_eq!(facts(miro).fetch_one(&mut *tx).await.unwrap().0, 0);
+    assert!(seeded_facts >= n.0 as u64);
+    assert_eq!(seed_curated_supports(&mut tx).await.unwrap(), 0, "once");
+
     tx.rollback().await.unwrap();
 }
 
@@ -4387,7 +4440,7 @@ async fn display_split_20261209_moves_quotes_out_of_public_summaries() {
     };
     let _guard = DB_LOCK.lock().await;
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("DELETE FROM corporate_audit_fix_backup WHERE fix_key LIKE '20261209-display:%'")
+    sqlx::query("DELETE FROM corporate_audit_fix_backup WHERE fix_key LIKE '20261209-display:%' OR fix_key LIKE '20261209-condition:%'")
         .execute(&mut *tx)
         .await
         .unwrap();
@@ -4434,7 +4487,11 @@ async fn display_split_20261209_moves_quotes_out_of_public_summaries() {
     .fetch_one(&mut *tx)
     .await
     .unwrap();
-    let ids: Vec<Uuid> = (0..9).map(|_| Uuid::new_v4()).collect();
+    let ids: Vec<Uuid> = (0..11).map(|_| Uuid::new_v4()).collect();
+    // Round 3: an auto row without notes whose old conditions quote the
+    // page, and an issuer's offer shown through intake (sponsor with a
+    // holder key) whose condition ends with the page's issuer line.
+    let (no_notes, issuer) = (ids[9], ids[10]);
     let (verbatim, odd, curated, unread, bare) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
     // Hub offers with their ledger rows: (programme, quote, restriction,
     // value kind, value, bound, tiers, end).
@@ -4513,7 +4570,7 @@ async fn display_split_20261209_moves_quotes_out_of_public_summaries() {
             "INSERT INTO programs(id,program_type,source_type,source_id,title,summary,provider_name,official_url,
                                   program_status,provider_kind,benefit_category,is_active,source_health,regions,
                                   eligibility_condition,normalized_payload)
-             VALUES($1,'corporate_benefit','corporate_official',$2,$3,$3,'픽스처텔레콤','https://example.com/x',
+             VALUES($1,'corporate_benefit','corporate_official',$2,'픽스처 혜택',$3,'픽스처텔레콤','https://example.com/x',
                     'review_required','corporate','discount',false,'review_due',ARRAY[]::text[],
                     '픽스처텔레콤 휴대폰 이용 고객 · 가맹점 첫결제 고객',$4)",
         )
@@ -4548,10 +4605,110 @@ async fn display_split_20261209_moves_quotes_out_of_public_summaries() {
         .unwrap();
     }
 
+    for (pid, summary, condition, payload) in [
+        (
+            no_notes,
+            "대학생은 10% 할인 혜택을 받을 수 있습니다. 원문: Students get 10% off.",
+            None,
+            json!({"display": "verbatim", "conditions": "유의사항(원문): Students only."}),
+        ),
+        (
+            issuer,
+            quoted,
+            Some("픽스처텔레콤 휴대폰 이용 고객 · 픽스처텔레콤 고객 전용 쿠폰"),
+            json!({"display": "verbatim"}),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO programs(id,program_type,source_type,source_id,title,summary,provider_name,official_url,
+                                  program_status,provider_kind,benefit_category,is_active,source_health,regions,
+                                  eligibility_condition,normalized_payload)
+             VALUES($1,'corporate_benefit','corporate_official',$2,'픽스처 혜택',$3,'픽스처텔레콤','https://example.com/x',
+                    'review_required','corporate','discount',false,'review_due',ARRAY[]::text[],$4,$5)",
+        )
+        .bind(pid)
+        .bind(format!("fixture:{pid}"))
+        .bind(summary)
+        .bind(condition)
+        .bind(&payload)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO program_brands (program_id, brand_id, relationship_type, is_primary)
+         VALUES ($1, $2, 'sponsor', true), ($1, $3, 'redeemable_at', false)",
+    )
+    .bind(issuer)
+    .bind(grantor)
+    .bind(brand)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+
     sqlx::raw_sql(SPLIT_20261209)
         .execute(&mut *tx)
         .await
         .unwrap();
+
+    // Round 3 H2: an auto row's conditions follow publish.rs
+    // display_conditions (our note when the evidence has the page's
+    // conditions and the eligibility does not say so already, else none);
+    // M2: the issuer line becomes our note, backed up.
+    let details = crate::corporate_auto::doors::lifecycle::DETAILS_ON_PAGE;
+    for pid in [verbatim, no_notes, issuer] {
+        let (evidence, eligibility, conditions): (String, Option<String>, Option<String>) =
+            sqlx::query_as(
+                "SELECT normalized_payload->>'display_evidence', eligibility_condition,
+                        normalized_payload->>'conditions' FROM programs WHERE id = $1",
+            )
+            .bind(pid)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            conditions.as_deref(),
+            crate::corporate_auto::publish::display_conditions(&evidence, eligibility.as_deref()),
+            "{pid}"
+        );
+    }
+    let conditions = |pid: Uuid| {
+        sqlx::query_as::<_, (Option<String>, Option<String>)>(
+            "SELECT eligibility_condition, normalized_payload->>'conditions' FROM programs WHERE id = $1",
+        )
+        .bind(pid)
+    };
+    assert_eq!(
+        conditions(verbatim)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap()
+            .1
+            .as_deref(),
+        Some(details)
+    );
+    assert_eq!(
+        conditions(no_notes).fetch_one(&mut *tx).await.unwrap().1,
+        None
+    );
+    assert_eq!(
+        conditions(issuer).fetch_one(&mut *tx).await.unwrap(),
+        (
+            Some(format!("픽스처텔레콤 휴대폰 이용 고객 · {details}")),
+            None
+        )
+    );
+    let issuer_backup: Option<String> = sqlx::query_scalar(
+        "SELECT before->>'eligibility_condition' FROM corporate_audit_fix_backup WHERE fix_key = $1",
+    )
+    .bind(format!("20261209-condition:{issuer}"))
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(
+        issuer_backup.as_deref(),
+        Some("픽스처텔레콤 휴대폰 이용 고객 · 픽스처텔레콤 고객 전용 쿠폰")
+    );
 
     let read = |pid: Uuid| {
         sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
@@ -4653,7 +4810,7 @@ async fn display_split_20261209_moves_quotes_out_of_public_summaries() {
     .fetch_all(&mut *tx)
     .await
     .unwrap();
-    let mut moved = vec![verbatim, ids[5], ids[6], ids[7], ids[8]];
+    let mut moved = vec![verbatim, ids[5], ids[6], ids[7], ids[8], no_notes, issuer];
     moved.sort();
     assert_eq!(backups, moved);
     let before: Value = sqlx::query_scalar(

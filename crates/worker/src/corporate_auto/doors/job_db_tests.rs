@@ -543,6 +543,127 @@ async fn an_identical_row_with_a_new_period_continues_the_same_offer() {
     assert_eq!(until, "2099-12-31");
 }
 
+/// Review 12-09 round 3 H1: a shown hub offer's public text follows every
+/// confirming re-read, written by the same function as its first publish.
+/// A row that gains a note in brackets or a word beyond brand and value
+/// loses its number; one back to brand and value shows it again; a new end
+/// date reaches the summary. The row line stays the internal evidence.
+#[tokio::test]
+async fn a_reread_rewrites_a_shown_hub_offer_from_its_row() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    clean(&pool).await;
+    let (id, url) = door(
+        &pool,
+        "kbcard",
+        "hub_rows",
+        Some("no_automated_access_restriction"),
+        "/brand",
+    )
+    .await;
+    let coupang_row = regex::Regex::new(
+        r#"<span class="store">쿠팡</span>\s*<span class="subject">[^<]*</span>"#,
+    )
+    .unwrap();
+    let page = |subject: &str, end: &str| {
+        coupang_row
+            .replace(
+                &hub("kbcard_brand_discounts.html"),
+                format!(
+                    "<span class=\"store\">쿠팡</span><span class=\"subject\">{subject}</span>"
+                ),
+            )
+            .replace("2026.11.01 ~ 2026.11.30", &format!("2026.11.01 ~ {end}"))
+    };
+    let serve = |html: String| {
+        ScriptedHttp::new(vec![
+            (
+                robots_url(&url).as_str(),
+                reply(200, "text/plain", ALLOW_ALL),
+            ),
+            (url.as_str(), reply(200, "text/html", &html)),
+        ])
+    };
+    let plain = page("최대 50% 할인", "2099.11.30");
+    assert!(plain.contains("<span class=\"subject\">최대 50% 할인</span>"));
+    let live = flags(DoorsMode::Live, &[Kind::HubRows]);
+    run_with(&pool, &live, &serve(plain.clone()), spacing(), Some(&[id]))
+        .await
+        .unwrap();
+    age_offers(&pool, id).await;
+    publish_all(&pool, &live, &serve(plain), id).await;
+    let coupang = brand(&pool, "coupang").await;
+    let program: Uuid = sqlx::query_scalar(
+        "SELECT program_id FROM corporate_door_offers WHERE door_id = $1 AND redeem_brand_id = $2 AND status = 'published'",
+    )
+    .bind(id)
+    .bind(coupang)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let shown = || async {
+        sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT title, summary, eligibility_condition, normalized_payload->>'display_evidence'
+             FROM programs WHERE id = $1",
+        )
+        .bind(program)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let (title, summary, condition, _) = shown().await;
+    assert!(title.ends_with("쿠팡 최대 50% 할인"), "{title}");
+    assert!(summary.contains("2099년 11월 30일까지입니다."), "{summary}");
+    assert!(
+        !condition.contains(lifecycle::DETAILS_ON_PAGE),
+        "{condition}"
+    );
+
+    for (subject, end, number_shown) in [
+        ("최대 50% 할인 (앱 결제 시)", "2099.11.30", false),
+        ("최대 50% 즉시할인", "2099.11.30", false),
+        ("최대 50% 할인", "2099.12.31", true),
+    ] {
+        due_now(&pool, id).await;
+        run_with(
+            &pool,
+            &live,
+            &serve(page(subject, end)),
+            spacing(),
+            Some(&[id]),
+        )
+        .await
+        .unwrap();
+        let (title, summary, condition, evidence) = shown().await;
+        assert_eq!(title.contains("50%"), number_shown, "{subject}: {title}");
+        assert_eq!(
+            summary.contains("50%"),
+            number_shown,
+            "{subject}: {summary}"
+        );
+        assert_eq!(
+            condition.ends_with(lifecycle::DETAILS_ON_PAGE),
+            !number_shown,
+            "{subject}: {condition}"
+        );
+        assert!(
+            evidence.contains(subject.split(' ').next_back().unwrap()),
+            "{subject}: {evidence}"
+        );
+        let end = end.replace('.', "-");
+        let (y, rest) = end.split_once('-').unwrap();
+        let (m, d) = rest.split_once('-').unwrap();
+        let date = format!(
+            "{y}년 {}월 {}일까지입니다.",
+            m.trim_start_matches('0'),
+            d.trim_start_matches('0')
+        );
+        assert!(summary.ends_with(&date), "{subject}: {summary}");
+    }
+}
+
 /// Review §4.5: a display opt-out of the redeem brand's own domain hides
 /// the hub offer that names it.
 #[tokio::test]
