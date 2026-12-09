@@ -45,9 +45,11 @@
 -- with the account (ON DELETE CASCADE) like the rows it came from. The
 -- worker's reviewed-delete gate (storage.rs) lists this function.
 --
--- User data follows the row that stays listed. When the winner leaves the
--- listing (closed, under review, window over), the worker restores the
--- retired row and calls this function the other way (winner → restored row).
+-- User data follows the row that stays listed. When an 온통청년 ↔ 보조금24
+-- winner leaves the listing (closed, under review, window over) and is still
+-- the same service, the worker restores the retired row and calls this
+-- function the other way (winner → restored row). A 복지로 copy that returns
+-- starts with no user rows.
 -- When the match breaks with the winner still listed, the moved data stays
 -- on the winner and the restored row starts with none.
 --

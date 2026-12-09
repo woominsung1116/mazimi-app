@@ -3719,11 +3719,177 @@ mod lifecycle_tests {
     #[tokio::test]
     async fn a_closed_winner_hands_its_users_to_the_row_that_returns() {
         for first in ["youth_center", "gov_benefits"] {
-            closed_winner_hands_over(first).await;
+            closed_winner_hands_over(first, false).await;
         }
     }
 
-    async fn closed_winner_hands_over(first: &'static str) {
+    /// Round 5 L2: the 보조금24 run finds no match (the closed 온통청년 row is
+    /// out of its cache); when the stored kept row is no longer the same
+    /// service as the returning record, its users' data stays where it is.
+    #[tokio::test]
+    async fn a_closed_winner_that_is_another_service_now_keeps_its_users() {
+        closed_winner_hands_over("gov_benefits", true).await;
+    }
+
+    /// Round 5 M-A: a row its own run retired behind the other source's row
+    /// still counts as a peer. 온통청년 Y1 is retired behind 보조금24 G by
+    /// title; a second 온통청년 row Y2 of the same name and scope appears
+    /// (an annual re-listing): neither stays retired and Y2's bookmark stays.
+    #[tokio::test]
+    async fn a_twin_retired_by_its_own_run_still_makes_the_title_ambiguous() {
+        let pool = test_pool().await;
+        let tag: String = Uuid::new_v4()
+            .simple()
+            .to_string()
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .take(8)
+            .collect();
+        let service = format!("SVC{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let (y1_id, y2_id) = (format!("yc_twin_{tag}_1"), format!("yc_twin_{tag}_2"));
+        let title = format!("고성군 청년 {tag} 수당");
+        let mut runs = Vec::new();
+        for source in ["youth_center", "gov_benefits"] {
+            let run = Uuid::new_v4();
+            sqlx::query("INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind) VALUES($1,$2,'running',now(),'renormalization')")
+                .bind(run).bind(source).execute(&pool).await.unwrap();
+            runs.push(run);
+        }
+        let youth = |id: &str| {
+            let mut p = youth_payload("0057002", "");
+            p["plcyNo"] = json!(id);
+            p["plcyNm"] = json!(title);
+            p["rgtrHghrkInstCdNm"] = json!("강원특별자치도 고성군");
+            p
+        };
+        let gov_payload = json!({
+            "서비스ID": service, "서비스명": title,
+            "소관기관명": "강원특별자치도 고성군", "소관기관유형": "시군구",
+            "지원대상": "만 19~39세 청년",
+        });
+        let sync = |source: &'static str, source_id: String, payload: serde_json::Value| {
+            let pool = pool.clone();
+            let run = if source == "youth_center" {
+                runs[0]
+            } else {
+                runs[1]
+            };
+            async move {
+                let caches = load_dedup_caches(&pool, source).await;
+                let record = RawRecord {
+                    source_id,
+                    content_hash: crate::sources::content_hash(&payload),
+                    payload,
+                };
+                process_record(
+                    &pool,
+                    source,
+                    run,
+                    &record,
+                    &caches,
+                    &HashSet::new(),
+                    RecordOrigin::FreshFetch,
+                )
+                .await
+                .unwrap();
+            }
+        };
+        let row = |source: &'static str, source_id: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (Uuid, bool, Option<String>)>(
+                    "SELECT id, is_active, normalized_payload->>'duplicate_of' \
+                     FROM programs WHERE source_type=$1 AND source_id=$2",
+                )
+                .bind(source)
+                .bind(source_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        sync("gov_benefits", service.clone(), gov_payload.clone()).await;
+        let g = row("gov_benefits", service.clone()).await.0;
+        sqlx::query(
+            "INSERT INTO eligibility_rules(program_id,rule_json) VALUES($1,'{\"all\":[]}')",
+        )
+        .bind(g)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Y1 alone: its own run retires it behind G by title.
+        sync("youth_center", y1_id.clone(), youth(&y1_id)).await;
+        sync("youth_center", y1_id.clone(), youth(&y1_id)).await;
+        let y1 = row("youth_center", y1_id.clone()).await;
+        assert_eq!(
+            (y1.1, y1.2),
+            (false, Some(g.to_string())),
+            "precondition: Y1 retired behind G"
+        );
+        // Y2 appears, saved by a user.
+        let user: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sync("youth_center", y2_id.clone(), youth(&y2_id)).await;
+        let y2 = row("youth_center", y2_id.clone()).await.0;
+        sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+            .bind(user)
+            .bind(y2)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for round in 0..2 {
+            sync("youth_center", y2_id.clone(), youth(&y2_id)).await;
+            sync("youth_center", y1_id.clone(), youth(&y1_id)).await;
+            sync("gov_benefits", service.clone(), gov_payload.clone()).await;
+            let (y1, y2_row) = (
+                row("youth_center", y1_id.clone()).await,
+                row("youth_center", y2_id.clone()).await,
+            );
+            assert!(y1.1 && y2_row.1, "round {round}: Y1 {y1:?}, Y2 {y2_row:?}");
+        }
+        let bookmarked: Uuid =
+            sqlx::query_scalar("SELECT program_id FROM user_bookmarks WHERE user_id=$1")
+                .bind(user)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(bookmarked, y2, "no user row moves");
+
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_items WHERE run_id = ANY($1)")
+            .bind(&runs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_runs WHERE id = ANY($1)")
+            .bind(&runs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id IN ($1,$2,$3)")
+            .bind(g)
+            .bind(y1.0)
+            .bind(y2)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM source_snapshots WHERE (source_name='youth_center' AND source_id IN ($1,$2)) OR (source_name='gov_benefits' AND source_id=$3)")
+            .bind(&y1_id)
+            .bind(&y2_id)
+            .bind(&service)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    async fn closed_winner_hands_over(first: &'static str, diverged: bool) {
         let pool = test_pool().await;
         let service = format!("SVC{}", &Uuid::new_v4().simple().to_string()[..12]);
         let youth_id = format!("yc_win_{}", Uuid::new_v4().simple());
@@ -3845,10 +4011,21 @@ mod lifecycle_tests {
             .execute(&pool)
             .await
             .unwrap();
+        if diverged {
+            sqlx::query(
+                "UPDATE programs SET title='양양군 청년 창업 공간 지원', \
+                     raw_payload = raw_payload || '{\"aplyUrlAddr\": \"\"}'::jsonb WHERE id=$1",
+            )
+            .bind(youth)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let follows = if diverged { youth } else { gov };
         sync(first, true).await;
         let (_, gov_active, bookmarked) = state().await;
         assert!(gov_active, "{first}: the 보조금24 row is listed again");
-        assert_eq!(bookmarked, Some(gov), "{first}: the bookmark follows it");
+        assert_eq!(bookmarked, Some(follows), "{first} (diverged {diverged})");
         // The other source's run changes nothing more.
         let second = if first == "youth_center" {
             "gov_benefits"
@@ -3856,7 +4033,7 @@ mod lifecycle_tests {
             "youth_center"
         };
         sync(second, true).await;
-        assert_eq!(state().await.2, Some(gov), "{first} then {second}");
+        assert_eq!(state().await.2, Some(follows), "{first} then {second}");
 
         sqlx::query("DELETE FROM users WHERE id=$1")
             .bind(user)
@@ -4018,6 +4195,94 @@ mod lifecycle_tests {
 
             sqlx::query("DELETE FROM users WHERE id=$1")
                 .bind(user)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM source_snapshots WHERE source_name=$1 AND source_id=$2")
+                .bind(source)
+                .bind(&twin_id)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            fx.cleanup().await;
+        }
+    }
+
+    /// Round 5 M-B: twins the deployed worker retired behind one target
+    /// before this branch (`duplicate_of` only, no `duplicate_by`) are peers
+    /// too: both come back, and stay back.
+    #[tokio::test]
+    async fn welfare_twins_retired_before_duplicate_by_both_return() {
+        for (source, target_kind) in [
+            ("national_welfare", "youth_center"),
+            ("local_welfare", "gov_benefits"),
+        ] {
+            let mut fx = DupFixture::new(source).await;
+            fx.sync_with("v1", &DedupCaches::default()).await;
+            let mut twin = fx.record("v1");
+            let twin_id = format!("{}_twin", fx.source_id);
+            twin.payload["servId"] = json!(twin_id);
+            twin.source_id = twin_id.clone();
+            twin.content_hash = crate::sources::content_hash(&twin.payload);
+            process_record(
+                &fx.pool,
+                source,
+                fx.run,
+                &twin,
+                &DedupCaches::default(),
+                &HashSet::new(),
+                RecordOrigin::FreshFetch,
+            )
+            .await
+            .unwrap();
+            let target = if target_kind == "youth_center" {
+                fx.youth_target().await
+            } else {
+                fx.gov_target().await
+            };
+            sqlx::query(
+                "UPDATE programs SET is_active=false, retirement_reason='duplicate', retired_at=now(), \
+                     normalized_payload = COALESCE(normalized_payload,'{}'::jsonb) \
+                         || jsonb_build_object('duplicate_of', $3::text) \
+                 WHERE source_type=$1 AND source_id = ANY($2)",
+            )
+            .bind(source)
+            .bind(vec![fx.source_id.clone(), twin_id.clone()])
+            .bind(target.to_string())
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+            for round in 0..2 {
+                fx.sync("v1").await;
+                let caches = load_dedup_caches(&fx.pool, source).await;
+                process_record(
+                    &fx.pool,
+                    source,
+                    fx.run,
+                    &twin,
+                    &caches,
+                    &HashSet::new(),
+                    RecordOrigin::FreshFetch,
+                )
+                .await
+                .unwrap();
+                let live: Vec<bool> = sqlx::query_scalar(
+                    "SELECT is_active FROM programs WHERE source_type=$1 AND source_id = ANY($2)",
+                )
+                .bind(source)
+                .bind(vec![fx.source_id.clone(), twin_id.clone()])
+                .fetch_all(&fx.pool)
+                .await
+                .unwrap();
+                assert_eq!(
+                    live,
+                    vec![true, true],
+                    "{source} ↔ {target_kind} round {round}"
+                );
+            }
+            sqlx::query("DELETE FROM programs WHERE source_type=$1 AND source_id=$2")
+                .bind(source)
+                .bind(&twin_id)
                 .execute(&fx.pool)
                 .await
                 .unwrap();
@@ -4454,12 +4719,46 @@ async fn process_record(
     }
 
     // No longer a duplicate of anything: a duplicate retirement of this
-    // record's row is undone. Data moved off it stays where it went unless
-    // that row has left the listing.
+    // record's row is undone. Data moved off it stays where it went, except
+    // on the 온통청년 ↔ 보조금24 pair when the kept row has left the listing
+    // and is still the same service (`restore_following_users`).
     if caches.recheck {
-        let mut tx = pool.begin().await?;
-        let restored = restore_following_users(&mut tx, source_name, &record.source_id).await?;
-        tx.commit().await?;
+        let restored = match caches.services.as_ref() {
+            Some(services) => {
+                let retired: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM programs WHERE source_type = $1 AND source_id = $2 \
+                       AND NOT is_active AND retirement_reason = 'duplicate' \
+                       AND normalized_payload ? 'duplicate_of')",
+                )
+                .bind(source_name)
+                .bind(&record.source_id)
+                .fetch_one(pool)
+                .await?;
+                if retired {
+                    let own = ServiceEntry::of_record(
+                        source_name,
+                        &record.source_id,
+                        &record.payload,
+                        &norm,
+                        &services.bundled,
+                    );
+                    let mut tx = pool.begin().await?;
+                    let restored = restore_following_users(
+                        &mut tx,
+                        source_name,
+                        &record.source_id,
+                        Follow::Recheck(own.as_ref(), &services.bundled),
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    restored
+                } else {
+                    false
+                }
+            }
+            // 복지로: the copy returns; data moved to the kept row stays.
+            None => restore_from_duplicate(pool, source_name, &record.source_id).await?,
+        };
         if !processed && !row_missing {
             sqlx::query(
                 "INSERT INTO ingestion_items \
@@ -4729,14 +5028,21 @@ async fn settle_service_pair(
     // users' rows move to the returning row.
     if !crate::canonical::both_visible(&own_facts, &other_facts) {
         if settled == Some(other.id) {
-            restore_following_users(&mut tx, source_name, &record.source_id).await?;
+            restore_following_users(&mut tx, source_name, &record.source_id, Follow::Matched)
+                .await?;
         } else if settled == Some(own) {
             let source_id: String =
                 sqlx::query_scalar("SELECT source_id FROM programs WHERE id = $1")
                     .bind(other.id)
                     .fetch_one(&mut *tx)
                     .await?;
-            restore_following_users(&mut tx, &other_facts.source_type, &source_id).await?;
+            restore_following_users(
+                &mut tx,
+                &other_facts.source_type,
+                &source_id,
+                Follow::Matched,
+            )
+            .await?;
         }
         tx.commit().await?;
         return Ok((own, true));
@@ -4774,15 +5080,27 @@ async fn settle_service_pair(
     Ok((own, kept))
 }
 
-/// [`restore_from_duplicate`], and user data follows the row that stays
-/// listed: when the row it was retired behind is no longer visible
-/// (closed, under review, window over), that row's users' data moves to the
-/// returning one ([`crate::canonical::merge_user_data`]). Returns whether
-/// the row is listed again.
+/// How [`restore_following_users`] knows the kept row is still the same
+/// service as the returning one.
+enum Follow<'a> {
+    /// The pair was just matched by this run.
+    Matched,
+    /// No match this run (the kept row is out of the cache): compare the
+    /// record (`None`: not matchable) with the kept row as stored.
+    Recheck(Option<&'a ServiceEntry>, &'a HashSet<String>),
+}
+
+/// [`restore_from_duplicate`] of an 온통청년 or 보조금24 row, and user data
+/// follows the row that stays listed: when the row it was retired behind is
+/// no longer visible (closed, under review, window over) and still the same
+/// service, that row's users' data moves to the returning one
+/// ([`crate::canonical::merge_user_data`]). Returns whether the row is
+/// listed again.
 async fn restore_following_users(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     source_type: &str,
     source_id: &str,
+    follow: Follow<'_>,
 ) -> Result<bool> {
     let retired: Option<(Uuid, Option<String>)> = sqlx::query_as(
         "SELECT id, normalized_payload->>'duplicate_of' FROM programs \
@@ -4803,7 +5121,17 @@ async fn restore_following_users(
     let visible = |facts: Option<crate::canonical::CanonicalFacts>| facts.map(|f| f.visible);
     let kept_visible = visible(crate::canonical::load_facts(tx, kept).await?);
     let own_visible = visible(crate::canonical::load_facts(tx, own).await?);
-    if kept_visible == Some(false) && own_visible == Some(true) {
+    if kept_visible != Some(false) || own_visible != Some(true) {
+        return Ok(restored);
+    }
+    let same = match follow {
+        Follow::Matched => true,
+        Follow::Recheck(Some(record), bundled) => load_service_entry(tx, kept, bundled)
+            .await?
+            .is_some_and(|kept| record.same_service(&kept).is_some()),
+        Follow::Recheck(None, _) => false,
+    };
+    if same {
         crate::canonical::merge_user_data(tx, kept, own).await?;
     }
     Ok(restored)
@@ -7787,6 +8115,30 @@ impl DuplicateOf<'_> {
 }
 
 impl DedupCaches {
+    /// The welfare source's own rows. Without them a title match cannot be
+    /// shown unique, so a failed load fails closed: nothing is matched.
+    fn set_peers(&mut self, source_name: &str, peers: Result<Vec<WelfarePeer>>) {
+        match peers {
+            Ok(peers) => self.peers = peers,
+            Err(e) => {
+                warn!(source = source_name, error = %e, "failed to load the source's own rows, continuing without dedup");
+                self.youth = None;
+                self.gov = None;
+                self.peers = Vec::new();
+            }
+        }
+    }
+
+    /// Every cache `source_name` uses is loaded (see `recheck`).
+    fn complete(&self, source_name: &str) -> bool {
+        match source_name {
+            "national_welfare" => self.youth.is_some() && self.gov.is_some(),
+            "local_welfare" => self.gov.is_some(),
+            "youth_center" | "gov_benefits" => self.services.is_some(),
+            _ => false,
+        }
+    }
+
     /// The row a welfare record matching `id` is retired behind.
     fn root(&self, id: Uuid) -> Uuid {
         self.roots.get(&id).copied().unwrap_or(id)
@@ -7867,14 +8219,7 @@ async fn load_dedup_caches(pool: &PgPool, source_name: &str) -> DedupCaches {
                 caches.gov = None;
             }
         }
-        match load_welfare_peers(pool, source_name).await {
-            Ok(peers) => caches.peers = peers,
-            Err(e) => {
-                warn!(source = source_name, error = %e, "failed to load the source's own rows, continuing without dedup");
-                caches.youth = None;
-                caches.gov = None;
-            }
-        }
+        caches.set_peers(source_name, load_welfare_peers(pool, source_name).await);
     }
     if matches!(source_name, "youth_center" | "gov_benefits") {
         caches.services = load_service_cache(pool, source_name)
@@ -7884,12 +8229,7 @@ async fn load_dedup_caches(pool: &PgPool, source_name: &str) -> DedupCaches {
             })
             .ok();
     }
-    caches.recheck = match source_name {
-        "national_welfare" => caches.youth.is_some() && caches.gov.is_some(),
-        "local_welfare" => caches.gov.is_some(),
-        "youth_center" | "gov_benefits" => caches.services.is_some(),
-        _ => false,
-    };
+    caches.recheck = caches.complete(source_name);
     caches
 }
 
@@ -7925,8 +8265,8 @@ async fn load_dedup_caches(pool: &PgPool, source_name: &str) -> DedupCaches {
 /// The other source's rows, and the 서비스IDs that are bundles.
 pub(crate) struct ServiceCache {
     rows: Vec<ServiceEntry>,
-    /// The record's own source's rows, loaded the same way: a title match
-    /// another of them also has is ambiguous.
+    /// The record's own source's rows ([`peer_sql`]): a title match another
+    /// of them also has is ambiguous.
     peers: Vec<ServiceEntry>,
     /// 서비스IDs linked by two or more 온통청년 rows: no row's identity.
     bundled: HashSet<String>,
@@ -8144,8 +8484,8 @@ fn find_service_duplicate<'a>(
 /// The other source's rows a record of `source_name` may duplicate: the
 /// visible ones, and those this source itself retired as duplicates of its
 /// own rows (so a record that kept its row keeps finding the copy it
-/// retired and settles the pair again). `peers`: the record's own source,
-/// read the same way from the other side.
+/// retired and settles the pair again). `peers`: the record's own source
+/// ([`peer_sql`]: visible, or retired as a duplicate by any run).
 async fn load_service_cache(pool: &PgPool, source_name: &str) -> Result<ServiceCache> {
     let bundled = load_bundled_service_ids(pool).await?;
     let other = if source_name == "youth_center" {
@@ -8153,8 +8493,8 @@ async fn load_service_cache(pool: &PgPool, source_name: &str) -> Result<ServiceC
     } else {
         "youth_center"
     };
-    let rows = load_service_rows(pool, other, source_name, &bundled).await?;
-    let peers = load_service_rows(pool, source_name, other, &bundled).await?;
+    let rows = load_service_rows(pool, other, Some(source_name), &bundled).await?;
+    let peers = load_service_rows(pool, source_name, None, &bundled).await?;
     Ok(ServiceCache {
         rows,
         peers,
@@ -8162,74 +8502,100 @@ async fn load_service_cache(pool: &PgPool, source_name: &str) -> Result<ServiceC
     })
 }
 
-/// [`ServiceEntry`] rows of `source`: visible, or retired by `by`'s run as
-/// duplicates.
+/// The columns a [`ServiceEntry`] is read from (alias `p`).
+const SERVICE_ROW_SQL: &str =
+    "SELECT p.id, p.source_type, p.source_id, p.title, p.provider_name, p.regions, \
+            p.region_districts, p.applicant_types, \
+            jsonb_build_object('aplyUrlAddr', p.raw_payload->'aplyUrlAddr', \
+                'refUrlAddr1', p.raw_payload->'refUrlAddr1', \
+                'refUrlAddr2', p.raw_payload->'refUrlAddr2', \
+                'rgtrHghrkInstCdNm', p.raw_payload->'rgtrHghrkInstCdNm') \
+     FROM programs p";
+
+type ServiceRow = (
+    Uuid,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<Vec<String>>,
+    Option<Vec<String>>,
+    Option<Vec<String>>,
+    serde_json::Value,
+);
+
+/// [`ServiceEntry`] rows of `source`: candidates (`by` = the run's source:
+/// visible, or retired by that run as duplicates), or the record's own
+/// source's peers (`by` = None, [`peer_sql`]).
 async fn load_service_rows(
     pool: &PgPool,
     source: &str,
-    by: &str,
+    by: Option<&str>,
     bundled: &HashSet<String>,
 ) -> Result<Vec<ServiceEntry>> {
-    #[allow(clippy::type_complexity)]
-    let rows: Vec<(
-        Uuid,
-        String,
-        String,
-        Option<String>,
-        Option<Vec<String>>,
-        Option<Vec<String>>,
-        Option<Vec<String>>,
-        serde_json::Value,
-    )> = sqlx::query_as(&format!(
-        "SELECT p.id, p.source_id, p.title, p.provider_name, p.regions, p.region_districts, p.applicant_types, \
-                jsonb_build_object('aplyUrlAddr', p.raw_payload->'aplyUrlAddr', \
-                    'refUrlAddr1', p.raw_payload->'refUrlAddr1', \
-                    'refUrlAddr2', p.raw_payload->'refUrlAddr2', \
-                    'rgtrHghrkInstCdNm', p.raw_payload->'rgtrHghrkInstCdNm') \
-         FROM programs p WHERE p.source_type = $1 AND p.source_id IS NOT NULL AND {}",
-        duplicate_candidate_sql("p")
-    ))
-    .bind(source)
-    .bind(by)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
+    let filter = match by {
+        Some(_) => duplicate_candidate_sql("p"),
+        None => peer_sql("p"),
+    };
+    let sql = format!(
+        "{SERVICE_ROW_SQL} WHERE p.source_type = $1 AND p.source_id IS NOT NULL AND {filter}"
+    );
+    let mut query = sqlx::query_as::<_, ServiceRow>(&sql).bind(source);
+    if let Some(by) = by {
+        query = query.bind(by);
+    }
+    Ok(query
+        .fetch_all(pool)
+        .await?
         .into_iter()
-        .filter_map(
-            |(id, source_id, title, provider, regions, districts, applicants, links)| {
-                // A row hidden by scope or not for individuals takes no copy down.
-                let gov = gov_cache_entry(id, &title, provider.clone(), regions, applicants)?;
-                let ((service_ids, ref_ids), jurisdictions, item_status) =
-                    if source == "gov_benefits" {
-                        (
-                            (vec![source_id.trim().to_owned()], Vec::new()),
-                            jurisdictions_of([provider.as_deref()]),
-                            "duplicate_of_gov_benefits",
-                        )
-                    } else {
-                        (
-                            linked_service_ids(&links, bundled),
-                            jurisdictions_of([
-                                provider.as_deref(),
-                                links["rgtrHghrkInstCdNm"].as_str(),
-                            ]),
-                            "duplicate_of_youth_center",
-                        )
-                    };
-                Some(ServiceEntry {
-                    id,
-                    source_id,
-                    service_ids,
-                    ref_ids,
-                    title_key: gov.title_key,
-                    jurisdictions,
-                    regions: gov.regions,
-                    districts: sorted_districts(districts),
-                    item_status,
-                })
-            },
-        )
+        .filter_map(|row| service_entry(row, bundled))
         .collect())
+}
+
+/// One stored row as a [`ServiceEntry`], whatever its visibility; `None`
+/// when it is no 온통청년/보조금24 row a copy could be matched against.
+async fn load_service_entry(
+    conn: &mut sqlx::PgConnection,
+    id: Uuid,
+    bundled: &HashSet<String>,
+) -> Result<Option<ServiceEntry>> {
+    let row: Option<ServiceRow> = sqlx::query_as(&format!(
+        "{SERVICE_ROW_SQL} WHERE p.id = $1 AND p.source_id IS NOT NULL"
+    ))
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.and_then(|row| service_entry(row, bundled)))
+}
+
+fn service_entry(row: ServiceRow, bundled: &HashSet<String>) -> Option<ServiceEntry> {
+    let (id, source, source_id, title, provider, regions, districts, applicants, links) = row;
+    // A row hidden by scope or not for individuals takes no copy down.
+    let gov = gov_cache_entry(id, &title, provider.clone(), regions, applicants)?;
+    let ((service_ids, ref_ids), jurisdictions, item_status) = match source.as_str() {
+        "gov_benefits" => (
+            (vec![source_id.trim().to_owned()], Vec::new()),
+            jurisdictions_of([provider.as_deref()]),
+            "duplicate_of_gov_benefits",
+        ),
+        "youth_center" => (
+            linked_service_ids(&links, bundled),
+            jurisdictions_of([provider.as_deref(), links["rgtrHghrkInstCdNm"].as_str()]),
+            "duplicate_of_youth_center",
+        ),
+        _ => return None,
+    };
+    Some(ServiceEntry {
+        id,
+        source_id,
+        service_ids,
+        ref_ids,
+        title_key: gov.title_key,
+        jurisdictions,
+        regions: gov.regions,
+        districts: sorted_districts(districts),
+        item_status,
+    })
 }
 
 /// The 온통청년 and 보조금24 rows a welfare record may be retired behind
@@ -8239,6 +8605,20 @@ async fn load_service_rows(
 const WELFARE_TARGET_SQL: &str = "(p.id IN (SELECT id FROM current_programs) \
      OR (NOT p.is_active AND p.retirement_reason = 'duplicate' \
          AND program_duplicate_root(p.id) IN (SELECT id FROM current_programs)))";
+
+/// A row of the record's own source that makes a title match ambiguous
+/// (alias `alias`): visible, or retired as a duplicate by any run (with or
+/// without `duplicate_by`) while otherwise open. The same condition as
+/// `canonical::load_facts` visibility and the dry-run SQL's `rows`.
+fn peer_sql(alias: &str) -> String {
+    format!(
+        "(({a}.is_active OR {a}.retirement_reason = 'duplicate') \
+          AND {a}.program_status NOT IN ('closed', 'review_required') \
+          AND (LEAST({a}.benefit_valid_until, {a}.deadline_at, {a}.application_end_at) IS NULL \
+               OR LEAST({a}.benefit_valid_until, {a}.deadline_at, {a}.application_end_at) > now()))",
+        a = alias
+    )
+}
 
 /// The rows of a source a record may be matched against (alias `alias`):
 /// visible ones (`current_programs`), and rows the source `$2` retired as
@@ -8432,8 +8812,9 @@ pub(crate) struct WelfarePeer {
     regions: Vec<String>,
 }
 
-/// The source's own rows a duplicate check compares against: visible, or
-/// retired by this source's run as duplicates.
+/// The source's own rows a duplicate check compares against ([`peer_sql`]:
+/// visible, or retired as a duplicate by any run, including rows retired
+/// before `duplicate_by` was written).
 async fn load_welfare_peers(pool: &PgPool, source_name: &str) -> Result<Vec<WelfarePeer>> {
     #[allow(clippy::type_complexity)]
     let rows: Vec<(
@@ -8447,9 +8828,8 @@ async fn load_welfare_peers(pool: &PgPool, source_name: &str) -> Result<Vec<Welf
         "SELECT p.source_id, p.title, p.provider_name, p.raw_payload->>'ctpvNm', \
                 p.raw_payload->>'sggNm', p.regions \
          FROM programs p WHERE p.source_type = $1 AND p.source_id IS NOT NULL AND {}",
-        duplicate_candidate_sql("p")
+        peer_sql("p")
     ))
-    .bind(source_name)
     .bind(source_name)
     .fetch_all(pool)
     .await?;
@@ -8830,6 +9210,23 @@ mod cross_source_tests {
             service(&[], "청년마음건강지원", &["보건복지부"], &[], None),
         ];
         assert!(find_service_duplicate(&national_youth, &twins, &[]).is_none());
+    }
+
+    /// Round 5: without the source's own rows no title match can be shown
+    /// unique, so a failed load matches nothing and re-checks nothing.
+    #[test]
+    fn a_failed_peers_load_fails_closed() {
+        for source in ["national_welfare", "local_welfare"] {
+            let mut caches = DedupCaches {
+                youth: Some(Vec::new()),
+                gov: Some(Vec::new()),
+                ..Default::default()
+            };
+            assert!(caches.complete(source));
+            caches.set_peers(source, Err(anyhow::anyhow!("connection reset")));
+            assert!(caches.youth.is_none() && caches.gov.is_none(), "{source}");
+            assert!(!caches.complete(source), "{source}: no re-check");
+        }
     }
 
     /// Round 4 M1: a title match is unique from both sides. Two rows of one

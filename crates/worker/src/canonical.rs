@@ -16,8 +16,10 @@
 //! - User data follows the row that stays listed. When an 온통청년 ↔
 //!   보조금24 winner leaves the listing (closed, under review, window over),
 //!   the row retired behind it returns and the winner's users' data moves
-//!   to it the same way ([`merge_user_data`]). When a pair breaks with the
-//!   winner still listed, the returned row starts with none.
+//!   to it the same way ([`merge_user_data`]), if the two are still the
+//!   same service. When a pair breaks with the winner still listed, the
+//!   returned row starts with none. A 복지로 copy that returns starts with
+//!   none as well: its users' data stays on the row it was retired behind.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
