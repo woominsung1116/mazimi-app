@@ -14,6 +14,9 @@ function fixture() {
   let transport = () => { throw new Error("Unexpected HTTP request"); };
   let resets = 0, deviceToken = "ExponentPushToken[fixture-device]";
   const storage = { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, value), removeItem: key => memory.delete(key) };
+  // AsyncStorage (lib/resumeDismissal)
+  const deviceMemory = new Map();
+  const deviceStorage = { getAllKeys: async () => [...deviceMemory.keys()], multiRemove: async keys => { for (const key of keys) deviceMemory.delete(key); } };
   function load(relative) {
     const filename = path.resolve(__dirname, "..", relative);
     if (loaded.has(filename)) return loaded.get(filename).exports;
@@ -34,6 +37,8 @@ function fixture() {
       if (name === "./districts.generated") return load("constants/districts.generated.ts");
       if (name === "./notifications") return { thisDevicePushToken: async () => deviceToken };
       if (name === "./firstSignup") return load("lib/firstSignup.ts");
+      if (name === "./resumeDismissal") return load("lib/resumeDismissal.ts");
+      if (name === "@react-native-async-storage/async-storage") return { default: deviceStorage, __esModule: true };
       throw new Error(`Unmocked dependency ${name}`);
     }
     new Function("require", "module", "exports", "fetch", "sessionStorage", source)(dependency, module, module.exports, (...args) => transport(...args), storage);
@@ -44,7 +49,7 @@ function fixture() {
   const { signOut } = load("lib/session.ts");
   const tokens = load("lib/tokenStorage.ts").tokenStorage;
   store.setState({ token: "expired-fixture", refreshToken: "refresh-fixture", user: { id: "member-a", nickname: "A", image: null }, isLoading: false });
-  return { store, retryTimedOutRefresh: load("store/auth.ts").retryTimedOutRefresh, api, ApiRequestError, resolveApplyUrl, boundedRead, signOut, tokens, memory, setFetch: fn => { transport = fn; }, setDeviceToken: token => { deviceToken = token; }, resets: () => resets };
+  return { store, retryTimedOutRefresh: load("store/auth.ts").retryTimedOutRefresh, api, ApiRequestError, resolveApplyUrl, boundedRead, signOut, tokens, memory, deviceMemory, setFetch: fn => { transport = fn; }, setDeviceToken: token => { deviceToken = token; }, resets: () => resets };
 }
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
@@ -169,6 +174,14 @@ test("sign-out without a device push token skips the push revocation and still r
   await f.signOut();
   assert.deepEqual(calls, [{ path: "/api/v1/auth/logout", method: "POST" }]);
   assert.equal(f.store.getState().user, null);
+});
+
+test("sign-out removes every member's 다시 보지 않기 list from the device and keeps other keys", async () => {
+  const f = fixture();
+  f.deviceMemory.set("mazimi_resume_dismissed_v1:member-a", '["program-1"]'); f.deviceMemory.set("mazimi_resume_dismissed_v1:member-b", '["program-2"]'); f.deviceMemory.set("other-key", "kept");
+  f.setFetch(async () => json(200, { logged_out: true }));
+  await f.signOut();
+  assert.deepEqual([...f.deviceMemory.keys()], ["other-key"]);
 });
 
 test("a missing application is a new application, independent of server error wording", async () => {

@@ -1,6 +1,7 @@
 import { api } from "./api";
 import { takeFirstSignup } from "./firstSignup";
 import { thisDevicePushToken } from "./notifications";
+import { clearResumeDismissed } from "./resumeDismissal";
 import { useAuthStore } from "@/store/auth";
 
 /** Upper bound on how long each server-side revocation may hold up sign-out. */
@@ -44,4 +45,5 @@ export async function signOut(): Promise<void> {
   // removes this device's row instead.
   if (refreshToken) await bounded(api.logout(refreshToken, pushToken));
   await logout();
+  await clearResumeDismissed();
 }
