@@ -293,8 +293,8 @@ test("the privacy policy states the assistant periods and 시행일 the server a
   // cutover (an important change) at deploy + 30, its own fixed date (review H1). Written only by
   // scripts/set-policy-dates.sh before the first deploy; after it neither moves.
   const cutover = constant("ASSISTANT_12_MONTH_RETENTION_FROM");
-  assert.equal(cutover, "2027-01-09", "the cutover never moves");
-  assert.equal(constant("BEHAVIOR_EVENTS_FROM"), "2026-12-17", "the events start never moves");
+  assert.equal(cutover, "2027-01-08", "the cutover never moves");
+  assert.equal(constant("BEHAVIOR_EVENTS_FROM"), "2026-12-16", "the events start never moves");
   assert.equal(/ASSISTANT_12_MONTH_RETENTION_FROM = "([^"]+)"/.exec(legal)?.[1], cutover);
   assert.match(policy, /const twelveMonthsFrom = koreanDate\(ASSISTANT_12_MONTH_RETENTION_FROM\)/);
   // Each change states the day it applies; the notice stays until the last one.

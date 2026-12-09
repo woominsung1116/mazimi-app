@@ -76,7 +76,7 @@ DECLARE
 BEGIN
     IF now() < COALESCE(
         NULLIF(current_setting('mazimi.behavior_events_from', true), '')::timestamptz,
-        '2026-12-16 15:00:00+00'::timestamptz
+        '2026-12-15 15:00:00+00'::timestamptz
     ) THEN
         RETURN;
     END IF;

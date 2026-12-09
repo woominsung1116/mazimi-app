@@ -26,17 +26,17 @@ export function legalRows(rows: [label: string, value: string][]): [string, stri
  * 적용일과 변경 전·후 비교)를 보인다(제16조: 7일 전, 권리에 중요한 변경은 30일 전).
  * 동의 화면의 재동의는 store/consent.ts PRIVACY_VERSION이 따로 정한다.
  */
-export const PRIVACY_POLICY = { version: "2026-12-09", announced: "2026-12-10", effective: "2026-12-17" } as const;
+export const PRIVACY_POLICY = { version: "2026-12-09", announced: "2026-12-09", effective: "2026-12-16" } as const;
 
 /** AI 비서 대화 12개월 보관이 시작되는 날(배포일 + 30일, 권리에 중요한 변경): 이날 전에 시작한 대화는
  * 30일. 배포한 뒤에는 방침이 다시 바뀌어도 옮기지 않는다(crates/core/src/privacy_policy.rs
  * ASSISTANT_12_MONTH_RETENTION_FROM). */
-export const ASSISTANT_12_MONTH_RETENTION_FROM = "2027-01-09";
+export const ASSISTANT_12_MONTH_RETENTION_FROM = "2027-01-08";
 
 /** 앱 이용 기록을 모으기 시작하는 날(00:00 KST, 이 방침의 시행일). 배포한 뒤에는 방침이 다시 바뀌어도
  * 옮기지 않는다(crates/core/src/privacy_policy.rs BEHAVIOR_EVENTS_FROM). 이날 전에는 앱이 기록을 쌓지도
  * 보내지도 않는다. */
-export const BEHAVIOR_EVENTS_FROM = "2026-12-17";
+export const BEHAVIOR_EVENTS_FROM = "2026-12-16";
 
 export function behaviorEventsStarted(now: Date = new Date()): boolean {
   return now.getTime() >= Date.parse(`${BEHAVIOR_EVENTS_FROM}T00:00:00+09:00`);

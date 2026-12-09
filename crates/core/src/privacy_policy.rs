@@ -8,25 +8,25 @@ use chrono::{DateTime, FixedOffset, Months, NaiveDate, Utc};
 /// version: it drives only the app's change notice, never a retention period
 /// or the start of a collection. This version: deploy day + 7 (owner decision
 /// 2026-12-09), set with the next two by scripts/set-policy-dates.sh.
-pub const EFFECTIVE_DATE: &str = "2026-12-17";
+pub const EFFECTIVE_DATE: &str = "2026-12-16";
 
 /// The day behaviour event collection starts, 00:00 KST (the 2026-12-09
 /// policy's 시행일, which first discloses it). Fixed once deployed: a later
 /// policy version does not move it. Migration 20261209950001 holds the same
 /// instant for the triggers; the API tests check they match.
-pub const BEHAVIOR_EVENTS_FROM: &str = "2026-12-17";
+pub const BEHAVIOR_EVENTS_FROM: &str = "2026-12-16";
 
 /// The day AI 비서 대화 학습 starts, 00:00 KST (the 2026-12-09 policy's 시행일,
 /// which first discloses it): the app is not asked for the consent, and no
 /// run is exported for training, before it. Fixed once deployed.
-pub const ASSISTANT_TRAINING_FROM: &str = "2026-12-17";
+pub const ASSISTANT_TRAINING_FROM: &str = "2026-12-16";
 
 /// The day the 12-month conversation period starts, 00:00 KST: deploy day +
 /// 30, an important change noticed 30 days ahead (owner decision 2026-12-09).
 /// Fixed once deployed: a later policy version does not move it (review H1).
 /// A conversation started before it keeps the previous 30 days (legal review
 /// 2026-12-09).
-pub const ASSISTANT_12_MONTH_RETENTION_FROM: &str = "2027-01-09";
+pub const ASSISTANT_12_MONTH_RETENTION_FROM: &str = "2027-01-08";
 
 /// AI 비서 대화 기록: deleted this many months after the conversation's last
 /// activity, for conversations started on or after the cutover.
