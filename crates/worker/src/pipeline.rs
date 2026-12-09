@@ -3731,15 +3731,28 @@ mod lifecycle_tests {
         closed_winner_hands_over("gov_benefits", true).await;
     }
 
-    /// Round 5 M-A: a row its own run retired behind the other source's row
-    /// still counts as a peer. 온통청년 Y1 is retired behind 보조금24 G by
-    /// title; a second 온통청년 row Y2 of the same name and scope appears
-    /// (an annual re-listing): neither stays retired and Y2's bookmark stays.
     /// Title merging off: an 온통청년 row and a 보조금24 row of one name,
     /// jurisdiction and scope but no 서비스ID link stay two rows, whichever
     /// run sees them, and no user row moves.
     #[tokio::test]
     async fn a_title_only_service_pair_merges_nothing() {
+        unidentified_service_pair_merges_nothing(false, true).await;
+    }
+
+    /// Review F1: a reference link (refUrlAddr1) citing the 보조금24 page is
+    /// no identity. One county, another programme ("고성군 청년 X 수당" vs
+    /// "고성군 X 전입 장려금"), or the same title key: with title merging
+    /// off the pair stays two rows and the bookmark stays.
+    #[tokio::test]
+    async fn a_cited_service_pair_merges_nothing() {
+        unidentified_service_pair_merges_nothing(true, false).await;
+        unidentified_service_pair_merges_nothing(true, true).await;
+    }
+
+    /// An 온통청년 row and a 보조금24 row of one county with no application
+    /// link between them: `cited` puts the 보조금24 page in refUrlAddr1,
+    /// `same_title` gives both one title (else two programmes' names).
+    async fn unidentified_service_pair_merges_nothing(cited: bool, same_title: bool) {
         let pool = test_pool().await;
         let tag: String = Uuid::new_v4()
             .simple()
@@ -3762,8 +3775,18 @@ mod lifecycle_tests {
         youth_payload["plcyNo"] = json!(youth_id);
         youth_payload["plcyNm"] = json!(title);
         youth_payload["rgtrHghrkInstCdNm"] = json!("강원특별자치도 고성군");
+        if cited {
+            youth_payload["refUrlAddr1"] = json!(format!(
+                "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{service}"
+            ));
+        }
+        let gov_title = if same_title {
+            title.clone()
+        } else {
+            format!("고성군 {tag} 전입 장려금")
+        };
         let gov_payload = json!({
-            "서비스ID": service, "서비스명": title,
+            "서비스ID": service, "서비스명": gov_title,
             "소관기관명": "강원특별자치도 고성군", "소관기관유형": "시군구",
             "지원대상": "만 19~39세 청년",
         });
@@ -3794,21 +3817,7 @@ mod lifecycle_tests {
                 .unwrap();
             }
         };
-        sync("gov_benefits").await;
-        let gov: Uuid = sqlx::query_scalar(
-            "SELECT id FROM programs WHERE source_type='gov_benefits' AND source_id=$1",
-        )
-        .bind(&service)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO eligibility_rules(program_id,rule_json) VALUES($1,'{\"all\":[]}')",
-        )
-        .bind(gov)
-        .execute(&pool)
-        .await
-        .unwrap();
+        // The 온통청년 row and its bookmark exist before the pair can match.
         sync("youth_center").await;
         let youth: Uuid = sqlx::query_scalar(
             "SELECT id FROM programs WHERE source_type='youth_center' AND source_id=$1",
@@ -3827,17 +3836,55 @@ mod lifecycle_tests {
             .execute(&pool)
             .await
             .unwrap();
+        sync("gov_benefits").await;
+        let gov: Uuid = sqlx::query_scalar(
+            "SELECT id FROM programs WHERE source_type='gov_benefits' AND source_id=$1",
+        )
+        .bind(&service)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let (youth_regions, gov_regions): (Vec<String>, Vec<String>) = sqlx::query_as(
+            "SELECT (SELECT regions FROM programs WHERE id=$1), (SELECT regions FROM programs WHERE id=$2)",
+        )
+        .bind(youth)
+        .bind(gov)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            youth_regions, gov_regions,
+            "one scope: only the link decides"
+        );
+        // Structured conditions: the 보조금24 row would be the one kept.
+        sqlx::query(
+            "INSERT INTO eligibility_rules(program_id,rule_json) VALUES($1,'{\"all\":[]}')",
+        )
+        .bind(gov)
+        .execute(&pool)
+        .await
+        .unwrap();
         for round in 0..2 {
             sync("youth_center").await;
             sync("gov_benefits").await;
-            let live: Vec<bool> =
+            let state: (Vec<bool>, Uuid) = (
                 sqlx::query_scalar("SELECT is_active FROM programs WHERE id IN ($1,$2)")
                     .bind(youth)
                     .bind(gov)
                     .fetch_all(&pool)
                     .await
-                    .unwrap();
-            assert_eq!(live, vec![true, true], "round {round}");
+                    .unwrap(),
+                sqlx::query_scalar("SELECT program_id FROM user_bookmarks WHERE user_id=$1")
+                    .bind(user)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap(),
+            );
+            assert_eq!(
+                state,
+                (vec![true, true], youth),
+                "round {round} (cited {cited}, same title {same_title})"
+            );
         }
         let (bookmarked, archived): (Uuid, i64) = sqlx::query_as(
             "SELECT (SELECT program_id FROM user_bookmarks WHERE user_id=$1), \
@@ -3879,6 +3926,10 @@ mod lifecycle_tests {
         pool.close().await;
     }
 
+    /// Round 5 M-A: a row its own run retired behind the other source's row
+    /// still counts as a peer. 온통청년 Y1 is retired behind 보조금24 G by
+    /// title; a second 온통청년 row Y2 of the same name and scope appears
+    /// (an annual re-listing): neither stays retired and Y2's bookmark stays.
     #[tokio::test]
     #[ignore = "title merge off; see wip/reco-title-peers"]
     async fn a_twin_retired_by_its_own_run_still_makes_the_title_ambiguous() {
@@ -5340,10 +5391,7 @@ async fn restore_following_users(
         Follow::Matched => true,
         Follow::Recheck(Some(record), bundled) => load_service_entry(tx, kept, bundled)
             .await?
-            .is_some_and(|kept| match record.same_service(&kept) {
-                Some(identity) => identity || TITLE_MERGE_ENABLED,
-                None => false,
-            }),
+            .is_some_and(|kept| record.same_service(&kept).is_some_and(ServiceMatch::merges)),
         Follow::Recheck(None, _) => false,
     };
     if same {
@@ -8372,7 +8420,7 @@ impl DedupCaches {
             let own =
                 ServiceEntry::of_record(source_name, source_id, payload, norm, &services.bundled)?;
             return find_service_duplicate(&own, &services.rows, &services.peers)
-                .filter(|entry| TITLE_MERGE_ENABLED || own.same_service(entry) == Some(true))
+                .filter(|entry| own.same_service(entry).is_some_and(ServiceMatch::merges))
                 .map(DuplicateOf::Service);
         }
         // A title match is unique from both sides: another row of this
@@ -8456,8 +8504,10 @@ async fn load_dedup_caches(pool: &PgPool, source_name: &str) -> DedupCaches {
 }
 
 /// Title-based merging (owner decision, 2026-12-09: off for this release).
-/// Off: an 온통청년 ↔ 보조금24 pair groups only on a 서비스ID link
-/// (identity); a 복지로 copy is retired by title as before this branch, its
+/// Off: an 온통청년 ↔ 보조금24 pair groups only when the 온통청년
+/// application link names the 보조금24 서비스ID ([`ServiceMatch::Identity`]);
+/// a reference link citing it ([`ServiceMatch::Cited`]) groups nothing and
+/// moves no user data; a 복지로 copy is retired by title as before this branch, its
 /// users' data stays where it is, and the two-sided title rule is not
 /// applied. The title path, tested, is kept on branch wip/reco-title-peers
 /// for turning back on.
@@ -8634,7 +8684,7 @@ impl ServiceEntry {
         })
     }
 
-    fn same_service(&self, other: &Self) -> Option<bool> {
+    fn same_service(&self, other: &Self) -> Option<ServiceMatch> {
         let unknown = |r: &[String]| r.iter().any(|r| r == crate::regions::UNKNOWN);
         if self.regions != other.regions || unknown(&self.regions) {
             return None;
@@ -8643,7 +8693,7 @@ impl ServiceEntry {
             |a: &Self, b: &Self| a.service_ids.iter().any(|id| b.service_ids.contains(id));
         let cites = |a: &Self, b: &Self| a.ref_ids.iter().any(|id| b.service_ids.contains(id));
         if identity(self, other) {
-            return Some(true);
+            return Some(ServiceMatch::Identity);
         }
         let prefix = self.jurisdictions.iter().any(|a| {
             other
@@ -8654,14 +8704,35 @@ impl ServiceEntry {
         let same_title = self.title_key.chars().count() >= 3 && self.title_key == other.title_key;
         // A cited page is the service only when the names agree as well.
         if (cites(self, other) || cites(other, self)) && (prefix || same_title) {
-            return Some(true);
+            return Some(ServiceMatch::Cited);
         }
         // A title names a service only within one exact scope: the same
         // 시·군·구 list, or nationwide. A 도 programme and a 시 programme of the
         // same name and 도 differ in their districts.
         let same_scope = self.regions.is_empty()
             || (self.districts.is_some() && self.districts == other.districts);
-        (same_title && prefix && same_scope).then_some(false)
+        (same_title && prefix && same_scope).then_some(ServiceMatch::Title)
+    }
+}
+
+/// How an 온통청년 row and a 보조금24 row were found to be one service
+/// ([`ServiceEntry::same_service`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ServiceMatch {
+    /// The 온통청년 application link (aplyUrlAddr) names the 서비스ID.
+    Identity,
+    /// A reference link (refUrlAddr1/2) cites the 서비스ID, and the
+    /// jurisdictions or title keys agree.
+    Cited,
+    /// The same title key, jurisdiction prefix and scope, no link.
+    Title,
+}
+
+impl ServiceMatch {
+    /// Whether this match may retire a row and move its users' data: only
+    /// the application-link identity while title merging is off.
+    fn merges(self) -> bool {
+        self == Self::Identity || TITLE_MERGE_ENABLED
     }
 }
 
@@ -8695,8 +8766,8 @@ fn find_service_duplicate<'a>(
     let mut by_title = Vec::new();
     for entry in cache {
         match own.same_service(entry) {
-            Some(true) => by_id.push(entry),
-            Some(false) => by_title.push(entry),
+            Some(ServiceMatch::Identity | ServiceMatch::Cited) => by_id.push(entry),
+            Some(ServiceMatch::Title) => by_title.push(entry),
             None => {}
         }
     }
@@ -9321,8 +9392,12 @@ mod cross_source_tests {
             &busan,
             None,
         );
-        assert_eq!(youth.same_service(&gov), Some(true));
-        assert_eq!(gov.same_service(&youth), Some(true), "symmetric");
+        assert_eq!(youth.same_service(&gov), Some(ServiceMatch::Identity));
+        assert_eq!(
+            gov.same_service(&youth),
+            Some(ServiceMatch::Identity),
+            "symmetric"
+        );
         // Only cited (refUrlAddr): the names must agree as well.
         let mut cited = service(
             &[],
@@ -9332,8 +9407,20 @@ mod cross_source_tests {
             None,
         );
         cited.ref_ids = vec!["305000000174".into()];
-        assert_eq!(cited.same_service(&gov), Some(true), "jurisdiction prefix");
-        assert_eq!(gov.same_service(&cited), Some(true), "symmetric");
+        assert_eq!(
+            cited.same_service(&gov),
+            Some(ServiceMatch::Cited),
+            "jurisdiction prefix"
+        );
+        assert_eq!(
+            gov.same_service(&cited),
+            Some(ServiceMatch::Cited),
+            "symmetric"
+        );
+        // Only the application link merges while title merging is off.
+        assert!(ServiceMatch::Identity.merges());
+        assert_eq!(ServiceMatch::Cited.merges(), TITLE_MERGE_ENABLED);
+        assert_eq!(ServiceMatch::Title.merges(), TITLE_MERGE_ENABLED);
         // A nationwide policy citing an unrelated 보조금24 page is no copy.
         let national_page = service(&["135200000777"], "기초연금", &["보건복지부"], &[], None);
         let mut citing = service(&[], "청년 일자리 도약 장려금", &["고용노동부"], &[], None);
@@ -9373,8 +9460,14 @@ mod cross_source_tests {
             &[],
             None,
         );
-        assert_eq!(national_youth.same_service(&national_gov), Some(false));
-        assert_eq!(national_gov.same_service(&national_youth), Some(false));
+        assert_eq!(
+            national_youth.same_service(&national_gov),
+            Some(ServiceMatch::Title)
+        );
+        assert_eq!(
+            national_gov.same_service(&national_youth),
+            Some(ServiceMatch::Title)
+        );
         // Another ministry: no prefix.
         let other_ministry = service(&[], "청년마음건강지원", &["고용노동부"], &[], None);
         assert_eq!(other_ministry.same_service(&national_gov), None);
@@ -9423,7 +9516,7 @@ mod cross_source_tests {
             &["gyeonggi"],
             Some(&["41460"]),
         );
-        assert_eq!(same_city.same_service(&yongin), Some(false));
+        assert_eq!(same_city.same_service(&yongin), Some(ServiceMatch::Title));
 
         // One row per record, a 서비스ID match first; two at one level: none.
         let cache = [gov, national_gov];
@@ -10434,15 +10527,18 @@ mod service_pair_dry_run {
             sqlx::query_scalar::<_, String>("SELECT title FROM programs WHERE id = $1").bind(id)
         };
         let mut pairs = 0;
-        println!("match\tboth_visible\tkept\tretired\tkept_title\tretired_title");
+        println!("match\tmerges\tboth_visible\tkept\tretired\tkept_title\tretired_title");
         for youth in &youth_rows.rows {
             let Some(gov) = find_service_duplicate(youth, &gov_rows.rows, &gov_rows.peers) else {
                 continue;
             };
-            let kind = if youth.same_service(gov) == Some(true) {
-                "id"
-            } else {
-                "title"
+            let Some(level) = youth.same_service(gov) else {
+                continue;
+            };
+            let kind = match level {
+                ServiceMatch::Identity => "identity",
+                ServiceMatch::Cited => "cited",
+                ServiceMatch::Title => "title",
             };
             let (Some(y), Some(g)) = (
                 crate::canonical::load_facts(&mut conn, youth.id)
@@ -10468,7 +10564,8 @@ mod service_pair_dry_run {
             let kept = crate::canonical::pick_winner(&y, &g, settled);
             let retired = if kept == y.id { g.id } else { y.id };
             println!(
-                "{kind}\t{}\t{kept}\t{retired}\t{}\t{}",
+                "{kind}\t{}\t{}\t{kept}\t{retired}\t{}\t{}",
+                level.merges(),
                 crate::canonical::both_visible(&y, &g),
                 title(kept).fetch_one(&mut *conn).await.unwrap(),
                 title(retired).fetch_one(&mut *conn).await.unwrap(),

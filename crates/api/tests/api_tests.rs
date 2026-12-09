@@ -794,7 +794,9 @@ async fn deadline_sort_uses_all_expiration_fields_before_undated_programs() {
 }
 
 /// A copy retired as a cross-source duplicate keeps its old links: the
-/// detail by its id answers with the row it was merged into.
+/// detail by its id answers with the row it was merged into. Only an
+/// 온통청년 ↔ 보조금24 identity merge resolves; a retired 복지로 copy stays a
+/// 404 as before duplicate merging (title merging off).
 #[tokio::test]
 async fn a_retired_duplicate_id_opens_the_kept_program() {
     let _catalog_guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
@@ -805,9 +807,11 @@ async fn a_retired_duplicate_id_opens_the_kept_program() {
         .await
         .unwrap();
     let category = format!("duplicate_detail_{}", Uuid::new_v4());
-    let winner: Uuid = sqlx::query_scalar("INSERT INTO programs (title,source_type,program_type,program_status,is_active) VALUES ('kept','manual',$1,'active',true) RETURNING id")
+    let winner: Uuid = sqlx::query_scalar("INSERT INTO programs (title,source_type,program_type,program_status,is_active) VALUES ('kept','gov_benefits',$1,'active',true) RETURNING id")
         .bind(&category).fetch_one(&pool).await.unwrap();
-    let loser: Uuid = sqlx::query_scalar("INSERT INTO programs (title,source_type,program_type,program_status,is_active,retirement_reason,normalized_payload) VALUES ('copy','manual',$1,'active',false,'duplicate',jsonb_build_object('duplicate_of',$2::text)) RETURNING id")
+    let loser: Uuid = sqlx::query_scalar("INSERT INTO programs (title,source_type,program_type,program_status,is_active,retirement_reason,normalized_payload) VALUES ('copy','youth_center',$1,'active',false,'duplicate',jsonb_build_object('duplicate_of',$2::text,'duplicate_by','gov_benefits')) RETURNING id")
+        .bind(&category).bind(winner).fetch_one(&pool).await.unwrap();
+    let welfare_copy: Uuid = sqlx::query_scalar("INSERT INTO programs (title,source_type,program_type,program_status,is_active,retirement_reason,normalized_payload) VALUES ('welfare','national_welfare',$1,'active',false,'duplicate',jsonb_build_object('duplicate_of',$2::text,'duplicate_by','national_welfare')) RETURNING id")
         .bind(&category).bind(winner).fetch_one(&pool).await.unwrap();
     let other: Uuid = sqlx::query_scalar("INSERT INTO programs (title,source_type,program_type,program_status,is_active,retirement_reason) VALUES ('closed','manual',$1,'active',false,'manual') RETURNING id")
         .bind(&category).fetch_one(&pool).await.unwrap();
@@ -818,8 +822,9 @@ async fn a_retired_duplicate_id_opens_the_kept_program() {
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["id"], winner.to_string());
     assert_eq!(body["title"], "kept");
-    // Any other retired row is still gone.
+    // Any other retired row is still gone, and so is a 복지로 copy.
     assert_eq!(detail(other).await.unwrap().status(), 404);
+    assert_eq!(detail(welfare_copy).await.unwrap().status(), 404);
     // The kept row closes: the old link is gone too, not the copy.
     sqlx::query("UPDATE programs SET is_active=false, retirement_reason='manual' WHERE id=$1")
         .bind(winner)

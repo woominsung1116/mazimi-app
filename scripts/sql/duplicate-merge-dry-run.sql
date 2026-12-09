@@ -11,15 +11,18 @@
 -- `BEGIN TRANSACTION READ ONLY; … ROLLBACK;`.
 --
 -- Title matching is off in the worker (TITLE_MERGE_ENABLED = false): only
--- identity pairs group, and only identity pairs are listed (`levels` keeps
--- by_id rows). The title rules below are kept for turning it back on.
+-- identity pairs (the application link names the 서비스ID) group. A pair
+-- found only through a reference link is listed with match = 'cited' and
+-- merges nothing (kept/retired and user_rows are what would happen with
+-- title merging on). Title-only pairs are not listed (`levels` keeps
+-- link rows). The title rules below are kept for turning it back on.
 --
 -- The worker's own matcher is authoritative; this SQL mirrors it:
 --   * identity: the 온통청년 application link (aplyUrlAddr) names the
---     보조금24 서비스ID (gov.kr …/dtlEx/{id} or ?svcId={id}); a reference link
---     (refUrlAddr1/2) counts only with a jurisdiction prefix or the same title
---     key; a record linking two services, or a 서비스ID linked by two
---     온통청년 rows, is no identity;
+--     보조금24 서비스ID (gov.kr …/dtlEx/{id} or ?svcId={id}); cited: a
+--     reference link (refUrlAddr1/2) names it and a jurisdiction prefix or
+--     the same title key agrees (listed, merges nothing); a record linking
+--     two services, or a 서비스ID linked by two 온통청년 rows, is neither;
 --   * otherwise the same title key, one jurisdiction a prefix of the other,
 --     and one exact scope (nationwide, or the same 시·군·구 list);
 --   * the same resolved regions on both, none unknown; two candidates at the
@@ -125,7 +128,10 @@ gov AS (
 ),
 candidates AS (
     SELECT y.id AS youth_id, g.id AS gov_id,
-           COALESCE(y.sid = g.sid AND (y.applies OR prefix OR same_title), false) AS by_id,
+           -- by_id: the application link (identity); by_ref: a reference
+           -- link with the names agreeing (cited, merges nothing).
+           COALESCE(y.sid = g.sid AND y.applies, false) AS by_id,
+           COALESCE(y.sid = g.sid AND NOT y.applies AND (prefix OR same_title), false) AS by_ref,
            (same_title AND prefix
             AND (cardinality(COALESCE(y.regions, '{}')) = 0
                  OR (y.region_districts IS NOT NULL
@@ -144,28 +150,28 @@ candidates AS (
            (char_length(y.title_key) >= 3 AND y.title_key = g.title_key) AS same_title) m
 ),
 -- A side's match: the one candidate at the first level that has any (a
--- 서비스ID match, else a title match). The worker checks the pair from both
--- sources' runs: an identity match either side finds groups the pair; a
--- title match needs both sides to find only each other.
+-- 서비스ID link, identity or cited, else a title match). The worker checks
+-- the pair from both sources' runs: a link match either side finds is
+-- listed; a title match needs both sides to find only each other.
 levels AS (
     SELECT c.*,
-           bool_or(by_id) OVER (PARTITION BY youth_id) AS youth_has_id,
-           bool_or(by_id) OVER (PARTITION BY gov_id) AS gov_has_id
+           bool_or(by_id OR by_ref) OVER (PARTITION BY youth_id) AS youth_has_id,
+           bool_or(by_id OR by_ref) OVER (PARTITION BY gov_id) AS gov_has_id
       FROM candidates c
-     WHERE c.by_id
+     WHERE c.by_id OR c.by_ref
 ),
 sides AS (
     SELECT l.*,
-           (by_id OR NOT youth_has_id)
-             AND count(*) FILTER (WHERE by_id OR NOT youth_has_id) OVER (PARTITION BY youth_id) = 1 AS youth_side,
-           (by_id OR NOT gov_has_id)
-             AND count(*) FILTER (WHERE by_id OR NOT gov_has_id) OVER (PARTITION BY gov_id) = 1 AS gov_side
+           (by_id OR by_ref OR NOT youth_has_id)
+             AND count(*) FILTER (WHERE by_id OR by_ref OR NOT youth_has_id) OVER (PARTITION BY youth_id) = 1 AS youth_side,
+           (by_id OR by_ref OR NOT gov_has_id)
+             AND count(*) FILTER (WHERE by_id OR by_ref OR NOT gov_has_id) OVER (PARTITION BY gov_id) = 1 AS gov_side
       FROM levels l
 ),
 matched AS (
     SELECT * FROM sides
-     WHERE (by_id AND (youth_side OR gov_side))
-        OR (NOT by_id AND youth_side AND gov_side)
+     WHERE ((by_id OR by_ref) AND (youth_side OR gov_side))
+        OR (NOT (by_id OR by_ref) AND youth_side AND gov_side)
 ),
 decided AS (
     SELECT m.*, y.title AS youth_title, g.title AS gov_title,
@@ -188,7 +194,8 @@ pairs AS (
     SELECT d.*, CASE WHEN d.kept = d.youth_id THEN d.gov_id ELSE d.youth_id END AS retired
       FROM decided d
 )
-SELECT CASE WHEN by_id THEN 'id' ELSE 'title' END AS match,
+SELECT CASE WHEN by_id THEN 'identity' WHEN by_ref THEN 'cited' ELSE 'title' END AS match,
+       by_id AS merges,
        kept,
        CASE WHEN kept = youth_id THEN youth_title ELSE gov_title END AS kept_title,
        retired,
