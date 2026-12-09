@@ -322,13 +322,23 @@ async fn effective_deadline_orders_collected_programs_and_labels_today() {
     let validity = program(&pool, &category, "유효기간 임박").await;
     let explicit = program(&pool, &category, "명시 마감").await;
     let undated = program(&pool, &category, "무기한").await;
-    sqlx::query("UPDATE programs SET application_end_at=now()+interval '1 hour' WHERE id=$1")
-        .bind(today)
-        .execute(&pool)
-        .await
-        .unwrap();
+    // Labels count Korean calendar days (`mazimi_core::days_until`: a
+    // deadline at 24:00 still closes that day). An hour or a day ahead from
+    // 23:xx KST is the next day, so each deadline is capped at the end of
+    // its Korean day: "today" closes today, "validity" tomorrow, any hour.
     sqlx::query(
-        "UPDATE programs SET benefit_valid_until=now()+interval '1 day 1 hour' WHERE id=$1",
+        "UPDATE programs SET application_end_at=LEAST(now()+interval '1 hour', \
+             (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') + interval '1 day') \
+                 AT TIME ZONE 'Asia/Seoul') WHERE id=$1",
+    )
+    .bind(today)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE programs SET benefit_valid_until=LEAST(now()+interval '1 day 1 hour', \
+             (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') + interval '2 days') \
+                 AT TIME ZONE 'Asia/Seoul') WHERE id=$1",
     )
     .bind(validity)
     .execute(&pool)
