@@ -34,6 +34,7 @@ mod routes;
 mod services;
 /// Sign in with Apple settings, for [`build_app_with_apple`] in tests.
 pub use routes::auth::{AppleConfig, AppleSigningKey};
+pub mod training_export;
 /// The search relevance reranker (flag, batch job, cache), for the eval harness.
 pub use services::relevance;
 
@@ -770,6 +771,10 @@ fn build_app_with_options(
             put(routes::alerts::update_notification_preferences),
         )
         .route("/api/v1/my/saved", get(routes::my::get_saved))
+        .route(
+            "/api/v1/my/ai-training-consent",
+            get(routes::ai_training_consent::get).put(routes::ai_training_consent::put),
+        )
         .route(
             "/api/v1/my/document-items",
             get(routes::document_items::list).post(routes::document_items::create),

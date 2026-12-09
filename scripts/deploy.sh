@@ -268,6 +268,18 @@ log "Running SQLx migrations..."
 $COMPOSE run --rm --no-deps api api-migrate
 ok "Migrations applied"
 
+# Copies of scripts/agent-usage-export.sh once kept in home directories read
+# assistant_runs directly, past AI 비서 학습 동의. The checkout's script (the
+# API image's consent-filtered, masked export) is the only one.
+for stale in "${HOME:-/root}/agent-usage-export.sh" /root/agent-usage-export.sh /home/*/agent-usage-export.sh; do
+    [[ -f "$stale" || -L "$stale" ]] || continue
+    if rm -f -- "$stale"; then
+        warn "Removed $stale; run $REPO_ROOT/scripts/agent-usage-export.sh instead"
+    else
+        warn "Could not remove $stale (it bypasses the training consent); remove it by hand"
+    fi
+done
+
 # -----------------------------------------------------------------------------
 # 6. Start all services
 # -----------------------------------------------------------------------------

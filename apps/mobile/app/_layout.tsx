@@ -332,6 +332,7 @@ export default function RootLayout() {
             name="terms"
             options={{ headerShown: false }}
           />
+          <Stack.Screen name="ai-training-consent" options={{ headerShown: false }} />
           <Stack.Screen name="account" options={{ headerShown: false }} />
         </Stack>
         </ThemeProvider>

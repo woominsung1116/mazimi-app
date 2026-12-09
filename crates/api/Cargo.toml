@@ -15,6 +15,10 @@ path = "src/bin/migrate.rs"
 name = "form-auto-import"
 path = "src/bin/form_auto_import.rs"
 
+[[bin]]
+name = "agent-usage-export"
+path = "src/bin/agent_usage_export.rs"
+
 [dependencies]
 mazimi-core = { path = "../core" }
 mazimi-worker = { path = "../worker" }

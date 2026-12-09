@@ -1,9 +1,10 @@
-import React from "react";
+import React, { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { notify } from "@/lib/notify";
 import NonMemberState from "@/components/NonMemberState";
 import { useMemberState } from "@/lib/guest";
 import { useRouter } from "expo-router";
+import { useIsFocused } from "@react-navigation/native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Text from "@/components/Text";
 import { FigmaToggle, FigmaIcon, ScreenHeader, ui } from "@/components/FigmaUI";
@@ -14,6 +15,8 @@ import { useAuthStore } from "@/store/auth";
 import { useVaultDocuments } from "@/lib/vault";
 import LockedSection from "@/components/LockedSection";
 import { enablePush } from "@/lib/notifications";
+import { settingsDecision } from "@/lib/aiTrainingConsent";
+import AiTrainingConsentDialog, { aiTrainingConsentKey } from "@/components/AiTrainingConsentDialog";
 import { districtName, findRegion, hasDistrictChoice } from "@/constants/regions";
 import Constants from "expo-constants";
 import * as Updates from "expo-updates";
@@ -34,6 +37,13 @@ export default function ProfileScreen() {
   const preferences = useQuery({ queryKey: ["notification-preferences", user?.id], queryFn: api.getNotificationPreferences, enabled: !!user });
   const documents = useVaultDocuments();
   const update = useMutation({ mutationFn: api.saveNotificationPreferences, onSuccess: data => client.setQueryData(["notification-preferences", user?.id], data), onError: () => notify("설정을 저장하지 못했어요", "연결을 확인하고 다시 시도해 주세요.") });
+  // AI 비서 학습 데이터 활용: the account's 학습 동의, changeable any time (policy decision 2026-12-09 §3.2).
+  // Turning it on shows the same consent popup and grants only on 허용하기 (any other answer leaves it
+  // as it was); turning it off withdraws at once.
+  const consent = useQuery({ queryKey: aiTrainingConsentKey(user?.id), queryFn: ({ signal }) => api.getAiTrainingConsent(signal), enabled: !!user });
+  const saveConsent = useMutation({ mutationFn: api.saveAiTrainingConsent, onSuccess: data => client.setQueryData(aiTrainingConsentKey(user?.id), data), onError: () => notify("설정을 저장하지 못했어요", "연결을 확인하고 다시 시도해 주세요.") });
+  const [askConsent, setAskConsent] = useState(false);
+  const focused = useIsFocused();
   const p = profile.data?.profile;
   const residence = p ? [findRegion(p.region_code ?? "")?.label, hasDistrictChoice(p.region_code ?? "") && districtName(p.region_code ?? "", p.city_code)].filter(Boolean).join(" ") : "";
   const conditionCount = p ? [p.birth_year, p.region_code, p.enrollment_status, p.employment_status, p.income_bracket].filter(v => v != null && v !== "").length : 0;
@@ -57,12 +67,14 @@ export default function ProfileScreen() {
       : null}
     {/* 32026:3613 고객 센터: FAQ. 문의하기 waits for a real support channel (help: none runs today). */}
     <View style={s.section}><Text style={s.heading}>고객 센터</Text>{row("자주 묻는 질문", () => router.push("/help"))}</View>
-    {/* 32026:3626 약관 및 정책: 버전 정보, the alert toggles (34065:4964, no line), 약관.
+    {/* 32026:3626 약관 및 정책: 버전 정보, the alert toggles and AI 비서 학습 데이터 활용 (34065:4964, no line), 약관.
         새 혜택 알림 is not offered: nothing sends it (migration 20261208000003). */}
     <View style={s.section}><Text style={s.heading}>약관 및 정책</Text>{row("버전 정보", () => notify("마지미", versionDetail()), `v ${appVersion}`, true)}
       {user && ([{ key: "deadline", label: "마감 임박 알림" }, { key: "profile_update", label: "내 정보 변경 알림" }] as const).map(item => <View key={item.key} style={[s.row, s.toggleRow]}><Text style={s.label}>{item.label}</Text><FigmaToggle accessibilityLabel={item.label} value={preferences.data?.[item.key] ?? false} disabled={!preferences.data || update.isPending} onValueChange={value => { if (value) void enablePush().then(granted => { if (!granted) notify("알림 권한이 꺼져 있어요", "기기 설정에서 마지미 알림을 허용해야 푸시 알림을 받을 수 있어요."); }); if (preferences.data) update.mutate({ ...preferences.data, [item.key]: value } as NotificationPreferences); }} /></View>)}
+      {user && <View style={[s.row, s.toggleRow]}><Text style={s.label}>AI 비서 학습 데이터 활용</Text><FigmaToggle accessibilityLabel="AI 비서 학습 데이터 활용" value={consent.data?.training ?? false} disabled={!consent.data || saveConsent.isPending} onValueChange={value => value ? setAskConsent(true) : saveConsent.mutate(settingsDecision(false))} /></View>}
       {row("이용약관", () => router.push("/terms"))}{row("개인정보처리방침", () => router.push("/privacy-policy"))}
     </View>
+    {user && <AiTrainingConsentDialog visible={askConsent && focused} onChoose={choice => { setAskConsent(false); if (choice === "allow") saveConsent.mutate(settingsDecision(true)); }} onDetail={() => router.push("/ai-training-consent")} />}
     {user && <Pressable accessibilityRole="button" style={s.logout} onPress={async () => { await signOut(); client.clear(); }}><Text style={s.logoutText}>로그아웃</Text></Pressable>}
     {/* No row in the frame: a quiet last line in the 로그아웃 style 32026:3644 */}
     {user && <Pressable accessibilityRole="button" style={s.leave} onPress={() => router.push("/account")}><Text style={s.logoutText}>회원 탈퇴</Text></Pressable>}

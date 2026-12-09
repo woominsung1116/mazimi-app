@@ -238,7 +238,7 @@ v5를 쓰기 전에 게이트의 인젝션 쓰기 지표를 다시 정한다. �
 
 운영 API는 2026-12-03에 main `f98e96b`로 다시 빌드했다. 서버의 `/opt/mazimi`를 이 커밋으로 당기고(서버에서 고친 `infra/caddy/Caddyfile`은 그대로), `compose.yml`과 `infra/docker/compose.planner.yml`을 함께 넣어 API만 다시 띄웠다. 이전 이미지는 `mazimi-api:pre-gate4`로 남겨 두어 태그를 되돌리고 같은 명령으로 다시 띄우면 롤백된다. 새 API는 DB 마이그레이션 기록이 최신 판과 같아야 준비 상태가 되므로, 운영 DB에 빠져 있던 두 마이그레이션(`20261118000001`, `20261202000001`)을 기록과 함께 적용했다. 앞의 것은 손으로 이미 적용한 UPDATE라 바뀐 행이 없었고, 뒤의 것은 `corporate_doors`에 NULL 컬럼 두 개를 더해 그것만으로는 동작이 바뀌지 않는다. 워커와 웹 이미지, 플래너와 `.env.production`은 바꾸지 않았다.
 
-실기기에서 쓴 대화는 운영 서버에서 `scripts/agent-usage-export.sh 시작시각`으로 모은다(서버에는 `~/agent-usage-export.sh`로 있다). 실행마다 가린 목표, 경로(빠른 경로, 분류기, 모델), 계획, 카드, 답의 앞부분이 한 줄씩 나온다. 대화 기록은 30일 동안 보관되고, 2026-12-03 갱신 전까지 쌓인 실행은 없었다.
+실기기에서 쓴 대화는 운영 서버의 체크아웃에서 `scripts/agent-usage-export.sh 시작시각`으로 모은다. 이 스크립트는 API 이미지의 `agent-usage-export`를 돌리며, AI 비서 학습 동의를 현재 문구로 허용한 회원의, 허용한 뒤의 실행만 나온다(`assistant_training_runs`, 마이그레이션 `20261209900001`). 실행마다 가린 목표, 경로(빠른 경로, 분류기, 모델), 계획(문장은 가리고 프로필 변경 값은 뺌), 카드, 가린 답의 앞부분이 한 줄씩 나온다. 예전에 홈 디렉터리에 두던 사본(`~/agent-usage-export.sh`)은 동의를 거치지 않으므로 `scripts/deploy.sh`가 지운다. `scripts/deploy.sh` 없이 API 이미지만 손으로 바꿀 때는 먼저 적용 안 된 마이그레이션이 없는지 확인하고(`scripts/deploy.sh`의 `pending_migration_count`와 같은 대조: `infra/migrations`의 모든 판이 `_sqlx_migrations`에 성공으로 있어야 한다. API 준비 상태도 이를 본다), 홈 디렉터리의 `agent-usage-export.sh` 사본을 손으로 지운다. 대화 기록은 30일 동안 보관되고, 2026-12-03 갱신 전까지 쌓인 실행은 없었다.
 
 6단계를 통과하면 운영 이미지를 다시 빌드해 배포하고, 기업 혜택 허브의 재대조와 스위치도 이때 같이 한다.
 

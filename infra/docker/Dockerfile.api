@@ -17,7 +17,7 @@ COPY infra/migrations/ infra/migrations/
 # Compiled in by crates/worker/src/form_auto/candidates.rs (include_str!); scripts/check-docker-includes.py guards this.
 COPY scripts/forms/auto/candidates.sql scripts/forms/auto/candidates.sql
 # Only the runtime binaries; assistant-eval is a developer/CI tool.
-RUN cargo build --release -p api --bin api --bin api-migrate --bin form-auto-import
+RUN cargo build --release -p api --bin api --bin api-migrate --bin form-auto-import --bin agent-usage-export
 
 # Agent intent classifier encoder: intfloat/multilingual-e5-small (MIT) at a
 # pinned Hugging Face revision, sha256-verified (the API verifies the same
@@ -41,6 +41,7 @@ RUN useradd -m appuser
 COPY --from=builder /app/target/release/api /usr/local/bin/api
 COPY --from=builder /app/target/release/api-migrate /usr/local/bin/api-migrate
 COPY --from=builder /app/target/release/form-auto-import /usr/local/bin/form-auto-import
+COPY --from=builder /app/target/release/agent-usage-export /usr/local/bin/agent-usage-export
 COPY infra/migrations/ /app/infra/migrations/
 COPY --from=intent-model /model/ /opt/mazimi/intent-classifier/
 COPY crates/api/assets/intent-classifier/classifier.json /opt/mazimi/intent-classifier/classifier.json

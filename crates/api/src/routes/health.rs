@@ -24,11 +24,12 @@ pub async fn health_detail(State(pool): State<PgPool>) -> Json<Value> {
 }
 
 /// Readiness is intentionally stricter than liveness. It verifies both DB
-/// access and that the running binary's exact schema version is installed.
+/// access and that every migration this binary carries is installed: an
+/// out-of-order migration (a lower version merged after a higher one ran)
+/// leaves MAX(version) current while its schema is missing.
 /// Orchestrators must stop routing traffic when this returns 503, but should
 /// not restart a live process solely because of a brief upstream DB outage.
 pub async fn readiness(State(pool): State<PgPool>) -> (StatusCode, Json<Value>) {
-    let expected_version = crate::latest_migration_version();
     let check = tokio::time::timeout(Duration::from_secs(3), async {
         let database_ok = sqlx::query_scalar::<_, i32>("SELECT 1")
             .fetch_one(&pool)
@@ -38,17 +39,21 @@ pub async fn readiness(State(pool): State<PgPool>) -> (StatusCode, Json<Value>) 
             return (false, false);
         }
 
-        let installed_version = sqlx::query_scalar::<_, i64>(
-            "SELECT COALESCE(MAX(version), 0)::bigint \
-             FROM _sqlx_migrations WHERE success = true",
+        let installed = sqlx::query_scalar::<_, i64>(
+            "SELECT version FROM _sqlx_migrations WHERE success = true",
         )
-        .fetch_one(&pool)
+        .fetch_all(&pool)
         .await;
 
         (
             true,
-            installed_version
-                .map(|version| version == expected_version)
+            installed
+                .map(|versions| {
+                    let installed: std::collections::HashSet<i64> = versions.into_iter().collect();
+                    crate::MIGRATOR
+                        .iter()
+                        .all(|migration| installed.contains(&migration.version))
+                })
                 .unwrap_or(false),
         )
     })

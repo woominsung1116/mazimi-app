@@ -1,27 +1,19 @@
 #!/bin/bash
-# Agent runs since a time, read on the production host for device-test
-# review, one JSON object per line: the masked goal, route,
-# plan, cards and the first 300 chars of the reply. Usage:
-#   agent-usage-export.sh SINCE_ISO [count]
+# Consented assistant runs since a time, for review and retraining, one masked
+# JSON object per line (the goal, route, plan, cards and the first 300 chars
+# of the reply). Run on the production host from the checkout:
+#   scripts/agent-usage-export.sh SINCE [count]
+# SINCE is an RFC 3339 time or a date (00:00 KST). The work is the API
+# image's agent-usage-export (crates/api/src/training_export.rs): it reads
+# only assistant_training_runs (AI 비서 학습 동의 granted on the current
+# text, runs from the grant on; migration 20261209900001), masks every text
+# as the stored goal is masked, never prints a profile change's value, and
+# salts the account number per export. `count` also reports all runs, as a
+# number only. scripts/deploy.sh removes old home-directory copies of this
+# script, which read assistant_runs directly.
 set -euo pipefail
-SINCE=$1; MODE=${2:-rows}
-# A fresh salt per export: a user number is the same within one export and
-# matches no other export or the account id (privacy policy 제9조).
-SALT=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
-URL=$(grep '^DATABASE_URL=' /opt/mazimi/.env.production | cut -d= -f2-)
-if [ "$MODE" = count ]; then
-  Q="SELECT count(*) AS runs, count(DISTINCT user_id) AS users FROM assistant_runs WHERE created_at >= '$SINCE'"
-else
-  Q="SELECT json_build_object(
-    'at', r.created_at, 'user', left(md5('$SALT' || r.user_id::text), 8),
-    'has_program', r.context_program_id IS NOT NULL, 'selected', cardinality(r.selected_program_ids),
-    'goal', (SELECT content FROM assistant_messages m WHERE m.run_id = r.id AND m.role = 'user' LIMIT 1),
-    'route', r.planner, 'goal_kind', r.goal_kind, 'model', r.model, 'prompt', r.prompt_version,
-    'status', r.status, 'error', r.error_code, 'latency_ms', r.latency_ms, 'plan', r.plan,
-    'cards', (SELECT coalesce(json_agg(json_build_object('tool', c.tool_name, 'status', c.status)), '[]')
-              FROM assistant_confirmations c WHERE c.run_id = r.id),
-    'reply', (SELECT left(content, 300) FROM assistant_messages m WHERE m.run_id = r.id AND m.role = 'assistant'
-              ORDER BY created_at DESC LIMIT 1))
-  FROM assistant_runs r WHERE r.created_at >= '$SINCE' ORDER BY r.created_at"
-fi
-sudo docker run --rm -e "URL=$URL" postgres:16-alpine sh -c 'psql "$URL" -At -v ON_ERROR_STOP=1 -c "$0"' "$Q"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+[[ $# -ge 1 && $# -le 2 ]] || { echo "usage: $0 SINCE [count]" >&2; exit 2; }
+# DATABASE_URL reaches the container from .env.production, not the command line.
+exec sudo docker compose --env-file "$REPO_ROOT/.env.production" -f "$REPO_ROOT/compose.yml" \
+  run --rm --no-deps -T api agent-usage-export "$@"

@@ -20,6 +20,7 @@ const JWT_SECRET: &str = "test-secret";
 mod agent_cases;
 mod agent_tools_cases;
 mod ai_extraction_cases;
+mod ai_training_consent_cases;
 mod applicant_review_cases;
 mod application_progress_cases;
 mod application_resource_cases;
@@ -424,6 +425,37 @@ async fn readiness_requires_database_and_current_schema() {
     assert_eq!(body["status"], "ready");
     assert_eq!(body["db"], true);
     assert_eq!(body["schema"], true);
+}
+
+#[tokio::test]
+async fn readiness_fails_when_an_older_migration_is_missing() {
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
+        .await
+        .expect("Failed to connect to test database");
+    // Not the newest: MAX(version) stays current, as after an out-of-order merge.
+    let older = api::MIGRATOR
+        .iter()
+        .rev()
+        .nth(1)
+        .expect("two migrations")
+        .version;
+    let hide = |success: bool| {
+        sqlx::query("UPDATE _sqlx_migrations SET success = $2 WHERE version = $1")
+            .bind(older)
+            .bind(success)
+            .execute(&pool)
+    };
+    hide(false).await.expect("hide migration");
+    let resp = Client::new().get(format!("{base}/ready")).send().await;
+    hide(true).await.expect("restore migration");
+    let resp = resp.expect("request failed");
+    assert_eq!(resp.status(), 503);
+    let body: Value = resp.json().await.expect("invalid json");
+    assert_eq!(body["db"], true);
+    assert_eq!(body["schema"], false);
 }
 
 #[tokio::test]

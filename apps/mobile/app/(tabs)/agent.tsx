@@ -15,6 +15,7 @@ import { calendarEventOf, calendarNotice } from '@/lib/calendarEvent';
 import { addEventOnThisDevice } from '@/lib/deviceCalendar';
 import NonMemberState from '@/components/NonMemberState';
 import AssistantBriefingCard from '@/components/AssistantBriefingCard';
+import { useAiTrainingConsentPrompt } from '@/components/AiTrainingConsentDialog';
 import { openApplyUrl } from '@/lib/openExternalUrl';
 import { invalidateAfterApproval } from '@/lib/writeEffects';
 import { decideLocal, dispatchMessage, FORM_GOAL, handChatValues, heldContext, holdDictation, localRun, localValues, openFormContext, parseLocal, takeHeldDictation, LOCAL_PREFIX, type FormContext, type LocalFill } from '@/lib/formFill/chatFill';
@@ -69,6 +70,8 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  // 학습 동의: asked on entry, before the first turn (policy decision 2026-12-09 §3).
+  const consentDialog = useAiTrainingConsentPrompt(userId, entries.length > 0);
   const streams = useRef(new Map<string, AbortController>());
   useEffect(() => () => { streams.current.forEach(c => c.abort()); streams.current.clear(); }, []);
   const update = (runId: string, change: (e: Entry) => Entry) => setEntries(list => list.map(e => e.runId === runId ? change(e) : e));
@@ -306,6 +309,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
           style={[s.send, !goal.trim() || busy ? s.disabled : null]}><Text style={s.sendText}>{busy === 'send' ? '…' : '보내기'}</Text></Pressable>
       </View>
     </View>
+    {consentDialog}
   </KeyboardAvoidingView>;
 }
 

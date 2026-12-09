@@ -13,6 +13,7 @@ import type { IncomeMedianBand, MaritalStatus } from "./optionalAnswers";
 import { useAuthStore } from "../store/auth";
 import type { BenefitGuidance, AssistantBriefing, AssistantBundle, AssistantScenario, AssistantSearch, AssistantTopic, BenefitComparison } from './assistantTypes';
 import type { AgentConversation, AgentConversationSummary, AgentRun, AgentStatus, Decision, ProactiveSettings, StartedRun } from './agentTypes';
+import type { AiTrainingConsent, AiTrainingConsentDecision } from './aiTrainingConsent';
 
 import { API_BASE_URL } from "./apiBaseUrl";
 import { GENERIC_NOT_FOUND, errorCopy } from "./errorCopy";
@@ -790,6 +791,9 @@ export const api = {
   getAgentProactive: (): Promise<{ settings: ProactiveSettings; quiet_hours: string; note: string }> => request('/api/v1/assistant/agent/proactive'),
   saveAgentProactive: (settings: ProactiveSettings): Promise<{ settings: ProactiveSettings }> =>
     request('/api/v1/assistant/agent/proactive', { method: 'PUT', body: JSON.stringify(settings) }),
+  getAiTrainingConsent: (signal?: AbortSignal): Promise<AiTrainingConsent> => request('/api/v1/my/ai-training-consent', { signal }),
+  saveAiTrainingConsent: (decision: AiTrainingConsentDecision): Promise<AiTrainingConsent> =>
+    request('/api/v1/my/ai-training-consent', { method: 'PUT', body: JSON.stringify(decision) }),
   /** Cross-programme search from one question. Rules only, no profile change. */
   searchAssistant: (question: string, signal?: AbortSignal): Promise<AssistantSearch> =>
     request('/api/v1/assistant/search', { method: 'POST', signal, body: JSON.stringify({ question }) }),
