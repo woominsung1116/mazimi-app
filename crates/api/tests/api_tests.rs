@@ -6912,3 +6912,43 @@ async fn new_program_notice_starts_off() {
         .await
         .unwrap();
 }
+
+/// The user_documents drop never deletes rows and never blocks later
+/// migrations: with rows it keeps the table, empty it drops it, and it can run again.
+#[tokio::test]
+async fn user_documents_drop_keeps_rows_and_is_idempotent() {
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let migration =
+        include_str!("../../../infra/migrations/20261209700001_drop_user_documents.sql");
+    let exists = || async {
+        sqlx::query_scalar::<_, bool>("SELECT to_regclass('public.user_documents') IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    // Already dropped by the migration run: running it again is a no-op.
+    sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    assert!(!exists().await);
+    sqlx::raw_sql("CREATE TABLE public.user_documents (id uuid PRIMARY KEY); INSERT INTO public.user_documents VALUES (gen_random_uuid());")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    assert!(exists().await, "a table with rows is kept");
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM public.user_documents")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, 1, "its rows are kept");
+    sqlx::raw_sql("DELETE FROM public.user_documents")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+    assert!(!exists().await, "an empty table is dropped");
+    sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+}
