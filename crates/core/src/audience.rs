@@ -103,8 +103,12 @@ pub struct Audience {
 /// The profile facts the hard exclusion reads. `None` = not answered.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AudienceProfile {
-    /// Upper reading of the user's 만 나이 from the birth year.
+    /// Upper reading of the user's 만 나이 (a bare birth year allows two).
     pub age: Option<i32>,
+    /// Lower reading of the user's 만 나이; `None` = the same as `age`. An
+    /// age group whose floor falls between the two readings is unknown
+    /// (audit 2026-12-09 #10), never decided from the 연 나이.
+    pub youngest_age: Option<i32>,
     pub has_disability: Option<bool>,
     pub veteran_family: Option<bool>,
     pub multicultural_family: Option<bool>,
@@ -686,10 +690,10 @@ pub fn hard_exclusion(audience: &Audience, profile: &AudienceProfile) -> Option<
 /// profile. Groups with no profile answer (pregnancy, farming, children)
 /// are always unknown.
 fn group_membership(group: Group, profile: &AudienceProfile) -> RuleVerdict {
-    let by_age = |floor: i32| match profile.age {
-        Some(age) if age >= floor => RuleVerdict::Pass,
-        Some(_) => RuleVerdict::Fail,
-        None => RuleVerdict::Unknown,
+    let by_age = |floor: i32| match (profile.youngest_age.or(profile.age), profile.age) {
+        (Some(youngest), _) if youngest >= floor => RuleVerdict::Pass,
+        (_, Some(oldest)) if oldest < floor => RuleVerdict::Fail,
+        _ => RuleVerdict::Unknown,
     };
     let by_flag = |flag: Option<bool>| match flag {
         Some(true) => RuleVerdict::Pass,
@@ -967,6 +971,7 @@ mod tests {
         };
         let unanswered = AudienceProfile {
             age: Some(26),
+            youngest_age: None,
             has_disability: None,
             veteran_family: None,
             multicultural_family: None,
@@ -1241,7 +1246,40 @@ mod tests {
     }
 
     /// A 24-year-old who answered "no" to every group flag.
+    /// Audit 2026-12-09 #10: an age group whose floor lies between the two
+    /// readings of a bare birth year is unknown; it was decided from the
+    /// 연 나이 (the upper reading) and passed a 59-year-old as 60+.
+    #[test]
+    fn an_age_group_on_the_birth_year_boundary_is_unknown() {
+        let boundary = AudienceProfile {
+            age: Some(60),
+            youngest_age: Some(59),
+            ..NOBODY
+        };
+        assert_eq!(
+            group_membership(Group::Senior, &boundary),
+            RuleVerdict::Unknown
+        );
+        assert_eq!(
+            group_membership(Group::MiddleAged, &boundary),
+            RuleVerdict::Pass
+        );
+        let exact = AudienceProfile {
+            age: Some(60),
+            youngest_age: None,
+            ..NOBODY
+        };
+        assert_eq!(group_membership(Group::Senior, &exact), RuleVerdict::Pass);
+        let younger = AudienceProfile {
+            age: Some(59),
+            youngest_age: Some(58),
+            ..NOBODY
+        };
+        assert_eq!(group_membership(Group::Senior, &younger), RuleVerdict::Fail);
+    }
+
     const NOBODY: AudienceProfile = AudienceProfile {
+        youngest_age: None,
         age: Some(24),
         has_disability: Some(false),
         veteran_family: Some(false),

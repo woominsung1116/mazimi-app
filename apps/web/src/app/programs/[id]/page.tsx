@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { api, ApiError, type ApiProgram, type ApplicationResource, displayTitle, formatBenefit, hasBenefitAmount, resourceMetaLine, safeDestinationUrl, safeResourceUrl } from "@/lib/api";
 import DeadlineBadge from "@/components/DeadlineBadge";
@@ -21,11 +21,19 @@ export default function ProgramDetailPage() {
   // tell which); a saved one stays in 저장한 항목.
   const [gone, setGone] = useState(false);
 
+  const router = useRouter();
+
   useEffect(() => {
     if (!id) return;
     api
       .getProgram(id)
       .then((data) => {
+        // A retired duplicate answers with the programme it was merged
+        // into: the page moves to that id, so every action names it.
+        if (data.id !== id) {
+          router.replace(`/programs/${data.id}`);
+          return;
+        }
         setProgram(data);
         setLoading(false);
       })
@@ -34,7 +42,7 @@ export default function ProgramDetailPage() {
         setError(err.message);
         setLoading(false);
       });
-  }, [id]);
+  }, [id, router]);
 
   if (loading) {
     return (

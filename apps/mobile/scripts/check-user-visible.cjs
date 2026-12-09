@@ -163,6 +163,10 @@ test("copy helpers: particle, largest stated amount, alert days", () => {
   assert.equal(copy.largestStatedAmount(on([{ ...ok, program_type: "corporate_benefit", benefit_amount_monthly: 900000 }])), null, "a corporate amount is no support money");
   assert.equal(copy.largestStatedAmount(on([{ ...ok, program_type: "policy", benefit_amount_monthly: 200000 }, { ...ok, program_type: "scholarship", benefit_amount_semester: 2000000 }])), "학기 200만원", "compared per year, shown in its own unit");
   assert.equal(copy.largestStatedAmount(on([{ ...ok, program_type: "policy", benefit_amount_monthly: 100000, benefit_amount_semester: 2000000 }])), "학기 200만원", "both amounts of one item compared (L1)");
+  // A page (`limit`): the server's largest_amount_item of the whole list counts too.
+  const page = { ...on([{ ...ok, program_type: "policy", benefit_amount_monthly: 100000 }]), largest_amount_item: { ...ok, program_type: "policy", benefit_amount_monthly: 300000 } };
+  assert.equal(copy.largestStatedAmount(page), "월 30만원", "a row beyond the page");
+  assert.equal(copy.largestStatedAmount({ ...page, verified_section_enabled: false }), null, "flag off: never quoted");
   // M6: the hero amount rests on 조건 확인됨 rows only; else the hero keeps the count.
   const mixed = [{ ...ok, program_type: "policy", benefit_amount_monthly: 100000 }, { verified: false, eligibility_status: "pass", program_type: "policy", benefit_amount_monthly: 500000 }];
   assert.equal(copy.largestStatedAmount(on(mixed)), "월 10만원", "an unconfirmed row's amount is not offered");
@@ -241,16 +245,46 @@ test("no unused module keeps its own deadline or income rules (L5)", () => {
   assert.doesNotMatch(fs.readFileSync(path.join(root, "store/onboarding.ts"), "utf8"), /setStep2/, "the legacy setter has no caller");
 });
 
-test("관심 혜택 cards say what the server says: cardStatus of the matching recommendation (L2)", () => {
-  const { savedCardStatus } = load("lib/verifiedSections.ts");
-  const items = [{ program_id: "a", verified: true, eligibility_status: "pass" }, { program_id: "b", verified: false, eligibility_status: "pass" }];
-  assert.equal(savedCardStatus(items, true, "a"), "verified");
-  assert.equal(savedCardStatus(items, true, "b"), "unknown");
-  assert.equal(savedCardStatus(items, false, "a"), "pass", "flag off: never 조건 확인됨");
-  assert.equal(savedCardStatus(items, false, "b"), "pass");
-  assert.equal(savedCardStatus(items, true, "missing"), undefined, "no recommendation: the card's own default");
-  assert.equal(savedCardStatus(undefined, true, "a"), undefined, "recommendations not loaded");
-  assert.match(fs.readFileSync(path.resolve(__dirname, "..", "app/(tabs)/manage.tsx"), "utf8"), /eligibility=\{savedCardStatus\(/);
+test("관심 혜택 cards read each saved row's own status, hidden rows included (L2, round-2 M2)", () => {
+  const { savedStatusEligibility } = load("lib/verifiedSections.ts");
+  const allMet = { status: "all_met", met: 2, total: 2 };
+  assert.deepEqual(savedStatusEligibility({ condition_status: allMet, verified: true }, true), { tone: "verified", label: "모든 확인 조건 충족" });
+  assert.deepEqual(savedStatusEligibility({ condition_status: allMet, verified: true }, false), { tone: "met", label: "모든 확인 조건 충족" }, "flag off: never 조건 확인됨");
+  assert.deepEqual(savedStatusEligibility({ condition_status: { status: "failed" }, verified: false }, true), { tone: "open", label: "신청 조건 미충족" }, "a hidden saved row says it fails, not 직접 확인");
+  assert.equal(savedStatusEligibility(undefined, true), undefined, "statuses not loaded: the card's own default");
+  const manage = fs.readFileSync(path.resolve(__dirname, "..", "app/(tabs)/manage.tsx"), "utf8");
+  assert.match(manage, /useConditionStatuses\(useBenefitProfile\(\), \(saved\.data\?\.items \?\? \[\]\)\.map\(p => p\.id\)\)/);
+  assert.match(manage, /eligibility=\{savedStatusEligibility\(status\?\.statuses\.get\(p\.id\), sectionEnabled\)\}/);
+  assert.doesNotMatch(manage, /useRecommendations\(/, "no whole-list read for the saved rows");
+  // Status reads are per 100-id chunk, so a new page fetches only its own chunk (round-2 M3).
+  const catalogue = fs.readFileSync(path.resolve(__dirname, "..", "lib/catalogue.ts"), "utf8");
+  assert.match(catalogue, /queries: chunks\.map\(chunk => \(\{\s*queryKey: \["recommend", "status", profile, user\?\.id, chunk\]/);
+});
+
+test("the card status line is the server's condition_status, worded in one table (rule 2026-12-09)", () => {
+  const { conditionStatusLabel, cardEligibility, statusEligibility, UNCHECKED_ELIGIBILITY } = load("lib/verifiedSections.ts");
+  assert.equal(conditionStatusLabel({ status: "all_met", met: 2, total: 2 }), "모든 확인 조건 충족");
+  assert.equal(conditionStatusLabel({ status: "failed" }), "신청 조건 미충족");
+  assert.equal(conditionStatusLabel({ status: "partial", met: 3, total: 5 }), "3/5 충족");
+  assert.equal(conditionStatusLabel({ status: "none" }), "신청 조건 직접 확인");
+  // A recommendation: the line from condition_status; only `verified` (flag on) is highlighted.
+  const partial = { verified: false, eligibility_status: "unknown", condition_status: { status: "partial", met: 1, total: 2 } };
+  assert.deepEqual(cardEligibility(partial, true), { tone: "open", label: "1/2 충족" });
+  const verified = { verified: true, eligibility_status: "pass", condition_status: { status: "all_met", met: 2, total: 2 } };
+  assert.deepEqual(cardEligibility(verified, true), { tone: "verified", label: "모든 확인 조건 충족" });
+  assert.deepEqual(cardEligibility(verified, false), { tone: "met", label: "모든 확인 조건 충족" });
+  // An older server without condition_status keeps its own wording.
+  assert.deepEqual(cardEligibility({ verified: false, eligibility_status: "unknown" }, false), { tone: "open", label: "공고 확인 필요" });
+  // Explore: a failed row is shown with its status, never highlighted.
+  assert.deepEqual(statusEligibility({ status: "failed" }), { tone: "open", label: "신청 조건 미충족" });
+  assert.equal(statusEligibility(undefined), undefined);
+  assert.deepEqual(UNCHECKED_ELIGIBILITY, { tone: "open", label: "신청 조건 직접 확인" });
+  // 탐색 asks the status endpoint for the listed rows, not the whole recommendation list.
+  const explore = fs.readFileSync(path.resolve(__dirname, "..", "app/(tabs)/explore.tsx"), "utf8");
+  assert.match(explore, /useConditionStatuses\(profile, items\.map/);
+  assert.doesNotMatch(explore, /useRecommendations\(/);
+  // 홈 asks for the cards it shows.
+  assert.match(fs.readFileSync(path.resolve(__dirname, "..", "app/(tabs)/index.tsx"), "utf8"), /useRecommendations\(profile, HOME_CARDS \+ IMMINENT_QUERY\.per_page\)/);
 });
 
 test("form-fill: one name for the form across header, shared file, 작성 기록 and vault copy (stored title)", () => {

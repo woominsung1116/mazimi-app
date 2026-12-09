@@ -76,6 +76,27 @@ test("deadline_date (KST) wins over timestamps", () => {
   assert.equal(deadline.effectiveDeadline({ deadline_date: "bad", effective_deadline: "2026-11-30T14:59:59Z" }), "2026-11-30T14:59:59Z");
 });
 
+test("home cards never repeat a benefit 마감 임박 already shows", () => {
+  const { notShown } = deadline;
+  const items = ["a", "b", "c", "d", "e", "f"].map(program_id => ({ program_id }));
+  const shown = new Set(["b", "d"]);
+  assert.deepEqual(notShown(items, shown, i => i.program_id, 4).map(i => i.program_id), ["a", "c", "e", "f"]);
+  assert.deepEqual(notShown(items, new Set(), i => i.program_id, 2).map(i => i.program_id), ["a", "b"]);
+  const home = read("app/(tabs)/index.tsx");
+  assert.match(home, /const imminentIds = new Set\(imminent\.map\(p => p\.id\)\)/);
+  assert.match(home, /const topItems = notShown\(recommend\.data\?\.items \?\? \[\], imminentIds,/, "recommendation cards skip 마감 임박");
+  assert.match(home, /const cards = notShown\(.*imminentIds, p => p\.id, HOME_CARDS\)/, "every card list skips 마감 임박");
+  assert.match(home, /useRecommendations\(profile, HOME_CARDS \+ IMMINENT_QUERY\.per_page\)/, "enough candidates stay after the skip");
+});
+
+test("a retired duplicate's link opens the kept programme under its own id (mobile and web)", () => {
+  const detail = read("app/programs/[id].tsx");
+  assert.match(detail, /const resolvedId = query\.data\?\.id;/);
+  assert.match(detail, /if \(resolvedId && resolvedId !== id\) router\.replace\(`\/programs\/\$\{resolvedId\}`\)/, "actions never name the retired id");
+  const web = fs.readFileSync(path.resolve(root, "../web/src/app/programs/[id]/page.tsx"), "utf8");
+  assert.match(web, /if \(data\.id !== id\) \{\s*router\.replace\(`\/programs\/\$\{data\.id\}`\);/);
+});
+
 test("home 마감 임박 keeps only D-0..D-7; 전체 보기 is the deadline-sorted list", () => {
   const { isImminent, IMMINENT_DAYS } = deadline;
   assert.equal(IMMINENT_DAYS, 7);
@@ -346,7 +367,8 @@ test("recommendation rows never fetch the programme one by one; the card body is
   assert.doesNotMatch(card, /data\.(reasons|missing_checks)/, "no sentence built from the match reasons");
   assert.match(read("components/FigmaUI.tsx"), /\{summary \? <Text style=\{ui\.cardSummary\}/);
   const home = read("app/(tabs)/index.tsx");
-  assert.match(home, /\.slice\(0, 4\)/, "home reads at most 4");
+  assert.match(home, /const HOME_CARDS = 4;/, "home shows at most 4");
+  assert.match(home, /notShown\(recommend\.data\?\.items \?\? \[\], imminentIds, item => item\.program_id, HOME_CARDS\)/, "the recommended rows are capped at HOME_CARDS");
   assert.match(home, /loadEach\(summaryIds, api\.getProgram\)/, "only items without a summary are read");
   assert.match(home, /programById\.get\(item\.program_id\) \?\? recommendationCardProgram\(item\)/);
 });

@@ -8,6 +8,7 @@ import { useAuthSession } from "@/lib/session";
 import {
   api,
   ApiError,
+  conditionStatusLabel,
   type ExclusionReason,
   type FilterSummary,
   type RecommendationResult,
@@ -379,23 +380,13 @@ function FilterSummaryCard({ summary }: { summary: FilterSummary }) {
 function RecommendationCard({ item, sectionEnabled = false }: { item: RecommendationItem; sectionEnabled?: boolean }) {
   const officialHref = safeHttpsUrl(item.official_url);
   const checks = sectionEnabled ? remainingLabels(item, true) : item.missing_checks;
-  const scoreLabel =
-    item.match_score >= 90
-      ? "매우 높음"
-      : item.match_score >= 70
-        ? "높음"
-        : item.match_score >= 50
-          ? "보통"
-          : "낮음";
-
-  const scoreColor =
-    item.match_score >= 90
-      ? "bg-green-100 text-green-700"
-      : item.match_score >= 70
-        ? "bg-teal-100 text-teal-700"
-        : item.match_score >= 50
-          ? "bg-yellow-100 text-yellow-700"
-          : "bg-gray-100 text-gray-600";
+  // Counts, never a score: the fit percentage is no eligibility claim (audit 2026-12-09 #7).
+  const statusColor =
+    item.condition_status?.status === "all_met"
+      ? "bg-teal-100 text-teal-700"
+      : item.condition_status?.status === "failed"
+        ? "bg-gray-100 text-gray-500"
+        : "bg-gray-100 text-gray-600";
 
   function formatBenefitAmount(): string {
     // A corporate offer carries no support amount.
@@ -416,9 +407,9 @@ function RecommendationCard({ item, sectionEnabled = false }: { item: Recommenda
           {programTypeLabel(item.program_type)}
         </span>
         <span
-          className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${scoreColor}`}
+          className={`inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium ${statusColor}`}
         >
-          적합도 {scoreLabel}
+          {conditionStatusLabel(item.condition_status)}
         </span>
         {sectionEnabled && item.verified === true && (
           <span className="inline-flex items-center rounded-full bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-700">

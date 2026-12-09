@@ -6,7 +6,7 @@ import Text from "@/components/Text";
 import Tappable from "@/components/Tappable";
 import { fig } from "@/constants/theme";
 import { BenefitCard, CategoryTabs, Dropdown, EmptyState, FigmaIcon, NotificationBell, ScreenHeader, SearchBar, ui } from "@/components/FigmaUI";
-import { cardStatus } from "@/lib/verifiedSections";
+import { statusEligibility } from "@/lib/verifiedSections";
 import { api } from "@/lib/api";
 import { useSchoolSelection } from "@/lib/useSchoolSelection";
 import { PROFILE_RETRY_TOAST, useBenefitProfile, useProfileStatus } from "@/lib/useBenefitProfile";
@@ -16,7 +16,7 @@ import { useMemberAction } from "@/components/MemberAction";
 import { GUEST_LOCAL_REASON } from "@/lib/displayCopy";
 import { findRegion } from "@/constants/regions";
 import { useAuthStore } from "@/store/auth";
-import { useCategorySupport, useRecommendations } from "@/lib/catalogue";
+import { useCategorySupport, useConditionStatuses } from "@/lib/catalogue";
 import { ALL_TAB, CAMPUS_TAB, FIELD_TABS, fieldTab, parseTab, providerTab, tabFromLegacy, tabQuery, type CategoryTab } from "@/constants/fields";
 import { leaveSearch, noteSearch, submitSearch } from "@/lib/analytics";
 import { resultBucket, token } from "@/lib/eventQueue";
@@ -99,12 +99,10 @@ export default function ExploreScreen() {
   const freshCounts = corporateCategories.isPlaceholderData ? undefined : corporateCategories.data;
   const chips = corporateChips(corporateCategories.data, categories, !!freshCounts);
   useEffect(() => { const kept = keptSelection(corporateCategory, freshCounts); if (kept !== corporateCategory) setCorporateCategory(kept); }, [freshCounts, corporateCategory]);
-  const matches = useRecommendations(profile);
-  // Card wording from `verified` while the 조건 확인됨 section is on, else from eligibility_status as before.
-  const sectionEnabled = matches.data?.verified_section_enabled === true;
-  const statusById = new Map(matches.data?.items.map(p => [p.program_id, cardStatus(p, sectionEnabled)]));
-  const statusOf = (id: string) => statusById.get(id) ?? "unknown";
   const items = (localOnly && !profile && !campus ? [] : loaded).filter((p, i, list) => list.findIndex(other => other.id === p.id) === i);
+  // Every listed row shows the server's status for the saved profile, a failed one included (rule 2026-12-09).
+  const statuses = useConditionStatuses(profile, items.map(p => p.id));
+  const statusOf = (id: string) => statusEligibility(statuses?.statuses.get(id)?.condition_status);
   const loadMore = () => { if (programs.hasNextPage && !programs.isFetchingNextPage) void programs.fetchNextPage(); };
   const regionLabel = profile ? findRegion(profile.region_code)?.label : undefined;
   const targetOptions = [{ label: "전체", value: "" }, { label: regionLabel ? `내 지역 (${regionLabel})` : "내 지역", value: "local", description: profile ? undefined : profilePending ? "저장된 조건을 불러오고 있어요" : "조건을 입력하면 선택할 수 있어요" }];

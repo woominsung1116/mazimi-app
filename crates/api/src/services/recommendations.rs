@@ -10,8 +10,8 @@ use mazimi_core::audience::{self, AudienceExclusion, AudienceProfile, AudienceTe
 use mazimi_core::condition_review::overrides::{self, CodeColumns, CodeOverride};
 use mazimi_core::condition_review::{self, Assessment, ServeFacts};
 use mazimi_core::models::{
-    ConditionCounts, EligibilityRule, ExclusionReason, FilterSummary, ProfileInput, Program,
-    RecommendScope, RecommendationItem, RecommendationResult, UserProfile,
+    ConditionCounts, ConditionStatus, EligibilityRule, ExclusionReason, FilterSummary,
+    ProfileInput, Program, RecommendScope, RecommendationItem, RecommendationResult, UserProfile,
     UNVERIFIED_CONDITIONS_LABEL,
 };
 use mazimi_core::rule_engine::{self, RankSignals, RuleEvalResult, RuleVerdict};
@@ -22,17 +22,22 @@ use super::condition_reviews::ReviewFacts;
 
 /// POST /api/v1/recommend/preview
 /// Returns recommendations based on profile input without requiring login.
+/// `limit`: serve the first N items ([`preview_page`]). `cached`: keep the
+/// list in the result cache (members only: anonymous inputs are anyone's,
+/// and must not be able to evict the members' lists).
 pub async fn preview(
     pool: &PgPool,
     input: ProfileInput,
     scope: RecommendScope,
+    limit: Option<usize>,
+    cached: bool,
 ) -> Result<RecommendationResult, (StatusCode, Json<Value>)> {
     let mut tx = pool.begin().await.map_err(crate::errors::internal_error)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await
         .map_err(crate::errors::internal_error)?;
-    let result = preview_on(&mut tx, input, scope).await?;
+    let result = preview_page(&mut tx, input, scope, &[], &[], limit, cached).await?;
     tx.commit().await.map_err(crate::errors::internal_error)?;
     Ok(result)
 }
@@ -50,14 +55,177 @@ pub(super) async fn preview_on(
 /// profile fields the question `assumed` ([`evaluate_assumed`]).
 pub(super) async fn preview_with(
     connection: &mut sqlx::PgConnection,
-    mut input: ProfileInput,
+    input: ProfileInput,
     scope: RecommendScope,
     requested: &[youth_fit::Target],
     assumed: &[&str],
 ) -> Result<RecommendationResult, (StatusCode, Json<Value>)> {
-    let now = Utc::now();
-    super::profile_validation::normalize_profile(&mut input)?;
+    preview_page(connection, input, scope, requested, assumed, None, true).await
+}
 
+/// [`preview_with`] serving the first `limit` items of the list (all when
+/// `None`). The totals, sums, counts and filter summary always describe
+/// the whole list, so a page of four still says how many there are.
+pub(crate) async fn preview_page(
+    connection: &mut sqlx::PgConnection,
+    input: ProfileInput,
+    scope: RecommendScope,
+    requested: &[youth_fit::Target],
+    assumed: &[&str],
+    limit: Option<usize>,
+    cached: bool,
+) -> Result<RecommendationResult, (StatusCode, Json<Value>)> {
+    let now = Utc::now();
+    let (input, school_id) = prepare_input(&mut *connection, input).await?;
+    let snapshot = super::recommendation_cache::snapshot(&mut *connection)
+        .await
+        .map_err(crate::errors::internal_error)?;
+    let evaluated = evaluated(
+        &snapshot,
+        &input,
+        school_id.as_deref(),
+        scope,
+        requested,
+        assumed,
+        now,
+        cached,
+    );
+    let section_enabled = evaluated.section_enabled;
+    let all = &evaluated.items;
+
+    // A corporate offer's amounts are no support money (pays_support). The
+    // sums add only "조건 확인됨" rows: a total over rows left 확인 필요 would
+    // claim money the user may not get (audit L8, FACT-20261007-002).
+    let paid = |i: &&RecommendationItem| {
+        mazimi_core::pays_support(&i.program_type) && evidence_level(i) == EvidenceLevel::Verified
+    };
+    let estimated_monthly: i64 = all
+        .iter()
+        .filter(paid)
+        .filter_map(|i| i.benefit_amount_monthly)
+        .map(|v| v as i64)
+        .sum();
+    let estimated_semester: i64 = all
+        .iter()
+        .filter(paid)
+        .filter_map(|i| i.benefit_amount_semester)
+        .map(|v| v as i64)
+        .sum();
+    // The largest stated amount the sums count, served whatever the limit
+    // (the home hero shows it next to a page of four).
+    let yearly = |i: &RecommendationItem| {
+        (i.benefit_amount_monthly.unwrap_or(0) as i64 * 12)
+            .max(i.benefit_amount_semester.unwrap_or(0) as i64 * 2)
+    };
+    let largest_amount_item = all
+        .iter()
+        .filter(paid)
+        .filter(|i| yearly(i) > 0)
+        .max_by_key(|i| yearly(i))
+        .cloned();
+    let total = all.len();
+    let verified_count = all.iter().filter(|item| item.verified).count();
+
+    let mut items: Vec<RecommendationItem> = all
+        .iter()
+        .take(limit.unwrap_or(usize::MAX))
+        .cloned()
+        .collect();
+    hydrate(&mut *connection, &snapshot, &mut items)
+        .await
+        .map_err(crate::errors::internal_error)?;
+
+    Ok(RecommendationResult {
+        total_available: total,
+        estimated_monthly,
+        estimated_semester,
+        items,
+        filter_summary: evaluated.filter_summary.clone(),
+        scope,
+        verified_count,
+        verified_section_enabled: section_enabled,
+        largest_amount_item,
+    })
+}
+
+/// The card status of each of `ids` for `input`, as the full ("전체 혜택")
+/// list decides them: a listed row's [`ConditionCounts::status`], a row
+/// hidden by a condition the profile contradicts `failed`, any other row
+/// (closed, not yet open, unreadable, hidden for a reason that is no
+/// condition) `none` (audit 2026-12-09 #1: explore shows every row's own
+/// status, never a default).
+/// Also returns, per id, whether the row is listed 조건 확인됨 (`verified`),
+/// and whether the server sorts those first (`verified_section_enabled`).
+pub(crate) async fn condition_statuses(
+    connection: &mut sqlx::PgConnection,
+    input: ProfileInput,
+    ids: &[Uuid],
+) -> Result<(Vec<(Uuid, ConditionStatus, bool)>, bool), (StatusCode, Json<Value>)> {
+    let now = Utc::now();
+    let (input, school_id) = prepare_input(&mut *connection, input).await?;
+    let snapshot = super::recommendation_cache::snapshot(&mut *connection)
+        .await
+        .map_err(crate::errors::internal_error)?;
+    let evaluated = evaluated(
+        &snapshot,
+        &input,
+        school_id.as_deref(),
+        RecommendScope::All,
+        &[],
+        &[],
+        now,
+        true,
+    );
+    let listed: HashMap<Uuid, &RecommendationItem> = evaluated
+        .items
+        .iter()
+        .map(|item| (item.program_id, item))
+        .collect();
+    let rows = ids
+        .iter()
+        .map(|id| {
+            let byte = snapshot
+                .index
+                .get(id)
+                .and_then(|&i| evaluated.statuses.get(i).copied());
+            match (byte, listed.get(id)) {
+                (Some(LISTED), Some(item)) => (*id, item.conditions.status(), item.verified),
+                (Some(HIDDEN_FAILED), _) => (*id, ConditionStatus::Failed, false),
+                _ => (*id, ConditionStatus::None, false),
+            }
+        })
+        .collect();
+    Ok((rows, evaluated.section_enabled))
+}
+
+/// The status a row hidden for `reason` shows where it is still listed
+/// (explore): `failed` only when a condition of the row was evaluated and
+/// the profile contradicts it. A reason read from a classifier or a
+/// demotion (who the row is reserved for, an applicant class) or from the
+/// row's own state is no evaluated condition: `none`.
+pub(crate) fn hidden_status(reason: ExclusionReason) -> ConditionStatus {
+    match reason {
+        ExclusionReason::Age
+        | ExclusionReason::Region
+        | ExclusionReason::School
+        | ExclusionReason::Enrollment
+        | ExclusionReason::Income
+        | ExclusionReason::HardRule => ConditionStatus::Failed,
+        ExclusionReason::NotOpen
+        | ExclusionReason::ScopeUnconfirmed
+        | ExclusionReason::RuleUnavailable
+        | ExclusionReason::NotIndividual
+        | ExclusionReason::TargetGroup
+        | ExclusionReason::OutsideYouthScope => ConditionStatus::None,
+    }
+}
+
+/// The input normalized and its school resolved: `(input, school id)`.
+async fn prepare_input(
+    connection: &mut sqlx::PgConnection,
+    mut input: ProfileInput,
+) -> Result<(ProfileInput, Option<String>), (StatusCode, Json<Value>)> {
+    super::profile_validation::normalize_profile(&mut input)?;
     // A university-only offer is not a nationwide offer simply because it
     // carries no geographic restriction. Resolve the selected school against
     // the same catalogue used by the campus tab; arbitrary text unlocks none.
@@ -70,193 +238,176 @@ pub(super) async fn preview_with(
     if let Some((_, name)) = &selected_school {
         input.school_name = Some(name.clone());
     }
+    Ok((input, selected_school.map(|(id, _)| id)))
+}
 
-    // The published catalogue, flagged with whether the user can act on it
-    // at this request's clock. Every row is decided once by `evaluate`
-    // (structural checks shared with the assistant's explanation, then the
-    // hard filter), so the filter summary counts exactly what the list hides.
-    // Only decision columns are read here; display text is loaded below for
-    // the listed rows alone.
-    //
-    // Exclude-only narrowing (review 2026-10-21 M21): a row limited to other
-    // sidos is hidden by the structural gate whatever else it says, unless an
-    // `S-` code override replaces one of its checks. Such rows are only
-    // counted in SQL by the reason a full read gives them (below), never
-    // read with notice text, so the list and its summary stay what a full
-    // read gives.
-    let region = mazimi_core::canonical_region_code(&input.region_code);
-    let elsewhere = format!("COALESCE(({ELSEWHERE_SQL}), false)");
-    let available = mazimi_core::currently_available_sql("", "$1");
-    let catalogue = sqlx::query_as::<_, CatalogueRow>(&format!(
-        r#"
-        SELECT {decision}, {raw} AS raw_payload, university_id,
-               ({available}) AS currently_available, {AUDIENCE_COLUMNS}, {YOUTH_FIT_COLUMNS},
-               {categories}
-        FROM current_programs
-        WHERE NOT {elsewhere}
-        ORDER BY LEAST(benefit_valid_until, deadline_at, application_end_at) ASC NULLS LAST, id ASC
-        "#,
-        decision = decision_columns(),
-        raw = super::evidence::LIST_RAW_PAYLOAD_SQL,
-        categories = mazimi_core::categories::columns_sql("current_programs"),
-    ))
-    .bind(now)
-    .bind(region)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(crate::errors::internal_error)?;
-    // Rows of other sidos are only counted, by the reason a full read gives
-    // them: not open first, then a failed age check under every reading of
-    // the age ([`rule_engine::age_gate_for`]: one with a date of birth, both
-    // readings of a bare birth year), else their region. Counted on today:
-    // these rows are never shown, so their notice windows are not read.
-    let ages = rule_engine::ages(
-        input.birth_year,
-        input.birth_date,
-        &rule_engine::AgeBasis::on(mazimi_core::seoul_date(now)),
-    );
-    let (younger, older) = ages;
-    let outside = |age: &str| {
-        format!(
-            "((min_age IS NOT NULL AND {age} < min_age) OR (max_age IS NOT NULL AND {age} > max_age))"
-        )
-    };
-    let age_fails = format!("({} AND {})", outside("$3"), outside("$4"));
-    let (elsewhere_not_open, elsewhere_age, elsewhere_region) =
-        sqlx::query_as::<_, (i64, i64, i64)>(&format!(
-            "SELECT count(*) FILTER (WHERE NOT ({available})),
-                    count(*) FILTER (WHERE ({available}) AND {age_fails}),
-                    count(*) FILTER (WHERE ({available}) AND NOT {age_fails})
-             FROM current_programs WHERE {elsewhere}"
-        ))
-        .bind(now)
-        .bind(region)
-        .bind(younger)
-        .bind(older)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(crate::errors::internal_error)?;
-    // Reviewed applicant classes, read in the same snapshot. Applied after
-    // the text rules, so a review only hides or demotes what they list.
-    let reviewed = super::applicant_reviews::effects(&mut *connection, None)
-        .await
-        .map_err(crate::errors::internal_error)?;
-    // Reviewed widenings of code rules (current reviews only), so an
-    // overridden age, region, district or enrollment rule does not hide
-    // the row in the structural pass below. `evaluate_ranked` applies the
-    // same overrides from the review it loads.
-    // Only the rows read above can be listed; overrides of the others are
-    // not needed (their `S-` overrides kept them in that read).
-    let catalogue_ids: Vec<Uuid> = catalogue.iter().map(|row| row.program.id).collect();
-    let code_overrides =
-        super::condition_reviews::load_overrides(&mut *connection, Some(&catalogue_ids))
-            .await
-            .map_err(crate::errors::internal_error)?;
-    let school_id = selected_school.as_ref().map(|(id, _)| id.as_str());
-    let profile = structural_profile(&input, school_id);
-    let audience_profile = audience_profile(&input, mazimi_core::seoul_year(now));
-    let mut decisions: Vec<Result<bool, ExclusionReason>> = Vec::with_capacity(catalogue.len());
-    for (reason, count) in [
-        (ExclusionReason::NotOpen, elsewhere_not_open),
-        (ExclusionReason::Age, elsewhere_age),
-        (ExclusionReason::Region, elsewhere_region),
-    ] {
-        decisions.extend(std::iter::repeat_n(Err(reason), count as usize));
+/// One list, decided over a snapshot: ranked items (display text not yet
+/// read), the filter summary and the status of every catalogue row.
+pub(crate) struct Evaluated {
+    pub items: Vec<RecommendationItem>,
+    pub filter_summary: FilterSummary,
+    /// Each catalogue row's status, aligned with the snapshot's rows:
+    /// [`HIDDEN_NONE`], [`HIDDEN_FAILED`] or [`LISTED`] (the item's own
+    /// counts decide it). One byte a row instead of a map.
+    pub statuses: Vec<u8>,
+    pub section_enabled: bool,
+}
+
+const HIDDEN_NONE: u8 = 0;
+const HIDDEN_FAILED: u8 = 1;
+const LISTED: u8 = 2;
+
+impl super::recommendation_cache::Weight for Evaluated {
+    /// An estimate: the items with their text, the status bytes.
+    fn weight(&self) -> usize {
+        let opt = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+        let text = |item: &RecommendationItem| {
+            item.title.len()
+                + item.title_display.len()
+                + opt(&item.provider_name)
+                + opt(&item.official_url)
+                + item.reasons.iter().map(String::len).sum::<usize>()
+                + item.missing_checks.iter().map(String::len).sum::<usize>()
+                + item
+                    .remaining_checks
+                    .iter()
+                    .map(|c| {
+                        std::mem::size_of_val(c)
+                            + c.kind.len()
+                            + c.label.len()
+                            + c.question_id.as_ref().map_or(0, String::len)
+                    })
+                    .sum::<usize>()
+        };
+        std::mem::size_of::<Self>()
+            + self.statuses.len()
+            + self
+                .items
+                .iter()
+                .map(|item| std::mem::size_of::<RecommendationItem>() + text(item) + 256)
+                .sum::<usize>()
     }
-    let mut programs: Vec<(&CatalogueRow, bool, audience::Membership)> = Vec::new();
-    for row in &catalogue {
-        if !row.currently_available {
-            decisions.push(Err(ExclusionReason::NotOpen));
-            continue;
-        }
-        // Same structural gate `evaluate` starts with; checked here too so
-        // rules are only loaded for rows it does not already exclude. Only
-        // `S-` overrides matter here; they read the programme's columns.
-        let applied = code_overrides
-            .get(&row.program.id)
-            .map(|list| overrides::applicable(list, &CodeColumns::of(&row.program, None)))
-            .unwrap_or_default();
-        if let Err(reason) = overrides::structural_gate(
-            &row.program,
-            row.university_id.as_deref(),
-            &profile,
-            &input,
-            &applied,
-            mazimi_core::seoul_date(now),
-        ) {
-            decisions.push(Err(reason));
-            continue;
-        }
-        let facts = row.facts(reviewed.get(&row.program.id).copied());
-        match row_gates(&facts, &input, &audience_profile, scope, requested) {
-            Err(reason) => decisions.push(Err(reason)),
-            Ok((youth, membership)) => programs.push((row, youth, membership)),
-        }
-    }
+}
 
-    // Batch-load all eligibility_rules for the remaining programs in one
-    // query. Keyed by program_id; a program may have at most one active rule row.
-    let program_ids: Vec<Uuid> = programs.iter().map(|(p, ..)| p.program.id).collect();
-
-    let eligibility_rules: HashMap<Uuid, EligibilityRule> = if program_ids.is_empty() {
-        HashMap::new()
-    } else {
-        sqlx::query_as::<_, EligibilityRule>(
-            r#"
-            SELECT DISTINCT ON (program_id) *
-            FROM eligibility_rules
-            WHERE program_id = ANY($1)
-            ORDER BY program_id, version DESC
-            "#,
-        )
-        .bind(&program_ids)
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(crate::errors::internal_error)?
-        .into_iter()
-        .map(|r| (r.program_id, r))
-        .collect()
-    };
-
-    // Condition and applicant reviews of the remaining rows, in the same
-    // snapshot (plan "verified conditions" §1.1).
-    let review_facts = super::condition_reviews::load(&mut *connection, &program_ids)
-        .await
-        .map_err(crate::errors::internal_error)?;
-
+/// [`evaluate_snapshot`] through the result cache: the same profile,
+/// request and generation on the same Seoul day reuse one list until the
+/// snapshot's next opening or closing moment.
+#[allow(clippy::too_many_arguments)]
+fn evaluated(
+    snapshot: &super::recommendation_cache::Snapshot,
+    input: &ProfileInput,
+    school_id: Option<&str>,
+    scope: RecommendScope,
+    requested: &[youth_fit::Target],
+    assumed: &[&str],
+    now: DateTime<Utc>,
+    cached: bool,
+) -> std::sync::Arc<Evaluated> {
+    use super::recommendation_cache::{ResultCache, ResultKey};
+    static RESULTS: std::sync::LazyLock<ResultCache<Evaluated>> =
+        std::sync::LazyLock::new(ResultCache::new);
     let section_enabled = verified_section_enabled();
-    let persona = persona(&input);
+    let request =
+        format!("{input:?}|{school_id:?}|{scope:?}|{requested:?}|{assumed:?}|{section_enabled}");
+    let key = ResultKey::new(&request, snapshot.generation, mazimi_core::seoul_date(now));
+    if let Some(hit) = RESULTS.get(&key, &request, now) {
+        return hit;
+    }
+    let value = std::sync::Arc::new(evaluate_snapshot(
+        snapshot,
+        input,
+        school_id,
+        scope,
+        requested,
+        assumed,
+        now,
+        section_enabled,
+    ));
+    if cached {
+        RESULTS.put(key, request, snapshot.valid_until(now), value.clone());
+    }
+    value
+}
+
+/// Decide every catalogue row of `snapshot` for `input` at `now`. Every
+/// row is decided once by the same steps (availability, the structural
+/// gate with its `S-` overrides, the audience and youth_fit gates, then
+/// [`evaluate_assumed`]), so the filter summary counts exactly what the
+/// list hides.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_snapshot(
+    snapshot: &super::recommendation_cache::Snapshot,
+    input: &ProfileInput,
+    school_id: Option<&str>,
+    scope: RecommendScope,
+    requested: &[youth_fit::Target],
+    assumed: &[&str],
+    now: DateTime<Utc>,
+    section_enabled: bool,
+) -> Evaluated {
+    let profile = structural_profile(input, school_id);
+    let audience_profile = audience_profile(input, mazimi_core::seoul_date(now));
+    let persona = persona(input);
+    let mut decisions: Vec<Result<bool, ExclusionReason>> = Vec::with_capacity(snapshot.rows.len());
+    let mut statuses: Vec<u8> = Vec::with_capacity(snapshot.rows.len());
     let mut items: Vec<(f64, RecommendationItem)> = Vec::new();
-    let mut listed: Vec<(&Program, Option<&Value>)> = Vec::new();
     // Reviewed `indirect`: an institution applies, the user takes part
     // through it.
     let mut indirect: HashSet<Uuid> = HashSet::new();
-    for (row, youth, membership) in &programs {
-        let rule = eligibility_rules.get(&row.program.id);
-        let relevance = Relevance {
-            youth: *youth,
-            youth_title: audience::youth_title(&row.program.title),
-            persona: audience::persona_match(
-                &persona,
-                &row.program.program_type,
-                &row.program.title,
-            ),
-        };
-        let decision = evaluate_assumed(
-            &row.program,
-            row.university_id.as_deref(),
-            &input,
-            school_id,
-            rule,
-            membership,
-            relevance,
-            ReviewContext {
-                facts: review_facts.get(&row.program.id),
-                now,
-                section_enabled,
-            },
-            assumed,
-        );
+    for cached in &snapshot.rows {
+        let row = &cached.row;
+        let id = row.program.id;
+        let applicant = snapshot.applicant.get(&id).copied();
+        let decision = (|| {
+            if !row.program.is_currently_available(now) {
+                return Err(ExclusionReason::NotOpen);
+            }
+            // Same structural gate `evaluate_assumed` starts with; checked
+            // here first so the audience gates read only rows it keeps. Only
+            // `S-` overrides matter here; they read the programme's columns.
+            let applied = snapshot
+                .overrides
+                .get(&id)
+                .map(|list| overrides::applicable(list, &CodeColumns::of(&row.program, None)))
+                .unwrap_or_default();
+            overrides::structural_gate(
+                &row.program,
+                row.university_id.as_deref(),
+                &profile,
+                input,
+                &applied,
+                mazimi_core::seoul_date(now),
+            )?;
+            let facts = row
+                .gate
+                .facts_classified(&row.program, applicant, &cached.audience);
+            let (youth, membership) =
+                row_gates(&facts, input, &audience_profile, scope, requested)?;
+            let relevance = Relevance {
+                youth,
+                youth_title: audience::youth_title(&row.program.title),
+                persona: audience::persona_match(
+                    &persona,
+                    &row.program.program_type,
+                    &row.program.title,
+                ),
+            };
+            evaluate_assumed(
+                &row.program,
+                row.university_id.as_deref(),
+                input,
+                school_id,
+                snapshot.rules.get(&id).map(|r| &**r),
+                &membership,
+                relevance,
+                ReviewContext {
+                    facts: snapshot.reviews.get(&id).map(|r| &**r),
+                    now,
+                    section_enabled,
+                },
+                assumed,
+            )
+        })();
         // Confirmed in the summary = what a client may rest on (audit M1).
         decisions.push(
             decision
@@ -264,90 +415,104 @@ pub(super) async fn preview_with(
                 .map(|(_, item)| evidence_level(item) == EvidenceLevel::Verified)
                 .map_err(|reason| *reason),
         );
+        statuses.push(match &decision {
+            Ok(_) => LISTED,
+            Err(reason) if hidden_status(*reason) == ConditionStatus::Failed => HIDDEN_FAILED,
+            Err(_) => HIDDEN_NONE,
+        });
         if let Ok(mut item) = decision {
             item.1.categories = row.categories.clone().into();
-            if reviewed.get(&row.program.id) == Some(&ReviewEffect::Demote) {
+            if applicant == Some(ReviewEffect::Demote) {
                 // A reviewed row may already carry the note from its
                 // remaining checks; it is listed once, first.
                 item.1.missing_checks.retain(|check| check != INDIRECT_NOTE);
                 item.1.missing_checks.insert(0, INDIRECT_NOTE.to_owned());
-                indirect.insert(row.program.id);
+                indirect.insert(id);
             }
-            listed.push((&row.program, rule.and_then(|r| r.hard_filter_json.as_ref())));
             items.push(item);
         }
     }
-    let filter_summary = FilterSummary::tally(decisions);
-
-    let mut evidence = super::evidence::load(&mut *connection, &listed)
-        .await
-        .map_err(crate::errors::internal_error)?;
-    let listed_ids: Vec<Uuid> = items.iter().map(|(_, item)| item.program_id).collect();
-    // Display text of the listed rows only (the decision read carries none).
-    let mut guides: HashMap<Uuid, GuideText> = sqlx::query_as::<_, GuideText>(
-        "SELECT id, application_method, submission_documents, screening_method, summary
-         FROM programs WHERE id = ANY($1)",
-    )
-    .bind(&listed_ids)
-    .fetch_all(&mut *connection)
-    .await
-    .map_err(crate::errors::internal_error)?
-    .into_iter()
-    .map(|guide| (guide.0, guide))
-    .collect();
-    for (_, item) in &mut items {
-        if let Some((_, method, documents, screening, summary)) = guides.remove(&item.program_id) {
-            item.application_method = method;
-            item.submission_documents = documents;
-            item.screening_method = screening;
-            // The card body (audit M6).
-            item.summary_display = card_summary(summary.as_deref());
-        }
-        item.evidence = evidence
-            .remove(&item.program_id)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|e| e.check.is_eligibility())
-            .collect();
-    }
-
     rank_items(&mut items, &indirect, section_enabled);
+    Evaluated {
+        items: items.into_iter().map(|(_, item)| item).collect(),
+        filter_summary: FilterSummary::tally(decisions),
+        statuses,
+        section_enabled,
+    }
+}
 
-    let items: Vec<RecommendationItem> = items.into_iter().map(|(_, item)| item).collect();
-
-    // A corporate offer's amounts are no support money (pays_support). The
-    // sums add only "조건 확인됨" rows: a total over rows left 확인 필요 would
-    // claim money the user may not get (audit L8, FACT-20261007-002).
-    let paid = |i: &&RecommendationItem| {
-        mazimi_core::pays_support(&i.program_type) && evidence_level(i) == EvidenceLevel::Verified
+/// Put each item's display text and citations on it, read once per row of
+/// the snapshot (the decision read carries none).
+async fn hydrate(
+    connection: &mut sqlx::PgConnection,
+    snapshot: &super::recommendation_cache::Snapshot,
+    items: &mut [RecommendationItem],
+) -> Result<(), sqlx::Error> {
+    use super::recommendation_cache::Hydration;
+    let missing: Vec<Uuid> = {
+        let cached = snapshot.hydration.lock().expect("hydration lock");
+        items
+            .iter()
+            .map(|item| item.program_id)
+            .filter(|id| !cached.contains_key(id))
+            .collect()
     };
-    let estimated_monthly: i64 = items
-        .iter()
-        .filter(paid)
-        .filter_map(|i| i.benefit_amount_monthly)
-        .map(|v| v as i64)
-        .sum();
-
-    let estimated_semester: i64 = items
-        .iter()
-        .filter(paid)
-        .filter_map(|i| i.benefit_amount_semester)
-        .map(|v| v as i64)
-        .sum();
-
-    let total = items.len();
-    let verified_count = items.iter().filter(|item| item.verified).count();
-
-    Ok(RecommendationResult {
-        total_available: total,
-        estimated_monthly,
-        estimated_semester,
-        items,
-        filter_summary,
-        scope,
-        verified_count,
-        verified_section_enabled: section_enabled,
-    })
+    if !missing.is_empty() {
+        let listed: Vec<(&Program, Option<&Value>)> = missing
+            .iter()
+            .filter_map(|id| {
+                let row = snapshot.row(*id)?;
+                let rule = snapshot.rules.get(id);
+                Some((
+                    &row.row.program,
+                    rule.and_then(|r| r.hard_filter_json.as_ref()),
+                ))
+            })
+            .collect();
+        let mut evidence = super::evidence::load(&mut *connection, &listed).await?;
+        let guides: Vec<GuideText> = sqlx::query_as(
+            "SELECT id, application_method, submission_documents, screening_method, summary
+             FROM programs WHERE id = ANY($1)",
+        )
+        .bind(&missing)
+        .fetch_all(&mut *connection)
+        .await?;
+        let mut guides: HashMap<Uuid, GuideText> =
+            guides.into_iter().map(|guide| (guide.0, guide)).collect();
+        let mut cached = snapshot.hydration.lock().expect("hydration lock");
+        for id in missing {
+            let (_, application_method, submission_documents, screening_method, summary) =
+                guides.remove(&id).unwrap_or((id, None, None, None, None));
+            cached.insert(
+                id,
+                std::sync::Arc::new(Hydration {
+                    application_method,
+                    submission_documents,
+                    screening_method,
+                    summary,
+                    evidence: evidence
+                        .remove(&id)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|e| e.check.is_eligibility())
+                        .collect(),
+                }),
+            );
+        }
+    }
+    let cached = snapshot.hydration.lock().expect("hydration lock");
+    for item in items {
+        let Some(h) = cached.get(&item.program_id) else {
+            continue;
+        };
+        item.application_method = h.application_method.clone();
+        item.submission_documents = h.submission_documents.clone();
+        item.screening_method = h.screening_method.clone();
+        // The card body (audit M6).
+        item.summary_display = card_summary(h.summary.as_deref());
+        item.evidence = h.evidence.clone();
+    }
+    Ok(())
 }
 
 /// `VERIFIED_SECTION_ENABLED` (default off): whether clients may render the
@@ -490,14 +655,13 @@ const YOUTH_FIT_COLUMNS: &str = "\
 /// membership's checks with the structural ones, so a reserved row's status
 /// never exceeds them.
 fn audience_gate(
-    text: &AudienceText,
+    mut audience: audience::Audience,
     holder: Option<mazimi_core::holder::Holder>,
     holder_unreadable: bool,
     tier: Option<youth_fit::Tier>,
     profile: &AudienceProfile,
     scope: RecommendScope,
 ) -> Result<(bool, audience::Membership), ExclusionReason> {
-    let mut audience = audience::classify(text);
     audience.holder = holder;
     audience.holder_unreadable = holder_unreadable;
     match audience::hard_exclusion(&audience, profile) {
@@ -519,6 +683,9 @@ fn audience_gate(
 /// and condition reviews.
 pub(crate) struct RowFacts<'a> {
     pub audience: AudienceText<'a>,
+    /// [`audience::classify`] of `audience`, when already read (the
+    /// catalogue snapshot classifies each row once, not per request).
+    pub classified: Option<&'a audience::Audience>,
     /// The stored youth_fit verdict and target ([`YOUTH_FIT_COLUMNS`]).
     pub youth_fit: Option<&'a str>,
     pub youth_fit_target: Option<&'a str>,
@@ -556,8 +723,12 @@ fn row_gates(
     scope: RecommendScope,
     requested: &[youth_fit::Target],
 ) -> Result<(bool, audience::Membership), ExclusionReason> {
+    let classified = facts
+        .classified
+        .cloned()
+        .unwrap_or_else(|| audience::classify(&facts.audience));
     let (youth, membership) = audience_gate(
-        &facts.audience,
+        classified,
         facts.holder,
         facts.holder_unreadable,
         facts.tier(),
@@ -611,7 +782,7 @@ pub(crate) fn decide(
     if !prog.is_currently_available(review.now) {
         return Err(ExclusionReason::NotOpen);
     }
-    let profile = audience_profile(input, mazimi_core::seoul_year(review.now));
+    let profile = audience_profile(input, mazimi_core::seoul_date(review.now));
     let (youth, membership) = row_gates(facts, input, &profile, RecommendScope::All, &[])?;
     let (_, item) = evaluate_ranked(
         prog,
@@ -753,7 +924,7 @@ pub(crate) fn youth_fit_gate_profile(
 
 /// [`youth_fit_gate_profile`] of a preview input at the Seoul clock.
 pub(crate) fn youth_fit_gate_for(input: &ProfileInput) -> youth_fit::GateProfile {
-    let profile = audience_profile(input, mazimi_core::seoul_year(Utc::now()));
+    let profile = audience_profile(input, mazimi_core::seoul_date(Utc::now()));
     youth_fit_gate_profile(input, &profile)
 }
 
@@ -805,18 +976,27 @@ pub(crate) fn program_membership(
 /// The audience facts of a saved profile (none answered without one).
 pub(crate) fn saved_audience_profile(
     profile: Option<&UserProfile>,
-    current_year: i32,
+    today: chrono::NaiveDate,
 ) -> AudienceProfile {
     profile
         .cloned()
         .and_then(super::benefit_assistant::bundles::profile_input)
-        .map(|input| audience_profile(&input, current_year))
+        .map(|input| audience_profile(&input, today))
         .unwrap_or_default()
 }
 
-pub(crate) fn audience_profile(input: &ProfileInput, current_year: i32) -> AudienceProfile {
+/// The audience facts of a profile on `today` (Seoul). The age is both
+/// readings of the 만 나이 ([`rule_engine::ages`]): an age group whose floor
+/// lies between them is unknown (audit 2026-12-09 #10).
+pub(crate) fn audience_profile(input: &ProfileInput, today: chrono::NaiveDate) -> AudienceProfile {
+    let (youngest, oldest) = rule_engine::ages(
+        input.birth_year,
+        input.birth_date,
+        &rule_engine::AgeBasis::on(today),
+    );
     AudienceProfile {
-        age: Some(current_year - input.birth_year),
+        age: Some(oldest),
+        youngest_age: Some(youngest),
         has_disability: input.has_disability,
         veteran_family: input.veteran_family,
         multicultural_family: input.is_multicultural_family,
@@ -870,21 +1050,6 @@ impl Relevance {
         youth + persona + district
     }
 }
-
-/// Rows limited to other sidos than the profile's (`$2`, its canonical
-/// region; never true when `NULL`) with no `S-` code override that could
-/// replace their age or region check. The structural gate hides each one:
-/// its region check fails and no override removes it. A `regions` entry
-/// `unknown` is an unresolved scope with its own reason, so it stays out.
-const ELSEWHERE_SQL: &str = "$2::text IS NOT NULL \
-    AND cardinality(regions) > 0 \
-    AND NOT ('unknown' = ANY(regions)) \
-    AND NOT ($2::text = ANY(regions)) \
-    AND NOT EXISTS (SELECT 1 FROM program_condition_reviews r \
-        WHERE r.source_type = current_programs.source_type \
-          AND r.source_id = current_programs.source_id \
-          AND r.code_overrides IS NOT NULL \
-          AND jsonb_path_exists(r.code_overrides, '$[*] ? (@.target starts with \"S-\")'))";
 
 /// Number of canonical sido keys; a programme listing all of them is
 /// nationwide, not regional.
@@ -963,16 +1128,33 @@ type GuideText = (
     Option<String>,
 );
 
+/// One catalogue row as the list reads it ([`catalogue_columns`]).
 #[derive(sqlx::FromRow)]
-struct CatalogueRow {
+pub(crate) struct CatalogueRow {
     #[sqlx(flatten)]
-    program: Program,
-    university_id: Option<String>,
-    currently_available: bool,
+    pub program: Program,
+    pub university_id: Option<String>,
     #[sqlx(flatten)]
-    gate: GateColumns,
+    pub gate: GateColumns,
     #[sqlx(flatten)]
-    categories: mazimi_core::categories::CategoryRow,
+    pub categories: mazimi_core::categories::CategoryRow,
+}
+
+/// The columns of a [`CatalogueRow`], read from `current_programs`: the
+/// decision columns, the youth_center age and window fields the evidence
+/// reads, the campus scope, the audience text, the youth_fit tier and the
+/// category columns. Whether a row is open is decided at request time
+/// ([`Program::is_currently_available`]).
+pub(crate) fn catalogue_columns() -> &'static str {
+    static COLUMNS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    COLUMNS.get_or_init(|| {
+        format!(
+            "{decision}, {raw} AS raw_payload, university_id, {AUDIENCE_COLUMNS},              {YOUTH_FIT_COLUMNS}, {categories}",
+            decision = decision_columns(),
+            raw = super::evidence::LIST_RAW_PAYLOAD_SQL,
+            categories = mazimi_core::categories::columns_sql("current_programs"),
+        )
+    })
 }
 
 /// The columns [`AUDIENCE_COLUMNS`] and [`YOUTH_FIT_COLUMNS`] read: the one
@@ -991,6 +1173,29 @@ pub(crate) struct GateColumns {
 }
 
 impl GateColumns {
+    /// [`Self::facts`] with the audience already classified.
+    pub(crate) fn facts_classified<'a>(
+        &'a self,
+        prog: &'a Program,
+        applicant: Option<ReviewEffect>,
+        classified: &'a audience::Audience,
+    ) -> RowFacts<'a> {
+        RowFacts {
+            classified: Some(classified),
+            ..self.facts(prog, applicant)
+        }
+    }
+
+    /// Drop the audience text once it is classified (a snapshot keeps the
+    /// class, not the text).
+    pub(crate) fn drop_text(&mut self) {
+        self.audience_target = None;
+        self.applicant_kinds = None;
+        self.target_tags = None;
+        self.life_stages = None;
+        self.audience_summary = None;
+    }
+
     /// The row facts of `prog` with these columns.
     pub(crate) fn facts<'a>(
         &'a self,
@@ -998,6 +1203,7 @@ impl GateColumns {
         applicant: Option<ReviewEffect>,
     ) -> RowFacts<'a> {
         RowFacts {
+            classified: None,
             audience: AudienceText {
                 source_type: &prog.source_type,
                 title: &prog.title,
@@ -1025,7 +1231,7 @@ impl GateColumns {
 }
 
 impl CatalogueRow {
-    fn facts(&self, applicant: Option<ReviewEffect>) -> RowFacts<'_> {
+    pub(crate) fn facts(&self, applicant: Option<ReviewEffect>) -> RowFacts<'_> {
         self.gate.facts(&self.program, applicant)
     }
 }
@@ -1071,7 +1277,7 @@ pub(crate) fn evaluate(
     let membership = program_membership(
         prog,
         None,
-        &audience_profile(input, mazimi_core::seoul_year(Utc::now())),
+        &audience_profile(input, mazimi_core::seoul_date(Utc::now())),
     );
     if membership.hides() {
         return Err(ExclusionReason::TargetGroup);
@@ -1210,10 +1416,6 @@ pub(crate) fn evaluate_assumed(
         .copied()
         .filter(|o| o.structural_kind().is_none())
         .collect();
-    // The legacy gate below is for rows written before hard filters
-    // existed. A row whose hard filter an override emptied is not one: its
-    // remaining soft conditions only rank, as before the override.
-    let had_hard = rule_row.is_some_and(|row| row.hard_filter_json.is_some());
     let stripped;
     let rule_row = if code_targets.is_empty() {
         rule_row
@@ -1352,17 +1554,13 @@ pub(crate) fn evaluate_assumed(
             },
         );
 
-    // Rows created before `hard_filter_json` existed retain their legacy
-    // behaviour until the data migration compiles a hard filter. A completely
-    // contradicted legacy rule is still excluded; mixed soft signals remain
-    // rankable.
+    // A condition of the notice the profile contradicts is a failed
+    // condition wherever the rule keeps it (audit 2026-12-09 #2): the row is
+    // not for this user and leaves every personal list. Explore shows it
+    // with its status ([`CardEligibility`]). A condition that only ranks is
+    // written `"severity": "label"`: a contradiction reads as unknown.
     if let Some(Some(eval_result)) = &eval_result {
-        let passes_legacy_gate = had_hard
-            || hard_eval.is_some()
-            || !eval_result.matched_rules.is_empty()
-            || !eval_result.unknown_rules.is_empty()
-            || eval_result.match_percentage > 0.0;
-        if !passes_legacy_gate {
+        if eval_result.verdict == RuleVerdict::Fail {
             return Err(ExclusionReason::HardRule);
         }
     }
@@ -1421,7 +1619,7 @@ pub(crate) fn evaluate_assumed(
             false,
         );
         apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
-        item.conditions = counts;
+        item.conditions = complete_counts(counts, &item, false);
         return Ok((score, item));
     };
 
@@ -1442,7 +1640,7 @@ pub(crate) fn evaluate_assumed(
             false,
         );
         apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
-        item.conditions = counts;
+        item.conditions = complete_counts(counts, &item, false);
         return Ok((score, item));
     };
 
@@ -1458,11 +1656,14 @@ pub(crate) fn evaluate_assumed(
     // unknown leaf, hard or soft, a structural check or an override's
     // replacement) verified nothing either: the row ranks by score with the
     // unchecked ones.
-    let verified = !rule_engine::source_codes_only(
+    // The notice's own conditions were read into this rule.
+    let notice_read = !rule_engine::source_codes_only(
         &rule_row.rule_json,
         rule_row.hard_filter_json.as_ref(),
         rule_row.created_by.as_deref(),
-    ) && eval_result.verdict == RuleVerdict::Pass
+    ) && !auto_published_offer(prog);
+    let verified = notice_read
+        && eval_result.verdict == RuleVerdict::Pass
         && hard_eval
             .as_ref()
             .is_none_or(|e| e.verdict == RuleVerdict::Pass)
@@ -1473,26 +1674,13 @@ pub(crate) fn evaluate_assumed(
         && income.is_none_or(|v| v == RuleVerdict::Pass)
         // A widened or dropped code rule leaves a check open: a row listed
         // through an override verified nothing, whatever rule is left.
-        && applied.is_empty()
         // An auto-published corporate offer (shown as the official page's
-        // own text) is never "조건 확인됨": its terms stay on that page.
-        && !auto_published_offer(prog);
+        // own text) is never "조건 확인됨": its terms stay on that page
+        // (`notice_read`).
+        && applied.is_empty();
     if !verified {
-        // A condition the profile contradicts was checked, not left open:
-        // say so rather than "미확인".
-        let mismatch = eval_result.verdict == RuleVerdict::Fail
-            || override_evals
-                .iter()
-                .any(|e| e.verdict == RuleVerdict::Fail);
-        missing_checks.insert(
-            0,
-            if mismatch {
-                condition_review::labels::RULE_MISMATCH
-            } else {
-                UNVERIFIED_CONDITIONS_LABEL
-            }
-            .to_owned(),
-        );
+        // A failed condition hid the row above: what is left is open.
+        missing_checks.insert(0, UNVERIFIED_CONDITIONS_LABEL.to_owned());
     }
     let status = if hard_eval
         .as_ref()
@@ -1517,14 +1705,41 @@ pub(crate) fn evaluate_assumed(
         verified,
     );
     apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
-    item.conditions = counts;
+    item.conditions = complete_counts(counts, &item, notice_read);
     Ok((final_score, item))
 }
 
-/// [`ConditionCounts`] of one row: each structural check, the income check,
-/// each top-level condition of the hard filter and of the ranking rule (an
-/// `any` group is one condition with the group's verdict; one in both rules
-/// counts once with its worse result), and each override replacement.
+/// `counts` with the notice's own conditions as one more unknown when they
+/// were not all read: a row that is not "조건 확인됨" and has no rule read
+/// from the notice (none, one of the source's codes alone, an auto-published
+/// offer) or whose met checks fall short of a `pass` (no hard filter, an
+/// override, a corporate offer).
+/// So `all_met` is served only where the row is `pass` or "조건 확인됨", and
+/// a row with no structured condition stays `none`.
+fn complete_counts(
+    mut counts: ConditionCounts,
+    item: &RecommendationItem,
+    notice_read: bool,
+) -> ConditionCounts {
+    // "조건 확인됨": a current, complete review read the notice.
+    if item.verified {
+        return counts;
+    }
+    let all_met = counts.conditions_met == counts.conditions_total;
+    let pass = item.eligibility_status == "pass";
+    if counts.conditions_total > 0 && (!notice_read || (all_met && !pass)) {
+        counts.add(RuleVerdict::Unknown);
+    }
+    counts
+}
+
+/// [`ConditionCounts`] of one row, one entry per condition: each structural
+/// check, the income check, each top-level condition of the hard filter and
+/// of the ranking rule (an `any` group is one condition with the group's
+/// verdict), and each override replacement. Conditions on the same profile
+/// field are one condition with the worse result (audit 2026-12-09 #5): a
+/// rule leaf on `region_code` or `age` is the structural region or age check
+/// read again, and the same condition in both rules counts once.
 fn condition_counts(
     input: &impl rule_engine::EligibilityProfile,
     basis: &rule_engine::AgeBasis,
@@ -1541,42 +1756,104 @@ fn condition_counts(
             RuleVerdict::Fail => 2,
         }
     }
-    let mut counts = ConditionCounts::default();
+    let mut conditions: Vec<(ConditionKey, RuleVerdict)> = Vec::new();
+    let mut add = |key: ConditionKey, verdict: RuleVerdict| match conditions
+        .iter_mut()
+        .find(|(k, _)| *k == key && key != ConditionKey::Distinct)
+    {
+        Some((_, seen)) if rank(verdict) > rank(*seen) => *seen = verdict,
+        Some(_) => {}
+        None => conditions.push((key, verdict)),
+    };
     for check in checks {
-        counts.add(check.status);
+        add(ConditionKey::of_check(check.kind), check.status);
     }
     if let Some(verdict) = income {
-        counts.add(verdict);
+        add(ConditionKey::Field("income"), verdict);
     }
     let trees = rule_row.into_iter().flat_map(|row| {
         row.hard_filter_json
             .iter()
             .chain(std::iter::once(&row.rule_json))
     });
-    let mut conditions: Vec<(Value, RuleVerdict)> = Vec::new();
     for condition in trees.flat_map(|tree| rule_engine::top_level_conditions(Some(tree))) {
         let Ok(node) = rule_engine::parse_rule_json(condition) else {
             continue;
         };
         let verdict = assume_eval(rule_engine::evaluate(input, &node, basis), assumed).verdict;
-        // The same condition with another weight is the same condition.
-        let mut key = condition.clone();
-        if let Some(object) = key.as_object_mut() {
-            object.remove("weight");
-        }
-        match conditions.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, seen)) if rank(verdict) > rank(*seen) => *seen = verdict,
-            Some(_) => {}
-            None => conditions.push((key, verdict)),
-        }
+        add(ConditionKey::of_rule(condition), verdict);
     }
+    for replacement in replacements {
+        add(ConditionKey::Distinct, replacement.verdict);
+    }
+    let mut counts = ConditionCounts::default();
     for (_, verdict) in conditions {
         counts.add(verdict);
     }
-    for replacement in replacements {
-        counts.add(replacement.verdict);
-    }
     counts
+}
+
+/// What makes two conditions of one row the same condition.
+#[derive(Debug, Clone, PartialEq)]
+enum ConditionKey {
+    /// The profile field the condition reads ([`counted_field`]).
+    Field(&'static str),
+    /// A rule condition over several fields, by its content (weight aside).
+    Rule(Value),
+    /// Never merged (an audience group, an override replacement).
+    Distinct,
+}
+
+impl ConditionKey {
+    fn of_check(kind: CheckKind) -> Self {
+        match kind {
+            CheckKind::Age => Self::Field("age"),
+            CheckKind::Region | CheckKind::District => Self::Field("region"),
+            CheckKind::School => Self::Field("school"),
+            CheckKind::Enrollment => Self::Field("enrollment_status"),
+            CheckKind::Audience => Self::Distinct,
+        }
+    }
+
+    /// A leaf, or a group whose leaves all read one field, is that field's
+    /// condition; any other group is itself.
+    fn of_rule(condition: &Value) -> Self {
+        fn fields(node: &Value, out: &mut BTreeSet<&'static str>) -> bool {
+            if let Some(field) = node.get("field").and_then(Value::as_str) {
+                out.insert(counted_field(field));
+                return true;
+            }
+            let children = node
+                .get("all")
+                .or_else(|| node.get("any"))
+                .and_then(Value::as_array);
+            children.is_some_and(|c| !c.is_empty() && c.iter().all(|child| fields(child, out)))
+        }
+        let mut seen = BTreeSet::new();
+        match (fields(condition, &mut seen), seen.len()) {
+            (true, 1) => Self::Field(seen.pop_first().expect("one field")),
+            _ => {
+                let mut key = condition.clone();
+                if let Some(object) = key.as_object_mut() {
+                    object.remove("weight");
+                }
+                Self::Rule(key)
+            }
+        }
+    }
+}
+
+/// The condition a rule field states, as the structural checks name it:
+/// residence (`region_code`, `region`, `city_code`), age (`age`,
+/// `birth_year`), the 기준 중위소득 band; any other field is its own.
+fn counted_field(field: &str) -> &'static str {
+    match field {
+        "region_code" | "region" | "city_code" => "region",
+        "age" | "birth_year" => "age",
+        "income_median_pct" => "income",
+        "school_name" => "school",
+        other => rule_engine::field_spec(other).map_or("other", |spec| spec.name),
+    }
 }
 
 /// Whether a rule or check field is one of the `assumed` profile fields.
@@ -1867,7 +2144,7 @@ mod tests {
         profile: &AudienceProfile,
         scope: RecommendScope,
     ) -> Result<(bool, usize), ExclusionReason> {
-        audience_gate(text, None, false, None, profile, scope)
+        audience_gate(audience::classify(text), None, false, None, profile, scope)
             .map(|(youth, m)| (youth, m.checks().len()))
     }
     use serde_json::json;
@@ -1974,30 +2251,54 @@ mod tests {
         );
     }
 
-    /// F6.5: structural checks, the income check and distinct top-level rule
-    /// conditions are counted once each; total = met + unknown + failed.
+    /// F6.5 and audit 2026-12-09 #5: one entry per condition; total = met +
+    /// unknown + failed. A rule leaf on a field a structural check reads
+    /// (`region_code` here) is that check, not a second condition.
     #[test]
     fn condition_counts_cover_every_evaluated_check_once() {
         let year = mazimi_core::seoul_year(Utc::now());
-        // Age band (birth year in the boundary → unknown), region (pass),
-        // income (unknown), and one rule leaf in both the hard filter and the
-        // ranking rule (counted once, pass).
+        let tuple = |c: ConditionCounts| {
+            (
+                c.conditions_total,
+                c.conditions_met,
+                c.conditions_unknown,
+                c.conditions_failed,
+            )
+        };
+        // Age band (birth year in the boundary → unknown), region (pass, and
+        // the rule leaf on region_code in both rules is the same check),
+        // income (unknown). The old count (4, 2, 2, 0) read the region twice.
         let mut p = program("청년 월세", Some(vec!["busan"]), (Some(19), Some(34)));
         p.normalized_payload = Some(json!({"income_median_bands": ["0-50"]}));
         let mut i = input("busan", None);
         i.birth_year = year - 35;
         let item = listed(&p, &i, Some(&passing_rule()));
-        let c = item.conditions;
+        assert_eq!(tuple(item.conditions), (3, 1, 2, 0));
+        // Two leaves on one field (an age band written as two leaves) are
+        // one condition, and an `any` over one field is that field.
+        let band = json!({"all": [
+            {"field": "age", "op": "gte", "value": 19},
+            {"field": "age", "op": "lte", "value": 39},
+            {"any": [{"field": "region_code", "op": "eq", "value": "seoul"},
+                     {"field": "region_code", "op": "eq", "value": "busan"}]}]});
+        let rule: EligibilityRule = serde_json::from_value(json!({
+            "id": Uuid::new_v4(), "program_id": Uuid::nil(), "rule_json": band,
+            "hard_filter_json": band, "version": 1,
+            "created_at": Utc::now(), "updated_at": Utc::now()
+        }))
+        .unwrap();
+        let plain = program("부산 지원", Some(vec!["busan"]), (None, None));
+        let mut adult = input("busan", None);
+        adult.birth_date = chrono::NaiveDate::from_ymd_opt(year - 25, 1, 1);
+        let item = listed(&plain, &adult, Some(&rule));
+        assert_eq!(item.eligibility_status, "pass", "{item:?}");
+        assert_eq!(tuple(item.conditions), (2, 2, 0, 0));
         assert_eq!(
-            (
-                c.conditions_total,
-                c.conditions_met,
-                c.conditions_unknown,
-                c.conditions_failed
-            ),
-            (4, 2, 2, 0)
+            item.conditions.status(),
+            mazimi_core::models::ConditionStatus::AllMet { met: 2, total: 2 }
         );
-        // A soft (ranking) leaf the profile contradicts is a failed one.
+        // A soft (ranking) leaf the profile contradicts hides the row
+        // (audit 2026-12-09 #2); it is never a listed "failed" count.
         let hard = json!({"field": "region_code", "op": "eq", "value": "busan"});
         let soft = json!({"all": [hard.clone(),
                                   {"field": "enrollment_status", "op": "eq", "value": "enrolled"}]});
@@ -2009,20 +2310,24 @@ mod tests {
         .unwrap();
         let mut graduate = input("busan", None);
         graduate.enrollment_status = Some("graduated".into());
-        let plain = program("부산 지원", Some(vec!["busan"]), (None, None));
-        let c = listed(&plain, &graduate, Some(&rule)).conditions;
         assert_eq!(
-            (
-                c.conditions_total,
-                c.conditions_met,
-                c.conditions_unknown,
-                c.conditions_failed
-            ),
-            (3, 2, 0, 1)
+            evaluate(&plain, None, &graduate, None, Some(&rule)).err(),
+            Some(ExclusionReason::HardRule)
         );
-        // No rule, no band: only the region check.
+        // No rule, no band: the region check, and the notice's own
+        // conditions as one unknown (nothing read them): partial, never
+        // all_met.
         let c = listed(&plain, &input("busan", None), None).conditions;
-        assert_eq!((c.conditions_total, c.conditions_met), (1, 1));
+        assert_eq!(tuple(c), (2, 1, 1, 0));
+        assert_eq!(
+            c.status(),
+            mazimi_core::models::ConditionStatus::Partial { met: 1, total: 2 }
+        );
+        // Nothing structured at all: `none`.
+        let open = program("전국 지원", None, (None, None));
+        let c = listed(&open, &input("busan", None), None).conditions;
+        assert_eq!(tuple(c), (0, 0, 0, 0));
+        assert_eq!(c.status(), mazimi_core::models::ConditionStatus::None);
         // Served flat next to the other item fields, with the categories.
         let mut served = listed(&plain, &input("busan", None), None);
         served.categories = mazimi_core::categories::Categories::new(
@@ -2031,8 +2336,12 @@ mod tests {
             Some("living".into()),
         );
         let v = serde_json::to_value(&served).unwrap();
-        assert_eq!(v["conditions_total"], 1);
-        assert_eq!(v["conditions_unknown"], 0);
+        assert_eq!(v["conditions_total"], 2);
+        assert_eq!(v["conditions_unknown"], 1);
+        assert_eq!(
+            v["condition_status"],
+            json!({"status": "partial", "met": 1, "total": 2})
+        );
         assert_eq!(v["field_label"], "생활");
         assert_eq!(v["provider_categories"], json!(["policy"]));
         assert_eq!(v["corporate_category"], Value::Null, "off the 기업혜택 tab");
@@ -2466,10 +2775,12 @@ mod tests {
         assert!(evidence_tier(&eligible) >= 1);
     }
 
-    /// A soft rule with no hard filter and one failed condition confirmed
-    /// nothing: no rule tier.
+    /// Audit 2026-12-09 #2: a soft rule condition the profile contradicts is
+    /// a failed condition, so the row leaves the personal list. This test
+    /// used to expect the row listed with a "일부 조건이 달라" label; a
+    /// `"severity": "label"` condition is the one that only ranks.
     #[test]
-    fn a_failed_soft_condition_is_not_conditions_verified() {
+    fn a_failed_soft_condition_hides_the_row() {
         let p = program("부산 청년 지원", Some(vec!["busan"]), (None, None));
         let mut i = input("busan", None);
         i.income_bracket = Some(9);
@@ -2478,13 +2789,18 @@ mod tests {
             {"field": "region_code", "op": "eq", "value": "busan"},
             {"field": "income_bracket", "op": "lte", "value": 5}]});
         rule.hard_filter_json = None;
+        assert_eq!(
+            evaluate(&p, None, &i, None, Some(&rule)).err(),
+            Some(ExclusionReason::HardRule)
+        );
+        // The same condition marked as a label only ranks: listed, open.
+        rule.rule_json = json!({"all": [
+            {"field": "region_code", "op": "eq", "value": "busan"},
+            {"field": "income_bracket", "op": "lte", "value": 5, "severity": "label"}]});
         let item = listed(&p, &i, Some(&rule));
         assert!(!item.conditions_verified, "{item:?}");
-        assert_eq!(evidence_tier(&item), 0);
-        assert_eq!(
-            item.missing_checks[0],
-            condition_review::labels::RULE_MISMATCH
-        );
+        assert_eq!(item.conditions.conditions_failed, 0);
+        assert_eq!(item.missing_checks[0], UNVERIFIED_CONDITIONS_LABEL);
     }
 
     /// A passing rule next to a structural check the profile cannot answer
@@ -2642,7 +2958,7 @@ mod tests {
             title: "청년도전지원사업",
             ..Default::default()
         };
-        let profile = audience_profile(&input("seoul", None), mazimi_core::seoul_year(Utc::now()));
+        let profile = audience_profile(&input("seoul", None), mazimi_core::seoul_date(Utc::now()));
         for scope in [RecommendScope::Youth, RecommendScope::All] {
             assert_eq!(
                 gate(&senior, &profile, scope),
@@ -2863,7 +3179,7 @@ mod tests {
                 ..GateColumns::default()
             };
             let facts = gate.facts(&p, None);
-            let profile = audience_profile(&older, mazimi_core::seoul_year(Utc::now()));
+            let profile = audience_profile(&older, mazimi_core::seoul_date(Utc::now()));
             let requested = if target == Some("other") {
                 &[][..]
             } else {
@@ -2955,7 +3271,7 @@ mod tests {
             ..GateColumns::default()
         };
         let facts = gate.facts(&p, None);
-        let profile = audience_profile(&older, mazimi_core::seoul_year(Utc::now()));
+        let profile = audience_profile(&older, mazimi_core::seoul_date(Utc::now()));
         let (youth, membership) = row_gates(
             &facts,
             &older,
@@ -3025,7 +3341,6 @@ mod tests {
     /// An answered "no" on a closed list hides it; an answered "yes" passes.
     #[test]
     fn an_unanswered_reserved_group_is_listed_but_never_passes() {
-        let year = mazimi_core::seoul_year(Utc::now());
         let rule = passing_rule();
         let list = |title: &str, target: &str, input: &ProfileInput| {
             let mut p = program(title, Some(vec!["busan"]), (None, None));
@@ -3089,7 +3404,7 @@ mod tests {
                 verdict: youth_fit::Verdict::DisabilityOnly,
                 target: Some(youth_fit::Target::Disability),
             }),
-            &audience_profile(&unanswered, year),
+            &audience_profile(&unanswered, mazimi_core::seoul_date(Utc::now())),
         );
         assert_eq!(m.checks()[0].missing_field, Some("has_disability"));
         let item = evaluate_ranked(
@@ -3119,7 +3434,7 @@ mod tests {
             applicant_kinds: Some("개인"),
             ..Default::default()
         };
-        let profile = audience_profile(&input("seoul", None), mazimi_core::seoul_year(Utc::now()));
+        let profile = audience_profile(&input("seoul", None), mazimi_core::seoul_date(Utc::now()));
         // Listed with one Unknown membership check: no profile answer
         // confirms 출산가정, so the row never passes (review R-H2).
         assert_eq!(gate(&birth, &profile, RecommendScope::All), Ok((false, 1)));
@@ -3362,10 +3677,10 @@ mod tests {
         let preview_of = |p: &mazimi_core::models::UserProfile| {
             super::super::benefit_assistant::bundles::profile_input(p.clone()).unwrap()
         };
-        let list = preview(&pool, preview_of(&profile), RecommendScope::All)
+        let list = preview(&pool, preview_of(&profile), RecommendScope::All, None, true)
             .await
             .unwrap();
-        let member_list = preview(&pool, preview_of(&member), RecommendScope::All)
+        let member_list = preview(&pool, preview_of(&member), RecommendScope::All, None, true)
             .await
             .unwrap();
         let mut connection = pool.acquire().await.unwrap();
@@ -3557,5 +3872,188 @@ mod tests {
             &["region_code"]
         )
         .is_err());
+    }
+
+    /// Audit 2026-12-09 #1, #4: the list is decided over a cached snapshot
+    /// whose generation follows every input of a row. A new row, a new rule
+    /// version and a changed notice condition reach the next request; a
+    /// sync that only moves the clock or a view counter keeps the
+    /// generation. `limit` serves a page while the totals count the whole
+    /// list, and the status endpoint reads each row's own status.
+    #[tokio::test]
+    async fn the_cached_catalogue_follows_every_input_and_serves_statuses() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .expect("isolated test database required (TEST_DATABASE_URL)");
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        let tag = format!("snapcache-{}", Uuid::new_v4().simple());
+        let insert = |title: &'static str, regions: Vec<&'static str>, opens_in_days: i32| {
+            let pool = pool.clone();
+            let tag = tag.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,
+                         regions,deadline_at,application_start_at,raw_payload)
+                     VALUES('policy','gov_benefits',$1,$2,'active',true,$3,now()+interval '40 days',
+                         now()+make_interval(days => $4),'{\"지원대상\": \"청년\", \"사용자구분\": \"개인\"}'::jsonb)
+                     RETURNING id",
+                )
+                .bind(format!("{tag}-{title}"))
+                .bind(format!("청년 {title} {tag}"))
+                .bind(regions.into_iter().map(str::to_owned).collect::<Vec<_>>())
+                .bind(opens_in_days)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let busan = insert("부산", vec!["busan"], -1).await;
+        let seoul = insert("서울", vec!["seoul"], -1).await;
+        let later = insert("예정", vec!["busan"], 5).await;
+        let mut input = input("busan", None);
+        input.birth_year = mazimi_core::seoul_year(Utc::now()) - 25;
+        let run = |input: ProfileInput, limit: Option<usize>| {
+            let pool = pool.clone();
+            async move {
+                preview(&pool, input, RecommendScope::All, limit, true)
+                    .await
+                    .unwrap()
+            }
+        };
+        let statuses = |input: ProfileInput, ids: Vec<Uuid>| {
+            let pool = pool.clone();
+            async move {
+                let mut connection = pool.acquire().await.unwrap();
+                condition_statuses(&mut connection, input, &ids)
+                    .await
+                    .unwrap()
+                    .0
+                    .into_iter()
+                    .map(|(id, status, _)| (id, status))
+                    .collect::<HashMap<_, _>>()
+            }
+        };
+        let generation = || {
+            let pool = pool.clone();
+            async move {
+                let mut connection = pool.acquire().await.unwrap();
+                super::super::recommendation_cache::snapshot(&mut connection)
+                    .await
+                    .unwrap()
+                    .generation
+            }
+        };
+
+        let list = run(input.clone(), None).await;
+        let listed = |list: &RecommendationResult, id: Uuid| {
+            list.items.iter().find(|i| i.program_id == id).cloned()
+        };
+        let item = listed(&list, busan).expect("the busan row is listed");
+        assert!(
+            listed(&list, seoul).is_none(),
+            "another sido's row is hidden"
+        );
+        assert!(
+            listed(&list, later).is_none(),
+            "a row not open yet is hidden"
+        );
+        // Region pass; the notice itself was never read into a rule.
+        assert_eq!(
+            item.conditions.status(),
+            ConditionStatus::Partial { met: 1, total: 2 }
+        );
+        let unknown_id = Uuid::new_v4();
+        let read = statuses(input.clone(), vec![busan, seoul, later, unknown_id]).await;
+        assert_eq!(read[&busan], item.conditions.status());
+        assert_eq!(
+            read[&seoul],
+            ConditionStatus::Failed,
+            "a contradicted region"
+        );
+        assert_eq!(
+            read[&later],
+            ConditionStatus::None,
+            "not open is no condition"
+        );
+        assert_eq!(read[&unknown_id], ConditionStatus::None);
+
+        // A page: the first item only, the totals of the whole list.
+        let page = run(input.clone(), Some(1)).await;
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.total_available, list.total_available);
+        assert_eq!(page.filter_summary, list.filter_summary);
+        assert_eq!(page.items[0].program_id, list.items[0].program_id);
+
+        // A sync that rewrites the clock and a view counter: same generation.
+        let before = generation().await;
+        sqlx::query(
+            "UPDATE programs SET last_synced_at = now(), updated_at = now(),
+                 raw_payload = raw_payload || '{\"조회수\": 99}'::jsonb WHERE id = $1",
+        )
+        .bind(busan)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(generation().await, before, "nothing the list reads changed");
+
+        // A notice rule read from the text: the row is decided on it at once.
+        sqlx::query(
+            "INSERT INTO eligibility_rules(program_id,rule_json,hard_filter_json,version)
+             VALUES($1,$2,$2,1)",
+        )
+        .bind(busan)
+        .bind(json!({"field": "region_code", "op": "eq", "value": "busan"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_ne!(generation().await, before);
+        let item = listed(&run(input.clone(), None).await, busan).expect("listed");
+        assert_eq!(item.eligibility_status, "pass");
+        assert_eq!(
+            item.conditions.status(),
+            ConditionStatus::AllMet { met: 1, total: 1 }
+        );
+        // An official condition change the profile fails: hidden at once,
+        // `failed` where explore shows it.
+        sqlx::query(
+            "INSERT INTO eligibility_rules(program_id,rule_json,hard_filter_json,version)
+             VALUES($1,$2,$2,2)",
+        )
+        .bind(busan)
+        .bind(json!({"field": "enrollment_status", "op": "eq", "value": "enrolled"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut graduate = input.clone();
+        graduate.enrollment_status = Some("graduated".into());
+        assert!(listed(&run(graduate.clone(), None).await, busan).is_none());
+        assert_eq!(
+            statuses(graduate.clone(), vec![busan]).await[&busan],
+            ConditionStatus::Failed
+        );
+        // A profile change is a new list: enrolled passes the new rule.
+        let mut enrolled = input.clone();
+        enrolled.enrollment_status = Some("enrolled".into());
+        assert!(listed(&run(enrolled, None).await, busan).is_some());
+        // A new row is listed on the next request.
+        let fresh = insert("신규", vec!["busan"], -1).await;
+        assert!(listed(&run(input.clone(), None).await, fresh).is_some());
+        // A row closed by its source leaves the list.
+        sqlx::query("UPDATE programs SET is_active = false WHERE id = $1")
+            .bind(fresh)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(listed(&run(input.clone(), None).await, fresh).is_none());
+
+        sqlx::query("DELETE FROM eligibility_rules WHERE program_id = ANY($1)")
+            .bind(vec![busan, seoul, later, fresh])
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id = ANY($1)")
+            .bind(vec![busan, seoul, later, fresh])
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 }

@@ -430,7 +430,7 @@ pub fn assess_with_overrides(
     // never passes a row the list caps at unknown.
     let audience_profile = crate::services::recommendations::saved_audience_profile(
         profile,
-        mazimi_core::seoul_year(chrono::Utc::now()),
+        mazimi_core::seoul_date(chrono::Utc::now()),
     );
     let membership =
         crate::services::recommendations::program_membership(program, tier, &audience_profile);
@@ -1931,7 +1931,7 @@ mod tests {
                         tier,
                         &recommendations::saved_audience_profile(
                             Some(&profile),
-                            mazimi_core::seoul_year(now),
+                            mazimi_core::seoul_date(now),
                         ),
                     );
                     let (_, assumed) = recommendations::evaluate_assumed(

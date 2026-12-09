@@ -263,6 +263,15 @@ fn normalize_optional_answers(input: &mut ProfileInput) -> Result<(), Error> {
         _ => None,
     };
     check_holder_answers(input)?;
+    if let Some(gender) = input.gender.as_deref() {
+        if !mazimi_core::models::GENDERS.contains(&gender) {
+            return Err(field_error(
+                "성별은 목록에서 선택해 주세요.",
+                "gender",
+                "invalid",
+            ));
+        }
+    }
     Ok(())
 }
 

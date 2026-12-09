@@ -940,16 +940,43 @@ pub async fn get_program(
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ProgramDetail>, (StatusCode, Json<Value>)> {
-    // Fetch the program row
-    let program = sqlx::query_as::<_, Program>(&format!(
-        "SELECT {PROGRAM_COLUMNS} \
-         FROM current_programs WHERE id = $1 AND is_active = true AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())"
-    ))
-    .bind(id)
-    .fetch_optional(&pool)
-    .await
-    .map_err(db_error)?
-    .ok_or_else(|| {
+    // Fetch the program row. An 온통청년 or 보조금24 copy retired by the
+    // other one's application-link identity (`duplicate_by` one of the two
+    // sources) answers with the row its chain ends at
+    // (`program_duplicate_root`, the same hop limit the worker uses), so an
+    // old link keeps working. With title merging off in the worker
+    // (`TITLE_MERGE_ENABLED`) that is the only merge that moves users; a
+    // retired 복지로 copy stays a 404, as before duplicate merging.
+    let fetch = |id: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, Program>(&format!(
+                "SELECT {PROGRAM_COLUMNS} \
+                 FROM current_programs WHERE id = $1 AND is_active = true AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())"
+            ))
+            .bind(id)
+            .fetch_optional(&pool)
+            .await
+        }
+    };
+    let mut program = fetch(id).await.map_err(db_error)?;
+    if program.is_none() {
+        let root: Option<Uuid> = sqlx::query_scalar(
+            "SELECT program_duplicate_root(id) FROM programs \
+             WHERE id = $1 AND NOT is_active AND retirement_reason = 'duplicate' \
+               AND source_type IN ('youth_center', 'gov_benefits') \
+               AND normalized_payload->>'duplicate_by' IN ('youth_center', 'gov_benefits')",
+        )
+        .bind(id)
+        .fetch_optional(&pool)
+        .await
+        .map_err(db_error)?
+        .flatten();
+        if let Some(root) = root.filter(|root| *root != id) {
+            program = fetch(root).await.map_err(db_error)?;
+        }
+    }
+    let program = program.ok_or_else(|| {
         (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "Program not found" })),

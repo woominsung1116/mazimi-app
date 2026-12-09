@@ -83,6 +83,11 @@ pub struct UserProfile {
     #[sqlx(default)]
     #[serde(default)]
     pub pay_apps: Option<Vec<String>>,
+    /// 성별 ([`GENDERS`], migration 20261209960001). `None` = not answered;
+    /// decides only rules with a `gender` condition. No client asks it yet.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub gender: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +142,10 @@ pub struct ProfileInput {
     pub card_issuers: Option<Vec<String>>,
     #[serde(default)]
     pub pay_apps: Option<Vec<String>>,
+    /// 성별 ([`GENDERS`]). Optional; a save that omits it keeps the stored
+    /// answer.
+    #[serde(default)]
+    pub gender: Option<String>,
 }
 
 // ── Eligibility Rules ──
@@ -333,7 +342,7 @@ pub const TARGET_GROUPS: &[&str] = &[
     "local_talent",
 ];
 
-/// `gender` rule values. No profile answers the field.
+/// `gender` rule values, and the answers `UserProfile::gender` takes.
 pub const GENDERS: &[&str] = &["male", "female"];
 
 impl Program {
@@ -494,13 +503,16 @@ pub struct RecommendationItem {
     pub conditions: ConditionCounts,
 }
 
-/// The checks the server evaluated for one recommendation row: structural
-/// checks (age, region, school, enrollment, district), the income check, and
-/// each distinct leaf of the hard filter, ranking rule and override
-/// replacements (a leaf in both rules counts once, with its worse result).
-/// `total = met + unknown + failed`. Conditions only written in the notice
-/// text are not counted, so `met == total` is never an eligibility claim.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The conditions the server evaluated for one recommendation row, one per
+/// profile field: structural checks, the income check, each top-level
+/// condition of the hard filter, ranking rule and override replacements (an
+/// `any` group is one condition; a condition on a field a structural check
+/// already read is that check, with the worse result). A row whose notice
+/// conditions were not read into a rule counts them as one more unknown, so
+/// `met == total` means every condition of the notice was checked and met.
+/// `total = met + unknown + failed`. Served flat on the item with
+/// [`ConditionStatus`] as `condition_status`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct ConditionCounts {
     pub conditions_total: u32,
@@ -509,7 +521,56 @@ pub struct ConditionCounts {
     pub conditions_failed: u32,
 }
 
+/// The card's status line (product rule 2026-12-09), derived from
+/// [`ConditionCounts`] only. Clients map it to their one copy table:
+/// `all_met` "모든 확인 조건 충족", `failed` "신청 조건 미충족",
+/// `partial` "{met}/{total} 충족", `none` "신청 조건 직접 확인".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ConditionStatus {
+    AllMet {
+        met: u32,
+        total: u32,
+    },
+    Failed,
+    Partial {
+        met: u32,
+        total: u32,
+    },
+    /// No structured condition: the user checks the notice directly.
+    None,
+}
+
+impl Serialize for ConditionCounts {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("ConditionCounts", 5)?;
+        s.serialize_field("conditions_total", &self.conditions_total)?;
+        s.serialize_field("conditions_met", &self.conditions_met)?;
+        s.serialize_field("conditions_unknown", &self.conditions_unknown)?;
+        s.serialize_field("conditions_failed", &self.conditions_failed)?;
+        s.serialize_field("condition_status", &self.status())?;
+        s.end()
+    }
+}
+
 impl ConditionCounts {
+    /// The one status a card reads: any failed condition fails the row, no
+    /// condition is `none`, every condition met is `all_met`, else the share
+    /// met (an unknown stays in the denominator).
+    pub fn status(&self) -> ConditionStatus {
+        let (met, total) = (self.conditions_met, self.conditions_total);
+        if self.conditions_failed > 0 {
+            ConditionStatus::Failed
+        } else if total == 0 {
+            ConditionStatus::None
+        } else if met == total {
+            ConditionStatus::AllMet { met, total }
+        } else {
+            ConditionStatus::Partial { met, total }
+        }
+    }
+
     /// Count one evaluated check.
     pub fn add(&mut self, verdict: crate::rule_engine::RuleVerdict) {
         use crate::rule_engine::RuleVerdict;
@@ -543,6 +604,11 @@ pub struct RecommendationResult {
     /// 확인됨 / 확인 필요" sections. The fields are computed either way.
     #[serde(default)]
     pub verified_section_enabled: bool,
+    /// The "조건 확인됨" support row with the largest stated amount (monthly ×
+    /// 12 or semester × 2), served whatever `limit` left in `items`: the
+    /// home hero states it next to a page of four.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub largest_amount_item: Option<RecommendationItem>,
 }
 
 // ── Grounded explanations ──
@@ -795,6 +861,7 @@ mod tests {
             telecom_carrier: None,
             card_issuers: None,
             pay_apps: None,
+            gender: None,
         };
         assert_eq!(input.birth_year, 2000);
         assert_eq!(input.region_code, "busan");
@@ -833,6 +900,7 @@ mod tests {
             telecom_carrier: None,
             card_issuers: None,
             pay_apps: None,
+            gender: None,
         };
         let json = serde_json::to_string(&input).expect("serialize");
         let decoded: ProfileInput = serde_json::from_str(&json).expect("deserialize");
@@ -981,6 +1049,7 @@ mod tests {
             scope: RecommendScope::Youth,
             verified_count: 0,
             verified_section_enabled: false,
+            largest_amount_item: None,
         };
         assert_eq!(result.total_available, 2);
         assert_eq!(result.estimated_monthly, 500_000);
@@ -998,6 +1067,7 @@ mod tests {
             scope: RecommendScope::Youth,
             verified_count: 0,
             verified_section_enabled: false,
+            largest_amount_item: None,
         };
         assert_eq!(result.total_available, 0);
         assert!(result.items.is_empty());
@@ -1113,6 +1183,7 @@ mod tests {
             telecom_carrier: None,
             card_issuers: None,
             pay_apps: None,
+            gender: None,
         };
         assert_eq!(profile.profile_version, 1);
         assert_eq!(profile.region_code, Some("busan".to_string()));

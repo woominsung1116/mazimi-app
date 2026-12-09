@@ -89,6 +89,11 @@ export function isImminent(program: DeadlineFields & { program_status?: string }
   return days !== null && days >= 0 && days <= IMMINENT_DAYS;
 }
 
+/** The first `limit` of `items` not already shown (`shown` ids), so one screen never lists a benefit twice. */
+export function notShown<T>(items: readonly T[], shown: ReadonlySet<string>, idOf: (item: T) => string, limit: number): T[] {
+  return items.filter(item => !shown.has(idOf(item))).slice(0, limit);
+}
+
 /** Card label: 마감·종료 (no longer in the catalogue), 마감, 오늘 마감, D-n, 상시 or 일정 확인. */
 export function deadlineLabel(
   program: DeadlineFields & { program_status?: string; available?: boolean },

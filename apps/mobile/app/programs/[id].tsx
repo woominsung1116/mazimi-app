@@ -64,6 +64,9 @@ export default function ProgramDetail() {
   const positions = useRef<Record<string, number>>({}); const [selected, setSelected] = useState('지원 정보');
   const [message, setMessage] = useState('');
   const query = useQuery({ queryKey: ['program', id], queryFn: () => api.getProgram(id), enabled: !!id, retry: (count, error) => !(error instanceof ApiRequestError && error.status === 404) && count < 2 });
+  // A retired duplicate answers with the programme it was merged into: the screen moves to that id, so every action names it.
+  const resolvedId = query.data?.id;
+  useEffect(() => { if (resolvedId && resolvedId !== id) router.replace(`/programs/${resolvedId}`); }, [resolvedId, id, router]);
   const saved = useQuery({ queryKey: ['saved', user?.id], queryFn: api.getSaved, enabled: !!user });
   // The tap's intent travels with the request: PUT sets it (idempotent, so a retry
   // after a lost response is safe); an older server's toggle is checked against a

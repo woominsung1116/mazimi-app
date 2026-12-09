@@ -34,59 +34,58 @@ pub struct CampusQuery {
 
 /// What the 대학 tab shows the caller.
 enum Viewer {
-    /// A recognised school (`universities.id`): its own offers plus the
-    /// common ones.
+    /// A member whose saved profile names a recognised school
+    /// (`universities.id`): its own offers plus the common ones.
     School(String),
-    /// A member whose profile names no recognised school: the common offers
-    /// only, flagged `school_required` so the app can say a school unlocks
-    /// the school-only offers.
-    MemberWithoutSchool,
+    /// The common offers only, flagged `school_required`: a member whose
+    /// profile names no recognised school, or a guest. A school saved in a
+    /// member's profile is the only key to a school's own offers (audit
+    /// 2026-12-09 #9): a guest's `school` parameter is anyone's claim.
+    CommonOnly,
     /// A guest naming a school that is no university: nothing.
     UnknownGuestSchool,
 }
 
 /// A signed-in member's school is the one saved in their profile
-/// (`user_profiles.school_name`) and any `school` parameter is ignored, so a
-/// member cannot browse another school's student-only offers by naming it.
-/// Only a guest, whose school lives on the device, names it with the
-/// parameter. An invalid or expired token is a guest, as on the catalogue
-/// list. Either way the name must resolve to a real university: a mistyped
-/// school unlocks no school's offers. Membership itself is self-reported.
+/// (`user_profiles.school_name`) and any `school` parameter is ignored, so
+/// nobody browses another school's student-only offers by naming it. A
+/// guest's school lives on the device: it must still name a real university
+/// to see the common offers for students, and never unlocks a school's own
+/// offers. An invalid or expired token is a guest, as on the catalogue
+/// list. Membership itself is self-reported.
 async fn viewer(
     pool: &PgPool,
     secret: &crate::JwtSecret,
     headers: &HeaderMap,
     param: &str,
 ) -> Result<Viewer, Error> {
-    let (school, unresolved) = match crate::auth::bearer_user(headers, &secret.0) {
-        Some(user) => (
-            sqlx::query_scalar::<_, Option<String>>(
-                "SELECT school_name FROM user_profiles WHERE user_id = $1",
-            )
-            .bind(user)
-            .fetch_optional(pool)
-            .await
-            .map_err(crate::errors::internal_error)?
-            .flatten(),
-            Viewer::MemberWithoutSchool,
-        ),
-        None => {
-            let param = param.trim();
-            if param.is_empty() || param.chars().count() > 200 {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({"error":"학교를 선택해 주세요."})),
-                ));
-            }
-            (Some(param.to_owned()), Viewer::UnknownGuestSchool)
+    let Some(user) = crate::auth::bearer_user(headers, &secret.0) else {
+        let param = param.trim();
+        if param.is_empty() || param.chars().count() > 200 {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error":"학교를 선택해 주세요."})),
+            ));
         }
+        return Ok(match resolve_university(pool, param).await? {
+            Some(_) => Viewer::CommonOnly,
+            None => Viewer::UnknownGuestSchool,
+        });
     };
+    let school = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT school_name FROM user_profiles WHERE user_id = $1",
+    )
+    .bind(user)
+    .fetch_optional(pool)
+    .await
+    .map_err(crate::errors::internal_error)?
+    .flatten();
     let Some(school) = school.filter(|s| !s.trim().is_empty()) else {
-        return Ok(unresolved);
+        return Ok(Viewer::CommonOnly);
     };
     Ok(resolve_university(pool, school.trim())
         .await?
-        .map_or(unresolved, |(id, _)| Viewer::School(id)))
+        .map_or(Viewer::CommonOnly, |(id, _)| Viewer::School(id)))
 }
 
 pub async fn programs(
@@ -106,7 +105,7 @@ pub async fn programs(
     // common offers are selected.
     let school_id = match viewer(&pool, &secret, &headers, &query.school).await? {
         Viewer::School(id) => Some(id),
-        Viewer::MemberWithoutSchool => None,
+        Viewer::CommonOnly => None,
         Viewer::UnknownGuestSchool => {
             return Ok((
                 response_headers,

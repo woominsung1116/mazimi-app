@@ -159,7 +159,9 @@ pub struct RuleEvalResult {
     pub failed_rules: Vec<EvalDetail>,
     /// Conditions where the profile field was `None` / absent — cannot determine pass/fail.
     pub unknown_rules: Vec<EvalDetail>,
-    /// `sum(matched_weights) / sum(all_weights) * 100`, capped at 100.0
+    /// The matched share of the conditions' weight × 100, capped at 100.0.
+    /// An `any` group weighs as its heaviest alternative and counts whole
+    /// when it passes: an alternative the user did not need is not missed.
     pub match_percentage: f64,
     /// Human-readable Korean explanation strings for the recommendation card.
     pub explain_reasons: Vec<String>,
@@ -262,6 +264,11 @@ impl EligibilityProfile for UserProfile {
             "is_multicultural_family" => self.is_multicultural_family.map(Value::Bool),
             "is_low_income_household" => self.is_low_income_household.map(Value::Bool),
             "veteran_family" => self.veteran_family.map(Value::Bool),
+            "gender" => self
+                .gender
+                .as_deref()
+                .filter(|g| crate::models::GENDERS.contains(g))
+                .map(Value::from),
             "education_stage" | "major_category" | "income_median_pct" => {
                 single(self.eligibility_candidates(field))
             }
@@ -319,6 +326,11 @@ impl EligibilityProfile for ProfileInput {
             "is_multicultural_family" => self.is_multicultural_family.map(Value::Bool),
             "is_low_income_household" => self.is_low_income_household.map(Value::Bool),
             "veteran_family" => self.veteran_family.map(Value::Bool),
+            "gender" => self
+                .gender
+                .as_deref()
+                .filter(|g| crate::models::GENDERS.contains(g))
+                .map(Value::from),
             "education_stage" | "major_category" | "income_median_pct" => {
                 single(self.eligibility_candidates(field))
             }
@@ -843,8 +855,9 @@ pub const FIELDS: &[FieldSpec] = &[
         FieldType::Enum(&MARITAL_STATUSES),
     ),
     field("newlywed", "혼인 여부", FieldType::Bool),
-    // Source-coded restrictions no profile answers ([`NO_PROFILE_ANSWER`]):
-    // a condition on them is always Unknown and names the check.
+    // Source-coded restrictions no profile question asks
+    // ([`NO_PROFILE_ANSWER`]): unanswered, a condition on them is Unknown and
+    // names the check. `gender` is decided once a saved answer exists.
     field("gender", "성별", FieldType::Enum(crate::models::GENDERS)),
     field(
         "target_group",
@@ -876,9 +889,10 @@ pub const FIELDS: &[FieldSpec] = &[
     ),
 ];
 
-/// Fields of [`FIELDS`] that no profile answers: restrictions a source
-/// publishes as codes (gender, 군인, 농업인, 중소기업 재직 …) with no profile
-/// question. Neither [`EligibilityProfile`] impl answers them (tested).
+/// Fields of [`FIELDS`] that no profile question asks: restrictions a source
+/// publishes as codes (gender, 군인, 농업인, 중소기업 재직 …). An unknown on
+/// one is a named check, never a question. `target_group` has no answer at
+/// all; `gender` is answered by a saved `gender` (no client asks it yet).
 pub const NO_PROFILE_ANSWER: &[&str] = &["gender", "target_group"];
 
 /// The profile fields an evaluation's unknown leaves ask for: the field of
@@ -1053,38 +1067,51 @@ impl EvalAccumulator {
     }
 }
 
+/// The outcome of a subtree: its three-state verdict and its share of the
+/// fit (`matched` of `total` weight). An `any` group weighs as its heaviest
+/// alternative and is matched whole when it passes, so an alternative the
+/// user did not need never lowers the fit (audit 2026-12-09 #6).
+#[derive(Debug, Clone, Copy)]
+struct Walked {
+    verdict: RuleVerdict,
+    total: f64,
+    matched: f64,
+}
+
 /// Recursively walk `node`, recording every leaf condition into `acc` and
-/// returning the three-state outcome of the complete subtree. All leaves are
-/// evaluated so ranking and explanation data remain deterministic.
-fn walk<P: EligibilityProfile>(
-    profile: &P,
-    node: &RuleNode,
-    acc: &mut EvalAccumulator,
-) -> RuleVerdict {
+/// returning the outcome of the complete subtree. All leaves are evaluated
+/// so ranking and explanation data remain deterministic.
+fn walk<P: EligibilityProfile>(profile: &P, node: &RuleNode, acc: &mut EvalAccumulator) -> Walked {
     match node {
         RuleNode::All { all } => {
-            let results: Vec<RuleVerdict> =
-                all.iter().map(|child| walk(profile, child, acc)).collect();
-            if results.contains(&RuleVerdict::Fail) {
+            let results: Vec<Walked> = all.iter().map(|child| walk(profile, child, acc)).collect();
+            let verdicts: Vec<RuleVerdict> = results.iter().map(|w| w.verdict).collect();
+            let verdict = if verdicts.contains(&RuleVerdict::Fail) {
                 RuleVerdict::Fail
-            } else if results.contains(&RuleVerdict::Unknown) {
+            } else if verdicts.contains(&RuleVerdict::Unknown) {
                 RuleVerdict::Unknown
             } else {
                 RuleVerdict::Pass
+            };
+            Walked {
+                verdict,
+                total: results.iter().map(|w| w.total).sum(),
+                matched: results.iter().map(|w| w.matched).sum(),
             }
         }
         RuleNode::Any { any } => {
             // The alternatives' unknowns are read into their own trace: a
             // group that passes asks nothing about an alternative it did not
-            // need (audit L1). Matched and failed leaves stay for the score.
+            // need (audit L1). Matched and failed leaves stay in the trace.
             let mut group = EvalAccumulator::new();
-            let results: Vec<RuleVerdict> = any
+            let results: Vec<Walked> = any
                 .iter()
                 .map(|child| walk(profile, child, &mut group))
                 .collect();
-            let verdict = if results.contains(&RuleVerdict::Pass) {
+            let verdicts: Vec<RuleVerdict> = results.iter().map(|w| w.verdict).collect();
+            let verdict = if verdicts.contains(&RuleVerdict::Pass) {
                 RuleVerdict::Pass
-            } else if results.contains(&RuleVerdict::Unknown) {
+            } else if verdicts.contains(&RuleVerdict::Unknown) {
                 RuleVerdict::Unknown
             } else {
                 RuleVerdict::Fail
@@ -1094,7 +1121,16 @@ fn walk<P: EligibilityProfile>(
             if verdict != RuleVerdict::Pass {
                 acc.unknown.append(&mut group.unknown);
             }
-            verdict
+            let total = results.iter().map(|w| w.total).fold(0.0, f64::max);
+            Walked {
+                verdict,
+                total,
+                matched: if verdict == RuleVerdict::Pass {
+                    total
+                } else {
+                    0.0
+                },
+            }
         }
         RuleNode::Condition {
             field,
@@ -1123,10 +1159,19 @@ fn walk<P: EligibilityProfile>(
                 passed: None,
             };
 
+            let leaf = |verdict: RuleVerdict| Walked {
+                verdict,
+                total: *weight,
+                matched: if verdict == RuleVerdict::Pass {
+                    *weight
+                } else {
+                    0.0
+                },
+            };
             let Some(candidates) = candidates else {
                 // Field not present on profile — unknown
                 acc.unknown.push(detail);
-                return RuleVerdict::Unknown;
+                return leaf(RuleVerdict::Unknown);
             };
             let passing = candidates
                 .iter()
@@ -1135,16 +1180,16 @@ fn walk<P: EligibilityProfile>(
             if passing == candidates.len() {
                 detail.passed = Some(true);
                 acc.matched.push(detail);
-                RuleVerdict::Pass
+                leaf(RuleVerdict::Pass)
             } else if passing == 0 && *severity == Severity::Hard {
                 detail.passed = Some(false);
                 acc.failed.push(detail);
-                RuleVerdict::Fail
+                leaf(RuleVerdict::Fail)
             } else {
                 // Some readings of the evidence pass and some fail (만나이 from
                 // a bare birth year): ask the user, never decide for them.
                 acc.unknown.push(detail);
-                RuleVerdict::Unknown
+                leaf(RuleVerdict::Unknown)
             }
         }
     }
@@ -1155,7 +1200,8 @@ fn walk<P: EligibilityProfile>(
 /// Evaluate a rule tree against a user profile.
 ///
 /// Every leaf condition is categorised into matched / failed / unknown.
-/// `match_percentage` = sum(matched weights) / sum(all weights) × 100.
+/// `match_percentage` = matched weight / total weight × 100, with an `any`
+/// group counted as one condition ([`RuleEvalResult::match_percentage`]).
 ///
 /// `age` is counted on the days of `basis` (a programme's
 /// [`AgeBasis::for_program`]); the profile alone never answers it.
@@ -1166,17 +1212,11 @@ pub fn evaluate<P: EligibilityProfile + ?Sized>(
 ) -> RuleEvalResult {
     let profile = WithAgeBasis::new(profile, basis.clone());
     let mut acc = EvalAccumulator::new();
-    let verdict = walk(&profile, rules, &mut acc);
-
-    let total_weight: f64 = acc
-        .matched
-        .iter()
-        .chain(acc.failed.iter())
-        .chain(acc.unknown.iter())
-        .map(|d| d.weight)
-        .sum();
-
-    let matched_weight: f64 = acc.matched.iter().map(|d| d.weight).sum();
+    let Walked {
+        verdict,
+        total: total_weight,
+        matched: matched_weight,
+    } = walk(&profile, rules, &mut acc);
 
     let match_percentage = if total_weight > 0.0 {
         (matched_weight / total_weight * 100.0).min(100.0)
@@ -1486,19 +1526,110 @@ pub struct RankSignals {
     pub relevance: f64,
 }
 
+/// The ranking's points ([`compute_final_score_with`]). Experiment values,
+/// not product rules: `RECOMMENDATION_WEIGHTS` (a JSON object, any subset of
+/// these keys) overrides the defaults at process start; an invalid value
+/// keeps the defaults and is logged. Ranking only: no field here decides
+/// eligibility or the card's status, and no commercial term (affiliate
+/// commission, sponsorship) is an input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RankWeights {
+    /// Points of a full fit (`match_percentage` 100).
+    pub fit: f64,
+    /// Benefit size by monthly equivalent: ≥ 500,000 / ≥ 300,000 /
+    /// ≥ 100,000 / any amount.
+    pub benefit: [f64; 4],
+    /// Days to the deadline: ≤ 7 / ≤ 30 / ≤ 60 / more.
+    pub deadline: [f64; 4],
+    /// A row with no deadline (상시). Not above a far deadline by default
+    /// (audit 2026-12-09 #11): open-ended is not urgent.
+    pub rolling: f64,
+    /// Region priority: the district matched or a confirmed sido-wide row,
+    /// else any other row.
+    pub region_confirmed: f64,
+    pub region_other: f64,
+    /// Cap of the relevance points ([`RankSignals::relevance`]).
+    pub relevance_max: f64,
+}
+
+impl Default for RankWeights {
+    fn default() -> Self {
+        Self {
+            fit: 40.0,
+            benefit: [20.0, 17.0, 13.0, 8.0],
+            deadline: [15.0, 12.0, 9.0, 6.0],
+            rolling: 6.0,
+            region_confirmed: 10.0,
+            region_other: 5.0,
+            relevance_max: 10.0,
+        }
+    }
+}
+
+impl RankWeights {
+    /// Name of the override variable.
+    pub const ENV: &'static str = "RECOMMENDATION_WEIGHTS";
+
+    /// `raw` read over the defaults: `None` when it does not parse or holds
+    /// a negative or non-finite value.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let weights: Self = serde_json::from_str(raw).ok()?;
+        [
+            weights.fit,
+            weights.rolling,
+            weights.region_confirmed,
+            weights.region_other,
+            weights.relevance_max,
+        ]
+        .into_iter()
+        .chain(weights.benefit)
+        .chain(weights.deadline)
+        .all(|v| v.is_finite() && v >= 0.0)
+        .then_some(weights)
+    }
+
+    /// The process's weights: [`Self::ENV`] when set and valid, else the
+    /// defaults. Read once.
+    pub fn current() -> &'static Self {
+        static WEIGHTS: std::sync::OnceLock<RankWeights> = std::sync::OnceLock::new();
+        WEIGHTS.get_or_init(|| match std::env::var(Self::ENV) {
+            Ok(raw) if !raw.trim().is_empty() => Self::parse(&raw).unwrap_or_else(|| {
+                tracing::warn!(
+                    "{} is invalid; the default ranking weights apply",
+                    Self::ENV
+                );
+                Self::default()
+            }),
+            _ => Self::default(),
+        })
+    }
+}
+
 /// [`compute_final_score`] with the user's region confirmation and relevance
-/// instead of "any region-targeted row" and the constant preference.
+/// instead of "any region-targeted row" and the constant preference, under
+/// the process's [`RankWeights`].
 pub fn compute_final_score_with(
     rule_result: &RuleEvalResult,
     program: &Program,
     signals: RankSignals,
     now: chrono::DateTime<chrono::Utc>,
 ) -> f64 {
-    // ① 적합도 (0–40)
-    let eligibility_score = rule_result.match_percentage * 0.40;
+    compute_final_score_weighted(rule_result, program, signals, now, RankWeights::current())
+}
 
-    // ② 혜택 크기 (0–20)
-    //    Normalise to a monthly equivalent for comparison.
+/// [`compute_final_score_with`] under explicit `weights`.
+pub fn compute_final_score_weighted(
+    rule_result: &RuleEvalResult,
+    program: &Program,
+    signals: RankSignals,
+    now: chrono::DateTime<chrono::Utc>,
+    weights: &RankWeights,
+) -> f64 {
+    // ① 적합도
+    let eligibility_score = rule_result.match_percentage / 100.0 * weights.fit;
+
+    // ② 혜택 크기: normalised to a monthly equivalent for comparison.
     //    A corporate offer pays no support money (crate::pays_support).
     let paid = crate::pays_support(&program.program_type);
     let amount = |value: Option<i32>| if paid { value.unwrap_or(0) as f64 } else { 0.0 };
@@ -1507,53 +1638,49 @@ pub fn compute_final_score_with(
     let once = amount(program.benefit_amount_once) / 12.0;
     let max_monthly_equiv = monthly.max(semester).max(once);
     let benefit_score: f64 = if max_monthly_equiv >= 500_000.0 {
-        20.0
+        weights.benefit[0]
     } else if max_monthly_equiv >= 300_000.0 {
-        17.0
+        weights.benefit[1]
     } else if max_monthly_equiv >= 100_000.0 {
-        13.0
+        weights.benefit[2]
     } else if max_monthly_equiv > 0.0 {
-        8.0
+        weights.benefit[3]
     } else {
         0.0
     };
 
-    // ③ 마감 임박 (0–15)
+    // ③ 마감 임박
     let deadline_score: f64 = match program.effective_deadline() {
-        None => 10.0, // always open — stable, moderately urgent
+        None => weights.rolling,
         Some(deadline) => {
             let days_left = crate::days_until(deadline, now);
             if days_left < 0 {
                 0.0 // expired
             } else if days_left <= 7 {
-                15.0 // very urgent
+                weights.deadline[0]
             } else if days_left <= 30 {
-                12.0
+                weights.deadline[1]
             } else if days_left <= 60 {
-                9.0
+                weights.deadline[2]
             } else {
-                6.0
+                weights.deadline[3]
             }
         }
     };
 
-    // ④ 지역 우선순위 (0–10)
-    //    Only a confirmed match is "more targeted"; an unconfirmed regional
-    //    row ranks like a nationwide one.
-    let region_score: f64 = if signals.region_confirmed { 10.0 } else { 5.0 };
+    // ④ 지역 우선순위: only a confirmed match is "more targeted"; an
+    //    unconfirmed regional row ranks like a nationwide one.
+    let region_score: f64 = if signals.region_confirmed {
+        weights.region_confirmed
+    } else {
+        weights.region_other
+    };
 
-    // ⑤ 유저 관련도 (0–10)
-    let preference_score: f64 = signals.relevance.clamp(0.0, 10.0);
+    // ⑤ 유저 관련도
+    let preference_score: f64 = signals.relevance.clamp(0.0, weights.relevance_max);
 
-    // ⑥ 서류 복잡도 (-5–0) — placeholder until document scoring is built
-    //    Currently 0 (no penalty). Will be negative once doc count is evaluated.
-    let document_penalty: f64 = 0.0;
-
-    let total =
-        eligibility_score + benefit_score + deadline_score + region_score + preference_score
-            - document_penalty;
-
-    total.clamp(0.0, 100.0)
+    (eligibility_score + benefit_score + deadline_score + region_score + preference_score)
+        .clamp(0.0, 100.0)
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────
@@ -1622,6 +1749,7 @@ mod tests {
             telecom_carrier: None,
             card_issuers: None,
             pay_apps: None,
+            gender: None,
         }
     }
 
@@ -1758,6 +1886,7 @@ mod tests {
             telecom_carrier: None,
             card_issuers: None,
             pay_apps: None,
+            gender: None,
         }
     }
 
@@ -1799,6 +1928,10 @@ mod tests {
         assert!(result.explain_reasons[0].contains("소득 구간"));
     }
 
+    /// Audit 2026-12-09 #6: a passed `any` group is one met condition. The
+    /// alternative the user did not need stays in the trace (`failed_rules`)
+    /// but not in the fit: this test used to expect 50 %, which ranked a
+    /// fully eligible row like one that met half its conditions.
     #[test]
     fn any_passes_if_one_matches() {
         let profile = make_profile("busan", Some(3), None);
@@ -1814,7 +1947,86 @@ mod tests {
         assert_eq!(result.verdict, RuleVerdict::Pass);
         assert_eq!(result.matched_rules.len(), 1);
         assert_eq!(result.failed_rules.len(), 1);
-        assert!((result.match_percentage - 50.0).abs() < 0.01);
+        assert!((result.match_percentage - 100.0).abs() < 0.01);
+    }
+
+    /// Audit 2026-12-09 #6: the fit is read per top-level condition. A
+    /// passed `any` next to a failed leaf is half the fit; an unknown `any`
+    /// matches nothing; the heaviest alternative sets the group's weight.
+    #[test]
+    fn the_fit_counts_an_any_group_as_one_condition() {
+        let profile = make_profile("busan", Some(3), None);
+        let rule = parse_rule_json(&json!({"all": [
+            {"any": [
+                {"field": "region_code", "op": "eq", "value": "busan"},
+                {"field": "region_code", "op": "eq", "value": "daegu", "weight": 3.0}
+            ]},
+            {"field": "income_bracket", "op": "lte", "value": 2, "weight": 3.0}
+        ]}))
+        .unwrap();
+        let result = evaluate(&profile, &rule, &AgeBasis::today());
+        assert_eq!(result.verdict, RuleVerdict::Fail);
+        assert!(
+            (result.match_percentage - 50.0).abs() < 0.01,
+            "{}",
+            result.match_percentage
+        );
+        let unknown = parse_rule_json(&json!({"all": [
+            {"any": [
+                {"field": "enrollment_status", "op": "eq", "value": "enrolled"},
+                {"field": "region_code", "op": "eq", "value": "daegu"}
+            ]},
+            {"field": "region_code", "op": "eq", "value": "busan"}
+        ]}))
+        .unwrap();
+        let result = evaluate(&profile, &unknown, &AgeBasis::today());
+        assert_eq!(result.verdict, RuleVerdict::Unknown);
+        assert!(
+            (result.match_percentage - 50.0).abs() < 0.01,
+            "{}",
+            result.match_percentage
+        );
+    }
+
+    /// Audit 2026-12-09 #11: the weights are configuration, and by default
+    /// a rolling (상시) row no longer outranks a row closing in 61+ days on
+    /// urgency alone. An override reads any subset over the defaults; a
+    /// negative, non-finite or unknown entry is rejected whole.
+    #[test]
+    fn ranking_weights_are_configuration() {
+        let defaults = RankWeights::default();
+        assert!(defaults.rolling <= defaults.deadline[3]);
+        let none = evaluate(
+            &make_profile("busan", None, None),
+            &parse_rule_json(&json!({"field": "region_code", "op": "eq", "value": "busan"}))
+                .unwrap(),
+            &AgeBasis::today(),
+        );
+        let now = Utc::now();
+        let mut far = make_program();
+        far.deadline_at = Some(now + chrono::Duration::days(90));
+        let mut rolling = make_program();
+        rolling.deadline_at = None;
+        rolling.application_end_at = None;
+        rolling.benefit_valid_until = None;
+        let signals = RankSignals {
+            region_confirmed: false,
+            relevance: 0.0,
+        };
+        assert!(
+            compute_final_score_weighted(&none, &rolling, signals, now, &defaults)
+                <= compute_final_score_weighted(&none, &far, signals, now, &defaults)
+        );
+        let tuned = RankWeights::parse(r#"{"rolling": 12, "fit": 30}"#).expect("subset");
+        assert_eq!((tuned.rolling, tuned.fit), (12.0, 30.0));
+        assert_eq!(tuned.deadline, defaults.deadline);
+        assert!(
+            compute_final_score_weighted(&none, &rolling, signals, now, &tuned)
+                > compute_final_score_weighted(&none, &far, signals, now, &tuned)
+        );
+        assert_eq!(RankWeights::parse(r#"{"fit": -1}"#), None);
+        assert_eq!(RankWeights::parse(r#"{"commission": 5}"#), None);
+        assert_eq!(RankWeights::parse("not json"), None);
     }
 
     #[test]
@@ -2284,6 +2496,8 @@ mod tests {
         let input = WithAgeBasis::new(&input, AgeBasis::today());
         let saved = WithAgeBasis::new(&saved, AgeBasis::today());
         for spec in FIELDS {
+            // `target_group` has no answer; `gender` is unset here, so it
+            // reads unanswered like it (a saved one: the test below).
             if NO_PROFILE_ANSWER.contains(&spec.name) {
                 assert!(input.eligibility_candidates(spec.name).is_none());
                 assert!(saved.eligibility_candidates(spec.name).is_none());
@@ -2300,6 +2514,38 @@ mod tests {
                 spec.name
             );
         }
+    }
+
+    /// Audit 2026-12-09 #9 (server side): a saved 성별 decides a `gender`
+    /// condition; unanswered or unknown values stay Unknown (never Fail),
+    /// and the field is never asked as a profile question.
+    #[test]
+    fn a_saved_gender_decides_a_gender_condition() {
+        let rule: RuleNode =
+            serde_json::from_value(json!({"field": "gender", "op": "eq", "value": "female"}))
+                .unwrap();
+        let mut input = make_input();
+        let mut saved = make_profile("busan", None, None);
+        let today = AgeBasis::today();
+        assert_eq!(
+            evaluate(&input, &rule, &today).verdict,
+            RuleVerdict::Unknown
+        );
+        assert_eq!(
+            evaluate(&saved, &rule, &today).verdict,
+            RuleVerdict::Unknown
+        );
+        for (answer, verdict) in [
+            ("female", RuleVerdict::Pass),
+            ("male", RuleVerdict::Fail),
+            ("other", RuleVerdict::Unknown),
+        ] {
+            input.gender = Some(answer.into());
+            saved.gender = Some(answer.into());
+            assert_eq!(evaluate(&input, &rule, &today).verdict, verdict, "{answer}");
+            assert_eq!(evaluate(&saved, &rule, &today).verdict, verdict, "{answer}");
+        }
+        assert!(!profile_answers("gender"), "no client asks it yet");
     }
 
     /// Audit L4: an out-of-range birth year saturates instead of overflowing.

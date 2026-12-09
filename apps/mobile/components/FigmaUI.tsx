@@ -13,7 +13,7 @@ import { useAuthStore } from "@/store/auth";
 import { notify } from "@/lib/notify";
 import { openOfficialInfo, type ExternalInfo } from "@/lib/externalInfo";
 import { DEADLINE_TONE_COLORS, deadlineLabel, deadlineTone } from "@/lib/deadline";
-import type { CardStatus } from "@/lib/verifiedSections";
+import { UNCHECKED_ELIGIBILITY, type CardEligibility } from "@/lib/verifiedSections";
 import { categoryStyleOf, type CategoryStyle } from "@/constants/categoryStyle";
 import { ALL_TAB, CAMPUS_TAB, FIELD_TABS, PROVIDER_TABS, fieldLabelOf, fieldTab, providerTab, type CategoryTab } from "@/constants/fields";
 
@@ -137,18 +137,16 @@ export type BenefitCardProgram = Pick<ApiProgram, "id" | "title" | "program_type
   external_info?: ExternalInfo;
 };
 
-const statusText: Record<CardStatus, string> = { verified: "조건 확인됨", pass: "일부 조건 맞음", unknown: "공고 확인 필요" };
-
 /**
- * `eligibility` "verified" only while the 조건 확인됨 section is on.
+ * `eligibility`: the 자격 상태 line (lib/verifiedSections), tone "verified" only while the 조건 확인됨 section is on.
  * The body is the programme's own summary (34065:2930); without one the card is title and meta only.
  */
-export function BenefitCard({ program, saved, onSave, eligibility, home = false }: { program: BenefitCardProgram; saved?: boolean; onSave?: () => void; eligibility?: CardStatus; home?: boolean }) {
+export function BenefitCard({ program, saved, onSave, eligibility, home = false }: { program: BenefitCardProgram; saved?: boolean; onSave?: () => void; eligibility?: CardEligibility; home?: boolean }) {
   const router = useRouter(); const pathname = usePathname();
   const gone = program.available === false;
   // A saved row no longer provided (금융 콘텐츠 운영 E안): the same closed card, opening the approved official page.
   const official = gone && program.withheld ? program.external_info : undefined;
-  const status = eligibility ?? "unknown";
+  const { tone: status, label } = eligibility ?? UNCHECKED_ELIGIBILITY;
   const urgent = deadlineTone(program) === "urgent";
   const category = categoryStyleOf(program);
   const summary = official ? `더 이상 제공하지 않는 상품이에요. ${official.institution} ‘${official.button_label}’에서 확인해 주세요.` : gone ? "마감되었거나 종료된 혜택이에요." : summaryLine(program);
@@ -168,8 +166,8 @@ export function BenefitCard({ program, saved, onSave, eligibility, home = false 
       {summary ? <Text style={ui.cardSummary} numberOfLines={2}>{summary}</Text> : null}
     </View>
     {!gone && <View style={ui.cardFooter}>
-      {/* "pass" is not verified eligibility: neutral colours, never a success state. Only "verified" (조건 확인됨) is. */}
-      <View style={[ui.cardFooterCell, { paddingLeft: 0 }]}><View style={ui.statusGroup}><View style={ui.statusCaption}><FigmaIcon name={status === "unknown" ? "minusCircle" : "checkCircle"} size={16} color={status === "verified" ? C.primary : status === "pass" ? C.grayE8 : C.grayE1} /><Text style={ui.statusLabel}>자격 상태</Text></View><View style={[ui.statusBadge, status === "verified" && ui.statusPass]}><Text style={[ui.statusText, status === "pass" && { color: C.gray66 }, status === "verified" && { color: C.primary }]}>{statusText[status]}</Text></View></View></View>
+      {/* "met" is no verified eligibility: neutral colours, never a success state. Only "verified" (조건 확인됨) is. */}
+      <View style={[ui.cardFooterCell, { paddingLeft: 0 }]}><View style={ui.statusGroup}><View style={ui.statusCaption}><FigmaIcon name={status === "open" ? "minusCircle" : "checkCircle"} size={16} color={status === "verified" ? C.primary : status === "met" ? C.grayE8 : C.grayE1} /><Text style={ui.statusLabel}>자격 상태</Text></View><View style={[ui.statusBadge, status === "verified" && ui.statusPass]}><Text style={[ui.statusText, status === "met" && { color: C.gray66 }, status === "verified" && { color: C.primary }]}>{label}</Text></View></View></View>
       {/* 서류 상태 34065:6314: no document status reaches the card, so it says where to check, never 구비/미구비 */}
       <FadeDivider /><View style={ui.cardFooterCell}><View style={ui.statusGroup}><View style={ui.statusCaption}><FigmaIcon name="minusCircle" size={16} color={C.grayE1} /><Text style={ui.statusLabel}>서류 상태</Text></View><View style={ui.statusBadge}><Text style={ui.statusText}>공고 확인</Text></View></View></View>
     </View>}

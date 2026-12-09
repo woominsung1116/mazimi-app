@@ -15,10 +15,10 @@ import { PROFILE_RETRY_TOAST, useBenefitProfile, useProfileStatus } from "@/lib/
 import { useAuthStore } from "@/store/auth";
 import { useIsGuest } from "@/lib/guest";
 import { SessionErrorBanner, useSessionProblem } from "@/components/SessionProblem";
-import { IMMINENT_DAYS, isImminent } from "@/lib/deadline";
+import { IMMINENT_DAYS, isImminent, notShown } from "@/lib/deadline";
 import { recommendationCardProgram } from "@/components/RecommendationCard";
 import { loadEach } from "@/lib/programBatch";
-import { cardStatus } from "@/lib/verifiedSections";
+import { cardEligibility } from "@/lib/verifiedSections";
 import { useCategorySupport, useRecommendations } from "@/lib/catalogue";
 import { CATEGORY_STYLE, categoryStyleOf } from "@/constants/categoryStyle";
 import { ALL_TAB, CAMPUS_TAB, fieldLabelOf, tabQuery, type CategoryTab } from "@/constants/fields";
@@ -31,6 +31,8 @@ import { noteDetailEntry } from "@/lib/analytics";
 
 /** Application states still in progress (홈 34065:6413 "신청 중인 혜택을 이어서 진행해 보세요"). */
 const IN_PROGRESS = new Set(["planning", "applying", "submission_unconfirmed"]);
+/** 홈 추천 카드 수 (34065:6176). */
+const HOME_CARDS = 4;
 
 /** Home 마감 임박 request (contract §5); an older server ignores closing_within, so isImminent filters again. */
 export const IMMINENT_QUERY = { status: "open", closing_within: IMMINENT_DAYS, sort: "deadline", per_page: 10 } as const;
@@ -49,7 +51,9 @@ export default function HomeScreen() {
   const sessionProblem = useSessionProblem();
   const login = useLoginPrompt();
   const categories = useCategorySupport();
-  const recommend = useRecommendations(profile);
+  // 홈 shows 4 cards: the server sends those, the totals and the largest stated amount.
+  // The cards skip what 마감 임박 already shows, so a few more are read.
+  const recommend = useRecommendations(profile, HOME_CARDS + IMMINENT_QUERY.per_page);
   // 409: saved conditions are incomplete; treat as "no conditions yet".
   const needsConditions = !profile || (recommend.error instanceof ApiRequestError && recommend.error.status === 409);
   // 회원만 맞춤 추천을 본다 (F7.1). 조건이 없으면 조건 입력으로, 비회원은 가입 안내로 보낸다
@@ -71,7 +75,9 @@ export default function HomeScreen() {
   // The top 4 recommendations render from their items. An item without a summary
   // (today's server) gets its programme read, at most 4 calls, so the card keeps
   // the summary it showed before; a failed read leaves the item's own fields.
-  const topItems = (recommend.data?.items ?? []).slice(0, 4);
+  const imminent = (deadlines.data?.items ?? []).filter(p => isImminent(p)).slice(0, IMMINENT_QUERY.per_page);
+  const imminentIds = new Set(imminent.map(p => p.id));
+  const topItems = notShown(recommend.data?.items ?? [], imminentIds, item => item.program_id, HOME_CARDS);
   const summaryIds = topItems.filter(item => !item.summary_display?.trim() && !item.summary?.trim()).map(item => item.program_id);
   const topPrograms = useQuery({ queryKey: ["home-recommended", summaryIds], queryFn: () => loadEach(summaryIds, api.getProgram).catch(() => []), enabled: !!profile && !activeCategory && summaryIds.length > 0, staleTime: 5 * 60_000 });
   const programById = new Map((topPrograms.data ?? []).map(p => [p.id, p]));
@@ -79,9 +85,8 @@ export default function HomeScreen() {
   const campus = useQuery({ queryKey: ["campus", school], queryFn: () => api.getCampusPrograms(school.school, school.enrollmentStatus), enabled: school.showCampus });
   // Members only: a guest draft left by an older build never turns the list into recommendations (F7.1).
   const showRecommended = !!user && !!profile && !activeCategory && !recommend.isError;
-  const browse = useQuery({ queryKey: ["home-browse", activeCategory, region, categories], queryFn: () => api.getPrograms({ status: "open", region, ...tabQuery(activeCategory, categories !== false), per_page: 4 }), enabled: canList && activeCategory !== CAMPUS_TAB && categories !== undefined && !showRecommended });
-  const imminent = (deadlines.data?.items ?? []).filter(p => isImminent(p)).slice(0, 10);
-  const cards = (activeCategory === CAMPUS_TAB ? campus.data?.items ?? [] : showRecommended ? recommendedPrograms : canList ? browse.data?.items ?? [] : []).slice(0, 4);
+  const browse = useQuery({ queryKey: ["home-browse", activeCategory, region, categories], queryFn: () => api.getPrograms({ status: "open", region, ...tabQuery(activeCategory, categories !== false), per_page: HOME_CARDS + IMMINENT_QUERY.per_page }), enabled: canList && activeCategory !== CAMPUS_TAB && categories !== undefined && !showRecommended });
+  const cards = notShown(activeCategory === CAMPUS_TAB ? campus.data?.items ?? [] : showRecommended ? recommendedPrograms : canList ? browse.data?.items ?? [] : [], imminentIds, p => p.id, HOME_CARDS);
   const recommendationById = new Map(recommend.data?.items.map(p => [p.program_id, p]));
   const sectionEnabled = recommend.data?.verified_section_enabled === true;
   // The query the card list shows; a failed one offers a retry, never "아직 없어요".
@@ -153,7 +158,7 @@ export default function HomeScreen() {
           <View style={ui.sectionChevron}><FigmaIcon name="arrow" size={12} color={fig.color.primary} /></View>
         </Tappable>
         <CategoryTabs value={activeCategory} showCampus={school.showCampus} onChange={setCategory} line={fig.color.grayF1} />
-        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>{cards.map(p => { const match = recommendationById.get(p.id); return <BenefitCard key={p.id} home program={p} eligibility={match ? cardStatus(match, sectionEnabled) : "unknown"} />; })}{!cards.length && <EmptyState loading={!cardsFailed && (cardsQuery.isLoading || categories === undefined || (showRecommended && (recommend.isLoading || topPrograms.isFetching)))} title={cardsFailed ? "혜택을 불러오지 못했어요" : "이 조건에 맞는 혜택이 아직 없어요"} description={cardsFailed ? "연결을 확인한 뒤 다시 시도해 주세요." : undefined} action={cardsFailed ? "다시 시도" : "전체 혜택 보기"} onAction={() => { if (cardsFailed) void cardsQuery.refetch(); else router.push("/explore"); }} />}</View>
+        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>{cards.map(p => { const match = recommendationById.get(p.id); return <BenefitCard key={p.id} home program={p} eligibility={match ? cardEligibility(match, sectionEnabled) : undefined} />; })}{!cards.length && <EmptyState loading={!cardsFailed && (cardsQuery.isLoading || categories === undefined || (showRecommended && (recommend.isLoading || topPrograms.isFetching)))} title={cardsFailed ? "혜택을 불러오지 못했어요" : "이 조건에 맞는 혜택이 아직 없어요"} description={cardsFailed ? "연결을 확인한 뒤 다시 시도해 주세요." : undefined} action={cardsFailed ? "다시 시도" : "전체 혜택 보기"} onAction={() => { if (cardsFailed) void cardsQuery.refetch(); else router.push("/explore"); }} />}</View>
         {/* Figma 34065:6354: the round chevron between two lines opens the full list */}
         <Tappable accessibilityRole="button" accessibilityLabel={`${listTitle} 전체 보기`} onPress={browseAll} style={s.more}><View style={s.moreLine} /><View style={s.moreButton}><FigmaIcon name="arrow" size={12} color={fig.color.primary} rotate={90} /></View><View style={s.moreLine} /></Tappable>
       </View>

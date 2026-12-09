@@ -1,7 +1,7 @@
 import React from "react";
 import { BenefitCard, type BenefitCardProgram } from "./FigmaUI";
 import type { RecommendationItem } from "@/lib/api";
-import { cardStatus } from "@/lib/verifiedSections";
+import { cardEligibility } from "@/lib/verifiedSections";
 
 /** The card fields a recommendation item already carries (shared with the home list). */
 export function recommendationCardProgram(data: RecommendationItem): BenefitCardProgram {
@@ -23,5 +23,5 @@ export function recommendationCardProgram(data: RecommendationItem): BenefitCard
  * `sectionEnabled` = the server's `verified_section_enabled`: only then does a
  * row say 조건 확인됨 (`verified`). */
 export default function RecommendationCard({ data, sectionEnabled = false }: { data: RecommendationItem; sectionEnabled?: boolean }) {
-  return <BenefitCard program={recommendationCardProgram(data)} eligibility={cardStatus(data, sectionEnabled)} />;
+  return <BenefitCard program={recommendationCardProgram(data)} eligibility={cardEligibility(data, sectionEnabled)} />;
 }
