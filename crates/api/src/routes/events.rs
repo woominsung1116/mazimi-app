@@ -293,28 +293,28 @@ pub async fn ingest(
         // Not even the pseudonym is made.
         return Ok(nothing_stored(skipped));
     }
-    // A member who asked to stop (behavior_opt_outs, migration
-    // 20261209950001): accepted and dropped, so the app does not retry.
-    let opted_out: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM behavior_opt_outs WHERE user_id = $1)")
-            .bind(user.id)
-            .fetch_one(&pool)
-            .await
-            .map_err(crate::errors::internal_error)?;
-    if opted_out {
-        return Ok(nothing_stored(skipped + events.len()));
-    }
     let pseudo: Option<Uuid> = sqlx::query_scalar("SELECT behavior_pseudo_id($1)")
         .bind(user.id)
         .fetch_one(&pool)
         .await
         .map_err(crate::errors::internal_error)?;
-    let pseudo = pseudo.ok_or_else(|| {
-        (
+    let Some(pseudo) = pseudo else {
+        // NULL: the account is gone, or the member asked to stop
+        // (behavior_opt_outs, migration 20261209950001). The latter is
+        // accepted and dropped, so the app does not retry.
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)")
+            .bind(user.id)
+            .fetch_one(&pool)
+            .await
+            .map_err(crate::errors::internal_error)?;
+        if exists {
+            return Ok(nothing_stored(skipped + events.len()));
+        }
+        return Err((
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "Account no longer exists" })),
-        )
-    })?;
+        ));
+    };
     let recent: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM behavior_events \
          WHERE pseudo_id = $1 AND received_at > now() - interval '1 hour'",

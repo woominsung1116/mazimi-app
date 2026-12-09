@@ -689,6 +689,18 @@ async fn events_wait_for_the_start() {
         "'{}'::timestamptz",
         from.format("%Y-%m-%d %H:%M:%S+00")
     )));
+    // The operator's read-only count uses the same start.
+    let check = include_str!("../../../../scripts/sql/check-behavior-events-before-policy.sql");
+    assert_eq!(
+        check
+            .matches(&format!("'{}'", from.format("%Y-%m-%d %H:%M:%S+00")))
+            .count(),
+        4
+    );
+    assert!(check.contains(&format!(
+        "DATE '{}'",
+        mazimi_core::privacy_policy::BEHAVIOR_EVENTS_FROM
+    )));
 
     let tomorrow = Utc::now() + Duration::days(1);
     let base = events_server(tomorrow).await;
@@ -819,6 +831,17 @@ async fn an_opted_out_member_gets_no_pseudonym_or_event() {
         .await
         .unwrap();
     assert_eq!(rows, 0, "the opt-out goes with the account");
+    let (status, _) = post(
+        &client,
+        &format!("{base}/api/v1/events"),
+        Some(&token),
+        &json!({ "events": [event("app_open")] }),
+    )
+    .await;
+    assert_eq!(
+        status, 401,
+        "a deleted account, unlike an opt-out, is refused"
+    );
     sqlx::query("DELETE FROM programs WHERE id=$1")
         .bind(program)
         .execute(&pool)

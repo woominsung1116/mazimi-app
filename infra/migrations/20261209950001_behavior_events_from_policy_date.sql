@@ -1,8 +1,10 @@
 -- Behaviour events: when collection starts, and a member's 처리 정지 요구.
 --
--- 1. Collection starts 2027-01-09 00:00 KST (the 2026-12-09 privacy policy's
---    시행일, which first discloses it; mazimi_core::privacy_policy::
---    BEHAVIOR_EVENTS_FROM, fixed). The API's event routes drop earlier
+-- 1. Collection starts at 00:00 KST on the 2026-12-09 privacy policy's
+--    시행일, which first discloses it (mazimi_core::privacy_policy::
+--    BEHAVIOR_EVENTS_FROM, fixed). scripts/set-policy-dates.sh writes the
+--    instant below with the deploy date, only while this migration is
+--    applied nowhere: once its checksum is recorded the file never changes. The API's event routes drop earlier
 --    events; before then the triggers of 20261209500001 record nothing, not
 --    even the member's pseudonym.
 --    mazimi.behavior_events_from, a connection setting, moves the start for
@@ -74,7 +76,7 @@ DECLARE
 BEGIN
     IF now() < COALESCE(
         NULLIF(current_setting('mazimi.behavior_events_from', true), '')::timestamptz,
-        '2027-01-08 15:00:00+00'::timestamptz
+        '2026-12-16 15:00:00+00'::timestamptz
     ) THEN
         RETURN;
     END IF;

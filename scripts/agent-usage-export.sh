@@ -14,8 +14,11 @@
 # the files are encrypted at rest.
 #
 # The work is the API image's agent-usage-export on the production host,
-# reached over ssh (MAZIMI_HOST, default the ssh alias mazimi-prod; checkout
-# MAZIMI_HOST_DIR, default /opt/mazimi). It reads only
+# reached over ssh:
+#   MAZIMI_HOST      ssh destination, default the alias mazimi-prod
+#   MAZIMI_HOST_DIR  the host's deploy checkout holding compose.yml and
+#                    .env.production, default /opt/mazimi
+# It reads only
 # assistant_training_runs (AI 비서 학습 동의 granted on the current text,
 # runs from the grant on; migration 20261209900001), masks every text as the
 # stored goal is masked, never prints a profile change's value, and salts the
@@ -36,10 +39,16 @@
 #   members who withdrew the consent or deleted their account or the
 #   conversation (the host's keep, which checks the 12 months again). It runs before every export and in train-prep, so no file is
 #   used before it. scripts/launchd/kr.mazimi.training-prune.plist can also
-#   run it daily (optional, not relied on). A failure exits non-zero, says so
-#   on stderr and raises a macOS notification. Files are not copied anywhere.
+#   run it daily (optional, not relied on); its stderr goes to
+#   ~/.mazimi/logs/training-prune.log (file names and errors only), outside
+#   the training folder. Every prune creates that folder (0700) and cuts the
+#   log to its last 200 lines once it passes 256 KiB. A failure exits
+#   non-zero, says so on stderr and raises a macOS notification. Files are
+#   not copied anywhere.
 set -euo pipefail
 DIR="$HOME/.mazimi/training-data"
+LOGS="$HOME/.mazimi/logs"
+LOG="$LOGS/training-prune.log"
 HOST="${MAZIMI_HOST:-mazimi-prod}"
 HOST_DIR="${MAZIMI_HOST_DIR:-/opt/mazimi}"
 STAMP='^agent-usage-([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$'
@@ -91,8 +100,14 @@ run() {
 
 # One export or prune at a time: the lock is held on fd 9 until exit.
 lock() {
-    mkdir -p "$DIR"
-    chmod 0700 "$HOME/.mazimi" "$DIR"
+    mkdir -p "$DIR" "$LOGS"
+    chmod 0700 "$HOME/.mazimi" "$DIR" "$LOGS"
+    # The daily prune's log, capped in place (launchd appends to it).
+    if [[ -f "$LOG" && $(wc -c < "$LOG") -gt 262144 ]]; then
+        local last
+        last="$(tail -n 200 "$LOG")"
+        printf '%s\n' "$last" > "$LOG"
+    fi
     # Out of Time Machine; tmutil is slow, so only when not yet marked.
     if command -v tmutil >/dev/null 2>&1 &&
         ! xattr -p com.apple.metadata:com_apple_backup_excludeItem "$DIR" >/dev/null 2>&1; then
@@ -118,13 +133,13 @@ trap cleanup EXIT
 prune() {
     local failed=0 entry name file at marker
     lock
-    # Allowlist: a stamped .jsonl with its salt, the lock and the optional
-    # daily prune's log (file names and errors only). Everything else goes.
+    # Allowlist: a stamped .jsonl with its salt and the lock. Everything else
+    # goes.
     for entry in "$DIR"/* "$DIR"/.[!.]* "$DIR"/..?*; do
         [[ -e "$entry" || -L "$entry" ]] || continue
         name="${entry##*/}"
         case "$name" in
-            .lock|.prune.log) continue ;;
+            .lock) continue ;;
         esac
         if [[ -f "$entry" && ! -L "$entry" ]] && {
             [[ "$name" == *.jsonl && "${name%.jsonl}" =~ $STAMP && -s "${entry%.jsonl}.salt" ]] ||

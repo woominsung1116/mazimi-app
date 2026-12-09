@@ -154,8 +154,9 @@ test("before collection starts nothing is queued or sent (review round 2, L-b)",
   const core = fs.readFileSync(path.join(root, "../../crates/core/src/privacy_policy.rs"), "utf8");
   assert.equal(/BEHAVIOR_EVENTS_FROM = "([^"]+)"/.exec(legal)?.[1], /BEHAVIOR_EVENTS_FROM: &str = "([^"]+)"/.exec(core)?.[1]);
   const L = loadLegal();
-  assert.equal(L.behaviorEventsStarted(new Date("2027-01-08T14:59:59Z")), false);
-  assert.equal(L.behaviorEventsStarted(new Date("2027-01-08T15:00:00Z")), true);
+  const start = Date.parse(`${L.BEHAVIOR_EVENTS_FROM}T00:00:00+09:00`);
+  assert.equal(L.behaviorEventsStarted(new Date(start - 1000)), false);
+  assert.equal(L.behaviorEventsStarted(new Date(start)), true);
 });
 
 test("the operator's details show only filled rows, never a placeholder (owner values 2026-12-09)", () => {
@@ -288,11 +289,38 @@ test("the privacy policy states the assistant periods and 시행일 the server a
   assert.match(effective, /^\d{4}-\d{2}-\d{2}$/);
   assert.equal(/effective: "([^"]+)"/.exec(legal)?.[1], effective, "the app's 시행일 is the server's");
   assert.match(policy, /시행일: \{effective\}/);
-  // The 12-month cutover is its own fixed date, not the 시행일 (review H1).
+  // Owner decision 2026-12-09: the 시행일 and the events start at deploy + 7, the 12-month
+  // cutover (an important change) at deploy + 30, its own fixed date (review H1). Written only by
+  // scripts/set-policy-dates.sh before the first deploy; after it neither moves.
   const cutover = constant("ASSISTANT_12_MONTH_RETENTION_FROM");
   assert.equal(cutover, "2027-01-09", "the cutover never moves");
+  assert.equal(constant("BEHAVIOR_EVENTS_FROM"), "2026-12-17", "the events start never moves");
   assert.equal(/ASSISTANT_12_MONTH_RETENTION_FROM = "([^"]+)"/.exec(legal)?.[1], cutover);
   assert.match(policy, /const twelveMonthsFrom = koreanDate\(ASSISTANT_12_MONTH_RETENTION_FROM\)/);
+  // Each change states the day it applies; the notice stays until the last one.
+  const notice = policy.slice(policy.indexOf('<Section title="변경 안내">'), policy.indexOf("</Section>", policy.indexOf('<Section title="변경 안내">')));
+  const bullets = notice.match(/^ {16}`[^`]+`,$/gm);
+  assert.equal(bullets.length, 5, notice);
+  for (const bullet of bullets) assert.match(bullet, /^ {16}`[^(]+\(제[^)]*, \$\{(?:effective|twelveMonthsFrom)\}부터\): /, bullet);
+  assert.match(notice, /AI 비서 대화 기록 보관\(제3조, \$\{twelveMonthsFrom\}부터\)/);
+  const L = loadLegal();
+  assert.equal(L.PRIVACY_POLICY.announced < L.PRIVACY_POLICY.effective, true);
+  const at = day => Date.parse(`${day}T00:00:00+09:00`);
+  assert.equal(L.privacyPolicyPending(new Date(at(effective))), effective < cutover, "pending past the 시행일 while the cutover is ahead");
+  assert.equal(L.privacyPolicyPending(new Date(at(cutover) - 1000)), true);
+  assert.equal(L.privacyPolicyPending(new Date(at(cutover))), effective > cutover);
+  assert.match(policy, /개정 이력: \{dottedDate\(PRIVACY_POLICY\.effective\)\}\(\{dottedDate\(PRIVACY_POLICY\.announced\)\} 공고\)/);
+  // A conversation period stated anywhere names the cutover, or points to 제3조 (review round 3).
+  const months12 = Number(constant("ASSISTANT_CONVERSATION_RETENTION_MONTHS"));
+  for (const dir of ["app", "components", "lib"]) {
+    for (const file of fs.readdirSync(path.join(root, dir), { recursive: true }).filter(f => /\.tsx?$/.test(f))) {
+      for (const line of read(path.join(dir, file)).split("\n")) {
+        if (new RegExp(`(?:대화 기록[^."\`]{0,40}|활동 후 )${months12}개월`).test(line)) {
+          assert.match(line, /twelveMonthsFrom|ASSISTANT_12_MONTH_RETENTION_FROM/, `${dir}/${file}: a conversation period without the cutover: ${line.trim()}`);
+        }
+      }
+    }
+  }
   const months = Number(constant("ASSISTANT_CONVERSATION_RETENTION_MONTHS"));
   const previous = Number(constant("PREVIOUS_ASSISTANT_CONVERSATION_RETENTION_DAYS"));
   const files = Number(constant("TRAINING_FILE_RETENTION_MONTHS"));
@@ -304,10 +332,14 @@ test("the privacy policy states the assistant periods and 시행일 the server a
   assert.match(policy, /평가 이용 없음\(학습에 동의한 회원의 대화도 AI 비서 모델 학습에만 씀\)/);
   assert.match(policy, /동의하지 않은 회원의 대화는 학습, 평가, 오류 분석 등 어떤 자료로도 내보내지 않으며/);
   // 2026 작성지침 생성형 AI 부록: inputs and their period, training and its opt-out, reporting an answer.
-  assert.match(policy, /최대 300자를 대화 기록으로 저장하고, 제3조의 기간\(마지막 활동 후 12개월\) 동안 보관합니다/);
+  assert.match(policy, /최대 300자를 대화 기록으로 저장하고, 제3조의 기간 동안 보관합니다/);
   assert.match(policy, /AI 비서의 답변이 틀리거나 부적절하면 제14조의 연락처로 알려 주세요/);
   // Behaviour events rest on 정당한 이익 with its balancing statement (legal review 2026-12-09).
   assert.match(policy, /근거: 개인정보 보호법 제15조 제1항 제6호\./);
+  // The statute's own tests (제15조 제1항 제6호), word for word (review round 3).
+  const basis = policy.slice(policy.indexOf("근거: 개인정보 보호법 제15조 제1항 제6호."), policy.indexOf("</Para>", policy.indexOf("근거: 개인정보 보호법 제15조 제1항 제6호."))).replace(/\s+/g, " ");
+  assert.match(basis, /상당한 관련이 있고 합리적인 범위를 초과하지 아니하며/);
+  assert.match(basis, /명백하게 정보주체의 권리보다 우선하는 경우/);
   // One wording for where the training consent is changed (owner decision 2026-12-09: 설정).
   assert.match(read("lib/aiTrainingConsent.ts"), /AI_TRAINING_SETTING_PLACE = `설정의 \$\{AI_TRAINING_SETTING\}`/);
   for (const file of ["app/privacy-policy.tsx", "app/ai-training-consent.tsx", "components/AiTrainingConsentDialog.tsx", "app/terms.tsx"]) {
@@ -332,4 +364,65 @@ test("the privacy policy states the assistant periods and 시행일 the server a
   assert.ok(masked?.includes("인증번호 뒤의 값"), masked);
   assert.match(policy, new RegExp(`"요청 문장: ${masked.replace(/[()]/g, "\\$&")}을 가린 뒤 최대 300자`));
   assert.match(policy, new RegExp(`요청 문장과 답변에서 ${masked.replace(/[()]/g, "\\$&")}을 가리고`));
+});
+
+test("scripts/set-policy-dates.sh rewrites every copy of the dates together, or none", () => {
+  const { execFileSync, spawnSync } = require("node:child_process");
+  const os = require("node:os");
+  const repo = path.join(root, "../..");
+  const files = [
+    "scripts/set-policy-dates.sh",
+    "crates/core/src/privacy_policy.rs",
+    "apps/mobile/constants/legal.ts",
+    "infra/migrations/20261209950001_behavior_events_from_policy_date.sql",
+    "scripts/sql/check-behavior-events-before-policy.sql",
+    "apps/mobile/scripts/check-event-queue.cjs",
+  ];
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), "policy-dates-"));
+  try {
+    for (const file of files) {
+      fs.mkdirSync(path.dirname(path.join(copy, file)), { recursive: true });
+      fs.copyFileSync(path.join(repo, file), path.join(copy, file));
+    }
+    const script = path.join(copy, "scripts/set-policy-dates.sh");
+    const kstDay = offset => new Date(Date.now() + 9 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
+    const [deploy, effective, cutover] = [kstDay(1), kstDay(8), kstDay(31)];
+    const utc = new Date(Date.parse(`${effective}T00:00:00+09:00`)).toISOString().replace("T", " ").replace(".000Z", "+00");
+    execFileSync("bash", [script, deploy]);
+    const at = file => fs.readFileSync(path.join(copy, file), "utf8");
+    const core = at("crates/core/src/privacy_policy.rs");
+    assert.match(core, new RegExp(`EFFECTIVE_DATE: &str = "${effective}";`));
+    assert.match(core, new RegExp(`BEHAVIOR_EVENTS_FROM: &str = "${effective}";`));
+    assert.match(core, new RegExp(`ASSISTANT_12_MONTH_RETENTION_FROM: &str = "${cutover}";`));
+    const legal = at("apps/mobile/constants/legal.ts");
+    assert.match(legal, new RegExp(`announced: "${deploy}", effective: "${effective}"`));
+    assert.match(legal, new RegExp(`BEHAVIOR_EVENTS_FROM = "${effective}";`));
+    assert.match(legal, new RegExp(`ASSISTANT_12_MONTH_RETENTION_FROM = "${cutover}";`));
+    assert.ok(at("infra/migrations/20261209950001_behavior_events_from_policy_date.sql").includes(`'${utc}'::timestamptz`));
+    const check = at("scripts/sql/check-behavior-events-before-policy.sql");
+    assert.equal(check.split(`'${utc}'`).length - 1, 4);
+    assert.ok(check.includes(`DATE '${effective}'`));
+    const queue = at("apps/mobile/scripts/check-event-queue.cjs");
+    assert.ok(queue.includes(`assert.equal(cutover, "${cutover}", "the cutover never moves");`));
+    assert.ok(queue.includes(`assert.equal(constant("BEHAVIOR_EVENTS_FROM"), "${effective}", "the events start never moves");`));
+    // Only the dates changed.
+    const strip = text => text.replace(/\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2}\+00)?/g, "D");
+    for (const file of files) assert.equal(strip(at(file)), strip(fs.readFileSync(path.join(repo, file), "utf8")), file);
+    // A copy that no longer matches: nothing is written, not even the files that did match.
+    const before = files.map(at);
+    fs.writeFileSync(path.join(copy, files[4]), at(files[4]).replace("DATE '", "DATE  '"));
+    const broken = files.map(at);
+    const failed = spawnSync("bash", [script, kstDay(2)], { encoding: "utf8" });
+    assert.notEqual(failed.status, 0);
+    assert.match(failed.stderr, /expected 1 of/);
+    assert.deepEqual(files.map(at), broken);
+    assert.notDeepEqual(broken, before);
+    // A date in the past or not on the calendar is refused.
+    for (const bad of [kstDay(-1), "2027-02-30", "20261210"]) {
+      assert.equal(spawnSync("bash", [script, bad]).status, 2, bad);
+    }
+    assert.deepEqual(fs.readdirSync(path.dirname(script)).filter(f => f.endsWith(".dates.tmp")), []);
+  } finally {
+    fs.rmSync(copy, { recursive: true, force: true });
+  }
 });

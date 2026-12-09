@@ -513,7 +513,7 @@ fn training_files_live_only_in_the_operators_folder() {
     assert!(
         plist.contains("<string>__REPO__/scripts/agent-usage-export.sh</string>")
             && plist.contains("<string>prune</string>")
-            && plist.contains("<string>__HOME__/.mazimi/training-data/.prune.log</string>"),
+            && plist.contains("<string>__HOME__/.mazimi/logs/training-prune.log</string>"),
         "{plist}"
     );
     assert!(!std::path::Path::new(&format!(
@@ -661,12 +661,21 @@ async fn the_script_keeps_only_pruned_export_pairs_on_the_laptop() {
         "agent-usage-20260102T000000Z.jsonl".into(),
         "notes.txt".into(),
         ".hidden".into(),
+        ".prune.log".into(),
     ] {
         std::fs::write(dir.join(junk), "{}\n").unwrap();
     }
     std::fs::create_dir(dir.join("copy")).unwrap();
+    // The daily prune's log lives outside the folder and is cut to its tail.
+    let log = home.join(".mazimi/logs/training-prune.log");
+    let long: String = (0..40_000).map(|i| format!("line {i}\n")).collect();
+    std::fs::write(&log, long).unwrap();
     consent(&pool, withdraws, "withdrawn", "interval '1 minute'").await;
     let out = script(&["train-prep"]);
+    let kept = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(kept.lines().count(), 200);
+    assert!(kept.ends_with("line 39999\n"), "the last lines stay");
+    assert_eq!(mode(&home.join(".mazimi/logs")), 0o700);
     assert!(
         out.status.success(),
         "{}",

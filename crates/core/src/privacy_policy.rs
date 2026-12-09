@@ -6,18 +6,21 @@ use chrono::{DateTime, FixedOffset, Months, NaiveDate, Utc};
 
 /// 시행일 of the current policy version, 00:00 KST. Moves with each new
 /// version: it drives only the app's change notice, never a retention period
-/// or the start of a collection.
-pub const EFFECTIVE_DATE: &str = "2027-01-09";
+/// or the start of a collection. This version: deploy day + 7 (owner decision
+/// 2026-12-09), set with the next two by scripts/set-policy-dates.sh.
+pub const EFFECTIVE_DATE: &str = "2026-12-17";
 
 /// The day behaviour event collection starts, 00:00 KST (the 2026-12-09
-/// policy's 시행일, which first discloses it). Fixed: a later policy version
-/// does not move it. Migration 20261209950001 holds the same instant
-/// (2027-01-08 15:00 UTC) for the triggers; the API tests check they match.
-pub const BEHAVIOR_EVENTS_FROM: &str = "2027-01-09";
+/// policy's 시행일, which first discloses it). Fixed once deployed: a later
+/// policy version does not move it. Migration 20261209950001 holds the same
+/// instant for the triggers; the API tests check they match.
+pub const BEHAVIOR_EVENTS_FROM: &str = "2026-12-17";
 
-/// The day the 12-month conversation period starts, 00:00 KST. Fixed: a later
-/// policy version does not move it (review H1). A conversation started before
-/// it keeps the previous 30 days (legal review 2026-12-09).
+/// The day the 12-month conversation period starts, 00:00 KST: deploy day +
+/// 30, an important change noticed 30 days ahead (owner decision 2026-12-09).
+/// Fixed once deployed: a later policy version does not move it (review H1).
+/// A conversation started before it keeps the previous 30 days (legal review
+/// 2026-12-09).
 pub const ASSISTANT_12_MONTH_RETENTION_FROM: &str = "2027-01-09";
 
 /// AI 비서 대화 기록: deleted this many months after the conversation's last
@@ -92,11 +95,12 @@ impl ConversationRetention {
         }
     }
 
-    /// Days, for app builds that read only `retention_days`.
+    /// Days, for app builds that read only `retention_days`: never fewer
+    /// than the period holds (a year can have 366 days, a month 31).
     pub fn approx_days(self) -> i32 {
         match self {
             Self::Days(days) => days,
-            Self::Months(months) => months * 365 / 12,
+            Self::Months(months) => months / 12 * 366 + months % 12 * 31,
         }
     }
 
@@ -117,15 +121,35 @@ impl ConversationRetention {
 mod tests {
     use super::*;
 
+    fn kst(at: DateTime<Utc>) -> String {
+        at.with_timezone(&FixedOffset::east_opt(9 * 3600).unwrap())
+            .format("%Y-%m-%d %H:%M")
+            .to_string()
+    }
+
     #[test]
-    fn the_12_month_period_starts_at_midnight_kst_on_the_cutover() {
-        let at = twelve_month_retention_from();
-        assert_eq!(at.to_rfc3339(), "2027-01-08T15:00:00+00:00");
-        // Migration 20261209950001's trigger start.
+    fn each_date_starts_at_midnight_kst() {
+        assert_eq!(kst(effective_at()), format!("{EFFECTIVE_DATE} 00:00"));
         assert_eq!(
-            behavior_events_from().to_rfc3339(),
-            "2027-01-08T15:00:00+00:00"
+            kst(behavior_events_from()),
+            format!("{BEHAVIOR_EVENTS_FROM} 00:00")
         );
+        assert_eq!(
+            kst(twelve_month_retention_from()),
+            format!("{ASSISTANT_12_MONTH_RETENTION_FROM} 00:00")
+        );
+        // Owner decision 2026-12-09: the policy and the events at deploy + 7,
+        // the 12-month period (an important change) 23 days later.
+        assert_eq!(EFFECTIVE_DATE, BEHAVIOR_EVENTS_FROM);
+        assert_eq!(
+            twelve_month_retention_from() - behavior_events_from(),
+            chrono::Duration::days(23)
+        );
+    }
+
+    #[test]
+    fn the_12_month_period_starts_at_the_cutover() {
+        let at = twelve_month_retention_from();
         let before = at - chrono::Duration::seconds(1);
         assert_eq!(
             ConversationRetention::of(before, at),
@@ -151,7 +175,11 @@ mod tests {
         let old = ConversationRetention::of(at - chrono::Duration::days(1), at);
         assert_eq!(old.expires_at(at), at + chrono::Duration::days(30));
         let new = ConversationRetention::of(at, at);
-        assert_eq!(new.expires_at(at).to_rfc3339(), "2028-01-08T15:00:00+00:00");
-        assert_eq!(new.approx_days(), 365);
+        // The same calendar day a year on, at 00:00 KST.
+        let day = NaiveDate::parse_from_str(ASSISTANT_12_MONTH_RETENTION_FROM, "%Y-%m-%d").unwrap();
+        let next_year = day.checked_add_months(Months::new(12)).unwrap();
+        assert_eq!(kst(new.expires_at(at)), format!("{next_year} 00:00"));
+        assert_eq!(new.approx_days(), 366);
+        assert_eq!(ConversationRetention::Months(1).approx_days(), 31);
     }
 }

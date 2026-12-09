@@ -59,6 +59,17 @@ PRE_DEPLOY_BACKUP=true
 - 직접 수집은 관리자 승인, 허용 경로, 이용조건 검토, robots 사전검사가 모두
   유효한 도메인에만 별도로 열린다.
 
+개인정보처리방침 2026-12-09판을 처음 내보내는 배포에서는 빌드하기 전에 날짜를 한 번 정한다.
+
+1. Supabase SQL 편집기에서 `SELECT count(*) FROM _sqlx_migrations WHERE version = 20261209950001;`가
+   0인지 확인한다. 1이면 멈춘다: 마이그레이션이 이미 적용돼 날짜가 고정됐고, 그 파일과 날짜는 다시
+   바꾸지 않는다.
+2. 배포할 커밋의 checkout에서 `scripts/set-policy-dates.sh <배포일 YYYY-MM-DD>`를 실행한다. 공고일은
+   배포일, 방침 시행일과 앱 이용 기록 수집 시작은 배포일 + 7일, AI 비서 대화 12개월 보관 시작은 배포일
+   + 30일(모두 00:00 KST)로 Rust 상수, 앱 상수, 마이그레이션 `20261209950001`, 확인용 SQL을 함께 고친다.
+3. `cargo test -p mazimi-core privacy_policy`와 `cd apps/mobile && node --test scripts/check-event-queue.cjs`가
+   통과하면 바뀐 파일을 커밋하고, 그 커밋으로 API·worker·웹·앱을 빌드해 같은 날 배포한다.
+
 최초 배포:
 
 ```bash
@@ -154,6 +165,15 @@ make restore BACKUP=backups/wello_YYYYMMDD_HHMMSS.sql.gz
 실행한다. 그 회원의 기록은 가명 번호와 함께 지워지고(ON DELETE CASCADE), 이후
 API와 트리거는 그 회원의 가명 번호도 기록도 만들지 않는다(마이그레이션
 `20261209950001`). 날짜별 집계 건수는 회원을 알아볼 수 없어 그대로 둔다.
+
+### AI 비서 학습 자료 (운영자 노트북)
+
+학습 자료는 운영자 노트북에서 `scripts/agent-usage-export.sh`로 받는다. 스크립트는 ssh로 운영
+서버에 접속해 API 이미지의 `agent-usage-export`를 돌린다. 접속 대상은 `MAZIMI_HOST`(ssh 대상,
+기본 별칭 `mazimi-prod`), 서버의 배포 checkout은 `MAZIMI_HOST_DIR`(`compose.yml`과
+`.env.production`이 있는 폴더, 기본 `/opt/mazimi`)로 바꾼다. 파일은 노트북의
+`~/.mazimi/training-data`에만 두고, 선택 설치하는 매일 정리(`scripts/launchd/kr.mazimi.training-prune.plist`)의
+기록은 그 밖의 `~/.mazimi/logs/training-prune.log`에 남는다(정리할 때마다 256 KiB 아래로 자른다).
 
 ## 6. DNS 컷오버와 롤백
 

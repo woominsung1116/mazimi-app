@@ -17,7 +17,7 @@ import {
   layout,
   shadows,
 } from "@/constants/theme";
-import { ASSISTANT_12_MONTH_RETENTION_FROM, OPERATOR, PRIVACY_POLICY, koreanDate, legalRows, privacyPolicyPending } from "@/constants/legal";
+import { ASSISTANT_12_MONTH_RETENTION_FROM, OPERATOR, PRIVACY_POLICY, dottedDate, koreanDate, legalRows, privacyPolicyPending } from "@/constants/legal";
 import { AI_TRAINING_SETTING_PLACE, TRAINING_FILE_PLACE, TRAINING_FILE_REMOVAL } from "@/lib/aiTrainingConsent";
 
 export default function PrivacyPolicyScreen() {
@@ -43,15 +43,16 @@ export default function PrivacyPolicyScreen() {
         {privacyPolicyPending() && (
           <Section title="변경 안내">
             <Para>
-              이 방침은 {effective}부터 시행합니다. 바뀌는 내용은 다음과 같습니다(변경 전 → 변경 후).
+              이 방침은 {effective}부터 시행하고, AI 비서 대화 기록 보관 기간은 {twelveMonthsFrom}부터
+              바뀝니다. 바뀌는 내용은 다음과 같습니다(적용일: 변경 전 → 변경 후).
             </Para>
             <BulletList
               items={[
-                "앱 이용 기록(제2조, 제3조): 수집하지 않음 → 회원 번호 대신 무작위 번호로 수집, 36개월 보관(근거: 정당한 이익)",
-                `AI 비서 대화 학습(제2조, 제9조): 없음 → 동의한 회원의 동의 뒤 대화만 AI 비서 모델 학습에 사용, ${AI_TRAINING_SETTING_PLACE}에서 철회`,
-                `AI 비서 대화 기록 보관(제3조): 마지막 활동 후 30일 → 마지막 활동 후 12개월(${twelveMonthsFrom} 전에 시작한 대화는 30일)`,
-                "대화의 평가 이용(제9조): 모든 회원의 대화를 품질 점검과 평가 자료에 이용 → 평가 이용 없음(학습에 동의한 회원의 대화도 AI 비서 모델 학습에만 씀)",
-                `학습 자료 보관(제9조): AI 모델을 쓰는 동안 → ${TRAINING_FILE_PLACE}에만 만든 날부터 12개월, 철회나 탈퇴 시 그 회원의 기록 삭제`,
+                `앱 이용 기록(제2조, 제3조, ${effective}부터): 수집하지 않음 → 회원 번호 대신 무작위 번호로 수집, 36개월 보관(근거: 정당한 이익)`,
+                `AI 비서 대화 학습(제2조, 제9조, ${effective}부터): 없음 → 동의한 회원의 동의 뒤 대화만 AI 비서 모델 학습에 사용, ${AI_TRAINING_SETTING_PLACE}에서 철회`,
+                `AI 비서 대화 기록 보관(제3조, ${twelveMonthsFrom}부터): 마지막 활동 후 30일 → 마지막 활동 후 12개월(${twelveMonthsFrom} 전에 시작한 대화는 30일)`,
+                `대화의 평가 이용(제9조, ${effective}부터): 모든 회원의 대화를 품질 점검과 평가 자료에 이용 → 평가 이용 없음(학습에 동의한 회원의 대화도 AI 비서 모델 학습에만 씀)`,
+                `학습 자료 보관(제9조, ${effective}부터): AI 모델을 쓰는 동안 → ${TRAINING_FILE_PLACE}에만 만든 날부터 12개월, 철회나 탈퇴 시 그 회원의 기록 삭제`,
               ]}
             />
           </Section>
@@ -102,9 +103,10 @@ export default function PrivacyPolicyScreen() {
           </Para>
           <Para style={styles.noteText}>
             근거: 개인정보 보호법 제15조 제1항 제6호. 추천과 화면을 회원에게 더 맞게 고치는 운영자의
-            이익이, 아래처럼 최소 항목만 무작위 번호로 정해진 기간 보관하는 처리로 회원이 입는 영향보다
-            크다고 판단했습니다. 원하지 않으면 회원 탈퇴나 제14조의 연락처로 처리 정지를 요구할 수
-            있습니다.
+            정당한 이익을 달성하는 데 필요하고, 아래처럼 최소 항목만 무작위 번호로 정해진 기간
+            보관하므로 그 이익과 상당한 관련이 있고 합리적인 범위를 초과하지 아니하며, 명백하게
+            정보주체의 권리보다 우선하는 경우라고 판단했습니다. 원하지 않으면 회원 탈퇴나 제14조의
+            연락처로 처리 정지를 요구할 수 있습니다.
           </Para>
           <BulletList
             items={[
@@ -269,7 +271,7 @@ export default function PrivacyPolicyScreen() {
           <Para style={[styles.subHeading, { marginTop: spacing[3] }]}>AI 혜택 비서</Para>
           <BulletList
             items={[
-              "요청 문장: 이메일 주소, 링크, 여섯 자리 이상 이어진 숫자(전화번호, 주민등록번호, 계좌번호 등), 아이디, 비밀번호, 인증번호 뒤의 값을 가린 뒤 최대 300자를 대화 기록으로 저장하고, 제3조의 기간(마지막 활동 후 12개월) 동안 보관합니다. 모든 형태의 개인정보를 찾아내지는 못하므로 주민등록번호, 연락처, 계좌번호는 적지 말아 주세요.",
+              "요청 문장: 이메일 주소, 링크, 여섯 자리 이상 이어진 숫자(전화번호, 주민등록번호, 계좌번호 등), 아이디, 비밀번호, 인증번호 뒤의 값을 가린 뒤 최대 300자를 대화 기록으로 저장하고, 제3조의 기간 동안 보관합니다. 모든 형태의 개인정보를 찾아내지는 못하므로 주민등록번호, 연락처, 계좌번호는 적지 말아 주세요.",
               "처리 결과: 비서가 보여 준 혜택 목록, 조건 확인 결과, 준비 항목, 공고 인용, 승인 카드 내용과 처리 결과를 대화 기록에 저장합니다.",
               "프로필 수정 카드로 바꿀 수 있는 항목은 거주 지역, 학적 상태, 취업 상태, 학년, 소득 구간, 학자금 지원구간, 가구원 수뿐이며, 바꿀 항목과 승인 전후 값은 대화 기록과 같은 기간 보관합니다.",
               "준비 서류와 서류 보관함의 비교, 서식 작성 도우미의 초안 작성은 기기 안에서만 합니다. 보관 서류 정보와 서식 입력값은 서버나 AI 모델로 보내지 않습니다.",
@@ -390,8 +392,9 @@ export default function PrivacyPolicyScreen() {
             ]}
           />
           <Para style={styles.noteText}>
-            개정 이력: 2027.01.09(2026.12.09 공고) 앱 이용 기록과 그 처리 근거, AI 비서 대화
-            학습(선택 동의)의 항목과 동의, 철회 방법, AI 비서 대화 기록 보관 기간(12개월), 학습
+            개정 이력: {dottedDate(PRIVACY_POLICY.effective)}({dottedDate(PRIVACY_POLICY.announced)} 공고)
+            앱 이용 기록과 그 처리 근거, AI 비서 대화 학습(선택 동의)의 항목과 동의, 철회 방법, AI
+            비서 대화 기록 보관 기간(12개월, {dottedDate(ASSISTANT_12_MONTH_RETENTION_FROM)}부터), 학습
             자료 파일의 보관과 삭제, 동의한 회원의 대화만 쓰는 학습, AI 답변 신고 방법을
             반영했습니다. 2026.12.08 국외 이전, 처리 근거별 항목, 추천과 자동화된 결정, AI 비서
             기록의 품질 개선 이용, 실제 수집 항목(생년월일과 선택 조건), 푸시 전송 업체를

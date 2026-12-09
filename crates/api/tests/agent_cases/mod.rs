@@ -2324,7 +2324,7 @@ async fn history_states_each_conversations_own_expiry() {
     let (user, token, _) = create_test_user(&base).await;
     let status = get(base.clone(), token.clone(), "agent").await;
     assert_eq!(status["retention"], json!({ "months": 12 }));
-    assert_eq!(status["retention_days"], 365);
+    assert_eq!(status["retention_days"], 366);
     let only_new: Uuid =
         sqlx::query_scalar("INSERT INTO assistant_conversations(user_id) VALUES($1) RETURNING id")
             .bind(user)
@@ -2333,7 +2333,7 @@ async fn history_states_each_conversations_own_expiry() {
             .unwrap();
     let list = get(base.clone(), token.clone(), "conversations").await;
     assert_eq!(list["retention"], json!({ "months": 12 }), "{list}");
-    assert_eq!(list["retention_days"], 365);
+    assert_eq!(list["retention_days"], 366);
 
     let started = from - Duration::days(1);
     let old: (Uuid, chrono::DateTime<Utc>) = sqlx::query_as(
