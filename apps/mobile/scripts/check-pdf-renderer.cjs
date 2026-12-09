@@ -35,7 +35,7 @@ test('the renderer page makes no network request', () => {
   const renderer = read('components/formFill/PdfRenderer.tsx');
   assert.doesNotMatch(renderer, /https?:\/\//, 'no URL in the renderer');
   assert.doesNotMatch(renderer, /jsdelivr|cMapUrl|connect-src/i);
-  assert.match(renderer, /const CSP = "default-src 'none'; script-src 'unsafe-inline'; img-src data: blob:; style-src 'unsafe-inline'; font-src data: blob:; worker-src blob:";/);
+  assert.match(renderer, /const CSP = "default-src 'none'; script-src 'unsafe-inline'; img-src data: blob:; style-src 'unsafe-inline'; font-src data: blob:; worker-src blob:; form-action 'none'; base-uri 'none'";/);
   assert.match(renderer, /CMapReaderFactory: AppCMapReader, useWorkerFetch: false/, 'character maps come from the app');
   assert.match(renderer, /onShouldStartLoadWithRequest=\{request => request\.url === 'about:blank'\}/);
   assert.match(renderer, /replace\(\/<\\\/\(script\)\/gi/, 'inlined script text cannot close its element');

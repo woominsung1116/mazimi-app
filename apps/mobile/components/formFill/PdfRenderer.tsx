@@ -13,7 +13,7 @@ export interface RenderedPage { uri: string; width: number; height: number }
  * the device. A password-protected PDF asks the app (onPassword); the password
  * is passed to pdf.js for this render only.
  */
-const CSP = "default-src 'none'; script-src 'unsafe-inline'; img-src data: blob:; style-src 'unsafe-inline'; font-src data: blob:; worker-src blob:";
+const CSP = "default-src 'none'; script-src 'unsafe-inline'; img-src data: blob:; style-src 'unsafe-inline'; font-src data: blob:; worker-src blob:; form-action 'none'; base-uri 'none'";
 /** Inline script text must not close its own <script> element. */
 const inline = (source: string) => source.replace(/<\/(script)/gi, '<\\/$1');
 const page = (main: string, worker: string) => `<!doctype html><html><head><meta charset="utf-8">
