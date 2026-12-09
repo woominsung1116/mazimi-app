@@ -29,9 +29,15 @@
 -- Assistant run logs (assistant_runs, assistant_tool_calls,
 -- assistant_confirmations) are history and keep the id they named; the API
 -- resolves a retired id to its winner (GET /api/v1/programs/{id}).
--- The two programme rows are locked first (FOR UPDATE: no user row can be
--- added to either meanwhile), then each table's rows of the pair in a fixed
--- order. The function is idempotent: a second call finds nothing on the loser.
+-- The two programme rows are locked first (FOR UPDATE). That holds back new
+-- rows only in tables whose program_id is a foreign key to programs (the key
+-- check takes KEY SHARE, which waits); each table's existing rows of the pair
+-- are then locked in a fixed order before they move. A row added meanwhile
+-- to a table without that key stays on the loser until the next call. The
+-- function is idempotent: a second call finds nothing on the loser, and a
+-- loser with no user rows returns after the lock. Locks wait at most 5 s
+-- (lock_timeout); on timeout the worker's transaction fails whole and the
+-- record is settled again on the next run.
 --
 -- Owner rule "user data is never deleted": the collision rows removed here
 -- are the one reviewed exception. Each is archived whole, in the same
@@ -39,8 +45,11 @@
 -- with the account (ON DELETE CASCADE) like the rows it came from. The
 -- worker's reviewed-delete gate (storage.rs) lists this function.
 --
--- When the match later breaks, the worker restores the retired row; the
--- moved data stays on the winner and the restored row starts with none.
+-- User data follows the row that stays listed. When the winner leaves the
+-- listing (closed, under review, window over), the worker restores the
+-- retired row and calls this function the other way (winner → restored row).
+-- When the match breaks with the winner still listed, the moved data stays
+-- on the winner and the restored row starts with none.
 --
 -- program_merge_archive is service-role only (RLS forced).
 --
@@ -122,26 +131,45 @@ END
 $fn$;
 
 CREATE OR REPLACE FUNCTION merge_program_user_data(loser uuid, winner uuid)
-RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, public AS $fn$
+RETURNS void LANGUAGE plpgsql SET search_path = pg_catalog, public SET lock_timeout = '5s' AS $fn$
 DECLARE
     alert_on uuid[];
 BEGIN
     IF loser IS NULL OR winner IS NULL OR loser = winner THEN
         RETURN;
     END IF;
-    -- No user row can be added to either programme until commit.
+    -- Holds back rows keyed to either programme (see the header).
     PERFORM 1 FROM programs WHERE id IN (loser, winner) ORDER BY id FOR UPDATE;
+    -- Nothing to move: most retired copies have no user rows.
+    IF NOT (EXISTS (SELECT 1 FROM user_bookmarks WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM alert_subscriptions WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM alert_deliveries WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM user_program_states WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM application_preparations WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM application_journeys WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM application_program_snapshots WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM assistant_program_fingerprints WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM user_program_state_history WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM user_document_items WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM assistant_proactive_deliveries WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM assistant_conversations WHERE context_program_id = loser)
+         OR EXISTS (SELECT 1 FROM behavior_events WHERE program_id = loser)
+         OR EXISTS (SELECT 1 FROM application_submissions WHERE program_id = loser)) THEN
+        RETURN;
+    END IF;
     PERFORM set_config('mazimi.merging', 'on', true);
-
-    -- Users with an alert on either copy, read before either row changes.
-    SELECT array_agg(DISTINCT l.user_id) INTO alert_on
-      FROM alert_subscriptions l JOIN alert_subscriptions w
-        ON w.user_id = l.user_id AND w.program_id = winner
-     WHERE l.program_id = loser AND (l.enabled OR w.enabled);
 
     -- The earliest saved bookmark.
     PERFORM merge_program_rows('user_bookmarks',
         '-extract(epoch FROM r.created_at)', '{}', loser, winner);
+    -- Users with an alert on either copy, read under the rows' lock and
+    -- before either row changes.
+    PERFORM 1 FROM alert_subscriptions WHERE program_id IN (loser, winner)
+     ORDER BY user_id, program_id FOR UPDATE;
+    SELECT array_agg(DISTINCT l.user_id) INTO alert_on
+      FROM alert_subscriptions l JOIN alert_subscriptions w
+        ON w.user_id = l.user_id AND w.program_id = winner
+     WHERE l.program_id = loser AND (l.enabled OR w.enabled);
     PERFORM merge_program_rows('alert_subscriptions',
         'extract(epoch FROM r.updated_at)', '{}', loser, winner);
     WITH changed AS (

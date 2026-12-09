@@ -19,17 +19,34 @@
 --   * otherwise the same title key, one jurisdiction a prefix of the other,
 --     and one exact scope (nationwide, or the same 시·군·구 list);
 --   * the same resolved regions on both, none unknown; two candidates at the
---     same level match nothing;
+--     same level match nothing. An identity match found from either side
+--     groups the pair; a title match must be the only one from both sides
+--     (two 온통청년 rows of one name and scope against one 보조금24 row, or
+--     the mirror, group nothing);
 --   * both rows visible (not closed or under review, window open): a pair
 --     with a hidden side is left alone.
 -- Not mirrored: the worker also drops 보조금24 rows that are out of the
 -- individual-applicant scope before matching, so this list can hold a few
 -- pairs the worker skips, never fewer.
 --
+-- Runs before or after the deploy that adds behavior_events and
+-- withheld_program_sources: a missing table reads as empty (behavior_events
+-- shows null).
+--
 -- kept: structured conditions (eligibility_rules), then a direct application
 -- link, decide; otherwise a pair already settled stays as it is; a new pair
 -- goes to the fresher source_verified_at, then 보조금24, then the lower id.
 WITH
+-- Sources withheld from the listing (none when the table does not exist).
+withheld AS (
+    SELECT x.source_type
+      FROM xmltable('/table/row' PASSING query_to_xml(
+               CASE WHEN to_regclass('public.withheld_program_sources') IS NULL
+                    THEN 'SELECT NULL::text AS source_type WHERE false'
+                    ELSE 'SELECT source_type FROM withheld_program_sources' END,
+               false, false, '')
+             COLUMNS source_type text) x
+),
 -- Row visibility as the worker reads it (`canonical::load_facts`).
 rows AS (
     SELECT p.id, p.source_type, p.title, p.provider_name, p.raw_payload,
@@ -57,7 +74,7 @@ rows AS (
        AND p.program_status NOT IN ('closed', 'review_required')
        AND (LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) IS NULL
             OR LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) > now())
-       AND NOT EXISTS (SELECT 1 FROM withheld_program_sources w WHERE w.source_type = p.source_type)
+       AND NOT EXISTS (SELECT 1 FROM withheld w WHERE w.source_type = p.source_type)
 ),
 -- 서비스IDs an 온통청년 payload links to, per link field.
 links AS (
@@ -122,7 +139,8 @@ candidates AS (
 ),
 -- A side's match: the one candidate at the first level that has any (a
 -- 서비스ID match, else a title match). The worker checks the pair from both
--- sources' runs, so either side finding it groups the pair.
+-- sources' runs: an identity match either side finds groups the pair; a
+-- title match needs both sides to find only each other.
 levels AS (
     SELECT c.*,
            bool_or(by_id) OVER (PARTITION BY youth_id) AS youth_has_id,
@@ -139,7 +157,9 @@ sides AS (
       FROM levels l
 ),
 matched AS (
-    SELECT * FROM sides WHERE youth_side OR gov_side
+    SELECT * FROM sides
+     WHERE (by_id AND (youth_side OR gov_side))
+        OR (NOT by_id AND youth_side AND gov_side)
 ),
 decided AS (
     SELECT m.*, y.title AS youth_title, g.title AS gov_title,
@@ -219,7 +239,10 @@ SELECT CASE WHEN by_id THEN 'id' ELSE 'title' END AS match,
          -- Re-pointed as they are (no key on the programme).
          'user_program_state_history', (SELECT count(*) FROM user_program_state_history WHERE program_id = retired),
          'user_document_items', (SELECT count(*) FROM user_document_items WHERE program_id = retired),
-         'behavior_events', (SELECT count(*) FROM behavior_events WHERE program_id = retired),
+         'behavior_events', CASE WHEN to_regclass('public.behavior_events') IS NOT NULL THEN
+             (xpath('/row/c/text()', query_to_xml(
+                 format('SELECT count(*) AS c FROM behavior_events WHERE program_id = %L', retired),
+                 false, true, '')))[1]::text::bigint END,
          -- Finished submissions move; in-progress ones stay on the retired row.
          'application_submissions_finished', (SELECT count(*) FROM application_submissions
                                                WHERE program_id = retired AND state IN ('accepted', 'rejected', 'cancelled', 'expired')),

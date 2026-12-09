@@ -13,9 +13,11 @@
 //!   [`pick_winner`]. A 복지로 (national_welfare, local_welfare) copy is
 //!   checked from the 복지로 run only and is always the one retired, behind
 //!   the end of the other row's chain (`program_duplicate_root`).
-//! - When a pair breaks, the retired row returns but the users' data moved
-//!   to the winner stays there; the returned row starts with none. A merge
-//!   is never undone.
+//! - User data follows the row that stays listed. When an 온통청년 ↔
+//!   보조금24 winner leaves the listing (closed, under review, window over),
+//!   the row retired behind it returns and the winner's users' data moves
+//!   to it the same way ([`merge_user_data`]). When a pair breaks with the
+//!   winner still listed, the returned row starts with none.
 
 use chrono::{DateTime, Utc};
 use sqlx::PgConnection;
@@ -102,10 +104,11 @@ pub async fn load_facts(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Optio
     type Row = (String, bool, bool, bool, Option<DateTime<Utc>>);
     let row: Option<Row> = sqlx::query_as(
         "SELECT p.source_type,
-                (p.is_active OR p.retirement_reason = 'duplicate')
+                COALESCE((p.is_active OR p.retirement_reason = 'duplicate')
                   AND p.program_status NOT IN ('closed', 'review_required')
                   AND (LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) IS NULL
                        OR LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) > now()),
+                  false),
                 EXISTS (SELECT 1 FROM eligibility_rules r WHERE r.program_id = p.id),
                 EXISTS (SELECT 1 FROM program_apply_link_scans s
                          WHERE s.program_id = p.id AND s.outcome = 'verified')
@@ -267,6 +270,30 @@ mod tests {
             .connect(&url)
             .await
             .expect("isolated test database is required")
+    }
+
+    /// Round 4 L1: an inactive row with no retirement reason (an operator
+    /// hold) reads as hidden, not as an undecodable NULL.
+    #[tokio::test]
+    async fn an_inactive_row_without_a_reason_is_hidden() {
+        let pool = test_pool().await;
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active) \
+             VALUES('policy','manual',$1,'held row','active',false) RETURNING id",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        let facts = load_facts(&mut conn, id).await.unwrap().unwrap();
+        drop(conn);
+        assert!(!facts.visible);
+        sqlx::query("DELETE FROM programs WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 
     /// Every per-user table: a row only on the loser moves; a row on both
