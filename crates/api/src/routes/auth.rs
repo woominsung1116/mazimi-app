@@ -1012,19 +1012,19 @@ impl AppleConfig {
     }
 
     pub fn from_env() -> Self {
-        let read = |name: &str| {
+        let apple_env = |name: &str| {
             std::env::var(name)
                 .ok()
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty() && !value.starts_with("CHANGE_ME"))
         };
-        let enabled = !read("APPLE_SIGNIN_ENABLED")
+        let enabled = !apple_env("APPLE_SIGNIN_ENABLED")
             .is_some_and(|value| matches!(value.to_ascii_lowercase().as_str(), "false" | "0"));
-        let bundle_id = read("APPLE_BUNDLE_ID").unwrap_or_else(|| "kr.mazimi.app".into());
+        let bundle_id = apple_env("APPLE_BUNDLE_ID").unwrap_or_else(|| "kr.mazimi.app".into());
         let signing = match (
-            read("APPLE_TEAM_ID"),
-            read("APPLE_KEY_ID"),
-            read("APPLE_PRIVATE_KEY"),
+            apple_env("APPLE_TEAM_ID"),
+            apple_env("APPLE_KEY_ID"),
+            apple_env("APPLE_PRIVATE_KEY"),
         ) {
             (Some(team_id), Some(key_id), Some(pem)) => {
                 let parsed = AppleSigningKey::parse(&team_id, &key_id, &pem);
