@@ -229,11 +229,13 @@ async fn anonymous_events_only_count_and_are_deduplicated() {
     failed["attrs"] = json!({ "purpose": "food", "result_bucket": "0" });
     let mut again = event("search_failed");
     again["attrs"] = failed["attrs"].clone();
+    // This test's own event ids: sibling tests write member events at the
+    // same time, so only these rows are counted.
+    let sent: Vec<Uuid> = [&failed, &again]
+        .iter()
+        .map(|e| Uuid::parse_str(e["event_id"].as_str().unwrap()).unwrap())
+        .collect();
     let batch = json!({ "events": [failed, again] });
-    let before: i64 = sqlx::query_scalar("SELECT count(*) FROM behavior_events")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
     let food = "SELECT COALESCE(sum(events), 0)::bigint, bool_and(users IS NULL) FROM behavior_daily_counts
          WHERE audience='anonymous' AND event_type='search_failed' AND dimension='food'";
     let (counted_before, _): (i64, Option<bool>) =
@@ -257,11 +259,13 @@ async fn anonymous_events_only_count_and_are_deduplicated() {
         (counted_before + 2, Some(true)),
         "counted, no user count"
     );
-    let after: i64 = sqlx::query_scalar("SELECT count(*) FROM behavior_events")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(before, after, "no raw event is stored for a non-member");
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM behavior_events WHERE event_id = ANY($1)")
+            .bind(&sent)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 0, "no raw event is stored for a non-member");
 
     let (status, _) = post(
         &client,
