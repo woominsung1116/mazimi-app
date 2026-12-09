@@ -1153,8 +1153,8 @@ async fn process_source<S: DataSource>(
     let total = records.len();
 
     // Cross-source duplicate caches (`DedupCaches`), loaded once per run, not
-    // once per record.
-    let caches = load_dedup_caches(pool, source_name).await;
+    // once per record, with this run's records.
+    let caches = load_dedup_caches_for_batch(pool, source_name, &records).await;
 
     // youth_center-only: refUrlAddr1/2 values reused across 2+ distinct
     // records within this batch are untrusted as deep links (see
@@ -3719,7 +3719,7 @@ mod lifecycle_tests {
     #[tokio::test]
     async fn a_closed_winner_hands_its_users_to_the_row_that_returns() {
         for first in ["youth_center", "gov_benefits"] {
-            closed_winner_hands_over(first, false).await;
+            closed_winner_hands_over(first, Diverged::No).await;
         }
     }
 
@@ -3728,7 +3728,30 @@ mod lifecycle_tests {
     /// service as the returning record, its users' data stays where it is.
     #[tokio::test]
     async fn a_closed_winner_that_is_another_service_now_keeps_its_users() {
-        closed_winner_hands_over("gov_benefits", true).await;
+        closed_winner_hands_over("gov_benefits", Diverged::Renamed).await;
+    }
+
+    /// Review L1: the kept row as stored now matches the returning record
+    /// only by a reference link (its application link moved to refUrlAddr1)
+    /// or only by title (the link removed). Neither is an identity: with
+    /// title merging off its users' data stays where it is.
+    #[tokio::test]
+    async fn a_closed_winner_matched_by_citation_or_title_keeps_its_users() {
+        closed_winner_hands_over("gov_benefits", Diverged::Cited).await;
+        closed_winner_hands_over("gov_benefits", Diverged::Title).await;
+    }
+
+    /// How the closed 온통청년 row differs, as stored, from the record of the
+    /// next run ([`closed_winner_hands_over`]).
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Diverged {
+        No,
+        /// Another title and no link: another service.
+        Renamed,
+        /// The application link moved to refUrlAddr1, the title kept.
+        Cited,
+        /// The link removed, the title kept.
+        Title,
     }
 
     /// Title merging off: an 온통청년 row and a 보조금24 row of one name,
@@ -3926,6 +3949,184 @@ mod lifecycle_tests {
         pool.close().await;
     }
 
+    /// Review M1: an 온통청년 row whose application link changes to a
+    /// 서비스ID another 온통청년 row already links (a bundle) is no copy of
+    /// that service, even in the run that brings the change: the bundle is
+    /// counted over the stored rows with this run's records in place of
+    /// their own. Y1 (→ S) is settled behind 보조금24 G; Y2, bookmarked, now
+    /// links S as well. One cache load, Y2 then Y1: Y2 stays listed and
+    /// keeps its bookmark.
+    #[tokio::test]
+    async fn a_record_that_joins_a_bundle_in_this_run_merges_nothing() {
+        let pool = test_pool().await;
+        let tag: String = Uuid::new_v4()
+            .simple()
+            .to_string()
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .take(8)
+            .collect();
+        let service = format!("SVC{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let link = format!("https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{service}");
+        let (y1_id, y2_id) = (format!("yc_bundle_{tag}_1"), format!("yc_bundle_{tag}_2"));
+        let mut runs = Vec::new();
+        for source in ["youth_center", "gov_benefits"] {
+            let run = Uuid::new_v4();
+            sqlx::query("INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind) VALUES($1,$2,'running',now(),'renormalization')")
+                .bind(run).bind(source).execute(&pool).await.unwrap();
+            runs.push(run);
+        }
+        let youth = |source_id: &str, title: String, apply: &str| {
+            let mut payload = youth_payload("0057002", "");
+            payload["plcyNo"] = json!(source_id);
+            payload["plcyNm"] = json!(title);
+            payload["aplyUrlAddr"] = json!(apply);
+            RawRecord {
+                source_id: source_id.to_owned(),
+                content_hash: crate::sources::content_hash(&payload),
+                payload,
+            }
+        };
+        let gov_payload = json!({
+            "서비스ID": service, "서비스명": format!("고성군 청년 {tag} 취업수당"),
+            "소관기관명": "강원특별자치도 고성군",
+            "지원대상": "만 19~39세 청년",
+        });
+        let gov_record = RawRecord {
+            source_id: service.clone(),
+            content_hash: crate::sources::content_hash(&gov_payload),
+            payload: gov_payload,
+        };
+        let y1 = youth(&y1_id, format!("고성군 청년 {tag} 취업수당"), &link);
+        let y2_before = youth(&y2_id, format!("고성군 청년 {tag} 월세"), "");
+        let y2 = youth(&y2_id, format!("고성군 청년 {tag} 월세"), &link);
+        let process =
+            |source: &'static str, record: RawRecord, caches: std::sync::Arc<DedupCaches>| {
+                let pool = pool.clone();
+                let run = if source == "youth_center" {
+                    runs[0]
+                } else {
+                    runs[1]
+                };
+                async move {
+                    process_record(
+                        &pool,
+                        source,
+                        run,
+                        &record,
+                        &caches,
+                        &HashSet::new(),
+                        RecordOrigin::FreshFetch,
+                    )
+                    .await
+                    .unwrap();
+                }
+            };
+        let none = std::sync::Arc::new(DedupCaches::default());
+        process("youth_center", y1.clone(), none.clone()).await;
+        process("youth_center", y2_before, none.clone()).await;
+        process("gov_benefits", gov_record, none).await;
+        let id = |source: &'static str, source_id: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "SELECT id FROM programs WHERE source_type=$1 AND source_id=$2",
+                )
+                .bind(source)
+                .bind(source_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let (y1_row, y2_row) = (
+            id("youth_center", y1_id.clone()).await,
+            id("youth_center", y2_id.clone()).await,
+        );
+        let gov = id("gov_benefits", service.clone()).await;
+        // Structured conditions: G is the row a pair keeps.
+        sqlx::query(
+            "INSERT INTO eligibility_rules(program_id,rule_json) VALUES($1,'{\"all\":[]}')",
+        )
+        .bind(gov)
+        .execute(&pool)
+        .await
+        .unwrap();
+        // Y1 ↔ G settle (identity): Y1 retired behind G.
+        let caches = std::sync::Arc::new(load_dedup_caches(&pool, "youth_center").await);
+        process("youth_center", y1.clone(), caches).await;
+        let y1_active: bool = sqlx::query_scalar("SELECT is_active FROM programs WHERE id=$1")
+            .bind(y1_row)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!y1_active, "Y1 settled behind G");
+        let user: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+            .bind(user)
+            .bind(y2_row)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // The run that brings Y2's new link: one cache load, Y2 then Y1.
+        let batch = [y2.clone(), y1.clone()];
+        let caches =
+            std::sync::Arc::new(load_dedup_caches_for_batch(&pool, "youth_center", &batch).await);
+        for record in batch {
+            process("youth_center", record, caches.clone()).await;
+        }
+        let (y2_active, bookmarked, archived): (bool, Uuid, i64) = sqlx::query_as(
+            "SELECT (SELECT is_active FROM programs WHERE id=$1), \
+                    (SELECT program_id FROM user_bookmarks WHERE user_id=$2), \
+                    (SELECT count(*) FROM program_merge_archive WHERE user_id=$2)",
+        )
+        .bind(y2_row)
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (y2_active, bookmarked, archived),
+            (true, y2_row, 0),
+            "Y2 stays listed with its bookmark"
+        );
+
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_items WHERE run_id = ANY($1)")
+            .bind(&runs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_runs WHERE id = ANY($1)")
+            .bind(&runs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id IN ($1,$2,$3)")
+            .bind(y1_row)
+            .bind(y2_row)
+            .bind(gov)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM source_snapshots WHERE (source_name='youth_center' AND source_id IN ($1,$2)) OR (source_name='gov_benefits' AND source_id=$3)")
+            .bind(&y1_id)
+            .bind(&y2_id)
+            .bind(&service)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
     /// Round 5 M-A: a row its own run retired behind the other source's row
     /// still counts as a peer. 온통청년 Y1 is retired behind 보조금24 G by
     /// title; a second 온통청년 row Y2 of the same name and scope appears
@@ -4085,7 +4286,7 @@ mod lifecycle_tests {
         pool.close().await;
     }
 
-    async fn closed_winner_hands_over(first: &'static str, diverged: bool) {
+    async fn closed_winner_hands_over(first: &'static str, diverged: Diverged) {
         let pool = test_pool().await;
         let service = format!("SVC{}", &Uuid::new_v4().simple().to_string()[..12]);
         let youth_id = format!("yc_win_{}", Uuid::new_v4().simple());
@@ -4109,11 +4310,15 @@ mod lifecycle_tests {
         youth_payload["aplyUrlAddr"] = json!(format!(
             "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{service}"
         ));
-        let gov_payload = json!({
+        let mut gov_payload = json!({
             "서비스ID": service, "서비스명": "고성군 청년 취업수당",
             "소관기관명": "강원특별자치도 고성군",
             "지원대상": "만 19~39세 청년",
         });
+        if diverged == Diverged::Title {
+            // A title names a service only within one 시·군·구 list.
+            gov_payload["소관기관유형"] = json!("시군구");
+        }
         let sync = |source: &'static str, load: bool| {
             let pool = pool.clone();
             let (source_id, payload) = if source == "youth_center" {
@@ -4207,21 +4412,61 @@ mod lifecycle_tests {
             .execute(&pool)
             .await
             .unwrap();
-        if diverged {
+        let link = format!("https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{service}");
+        let (title, patch) = match diverged {
+            Diverged::No => (None, None),
+            Diverged::Renamed => (
+                Some("양양군 청년 창업 공간 지원"),
+                Some(json!({"aplyUrlAddr": ""})),
+            ),
+            Diverged::Cited => (None, Some(json!({"aplyUrlAddr": "", "refUrlAddr1": link}))),
+            // One jurisdiction a prefix of the other, as a title match needs.
+            Diverged::Title => (
+                None,
+                Some(json!({"aplyUrlAddr": "", "rgtrHghrkInstCdNm": "강원특별자치도 고성군"})),
+            ),
+        };
+        if let Some(patch) = patch {
             sqlx::query(
-                "UPDATE programs SET title='양양군 청년 창업 공간 지원', \
-                     raw_payload = raw_payload || '{\"aplyUrlAddr\": \"\"}'::jsonb WHERE id=$1",
+                "UPDATE programs SET title = COALESCE($2, title), \
+                     raw_payload = raw_payload || $3, \
+                     region_districts = CASE WHEN $4 \
+                         THEN (SELECT region_districts FROM programs WHERE id = $5) \
+                         ELSE region_districts END \
+                 WHERE id=$1",
             )
             .bind(youth)
+            .bind(title)
+            .bind(patch)
+            .bind(diverged == Diverged::Title)
+            .bind(gov)
             .execute(&pool)
             .await
             .unwrap();
         }
-        let follows = if diverged { youth } else { gov };
+        if diverged != Diverged::No {
+            // The stored kept row is matched as this variant says.
+            let bundled = load_bundled_service_ids(&pool, &[]).await.unwrap();
+            let kept = load_service_entry(&mut pool.acquire().await.unwrap(), youth, &bundled)
+                .await
+                .unwrap();
+            let gov_entry = load_service_entry(&mut pool.acquire().await.unwrap(), gov, &bundled)
+                .await
+                .unwrap()
+                .unwrap();
+            let level = kept.and_then(|kept| gov_entry.same_service(&kept));
+            let expected = match diverged {
+                Diverged::Cited => Some(ServiceMatch::Cited),
+                Diverged::Title => Some(ServiceMatch::Title),
+                _ => None,
+            };
+            assert_eq!(level, expected, "{diverged:?}");
+        }
+        let follows = if diverged == Diverged::No { gov } else { youth };
         sync(first, true).await;
         let (_, gov_active, bookmarked) = state().await;
         assert!(gov_active, "{first}: the 보조금24 row is listed again");
-        assert_eq!(bookmarked, Some(follows), "{first} (diverged {diverged})");
+        assert_eq!(bookmarked, Some(follows), "{first} (diverged {diverged:?})");
         // The other source's run changes nothing more.
         let second = if first == "youth_center" {
             "gov_benefits"
@@ -5805,7 +6050,7 @@ pub async fn renormalize_stored_snapshots(
             .collect();
         remaining -= records.len();
 
-        let caches = load_dedup_caches(pool, &source_name).await;
+        let caches = load_dedup_caches_for_batch(pool, &source_name, &records).await;
 
         // URL-sharing detection must consider all retained youth records, not
         // only the limited stale page, or a replay could reintroduce a known
@@ -8453,7 +8698,21 @@ impl DedupCaches {
     }
 }
 
+/// [`load_dedup_caches_for_batch`] with no records of the run (tests that
+/// sync one record at a time).
+#[cfg(test)]
 async fn load_dedup_caches(pool: &PgPool, source_name: &str) -> DedupCaches {
+    load_dedup_caches_for_batch(pool, source_name, &[]).await
+}
+
+/// [`load_dedup_caches`] for a run of `batch`: an 온통청년 run counts the
+/// bundled 서비스IDs with its records in place of their stored rows
+/// ([`load_bundled_service_ids`]).
+async fn load_dedup_caches_for_batch(
+    pool: &PgPool,
+    source_name: &str,
+    batch: &[RawRecord],
+) -> DedupCaches {
     let mut caches = DedupCaches::default();
     if source_name == "national_welfare" {
         caches.youth = load_youth_center_cache(pool)
@@ -8492,7 +8751,7 @@ async fn load_dedup_caches(pool: &PgPool, source_name: &str) -> DedupCaches {
         }
     }
     if matches!(source_name, "youth_center" | "gov_benefits") {
-        caches.services = load_service_cache(pool, source_name)
+        caches.services = load_service_cache(pool, source_name, batch)
             .await
             .inspect_err(|e| {
                 warn!(source = source_name, error = %e, "failed to load the 온통청년/보조금24 dedup cache, continuing without dedup");
@@ -8611,19 +8870,36 @@ fn linked_service_ids(
 
 /// 서비스IDs linked by two or more 온통청년 rows still in the catalogue
 /// (anything but `source_removed`). Both sources' runs read it from the
-/// same rows, so they agree on which links are identities.
-async fn load_bundled_service_ids(pool: &PgPool) -> Result<HashSet<String>> {
-    let links: Vec<serde_json::Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('aplyUrlAddr', raw_payload->'aplyUrlAddr', \
+/// same rows, so they agree on which links are identities. `youth_batch`:
+/// the 온통청년 records of the run, each in place of its stored row (the
+/// last record of a source_id counts), so a link a record gains in this run
+/// bundles before any record of the run is matched.
+async fn load_bundled_service_ids(
+    pool: &PgPool,
+    youth_batch: &[RawRecord],
+) -> Result<HashSet<String>> {
+    let rows: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT COALESCE(source_id, id::text), \
+                jsonb_build_object('aplyUrlAddr', raw_payload->'aplyUrlAddr', \
                 'refUrlAddr1', raw_payload->'refUrlAddr1', 'refUrlAddr2', raw_payload->'refUrlAddr2') \
          FROM programs WHERE source_type = 'youth_center' \
            AND retirement_reason IS DISTINCT FROM 'source_removed'",
     )
     .fetch_all(pool)
     .await?;
+    let mut links: HashMap<String, BTreeSet<String>> = rows
+        .iter()
+        .map(|(source_id, payload)| (source_id.clone(), all_linked_service_ids(payload)))
+        .collect();
+    for record in youth_batch {
+        links.insert(
+            record.source_id.clone(),
+            all_linked_service_ids(&record.payload),
+        );
+    }
     let mut seen = HashSet::new();
     let mut bundled = HashSet::new();
-    for id in links.iter().flat_map(all_linked_service_ids) {
+    for id in links.into_values().flatten() {
         if !seen.insert(id.clone()) {
             bundled.insert(id);
         }
@@ -8787,8 +9063,17 @@ fn find_service_duplicate<'a>(
 /// own rows (so a record that kept its row keeps finding the copy it
 /// retired and settles the pair again). `peers`: the record's own source
 /// ([`peer_sql`]: visible, or retired as a duplicate by any run).
-async fn load_service_cache(pool: &PgPool, source_name: &str) -> Result<ServiceCache> {
-    let bundled = load_bundled_service_ids(pool).await?;
+async fn load_service_cache(
+    pool: &PgPool,
+    source_name: &str,
+    batch: &[RawRecord],
+) -> Result<ServiceCache> {
+    let youth_batch = if source_name == "youth_center" {
+        batch
+    } else {
+        &[]
+    };
+    let bundled = load_bundled_service_ids(pool, youth_batch).await?;
     let other = if source_name == "youth_center" {
         "gov_benefits"
     } else {
@@ -10520,8 +10805,12 @@ mod service_pair_dry_run {
             .await
             .expect("connect");
         // Seen from the 온통청년 side: its records against the 보조금24 rows.
-        let gov_rows = load_service_cache(&pool, "youth_center").await.unwrap();
-        let youth_rows = load_service_cache(&pool, "gov_benefits").await.unwrap();
+        let gov_rows = load_service_cache(&pool, "youth_center", &[])
+            .await
+            .unwrap();
+        let youth_rows = load_service_cache(&pool, "gov_benefits", &[])
+            .await
+            .unwrap();
         let mut conn = pool.acquire().await.unwrap();
         let title = |id: Uuid| {
             sqlx::query_scalar::<_, String>("SELECT title FROM programs WHERE id = $1").bind(id)
