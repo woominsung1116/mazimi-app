@@ -10,6 +10,10 @@
 -- `psql -X -f`; to be sure nothing can write, run it inside
 -- `BEGIN TRANSACTION READ ONLY; … ROLLBACK;`.
 --
+-- Title matching is off in the worker (TITLE_MERGE_ENABLED = false): only
+-- identity pairs group, and only identity pairs are listed (`levels` keeps
+-- by_id rows). The title rules below are kept for turning it back on.
+--
 -- The worker's own matcher is authoritative; this SQL mirrors it:
 --   * identity: the 온통청년 application link (aplyUrlAddr) names the
 --     보조금24 서비스ID (gov.kr …/dtlEx/{id} or ?svcId={id}); a reference link
@@ -148,7 +152,7 @@ levels AS (
            bool_or(by_id) OVER (PARTITION BY youth_id) AS youth_has_id,
            bool_or(by_id) OVER (PARTITION BY gov_id) AS gov_has_id
       FROM candidates c
-     WHERE c.by_id OR c.by_title
+     WHERE c.by_id
 ),
 sides AS (
     SELECT l.*,

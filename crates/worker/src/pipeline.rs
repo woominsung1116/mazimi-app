@@ -3735,7 +3735,152 @@ mod lifecycle_tests {
     /// still counts as a peer. 온통청년 Y1 is retired behind 보조금24 G by
     /// title; a second 온통청년 row Y2 of the same name and scope appears
     /// (an annual re-listing): neither stays retired and Y2's bookmark stays.
+    /// Title merging off: an 온통청년 row and a 보조금24 row of one name,
+    /// jurisdiction and scope but no 서비스ID link stay two rows, whichever
+    /// run sees them, and no user row moves.
     #[tokio::test]
+    async fn a_title_only_service_pair_merges_nothing() {
+        let pool = test_pool().await;
+        let tag: String = Uuid::new_v4()
+            .simple()
+            .to_string()
+            .chars()
+            .filter(|c| c.is_ascii_alphabetic())
+            .take(8)
+            .collect();
+        let service = format!("SVC{}", &Uuid::new_v4().simple().to_string()[..12]);
+        let youth_id = format!("yc_title_{tag}");
+        let title = format!("고성군 청년 {tag} 수당");
+        let mut runs = Vec::new();
+        for source in ["youth_center", "gov_benefits"] {
+            let run = Uuid::new_v4();
+            sqlx::query("INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind) VALUES($1,$2,'running',now(),'renormalization')")
+                .bind(run).bind(source).execute(&pool).await.unwrap();
+            runs.push(run);
+        }
+        let mut youth_payload = youth_payload("0057002", "");
+        youth_payload["plcyNo"] = json!(youth_id);
+        youth_payload["plcyNm"] = json!(title);
+        youth_payload["rgtrHghrkInstCdNm"] = json!("강원특별자치도 고성군");
+        let gov_payload = json!({
+            "서비스ID": service, "서비스명": title,
+            "소관기관명": "강원특별자치도 고성군", "소관기관유형": "시군구",
+            "지원대상": "만 19~39세 청년",
+        });
+        let sync = |source: &'static str| {
+            let pool = pool.clone();
+            let (source_id, payload, run) = if source == "youth_center" {
+                (youth_id.clone(), youth_payload.clone(), runs[0])
+            } else {
+                (service.clone(), gov_payload.clone(), runs[1])
+            };
+            async move {
+                let caches = load_dedup_caches(&pool, source).await;
+                let record = RawRecord {
+                    source_id,
+                    content_hash: crate::sources::content_hash(&payload),
+                    payload,
+                };
+                process_record(
+                    &pool,
+                    source,
+                    run,
+                    &record,
+                    &caches,
+                    &HashSet::new(),
+                    RecordOrigin::FreshFetch,
+                )
+                .await
+                .unwrap();
+            }
+        };
+        sync("gov_benefits").await;
+        let gov: Uuid = sqlx::query_scalar(
+            "SELECT id FROM programs WHERE source_type='gov_benefits' AND source_id=$1",
+        )
+        .bind(&service)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO eligibility_rules(program_id,rule_json) VALUES($1,'{\"all\":[]}')",
+        )
+        .bind(gov)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sync("youth_center").await;
+        let youth: Uuid = sqlx::query_scalar(
+            "SELECT id FROM programs WHERE source_type='youth_center' AND source_id=$1",
+        )
+        .bind(&youth_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let user: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+            .bind(user)
+            .bind(youth)
+            .execute(&pool)
+            .await
+            .unwrap();
+        for round in 0..2 {
+            sync("youth_center").await;
+            sync("gov_benefits").await;
+            let live: Vec<bool> =
+                sqlx::query_scalar("SELECT is_active FROM programs WHERE id IN ($1,$2)")
+                    .bind(youth)
+                    .bind(gov)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(live, vec![true, true], "round {round}");
+        }
+        let (bookmarked, archived): (Uuid, i64) = sqlx::query_as(
+            "SELECT (SELECT program_id FROM user_bookmarks WHERE user_id=$1), \
+                    (SELECT count(*) FROM program_merge_archive WHERE user_id=$1)",
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((bookmarked, archived), (youth, 0));
+
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_items WHERE run_id = ANY($1)")
+            .bind(&runs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_runs WHERE id = ANY($1)")
+            .bind(&runs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id IN ($1,$2)")
+            .bind(youth)
+            .bind(gov)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM source_snapshots WHERE (source_name='youth_center' AND source_id=$1) OR (source_name='gov_benefits' AND source_id=$2)")
+            .bind(&youth_id)
+            .bind(&service)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    #[ignore = "title merge off; see wip/reco-title-peers"]
     async fn a_twin_retired_by_its_own_run_still_makes_the_title_ambiguous() {
         let pool = test_pool().await;
         let tag: String = Uuid::new_v4()
@@ -4106,6 +4251,7 @@ mod lifecycle_tests {
     /// pair is one service again. Two targets for one record (Y1,Y2↔W,
     /// G1,G2↔W) match nothing either.
     #[tokio::test]
+    #[ignore = "title merge off; see wip/reco-title-peers"]
     async fn a_welfare_title_shared_by_two_rows_of_one_source_merges_nothing() {
         for (source, target_kind) in [
             ("national_welfare", "youth_center"),
@@ -4212,6 +4358,7 @@ mod lifecycle_tests {
     /// before this branch (`duplicate_of` only, no `duplicate_by`) are peers
     /// too: both come back, and stay back.
     #[tokio::test]
+    #[ignore = "title merge off; see wip/reco-title-peers"]
     async fn welfare_twins_retired_before_duplicate_by_both_return() {
         for (source, target_kind) in [
             ("national_welfare", "youth_center"),
@@ -4289,6 +4436,61 @@ mod lifecycle_tests {
             sqlx::query("DELETE FROM source_snapshots WHERE source_name=$1 AND source_id=$2")
                 .bind(source)
                 .bind(&twin_id)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            fx.cleanup().await;
+        }
+    }
+
+    /// Title merging off: a 복지로 copy is still retired behind its
+    /// 온통청년 or 보조금24 row (as before this branch) and returns when that
+    /// row closes, but its users' rows never move.
+    #[tokio::test]
+    async fn a_retired_welfare_copy_keeps_its_users() {
+        for (source, target_kind) in [
+            ("national_welfare", "youth_center"),
+            ("local_welfare", "gov_benefits"),
+        ] {
+            let mut fx = DupFixture::new(source).await;
+            fx.sync_with("v1", &DedupCaches::default()).await;
+            let own = fx.own_id().await;
+            let user: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+                .bind(user)
+                .bind(own)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            let target = if target_kind == "youth_center" {
+                fx.youth_target().await
+            } else {
+                fx.gov_target().await
+            };
+            let bookmarked = || {
+                let pool = fx.pool.clone();
+                async move {
+                    sqlx::query_scalar::<_, Uuid>(
+                        "SELECT program_id FROM user_bookmarks WHERE user_id=$1",
+                    )
+                    .bind(user)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+                }
+            };
+            fx.sync("v1").await;
+            assert_eq!(fx.state().await, retired_as(target), "{source}: retired");
+            assert_eq!(bookmarked().await, own, "{source}: the bookmark stays");
+            fx.set_target_status(target, "closed").await;
+            fx.sync("v1").await;
+            assert_eq!(fx.state().await, LIVE, "{source}: back");
+            assert_eq!(bookmarked().await, own, "{source}: still there");
+            sqlx::query("DELETE FROM users WHERE id=$1")
+                .bind(user)
                 .execute(&fx.pool)
                 .await
                 .unwrap();
@@ -4674,16 +4876,22 @@ async fn process_record(
             .await?;
         }
         retire_as_duplicate(&mut tx, source_name, &record.source_id, target).await?;
-        let retired: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM programs WHERE source_type = $1 AND source_id = $2 \
+        // A 복지로 copy is matched by title: its users' data moves only with
+        // title merging on.
+        let retired: Option<Uuid> = if !TITLE_MERGE_ENABLED {
+            None
+        } else {
+            sqlx::query_scalar(
+                "SELECT id FROM programs WHERE source_type = $1 AND source_id = $2 \
                AND NOT is_active AND retirement_reason = 'duplicate' \
                AND normalized_payload->>'duplicate_of' = $3",
-        )
-        .bind(source_name)
-        .bind(&record.source_id)
-        .bind(target.to_string())
-        .fetch_optional(&mut *tx)
-        .await?;
+            )
+            .bind(source_name)
+            .bind(&record.source_id)
+            .bind(target.to_string())
+            .fetch_optional(&mut *tx)
+            .await?
+        };
         if let Some(loser) = retired {
             crate::canonical::merge_user_data(&mut tx, loser, target).await?;
         }
@@ -5072,8 +5280,12 @@ async fn settle_service_pair(
         .bind(winner)
         .fetch_all(&mut *tx)
         .await?;
-        for id in behind {
-            crate::canonical::merge_user_data(&mut tx, id, winner).await?;
+        // They are 복지로 copies (two 온통청년 rows linking one 서비스ID are a
+        // bundle): their users' data moves only with title merging on.
+        if TITLE_MERGE_ENABLED {
+            for id in behind {
+                crate::canonical::merge_user_data(&mut tx, id, winner).await?;
+            }
         }
     }
     tx.commit().await?;
@@ -5128,7 +5340,10 @@ async fn restore_following_users(
         Follow::Matched => true,
         Follow::Recheck(Some(record), bundled) => load_service_entry(tx, kept, bundled)
             .await?
-            .is_some_and(|kept| record.same_service(&kept).is_some()),
+            .is_some_and(|kept| match record.same_service(&kept) {
+                Some(identity) => identity || TITLE_MERGE_ENABLED,
+                None => false,
+            }),
         Follow::Recheck(None, _) => false,
     };
     if same {
@@ -8157,11 +8372,16 @@ impl DedupCaches {
             let own =
                 ServiceEntry::of_record(source_name, source_id, payload, norm, &services.bundled)?;
             return find_service_duplicate(&own, &services.rows, &services.peers)
+                .filter(|entry| TITLE_MERGE_ENABLED || own.same_service(entry) == Some(true))
                 .map(DuplicateOf::Service);
         }
         // A title match is unique from both sides: another row of this
-        // source naming the same row makes it ambiguous.
-        let others = || self.peers.iter().filter(|p| p.source_id != source_id);
+        // source naming the same row makes it ambiguous (title merging on).
+        let others = || {
+            self.peers
+                .iter()
+                .filter(|p| TITLE_MERGE_ENABLED && p.source_id != source_id)
+        };
         let jurisdiction = welfare_jurisdiction(source_name, payload, norm)?;
         if let Some(entry) = self.youth.as_deref().and_then(|cache| {
             find_youth_center_duplicate(&norm.title, &jurisdiction, &norm.regions, cache)
@@ -8219,7 +8439,9 @@ async fn load_dedup_caches(pool: &PgPool, source_name: &str) -> DedupCaches {
                 caches.gov = None;
             }
         }
-        caches.set_peers(source_name, load_welfare_peers(pool, source_name).await);
+        if TITLE_MERGE_ENABLED {
+            caches.set_peers(source_name, load_welfare_peers(pool, source_name).await);
+        }
     }
     if matches!(source_name, "youth_center" | "gov_benefits") {
         caches.services = load_service_cache(pool, source_name)
@@ -8232,6 +8454,14 @@ async fn load_dedup_caches(pool: &PgPool, source_name: &str) -> DedupCaches {
     caches.recheck = caches.complete(source_name);
     caches
 }
+
+/// Title-based merging (owner decision, 2026-12-09: off for this release).
+/// Off: an 온통청년 ↔ 보조금24 pair groups only on a 서비스ID link
+/// (identity); a 복지로 copy is retired by title as before this branch, its
+/// users' data stays where it is, and the two-sided title rule is not
+/// applied. The title path, tested, is kept on branch wip/reco-title-peers
+/// for turning back on.
+pub(crate) const TITLE_MERGE_ENABLED: bool = false;
 
 // ── Cross-source duplicate detection (온통청년 ↔ 보조금24) ───────────────────
 //

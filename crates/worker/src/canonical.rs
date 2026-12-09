@@ -9,6 +9,10 @@
 //! resolve to the kept row (the API follows `duplicate_of`).
 //!
 //! Limits, by decision:
+//! - Title-based merging is off (`pipeline::TITLE_MERGE_ENABLED`): an
+//!   온통청년 ↔ 보조금24 pair groups only on a 서비스ID link, and a 복지로
+//!   copy retired by title moves no user data. What follows describes the
+//!   pairs that do group.
 //! - 온통청년 ↔ 보조금24 is checked from both sources' runs and follows
 //!   [`pick_winner`]. A 복지로 (national_welfare, local_welfare) copy is
 //!   checked from the 복지로 run only and is always the one retired, behind
