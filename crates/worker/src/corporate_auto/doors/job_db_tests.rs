@@ -396,8 +396,10 @@ async fn hub_offer_written_as_sponsor_and_redeem() {
     let Some((program, title, provider, company, logo, official, condition, health)) = row else {
         panic!("공차 was never published: {second:?}");
     };
-    // The row line (review H-2): the membership type stays with the value.
-    assert_eq!(title, "SK텔레콤 · 공차 할인형 10% 할인");
+    // Review 12-09 HIGH-1, MEDIUM-3: the row states a membership type
+    // ("할인형") beyond brand and value, so neither title nor summary shows
+    // the number; the row line stays internal.
+    assert_eq!(title, "SK텔레콤 · 공차 할인");
     assert_eq!(
         (provider.as_str(), company.as_str()),
         ("SK텔레콤", "SK텔레콤")
@@ -405,8 +407,30 @@ async fn hub_offer_written_as_sponsor_and_redeem() {
     assert_eq!(logo, None);
     assert_eq!(official, url);
     assert!(!official.contains('?'), "no affiliate parameter");
-    assert_eq!(condition.as_deref(), Some("SK텔레콤 휴대폰 이용 고객"));
+    assert_eq!(
+        condition.as_deref(),
+        Some("SK텔레콤 휴대폰 이용 고객 · 세부 조건은 공식 페이지에서 확인")
+    );
     assert_eq!(health, "current");
+    // Review 12-09: the public summary is ours; the hub's row line is
+    // internal evidence.
+    let (summary, evidence): (Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT summary, normalized_payload->>'display_evidence' FROM programs WHERE id = $1",
+    )
+    .bind(program)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        summary.as_deref(),
+        Some("SK텔레콤 휴대폰 이용 고객은 공차에서 할인 혜택을 받을 수 있습니다. 조건과 금액은 공식 페이지에서 확인해 주세요.")
+    );
+    assert!(
+        evidence
+            .as_deref()
+            .is_some_and(|e| e.contains("할인형 10% 할인")),
+        "{evidence:?}"
+    );
     let links: Vec<String> = sqlx::query_scalar(
         "SELECT b.name || ':' || pb.relationship_type FROM program_brands pb JOIN brands b ON b.id = pb.brand_id
          WHERE pb.program_id = $1 ORDER BY 1",
@@ -517,6 +541,211 @@ async fn an_identical_row_with_a_new_period_continues_the_same_offer() {
     .await
     .unwrap();
     assert_eq!(until, "2099-12-31");
+}
+
+/// Review 12-09 round 3 H1: a shown hub offer's public text follows every
+/// confirming re-read, written by the same function as its first publish.
+/// A row that gains a note in brackets or a word beyond brand and value
+/// loses its number; one back to brand and value shows it again; a new end
+/// date reaches the summary. The row line stays the internal evidence.
+#[tokio::test]
+async fn a_reread_rewrites_a_shown_hub_offer_from_its_row() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    clean(&pool).await;
+    let (id, url) = door(
+        &pool,
+        "kbcard",
+        "hub_rows",
+        Some("no_automated_access_restriction"),
+        "/brand",
+    )
+    .await;
+    let coupang_row = regex::Regex::new(
+        r#"<span class="store">쿠팡</span>\s*<span class="subject">[^<]*</span>"#,
+    )
+    .unwrap();
+    let page = |subject: &str, end: &str| {
+        coupang_row
+            .replace(
+                &hub("kbcard_brand_discounts.html"),
+                format!(
+                    "<span class=\"store\">쿠팡</span><span class=\"subject\">{subject}</span>"
+                ),
+            )
+            .replace("2026.11.01 ~ 2026.11.30", &format!("2026.11.01 ~ {end}"))
+    };
+    let serve = |html: String| {
+        ScriptedHttp::new(vec![
+            (
+                robots_url(&url).as_str(),
+                reply(200, "text/plain", ALLOW_ALL),
+            ),
+            (url.as_str(), reply(200, "text/html", &html)),
+        ])
+    };
+    let plain = page("최대 50% 할인", "2099.11.30");
+    assert!(plain.contains("<span class=\"subject\">최대 50% 할인</span>"));
+    let live = flags(DoorsMode::Live, &[Kind::HubRows]);
+    run_with(&pool, &live, &serve(plain.clone()), spacing(), Some(&[id]))
+        .await
+        .unwrap();
+    age_offers(&pool, id).await;
+    publish_all(&pool, &live, &serve(plain), id).await;
+    let coupang = brand(&pool, "coupang").await;
+    let program: Uuid = sqlx::query_scalar(
+        "SELECT program_id FROM corporate_door_offers WHERE door_id = $1 AND redeem_brand_id = $2 AND status = 'published'",
+    )
+    .bind(id)
+    .bind(coupang)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let shown = || async {
+        sqlx::query_as::<_, (String, String, String, String)>(
+            "SELECT title, summary, eligibility_condition, normalized_payload->>'display_evidence'
+             FROM programs WHERE id = $1",
+        )
+        .bind(program)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let (title, summary, condition, _) = shown().await;
+    assert!(title.ends_with("쿠팡 최대 50% 할인"), "{title}");
+    assert!(summary.contains("2099년 11월 30일까지입니다."), "{summary}");
+    assert!(
+        !condition.contains(lifecycle::DETAILS_ON_PAGE),
+        "{condition}"
+    );
+
+    for (subject, end, number_shown) in [
+        ("최대 50% 할인 (앱 결제 시)", "2099.11.30", false),
+        ("최대 50% 즉시할인", "2099.11.30", false),
+        ("최대 50% 할인", "2099.12.31", true),
+    ] {
+        due_now(&pool, id).await;
+        run_with(
+            &pool,
+            &live,
+            &serve(page(subject, end)),
+            spacing(),
+            Some(&[id]),
+        )
+        .await
+        .unwrap();
+        let (title, summary, condition, evidence) = shown().await;
+        assert_eq!(title.contains("50%"), number_shown, "{subject}: {title}");
+        assert_eq!(
+            summary.contains("50%"),
+            number_shown,
+            "{subject}: {summary}"
+        );
+        assert_eq!(
+            condition.ends_with(lifecycle::DETAILS_ON_PAGE),
+            !number_shown,
+            "{subject}: {condition}"
+        );
+        assert!(
+            evidence.contains(subject.split(' ').next_back().unwrap()),
+            "{subject}: {evidence}"
+        );
+        let end = end.replace('.', "-");
+        let (y, rest) = end.split_once('-').unwrap();
+        let (m, d) = rest.split_once('-').unwrap();
+        let date = format!(
+            "{y}년 {}월 {}일까지입니다.",
+            m.trim_start_matches('0'),
+            d.trim_start_matches('0')
+        );
+        assert!(summary.ends_with(&date), "{subject}: {summary}");
+    }
+
+    // Review 12-09 round 4 LOW-2: a row a person wrote keeps its text on a
+    // confirming re-read; its end date still follows the hub.
+    sqlx::query(
+        "UPDATE programs SET title = '사람이 쓴 제목', summary = '사람이 쓴 요약',
+                eligibility_condition = '사람이 쓴 조건',
+                normalized_payload = normalized_payload || '{\"display\": \"curated\"}'::jsonb
+         WHERE id = $1",
+    )
+    .bind(program)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let written = shown().await;
+    due_now(&pool, id).await;
+    run_with(
+        &pool,
+        &live,
+        &serve(page("최대 50% 할인", "2099.10.31")),
+        spacing(),
+        Some(&[id]),
+    )
+    .await
+    .unwrap();
+    assert_eq!(shown().await, written);
+    let until: Option<String> = sqlx::query_scalar(
+        "SELECT (benefit_valid_until AT TIME ZONE 'Asia/Seoul')::date::text FROM programs WHERE id = $1",
+    )
+    .bind(program)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(until.as_deref(), Some("2099-10-31"));
+
+    // Round 4 follow-up: the same curated row hidden by vanishing from the
+    // hub and back with the same offer key is published again through the
+    // first-publish write: its text stays, its end date is the hub's.
+    due_now(&pool, id).await;
+    run_with(
+        &pool,
+        &live,
+        &serve(
+            coupang_row
+                .replace(&hub("kbcard_brand_discounts.html"), "")
+                .into_owned(),
+        ),
+        spacing(),
+        Some(&[id]),
+    )
+    .await
+    .unwrap();
+    let state = || {
+        sqlx::query_as::<_, (bool, Option<String>)>(
+            "SELECT is_active, (benefit_valid_until AT TIME ZONE 'Asia/Seoul')::date::text
+             FROM programs WHERE id = $1",
+        )
+        .bind(program)
+        .fetch_one(&pool)
+    };
+    assert!(!state().await.unwrap().0, "hidden once gone from the hub");
+    let back = page("최대 50% 할인", "2099.09.30");
+    due_now(&pool, id).await;
+    run_with(&pool, &live, &serve(back.clone()), spacing(), Some(&[id]))
+        .await
+        .unwrap();
+    age_offers(&pool, id).await;
+    publish_all(&pool, &live, &serve(back), id).await;
+    let republished: Uuid = sqlx::query_scalar(
+        "SELECT program_id FROM corporate_door_offers WHERE door_id = $1 AND redeem_brand_id = $2 AND status = 'published'",
+    )
+    .bind(id)
+    .bind(coupang)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        republished, program,
+        "the same offer key, the same programme"
+    );
+    assert_eq!(shown().await, written);
+    assert_eq!(
+        state().await.unwrap(),
+        (true, Some("2099-09-30".to_string()))
+    );
 }
 
 /// Review §4.5: a display opt-out of the redeem brand's own domain hides
@@ -1581,6 +1810,13 @@ async fn a_redeem_brand_without_a_source_domain_can_opt_out() {
     let (id, _, _, _) = published_hub(&pool).await;
     let gongcha = brand(&pool, "gongcha").await;
     let host = format!("gongcha-{}.example", Uuid::new_v4().simple());
+    let official: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT target_key, official_domain FROM brand_discovery_targets WHERE brand_id = $1",
+    )
+    .bind(gongcha)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     sqlx::query("UPDATE brand_discovery_targets SET official_domain = $2 WHERE brand_id = $1")
         .bind(gongcha)
         .bind(&host)
@@ -1612,6 +1848,16 @@ async fn a_redeem_brand_without_a_source_domain_can_opt_out() {
         .execute(&pool)
         .await
         .unwrap();
+    for (target, domain) in official {
+        sqlx::query(
+            "UPDATE brand_discovery_targets SET official_domain = $2 WHERE target_key = $1",
+        )
+        .bind(target)
+        .bind(domain)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
 }
 
 /// Code review B3: with two active `SK텔레콤` brand rows (the SKT 청년 seeds

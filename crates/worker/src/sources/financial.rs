@@ -274,9 +274,19 @@ impl FssFinancialSource {
         self
     }
 
-    /// Returns None (and logs a warning) when FSS_API_KEY is not set so the
-    /// sync pipeline can skip this source gracefully.
+    /// Returns None unless `FSS_FINANCIAL_COLLECTION_ENABLED` is true
+    /// (default off: general bank products are no longer shown, 금융 콘텐츠
+    /// 운영 E안, so they are not collected either), and None with a warning
+    /// when FSS_API_KEY is not set.
     pub fn from_env() -> Option<Self> {
+        if !collection_enabled(
+            std::env::var("FSS_FINANCIAL_COLLECTION_ENABLED")
+                .ok()
+                .as_deref(),
+        ) {
+            info!("FSS_FINANCIAL_COLLECTION_ENABLED is off — skipping 금융감독원 financial product sync");
+            return None;
+        }
         match std::env::var("FSS_API_KEY") {
             Ok(key) if !key.is_empty() => Some(Self::new(key)),
             _ => {
@@ -285,7 +295,22 @@ impl FssFinancialSource {
             }
         }
     }
+}
 
+/// `FSS_FINANCIAL_COLLECTION_ENABLED`: only an explicit true turns the
+/// collector on; unset, empty or anything else keeps it off.
+fn collection_enabled(value: Option<&str>) -> bool {
+    matches!(
+        value
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str(),
+        "true" | "1" | "yes" | "on"
+    )
+}
+
+impl FssFinancialSource {
     /// One page of one cell, as text. Errors never carry the URL.
     pub(crate) async fn fetch_body(
         &self,
@@ -2208,3 +2233,26 @@ mod youth_filter_tests {
 #[cfg(test)]
 #[path = "financial_cells_tests.rs"]
 mod cells_tests;
+
+#[cfg(test)]
+mod collection_switch_tests {
+    use super::collection_enabled;
+
+    /// 금융 콘텐츠 운영 E안: the collector is off unless explicitly turned on.
+    #[test]
+    fn the_collector_is_off_unless_explicitly_enabled() {
+        for value in [
+            None,
+            Some(""),
+            Some("false"),
+            Some("0"),
+            Some("off"),
+            Some("maybe"),
+        ] {
+            assert!(!collection_enabled(value), "{value:?}");
+        }
+        for value in ["true", "TRUE", " 1 ", "yes", "on"] {
+            assert!(collection_enabled(Some(value)), "{value}");
+        }
+    }
+}

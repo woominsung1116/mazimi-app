@@ -54,6 +54,14 @@ fn source_name(source_type: &str) -> Option<&'static str> {
     })
 }
 
+/// Whether a programme's stored text is a collected public notice's own
+/// text ("공고 원문"); a row we keep in our own words (a corporate offer,
+/// curated or not) is not. The one test behind every "원문" label and
+/// notice.
+pub(crate) fn is_original(program: &Program) -> bool {
+    source_name(&program.source_type).is_some()
+}
+
 pub(crate) fn text_label(program: &Program, section: Option<&str>) -> String {
     let base = source_name(&program.source_type)
         .map(|name| format!("{name} 공고 원문"))

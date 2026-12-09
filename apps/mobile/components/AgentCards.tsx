@@ -12,7 +12,12 @@ import { issueLinkRows, noticeLink, officialPageView } from '@/lib/agentTools';
 import { canRetryCalendar } from '@/lib/calendarEvent';
 import { localRows, type LocalFill } from '@/lib/formFill/chatFill';
 import { openApplyUrl } from '@/lib/openExternalUrl';
+import { noteDetailEntry } from '@/lib/analytics';
 import { useVaultDocuments } from '@/lib/vault';
+import { notify } from '@/lib/notify';
+import { openOfficialInfo, type ExternalInfo } from '@/lib/externalInfo';
+import { FigmaIcon } from './FigmaUI';
+import { colors } from '@/constants/theme';
 import { vaultRows, vaultStatusLabels } from '@/lib/agentVault';
 
 /** Steps with a text status (no glyph-only icons), keyed by plan index or call seq. */
@@ -50,6 +55,32 @@ export function MessageCard({ message }: { message: AgentMessage }) {
   </View>;
 }
 
+/** An approved official information page (금융 콘텐츠 운영 E안): outside 마지미, so no status, save or
+ *  alert; its own label and an external-link button set it apart from benefit cards. */
+export function ExternalInfoCard({ info }: { info: ExternalInfo }) {
+  const open = () => void openOfficialInfo(info.url, 'assistant').then(opened => { if (!opened) notify('공식 페이지를 열지 못했어요.'); });
+  // Gray F7 surface and Gray E1 line (Figma tokens): set apart from the white benefit cards.
+  return <View style={[s.card, s.external]}>
+    <View style={[s.badge, s.externalBadge]}><Text style={s.badgeText}>{info.category_label}</Text></View>
+    <Text style={s.cardTitle}>{info.title}</Text>
+    <Text style={s.body}>{info.description}</Text>
+    <Text style={s.note}>{info.institution}</Text>
+    <Pressable style={[s.outline, s.row, s.externalBadge]} onPress={open} accessibilityRole="link" accessibilityLabel={`${info.button_label}, ${info.institution} 사이트 열기`}>
+      <Text style={s.outlineText}>{info.button_label}</Text>
+      <FigmaIcon name="link" size={12} color={colors.textSecondary} />
+    </Pressable>
+  </View>;
+}
+
+/** The external cards after a run's results, then the one footnote the server picked. */
+export function ExternalInfoCards({ message }: { message: AgentMessage }) {
+  if (!message.external_info?.length) return null;
+  return <>
+    {message.external_info.map(info => <ExternalInfoCard key={info.key} info={info} />)}
+    {message.external_note ? <Text style={s.note}>{message.external_note}</Text> : null}
+  </>;
+}
+
 export function ResultCard({ result }: { result: AgentToolResult }) {
   const router = useRouter();
   // Hooks before any return (re-review L2). The vault is matched on this
@@ -71,7 +102,7 @@ export function ResultCard({ result }: { result: AgentToolResult }) {
     {title ? <Text style={s.cardTitle}>{title}</Text> : null}
     {verdict ? <Text style={s.body}>{eligibilityLabels[verdict]}: {String(result.data.summary ?? '')}</Text> : null}
     {rows.map(row => <Pressable key={row.programId} accessibilityRole="button" accessibilityLabel={`${row.title} 자세히 보기`}
-      onPress={() => router.push(`/programs/${row.programId}`)} style={s.listRow}>
+      onPress={() => { noteDetailEntry('assistant', row.programId); router.push(`/programs/${row.programId}`); }} style={s.listRow}>
       {row.field || row.dDay ? <View style={s.row}>
         {row.field ? <View style={s.badge}><Text style={s.badgeText}>{row.field}</Text></View> : null}
         {row.dDay ? <View style={s.badge}><Text style={s.badgeText}>{row.dDay}</Text></View> : null}
@@ -93,19 +124,19 @@ export function ResultCard({ result }: { result: AgentToolResult }) {
       <View style={[s.badge, live.status === 'closed' ? s.badgeFail : null]}><Text style={s.badgeText}>{live.label}</Text></View>
       {live.quotes.map((q, i) => <View key={`q${i}`} style={s.quoteBlock}><Text style={s.quote}>“{q.text}”</Text></View>)}
       {live.changes.map(c => <Text key={c} style={s.body}>{c}</Text>)}
-      {live.link ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(live.link as string)}>
+      {live.link ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(live.link as string, { source: 'assistant', linkKind: 'official' })}>
         <Text style={s.outlineText}>공식 페이지 열기</Text>
       </Pressable> : null}
     </View> : null}
     {issueLinks.map(row => <View key={row.name} style={s.listRow} accessibilityLabel={`${row.name}: ${row.issuer ?? '발급처 안내 없음'}`}>
       <Text style={s.rowTitle}>{row.name}{row.issuer ? ` · ${row.issuer}` : ''}</Text>
       <Text style={s.note}>{row.guidance}</Text>
-      {row.url ? <Pressable accessibilityRole="link" accessibilityLabel={`${row.name} 발급하러 가기`} style={s.outline} onPress={() => openApplyUrl(row.url as string)}>
+      {row.url ? <Pressable accessibilityRole="link" accessibilityLabel={`${row.name} 발급하러 가기`} style={s.outline} onPress={() => openApplyUrl(row.url as string, { source: 'assistant', linkKind: 'issuer' })}>
         <Text style={s.outlineText}>발급하러 가기</Text>
       </Pressable> : null}
     </View>)}
     {issueLinks.length ? <Text style={s.note}>로그인과 발급은 공식 사이트에서 직접 해요.</Text> : null}
-    {issueLinks.some(r => !r.known) && notice ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(notice)}>
+    {issueLinks.some(r => !r.known) && notice ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(notice, { source: 'assistant', linkKind: 'official' })}>
       <Text style={s.outlineText}>공고문 열기</Text>
     </Pressable> : null}
     {passages.map(p => <View key={p.id} style={s.quoteBlock}><Text style={s.quote}>“{p.text}”</Text></View>)}
@@ -146,7 +177,7 @@ export function ConfirmationCard({ confirmation, busy, onApprove, onReject, onCa
     {confirmationNotes(confirmation, open).map(note => <Text key={note} style={s.note}>{note}</Text>)}
     {localFill ? localRows(localFill).map((row, i) => <View key={`fill-${i}`} style={s.listRow}><Text style={s.rowTitle}>{row}</Text></View>) : null}
     {localFill ? localFill.notes.map((note, i) => <Text key={`note-${i}`} style={s.note}>{note}</Text>) : null}
-    {officialHandoffUrl(confirmation) ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(officialHandoffUrl(confirmation) as string)}>
+    {officialHandoffUrl(confirmation) ? <Pressable accessibilityRole="link" style={s.outline} onPress={() => openApplyUrl(officialHandoffUrl(confirmation) as string, { source: 'assistant', linkKind: 'apply', programId: confirmation.program_id })}>
       <Text style={s.outlineText}>공식 신청 페이지 다시 열기</Text>
     </Pressable> : null}
     {confirmationStatusLabel(confirmation) ? <Text style={s.note}>{confirmationStatusLabel(confirmation)}</Text> : null}
@@ -182,6 +213,8 @@ const s = StyleSheet.create({
   done: { fontSize: 12, lineHeight: 18, color: '#239969', fontWeight: '600' },
   badge: { alignSelf: 'flex-start', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, backgroundColor: '#F7F9FA' },
   badgeFail: { backgroundColor: '#F72B2B0A' },
+  external: { backgroundColor: '#F7F9FA', borderColor: '#E1E1E1' },
+  externalBadge: { backgroundColor: '#fff' },
   badgeText: { fontSize: 12, lineHeight: 18, fontWeight: '700', color: '#070428' },
   listRow: { borderTopWidth: 1, borderTopColor: '#F1F1F1', paddingTop: 8, gap: 2, minHeight: 44, justifyContent: 'center' },
   rowTitle: { fontSize: 14, lineHeight: 20, fontWeight: '600', color: '#070428' },

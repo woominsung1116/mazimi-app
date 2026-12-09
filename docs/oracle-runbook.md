@@ -59,6 +59,23 @@ PRE_DEPLOY_BACKUP=true
 - 직접 수집은 관리자 승인, 허용 경로, 이용조건 검토, robots 사전검사가 모두
   유효한 도메인에만 별도로 열린다.
 
+개인정보처리방침 2026-12-09판을 처음 내보내는 배포에서는 빌드하기 전에 날짜를 한 번 정한다.
+
+1. Supabase SQL 편집기에서 `SELECT count(*) FROM _sqlx_migrations WHERE version = 20261209950001;`가
+   0인지 확인한다. 1이면 멈춘다: 마이그레이션이 이미 적용돼 날짜가 고정됐고, 그 파일과 날짜는 다시
+   바꾸지 않는다.
+2. 이 판이 main에 들어가기 전, 그 브랜치의 checkout에서 `git fetch` 뒤
+   `scripts/set-policy-dates.sh <배포일 YYYY-MM-DD>`를 실행한다. origin/main에 마이그레이션
+   `20261209950001`이 이미 있으면 스크립트는 거부한다. 공고일은 배포일, 방침 시행일·앱 이용 기록 수집
+   시작·AI 비서 대화 학습 시작은 배포일 + 7일, AI 비서 대화 12개월 보관 시작은 배포일 + 30일(모두
+   00:00 KST)로 Rust 상수, 앱 상수, 마이그레이션, 확인용 SQL, 앱 검사의 고정 값 5개 파일을 함께 고친다.
+   도중에 실패하면 `git checkout -- crates/core/src/privacy_policy.rs apps/mobile/constants/legal.ts infra/migrations/20261209950001_behavior_events_from_policy_date.sql scripts/sql/check-behavior-events-before-policy.sql apps/mobile/scripts/check-event-queue.cjs`로
+   되돌린다.
+3. `cargo test -p mazimi-core privacy_policy`(DB 없이 마이그레이션 시각까지 확인),
+   `cargo test -p api --test api_tests events_wait_for_the_start`(테스트 DB 필요),
+   `cd apps/mobile && node --test scripts/check-event-queue.cjs`가 통과하면 바뀐 파일을 커밋해 main에
+   올리고, 그 커밋으로 API·worker·웹·앱을 빌드해 같은 날 배포한다.
+
 최초 배포:
 
 ```bash
@@ -146,6 +163,23 @@ OCI를 사용할 때 `S3_BUCKET=s3://<bucket>/<prefix>`와 함께
 ```bash
 make restore BACKUP=backups/wello_YYYYMMDD_HHMMSS.sql.gz
 ```
+
+### 앱 이용 기록 처리 정지 요구
+
+회원이 제14조 연락처로 앱 이용 기록의 처리 정지를 요구하면, 회원 번호를 확인한 뒤
+한 트랜잭션으로 `INSERT INTO behavior_opt_outs (user_id) VALUES ('<회원 UUID>') ON CONFLICT DO NOTHING; DELETE FROM behavior_pseudonyms WHERE user_id = '<회원 UUID>';`를
+실행한다. 그 회원의 기록은 가명 번호와 함께 지워지고(ON DELETE CASCADE), 이후
+API와 트리거는 그 회원의 가명 번호도 기록도 만들지 않는다(마이그레이션
+`20261209950001`). 날짜별 집계 건수는 회원을 알아볼 수 없어 그대로 둔다.
+
+### AI 비서 학습 자료 (운영자 노트북)
+
+학습 자료는 운영자 노트북에서 `scripts/agent-usage-export.sh`로 받는다. 스크립트는 ssh로 운영
+서버에 접속해 API 이미지의 `agent-usage-export`를 돌린다. 접속 대상은 `MAZIMI_HOST`(ssh 대상,
+기본 별칭 `mazimi-prod`), 서버의 배포 checkout은 `MAZIMI_HOST_DIR`(`compose.yml`과
+`.env.production`이 있는 폴더, 기본 `/opt/mazimi`)로 바꾼다. 파일은 노트북의
+`~/.mazimi/training-data`에만 두고, 선택 설치하는 매일 정리(`scripts/launchd/kr.mazimi.training-prune.plist`)의
+기록은 그 밖의 `~/.mazimi/logs/training-prune.log`에 남는다(정리할 때마다 256 KiB 아래로 자른다).
 
 ## 6. DNS 컷오버와 롤백
 

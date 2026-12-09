@@ -14,4 +14,8 @@ config.resolver.resolveRequest = (context, moduleName, platform) => {
   return resolve(context, fromPdfLib && moduleName === "tslib" ? "tslib/tslib.es6.js" : moduleName, platform);
 };
 
+// The PDF viewer's pdf.js build and Korean character maps ship with the app
+// (assets/pdfjs, components/formFill/pdfjsAssets.ts): read as files, never run by Metro.
+config.resolver.assetExts.push("pdfjs", "bcmap");
+
 module.exports = config;

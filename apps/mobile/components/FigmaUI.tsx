@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { ActivityIndicator, Image, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View, type ImageSourcePropType, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
-import { useRouter } from "expo-router";
+import { usePathname, useRouter } from "expo-router";
+import { noteDetailEntry, sourceOfPath } from "@/lib/analytics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "./Text";
 import Tappable from "./Tappable";
@@ -9,6 +10,8 @@ import { colors, fig } from "@/constants/theme";
 import { useQuery } from "@tanstack/react-query";
 import { api, displayTitle, programTypeLabel, summaryLine, type ApiProgram } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
+import { notify } from "@/lib/notify";
+import { openOfficialInfo, type ExternalInfo } from "@/lib/externalInfo";
 import { DEADLINE_TONE_COLORS, deadlineLabel, deadlineTone } from "@/lib/deadline";
 import type { CardStatus } from "@/lib/verifiedSections";
 import { categoryStyleOf, type CategoryStyle } from "@/constants/categoryStyle";
@@ -129,6 +132,9 @@ export function CategoryTabs({ value, onChange, showCampus = false, line = fig.c
 export type BenefitCardProgram = Pick<ApiProgram, "id" | "title" | "program_type"> & Partial<Pick<ApiProgram, "title_display" | "summary" | "provider_name" | "company_name" | "deadline_at" | "application_end_at" | "benefit_valid_until" | "effective_deadline" | "deadline_date" | "program_status" | "summary_display" | "provider_category" | "provider_categories" | "field_category" | "field_label" | "corporate_category">> & {
   /** Saved list only: false once the programme left the catalogue (its detail page is gone). */
   available?: boolean;
+  /** Saved list only: no longer provided at all; the card opens this official page instead (금융 콘텐츠 운영 E안). */
+  withheld?: boolean;
+  external_info?: ExternalInfo;
 };
 
 const statusText: Record<CardStatus, string> = { verified: "조건 확인됨", pass: "일부 조건 맞음", unknown: "공고 확인 필요" };
@@ -138,15 +144,18 @@ const statusText: Record<CardStatus, string> = { verified: "조건 확인됨", p
  * The body is the programme's own summary (34065:2930); without one the card is title and meta only.
  */
 export function BenefitCard({ program, saved, onSave, eligibility, home = false }: { program: BenefitCardProgram; saved?: boolean; onSave?: () => void; eligibility?: CardStatus; home?: boolean }) {
-  const router = useRouter();
+  const router = useRouter(); const pathname = usePathname();
   const gone = program.available === false;
+  // A saved row no longer provided (금융 콘텐츠 운영 E안): the same closed card, opening the approved official page.
+  const official = gone && program.withheld ? program.external_info : undefined;
   const status = eligibility ?? "unknown";
   const urgent = deadlineTone(program) === "urgent";
   const category = categoryStyleOf(program);
-  const summary = gone ? "마감되었거나 종료된 혜택이에요." : summaryLine(program);
+  const summary = official ? `더 이상 제공하지 않는 상품이에요. ${official.institution} ‘${official.button_label}’에서 확인해 주세요.` : gone ? "마감되었거나 종료된 혜택이에요." : summaryLine(program);
   const provider = program.provider_name ?? program.company_name;
+  const open = () => { if (official) void openOfficialInfo(official.url, "saved").then(opened => { if (!opened) notify("공식 페이지를 열지 못했어요."); }); else if (!gone) { noteDetailEntry(sourceOfPath(pathname), program.id); router.push(`/programs/${program.id}`); } };
   // 34059:2829: only 조건 확인됨 gets the highlighted card.
-  return <Tappable onPress={() => { if (!gone) router.push(`/programs/${program.id}`); }} accessibilityRole="button" accessibilityLabel={gone ? `${displayTitle(program)}, 마감·종료된 혜택` : `${displayTitle(program)} 상세 보기`} accessibilityState={{ disabled: gone }} style={[ui.benefitCard, home && { borderRadius: fig.component.card.radiusHome }, status === "verified" && !gone && ui.benefitCardVerified, gone && { opacity: 0.72 }]}>
+  return <Tappable onPress={open} accessibilityRole={official ? "link" : "button"} accessibilityLabel={official ? `${displayTitle(program)}, 더 이상 제공하지 않는 상품, ${official.button_label} 열기` : gone ? `${displayTitle(program)}, 마감·종료된 혜택` : `${displayTitle(program)} 상세 보기`} accessibilityState={{ disabled: gone && !official }} style={[ui.benefitCard, home && { borderRadius: fig.component.card.radiusHome }, status === "verified" && !gone && ui.benefitCardVerified, gone && { opacity: 0.72 }]}>
     <View style={ui.cardTop}>
       <View style={ui.row}>
         <CategoryIcon style={category} />
@@ -188,7 +197,7 @@ export function EmptyState({ title, description, action, onAction, loading = fal
 
 export type MenuOption = { label: string; value: string; description?: string };
 
-export function Dropdown({ options, value, onSelect, children, accessibilityLabel, style }: { options: MenuOption[]; value: string; onSelect: (value: string) => void; children: React.ReactNode; accessibilityLabel: string; style?: StyleProp<ViewStyle> }) {
+export function Dropdown({ options, value, onSelect, children, accessibilityLabel, accessibilityValue, style }: { options: MenuOption[]; value: string; onSelect: (value: string) => void; children: React.ReactNode; accessibilityLabel: string; /** What is chosen, read after the name (the label hides the button text). */ accessibilityValue?: { text: string }; style?: StyleProp<ViewStyle> }) {
   const anchor = useRef<View>(null);
   const picked = useRef<string | null>(null);
   const [menu, setMenu] = useState<{ x: number; top: number; bottom: number; width: number } | null>(null);
@@ -203,7 +212,7 @@ export function Dropdown({ options, value, onSelect, children, accessibilityLabe
   const up = below < 240 && above > below;
   const place = menu && (up ? { bottom: screen.height - menu.top + 4, maxHeight: above } : { top: menu.bottom + 4, maxHeight: below });
   return <>
-    <Tappable ref={anchor} accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ expanded: !!menu }} onPress={open} style={style}>{children}</Tappable>
+    <Tappable ref={anchor} accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityValue={accessibilityValue} accessibilityState={{ expanded: !!menu }} onPress={open} style={style}>{children}</Tappable>
     <Modal visible={!!menu} transparent animationType="none" onRequestClose={() => setMenu(null)} onDismiss={flush} statusBarTranslucent>
       <Pressable style={StyleSheet.absoluteFill} onPress={() => setMenu(null)} accessibilityLabel="닫기" />
       {menu && <View style={[ui.menu, place, { left: Math.min(menu.x, screen.width - width - 16), width }]}>

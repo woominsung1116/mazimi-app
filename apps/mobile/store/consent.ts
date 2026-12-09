@@ -21,9 +21,9 @@ import { create } from "zustand";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 // ---------------------------------------------------------------------------
-// Policy versions — keep in sync with the "시행일" text in app/terms.tsx and
-// app/privacy-policy.tsx. Bump the relevant constant whenever that document's
-// content changes in a way that requires re-consent.
+// Consent versions. Bump one only when a change of that document needs the
+// user to agree again; a notice-only change of the privacy policy moves
+// constants/legal.ts PRIVACY_POLICY (its version and 시행일), not this.
 // ---------------------------------------------------------------------------
 
 export const TERMS_VERSION = "2026-12-08";

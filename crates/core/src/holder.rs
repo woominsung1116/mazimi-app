@@ -92,8 +92,10 @@ impl HolderField {
     }
 
     /// The displayed condition of an offer its holder grants, from the
-    /// grantor's name: a template, never page text. Any restriction the
-    /// page states is appended verbatim by the writer of the offer.
+    /// grantor's name: a template, never page text. When the page narrows
+    /// the offer further, the writer of the offer appends our own note that
+    /// the official page states the details; the page's line stays internal
+    /// evidence.
     pub fn condition_template(self, grantor: &str) -> String {
         match self {
             Self::TelecomCarrier => format!("{grantor} 휴대폰 이용 고객"),

@@ -17,6 +17,7 @@ function load(relative, rn) {
   const dependency = name => {
     if (name === "react-native") return rn;
     if (name === "./notify") return load("lib/notify.ts", rn);
+    if (name === "./analytics") return { trackEvent: (...args) => rn.tracked.push(args) };
     throw new Error(`Unmocked dependency ${name}`);
   };
   new Function("require", "module", "exports", source)(dependency, module, module.exports);
@@ -24,12 +25,13 @@ function load(relative, rn) {
 }
 
 function platform(os, { confirm = true } = {}) {
-  const calls = { alert: [], windowAlert: [], windowConfirm: [], opened: [] };
-  global.window = { alert: m => calls.windowAlert.push(m), confirm: m => { calls.windowConfirm.push(m); return confirm; } };
+  const calls = { alert: [], windowAlert: [], windowConfirm: [], windowOpened: [], opened: [], tracked: [] };
+  global.window = { alert: m => calls.windowAlert.push(m), confirm: m => { calls.windowConfirm.push(m); return confirm; }, open: (...args) => { calls.windowOpened.push(args); return null; } };
   const rn = {
     Platform: { OS: os },
     Alert: { alert: (...args) => calls.alert.push(args) },
     Linking: { canOpenURL: async () => true, openURL: async url => { calls.opened.push(url); } },
+    tracked: calls.tracked,
   };
   return { rn, calls };
 }
@@ -58,12 +60,25 @@ test("confirmAction runs the action only when the web user confirms", () => {
 
 test("openApplyUrl asks with window.confirm on web and opens the URL", async () => {
   const { rn, calls } = platform("web");
-  load("lib/openExternalUrl.ts", rn).openApplyUrl("https://www.gov.kr/x");
+  load("lib/openExternalUrl.ts", rn).openApplyUrl("https://www.gov.kr/x", { source: "assistant", linkKind: "apply", programId: "p-1" });
   await new Promise(r => setImmediate(r));
   assert.equal(calls.windowConfirm.length, 1);
   assert.match(calls.windowConfirm[0], /www\.gov\.kr/);
-  assert.deepEqual(calls.opened, ["https://www.gov.kr/x"]);
+  // A new tab with no opener and no referrer, as before the click counting.
+  assert.deepEqual(calls.windowOpened, [["https://www.gov.kr/x", "_blank", "noopener,noreferrer"]]);
+  assert.deepEqual(calls.opened, []);
   assert.equal(calls.alert.length, 0);
+  // The open is counted once, with where it happened and no URL.
+  assert.deepEqual(calls.tracked, [["outbound_click", { source: "assistant", program_id: "p-1", attrs: { link_kind: "apply" } }]]);
+});
+
+test("openApplyUrl opens through Linking on native", async () => {
+  const { rn, calls } = platform("android");
+  load("lib/openExternalUrl.ts", rn).openApplyUrl("https://www.gov.kr/x", { source: "detail", linkKind: "official" });
+  calls.alert[0][2].find(b => b.text === "열기").onPress();
+  await new Promise(r => setImmediate(r));
+  assert.deepEqual(calls.opened, ["https://www.gov.kr/x"]);
+  assert.deepEqual(calls.windowOpened, []);
 });
 
 test("screens that must speak on web do not call Alert.alert directly", () => {

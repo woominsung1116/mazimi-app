@@ -61,11 +61,13 @@ pub const ALERT_UNREADABLE_SHARE: f64 = 0.25;
 pub const ALERT_MIN_CHECKS: usize = 4;
 
 /// Holds an evidence confirmation never lifts: a publisher opt-out waits
-/// for its own flow. One list for every restore that rests on a verbatim
+/// for its own flow, and a curated row's `curated_review` for a person's
+/// source review (its text was written by a person, so only a person puts
+/// it back after the page changed). One list for every restore that rests on a verbatim
 /// re-read of the official page (the evidence pass and a published fresh
 /// extraction). The hash path (`source_monitoring`) lifts less: an unchanged
 /// hash proves no access, quote or end date.
-pub const ONLY_OWN_FLOW_LIFTS: &[&str] = &["publisher_optout"];
+pub const ONLY_OWN_FLOW_LIFTS: &[&str] = &["publisher_optout", "curated_review"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Class {

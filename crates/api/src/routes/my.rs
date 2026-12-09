@@ -17,6 +17,15 @@ struct SavedProgram {
     /// Still in the public catalogue (`current_programs`): exactly the rows
     /// the detail page serves, so an unavailable row never links to a 404.
     available: bool,
+    /// Why the row is no longer offered at all, when its source is withheld
+    /// (`withheld_program_sources`, 금융 콘텐츠 운영 E안). Such a row is
+    /// served as its id, title and type only, with `withheld` and the
+    /// approved official page (`mazimi_core::external_info`).
+    #[serde(skip)]
+    withheld_reason: Option<String>,
+    /// Always false here: a withheld row is served by its own shape.
+    #[sqlx(skip)]
+    withheld: bool,
     /// Earliest of `deadline_at`, `application_end_at` and
     /// `benefit_valid_until`, as on the detail page.
     #[sqlx(skip)]
@@ -31,7 +40,8 @@ pub async fn get_saved(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let mut programs = sqlx::query_as::<_, SavedProgram>(
         r#"
-        SELECT p.*, EXISTS (SELECT 1 FROM current_programs c WHERE c.id = p.id) AS available
+        SELECT p.*, EXISTS (SELECT 1 FROM current_programs c WHERE c.id = p.id) AS available,
+               (SELECT w.reason FROM withheld_program_sources w WHERE w.source_type = p.source_type) AS withheld_reason
         FROM programs p
         INNER JOIN user_bookmarks ub ON ub.program_id = p.id
         WHERE ub.user_id = $1
@@ -42,12 +52,29 @@ pub async fn get_saved(
     .fetch_all(&pool)
     .await
     .map_err(crate::errors::internal_error)?;
-    for saved in &mut programs {
-        saved.effective_deadline = saved.program.effective_deadline();
-    }
+    let items: Vec<Value> = programs
+        .iter_mut()
+        .map(|saved| {
+            let Some(reason) = saved.withheld_reason.as_deref() else {
+                saved.effective_deadline = saved.program.effective_deadline();
+                return json!(saved);
+            };
+            // No longer provided: the user's own bookmark stays listed, but
+            // none of the row's content (summary, amounts, its official
+            // page, steps) is served, to this app or to an older client.
+            json!({
+                "id": saved.program.id,
+                "title": saved.program.title,
+                "program_type": saved.program.program_type,
+                "available": false,
+                "withheld": true,
+                "external_info": mazimi_core::withheld::official_info_for(reason),
+            })
+        })
+        .collect();
 
     Ok(Json(json!({
-        "total": programs.len(),
-        "items": programs
+        "total": items.len(),
+        "items": items
     })))
 }

@@ -32,6 +32,9 @@ pub mod form_auto_import;
 pub mod payment_provider;
 mod routes;
 mod services;
+/// Sign in with Apple settings, for [`build_app_with_apple`] in tests.
+pub use routes::auth::{AppleConfig, AppleSigningKey};
+pub mod training_export;
 /// The search relevance reranker (flag, batch job, cache), for the eval harness.
 pub use services::relevance;
 
@@ -44,9 +47,18 @@ pub use services::relevance;
 // the vault is on-device only.
 const DEFAULT_BODY_LIMIT_BYTES: usize = 1024 * 1024; // 1 MiB
 /// Admin upload of a PDF converted from an official HWP/HWPX form.
+/// A behaviour event batch (50 small events).
+const EVENT_BODY_LIMIT_BYTES: usize = 32 * 1024;
 const DERIVED_PDF_BODY_LIMIT_BYTES: usize = mazimi_core::form_templates::MAX_DERIVED_PDF_BYTES;
 
 use payment_provider::PaymentProvider;
+
+/// The one switch for the payment API (`/api/v1/payments/*`). Off: paid
+/// plans are not offered, so the routes are not mounted and answer 404. The
+/// handlers (`routes::payment`), the provider and the subscription tables are
+/// kept for when they are; turning this on needs the payment tests back
+/// (git history of crates/api/tests/api_tests.rs) and a policy update.
+pub const PAYMENT_ROUTES_ENABLED: bool = false;
 
 // ── Shared application state ──
 //
@@ -67,6 +79,39 @@ pub struct AppState {
     pub agent: Arc<agent::AgentRuntime>,
     /// `ANONYMOUS_PREVIEW_ENABLED`, read once when the app is built.
     pub anonymous_preview: AnonymousPreview,
+    /// Sign in with Apple settings (`APPLE_*`), read once when the app is built.
+    pub apple: Arc<routes::auth::AppleConfig>,
+    /// The privacy policy's dates the routes apply.
+    pub policy_dates: PolicyDates,
+}
+
+/// Dates from the privacy policy: [`PolicyDates::current`] in every built
+/// app; tests give others with [`build_app_with_policy_dates`] so they never
+/// depend on today's date.
+#[derive(Debug, Clone, Copy)]
+pub struct PolicyDates {
+    /// Behaviour events are stored only from this instant on.
+    pub behavior_events_from: chrono::DateTime<chrono::Utc>,
+    /// AI 비서 대화 학습 consent is asked and recorded only from this instant on.
+    pub assistant_training_from: chrono::DateTime<chrono::Utc>,
+    /// Conversations started from this instant on keep 12 months.
+    pub twelve_month_retention_from: chrono::DateTime<chrono::Utc>,
+}
+
+impl PolicyDates {
+    pub fn current() -> Self {
+        Self {
+            behavior_events_from: mazimi_core::privacy_policy::behavior_events_from(),
+            assistant_training_from: mazimi_core::privacy_policy::assistant_training_from(),
+            twelve_month_retention_from: mazimi_core::privacy_policy::twelve_month_retention_from(),
+        }
+    }
+}
+
+impl axum::extract::FromRef<AppState> for PolicyDates {
+    fn from_ref(state: &AppState) -> Self {
+        state.policy_dates
+    }
 }
 
 /// Whether `POST /recommend/preview` answers without a login (default on:
@@ -188,6 +233,8 @@ pub fn build_app_with_runtimes(
         assistant,
         agent,
         AnonymousPreview::from_env(),
+        routes::auth::AppleConfig::from_env(),
+        PolicyDates::current(),
     )
 }
 
@@ -209,9 +256,58 @@ pub fn build_app_with_preview(
         assistant,
         agent,
         AnonymousPreview(anonymous_preview),
+        routes::auth::AppleConfig::from_env(),
+        PolicyDates::current(),
     )
 }
 
+/// [`build_app_with_env`] with the policy's dates given instead of
+/// [`PolicyDates::current`] (tests).
+pub fn build_app_with_policy_dates(
+    pool: PgPool,
+    jwt_secret: String,
+    app_env: String,
+    dates: PolicyDates,
+) -> Router {
+    let assistant = Arc::new(assistant_provider::AssistantRuntime::from_env());
+    let agent = Arc::new(agent::AgentRuntime::from_env(assistant.clone()));
+    build_app_with_options(
+        pool,
+        jwt_secret,
+        app_env,
+        "http://localhost:8080".to_owned(),
+        assistant,
+        agent,
+        AnonymousPreview::from_env(),
+        routes::auth::AppleConfig::from_env(),
+        dates,
+    )
+}
+
+/// [`build_app_with_env`] with Sign in with Apple settings given instead of
+/// read from the environment (tests point Apple's endpoints at a mock).
+pub fn build_app_with_apple(
+    pool: PgPool,
+    jwt_secret: String,
+    app_env: String,
+    apple: routes::auth::AppleConfig,
+) -> Router {
+    let assistant = Arc::new(assistant_provider::AssistantRuntime::from_env());
+    let agent = Arc::new(agent::AgentRuntime::from_env(assistant.clone()));
+    build_app_with_options(
+        pool,
+        jwt_secret,
+        app_env,
+        "http://localhost:8080".to_owned(),
+        assistant,
+        agent,
+        AnonymousPreview::from_env(),
+        apple,
+        PolicyDates::current(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_app_with_options(
     pool: PgPool,
     jwt_secret: String,
@@ -220,6 +316,8 @@ fn build_app_with_options(
     assistant: Arc<assistant_provider::AssistantRuntime>,
     agent: Arc<agent::AgentRuntime>,
     anonymous_preview: AnonymousPreview,
+    apple: routes::auth::AppleConfig,
+    policy_dates: PolicyDates,
 ) -> Router {
     // Off unless ASSISTANT_SEARCH_RERANK_ENABLED (and the classifier loads).
     services::relevance::spawn_when_ready(pool.clone(), agent.clone());
@@ -234,7 +332,9 @@ fn build_app_with_options(
         .build()
         .expect("static outbound HTTP client configuration must be valid");
     let state = AppState {
+        policy_dates,
         anonymous_preview,
+        apple: Arc::new(apple),
         assistant,
         agent,
         pool,
@@ -330,6 +430,10 @@ fn build_app_with_options(
         .route(
             "/api/v1/auth/google/exchange",
             post(routes::auth::google_exchange),
+        )
+        .route(
+            "/api/v1/auth/apple/native",
+            post(routes::auth::apple_native),
         )
         .layer(GovernorLayer::new(Arc::clone(&oauth_governor_conf)));
 
@@ -527,6 +631,7 @@ fn build_app_with_options(
             post(routes::corporate_pipeline::optout_lift),
         )
         .route("/api/v1/admin/stats", get(routes::admin::get_stats))
+        .route("/api/v1/admin/behavior", get(routes::events::admin_summary))
         .route("/api/v1/admin/sync", post(routes::admin::trigger_sync))
         // Inside auth_middleware, so the caller is already known.
         .route_layer(middleware::from_fn_with_state(
@@ -583,6 +688,34 @@ fn build_app_with_options(
             post(routes::stack_check::stack_check),
         )
         .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)));
+
+    // ── Behaviour events: batches of at most 50, 32 KiB. Members by token,
+    // general per-IP limit plus a per-member hourly cap in the handler. ──
+    let event_routes = Router::new()
+        .route("/api/v1/events", post(routes::events::ingest))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            auth_middleware,
+        ))
+        .route_layer(DefaultBodyLimit::max(EVENT_BODY_LIMIT_BYTES))
+        .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)));
+    // Non-members are only counted: their own bucket (burst 10, then one
+    // batch per 6 s per IP) plus a daily cap for all senders in the handler.
+    let anonymous_event_governor_conf = std::sync::Arc::new(
+        GovernorConfigBuilder::default()
+            .per_second(6)
+            .burst_size(10)
+            .key_extractor(SmartIpKeyExtractor)
+            .finish()
+            .expect("anonymous event rate-limiter config"),
+    );
+    let anonymous_event_routes = Router::new()
+        .route(
+            "/api/v1/events/anonymous",
+            post(routes::events::ingest_anonymous),
+        )
+        .route_layer(DefaultBodyLimit::max(EVENT_BODY_LIMIT_BYTES))
+        .layer(GovernorLayer::new(anonymous_event_governor_conf));
 
     // ── Protected routes: general limit (100/min per IP) + JWT auth ──
     let protected_routes = Router::new()
@@ -705,6 +838,10 @@ fn build_app_with_options(
         )
         .route("/api/v1/my/saved", get(routes::my::get_saved))
         .route(
+            "/api/v1/my/ai-training-consent",
+            get(routes::ai_training_consent::get).put(routes::ai_training_consent::put),
+        )
+        .route(
             "/api/v1/my/document-items",
             get(routes::document_items::list).post(routes::document_items::create),
         )
@@ -724,19 +861,32 @@ fn build_app_with_options(
             "/api/v1/my/applications/{program_id}",
             put(routes::state::update_application),
         )
-        .route(
-            "/api/v1/payments/verify",
-            post(routes::payment::verify_payment),
-        )
-        .route(
-            "/api/v1/payments/status",
-            get(routes::payment::subscription_status),
-        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth_middleware,
         ))
         .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)));
+
+    // Paid plans are not offered: the payment routes stay unmounted (404)
+    // while their code and the subscription tables are kept.
+    let payment_routes = if PAYMENT_ROUTES_ENABLED {
+        Router::new()
+            .route(
+                "/api/v1/payments/verify",
+                post(routes::payment::verify_payment),
+            )
+            .route(
+                "/api/v1/payments/status",
+                get(routes::payment::subscription_status),
+            )
+            .route_layer(middleware::from_fn_with_state(
+                state.clone(),
+                auth_middleware,
+            ))
+            .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)))
+    } else {
+        Router::new()
+    };
 
     Router::new()
         .merge(oauth_routes)
@@ -745,6 +895,9 @@ fn build_app_with_options(
         .merge(admin_routes)
         .merge(public_routes)
         .merge(protected_routes)
+        .merge(payment_routes)
+        .merge(event_routes)
+        .merge(anonymous_event_routes)
         // Apply security headers to every response
         .layer(middleware::from_fn_with_state(
             state.clone(),

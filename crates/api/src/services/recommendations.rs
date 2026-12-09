@@ -399,15 +399,18 @@ pub(crate) fn rank_items(
 }
 
 /// A corporate offer the worker published from its official page
-/// (`normalized_payload.display = 'verbatim'`): always 확인 필요.
+/// (`normalized_payload.display = 'verbatim'`) or a person wrote in our own
+/// words (`'curated'`): always 확인 필요. Neither is a verified rule; a
+/// curated text is a reading of the page, not a checked condition.
 fn auto_published_offer(prog: &Program) -> bool {
     prog.program_type == "corporate_benefit"
-        && prog
-            .normalized_payload
-            .as_ref()
-            .and_then(|p| p.get("display"))
-            .and_then(|d| d.as_str())
-            == Some("verbatim")
+        && matches!(
+            prog.normalized_payload
+                .as_ref()
+                .and_then(|p| p.get("display"))
+                .and_then(|d| d.as_str()),
+            Some("verbatim" | "curated")
+        )
 }
 
 /// What a listed row's eligibility rests on, best first (audit M1). Read
@@ -2350,8 +2353,9 @@ mod tests {
         );
     }
 
-    /// An auto-published corporate offer stays in the 확인 필요 tier even
-    /// when a reviewed rule passes (a curated corporate row with a reviewed
+    /// An auto-published (or `display = 'curated'`) corporate offer stays in
+    /// the 확인 필요 tier even when a reviewed rule passes (a seeded corporate
+    /// row without a display mark and with a reviewed
     /// rule keeps its tier: `unknown_rule_evaluation_is_not_conditions_verified`).
     #[test]
     fn an_auto_published_corporate_offer_is_never_conditions_verified() {
@@ -2365,6 +2369,11 @@ mod tests {
         assert_ne!(item.eligibility_status, "pass");
         assert_eq!(evidence_tier(&item), 0);
         assert_eq!(item.missing_checks[0], UNVERIFIED_CONDITIONS_LABEL);
+        // A row a person rewrote in our own words is no verified rule either.
+        p.normalized_payload = Some(json!({"display": "curated"}));
+        let item = listed(&p, &input("busan", None), Some(&passing_rule()));
+        assert!(!item.conditions_verified, "{item:?}");
+        assert_eq!(evidence_tier(&item), 0);
     }
 
     /// Review M2: a rule made only of the source's own codes

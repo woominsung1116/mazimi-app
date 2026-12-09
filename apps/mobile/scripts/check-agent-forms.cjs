@@ -32,8 +32,13 @@ test('document names map to vault types, first match wins', () => {
   for (const [title, type] of Object.entries(cases)) assert.equal(R.documentTypeOf(title)?.type, type, title);
   assert.equal(R.documentTypeOf('자기소개서'), null);
   assert.equal(R.documentTypeOf('  '), null);
+  // Issuer links are the official issuance page of each paper, on the agent card's issuer hosts only.
+  const hosts = ['www.gov.kr', 'efamily.scourt.go.kr', 'www.nhis.or.kr', 'hometax.go.kr'];
   for (const entry of R.DOCUMENT_CATALOG) {
-    if (entry.issuer.url) assert.match(entry.issuer.url, /^https:\/\/([a-z0-9-]+\.)*(go\.kr|or\.kr|gov\.kr)$/, entry.type);
+    if (!entry.issuer.url) continue;
+    const url = new URL(entry.issuer.url);
+    assert.equal(url.protocol, 'https:', entry.type);
+    assert.ok(hosts.includes(url.host), `${entry.type}: ${url.host}`);
   }
 });
 
@@ -73,7 +78,7 @@ test('readiness: have, stale, check date, missing, newest copy wins, issuer link
   assert.equal(by['재학증명서'].status, 'stale', '137 days > 90');
   assert.equal(by['소득금액증명원'].status, 'stale', 'past its own expiry');
   assert.equal(by['가족관계증명서'].status, 'missing');
-  assert.equal(by['가족관계증명서'].issuer.url, 'https://efamily.scourt.go.kr');
+  assert.equal(by['가족관계증명서'].issuer.url, 'https://efamily.scourt.go.kr/pt/PtFrrpApplrInfoInqW.do?menuFg=02');
   assert.match(R.readinessNote(by['가족관계증명서']), /발급: 대법원/);
   assert.equal(by['자기소개서'].status, 'missing');
   assert.equal(by['자기소개서'].issuer, null);
@@ -207,4 +212,19 @@ test('a profile card has no programme and opens nothing', () => {
   const card = { id: 'c', tool: 'profile_patch', program_id: null, title: '내 프로필', action: 'a', before: '부산', after: '서울', reversible: true, payload_hash: 'f'.repeat(64), expires_at: '2026-10-16T04:00:00Z', status: 'executed', result: { field: 'region_code', value: 'seoul' } };
   assert.equal(A.routeAfterApproval(card), null);
   assert.equal(A.draftRoute(null, RID), null);
+});
+
+test('the draft prefills the saved birth date and writes a said date in the format the label prints; sensitive boxes stay empty', () => {
+  const box = (id, label, type = 'text', mapping = F.classifyLabel(label)) => ({ id, page: 0, rect: { x: 0.1, y: 0.1, w: 0.3, h: 0.03 }, type, label, mapping, required: true });
+  const fields = [box('n', '성명'), box('b', '생년월일(YYYY-MM-DD)', 'date'), box('r', '주민등록번호'), box('h', '예금주'), box('d', '작성일(YYYY-MM-DD)', 'date')];
+  const ctx = { profile: { birth_year: 2003, birth_date: '2003-04-09' }, remembered: {}, today: TODAY };
+  const draft = D.buildDraft(fields, ctx);
+  assert.equal(plain(draft.state.b), '2003-04-09');
+  assert.equal(draft.state.b.status, 'suggested', 'a proposal, never a confirmed value');
+  assert.deepEqual(draft.summary.suggestedLabels, ['생년월일(YYYY-MM-DD)', '작성일(YYYY-MM-DD)']);
+  // Values said to the 비서: a date is rewritten in the label's format; a sensitive box takes nothing.
+  const chat = D.applyChatValues(draft, fields, { d: '2026.10.20', r: '030409-3123456', h: '홍길동' });
+  assert.equal(plain(chat.state.d), '2026-10-20');
+  assert.equal(chat.state.r.value, null);
+  assert.equal(chat.state.h.value, null);
 });

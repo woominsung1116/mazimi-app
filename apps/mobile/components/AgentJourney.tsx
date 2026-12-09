@@ -1,6 +1,7 @@
 import { LinkLabel } from "./FigmaUI";
 import React from 'react';
-import { Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { Pressable, StyleSheet, View } from 'react-native';
+import { openExternal } from '@/lib/openExternalUrl';
 import { useRouter } from 'expo-router';
 import Text from './Text';
 import { eligibilityLabels } from '@/lib/assistantTypes';
@@ -11,8 +12,7 @@ import { useVaultDocuments } from '@/lib/vault';
 /** Opens an issuer's official home page (HTTPS, fixed catalogue) outside the app. */
 function openIssuer(url: string) {
   if (!url.startsWith('https://')) return;
-  if (Platform.OS === 'web') window.open(url, '_blank', 'noopener,noreferrer');
-  else void Linking.openURL(url).catch(() => {});
+  void openExternal(url, { source: 'assistant', linkKind: 'issuer' }).catch(() => {});
 }
 
 /**

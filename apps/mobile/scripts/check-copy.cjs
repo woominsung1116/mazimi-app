@@ -21,7 +21,7 @@ const figma = new Set(JSON.parse(fs.readFileSync(path.join(root, "constants/figm
 const allow = JSON.parse(fs.readFileSync(ALLOWLIST, "utf8"));
 
 // Whole files whose text is a legal document: reviewed as documents, not line by line.
-const LEGAL_DOCUMENTS = new Set(["app/privacy-policy.tsx", "app/terms.tsx"]);
+const LEGAL_DOCUMENTS = new Set(["app/privacy-policy.tsx", "app/terms.tsx", "app/ai-training-consent.tsx"]);
 
 const normalise = s => s.replace(/\s+/g, " ").trim();
 const HANGUL = /\p{Script=Hangul}/u;

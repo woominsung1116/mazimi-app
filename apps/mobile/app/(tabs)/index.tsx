@@ -24,7 +24,10 @@ import { CATEGORY_STYLE, categoryStyleOf } from "@/constants/categoryStyle";
 import { ALL_TAB, CAMPUS_TAB, fieldLabelOf, tabQuery, type CategoryTab } from "@/constants/fields";
 import { fig } from "@/constants/theme";
 import { useAgentEntryHidden } from "@/lib/useAgentEntry";
+import { FSS_FINLIFE_URL, openOfficialInfo } from "@/lib/externalInfo";
+import { notify } from "@/lib/notify";
 import { largestStatedAmount, withObjectParticle } from "@/lib/displayCopy";
+import { noteDetailEntry } from "@/lib/analytics";
 
 /** Application states still in progress (홈 34065:6413 "신청 중인 혜택을 이어서 진행해 보세요"). */
 const IN_PROGRESS = new Set(["planning", "applying", "submission_unconfirmed"]);
@@ -93,16 +96,18 @@ export default function HomeScreen() {
   const slideWidth = Math.min(width, 520) - 32;
   const [activeSlide, setSlide] = useState(0);
   const agentHidden = useAgentEntryHidden();
-  // Banner slides (34065:6237), always the frame's four (dots 34065:6259), in priority order.
+  // Banner slides (34065:6237, dots 34065:6259), in priority order: the frame's four plus 금융상품 한눈에
+  // (금융 콘텐츠 운영 E안), which opens 금융감독원's page itself, never with profile or search terms.
   // 질문으로 혜택 찾기 only fills a free slot; /assistant opens it from its own card either way.
   const slides = [
     { key: "vault", label: "서류를 미리 준비하고 혜택을 놓치지 마세요", badge: "신청 준비", title: "서류를 미리 준비하고\n혜택을 놓치지 마세요", caption: "내 서류 보관함 바로가기", image: figmaAssets.benefit, onPress: () => router.push("/vault") },
     // 저장한 혜택, 다음 할 일 is every member's, independent of the 비서 flag.
     ...(user ? [{ key: "briefing", label: "저장한 혜택, 다음 할 일", badge: "다음 할 일", title: "저장한 혜택\n다음 할 일", caption: undefined, image: figmaAssets.books, onPress: () => router.push("/briefing") }] : []),
     ...(agentHidden ? [] : [{ key: "agent", label: "마지미 비서", badge: "비서", title: "마지미 비서\n무엇을 맡길까요?", caption: "찾기·조건 확인·준비 정리는 바로 해요", image: CATEGORY_STYLE.agent.image, onPress: () => router.push("/agent") }]),
+    { key: "finance", label: "금융상품 한눈에, 금융감독원 사이트 열기", badge: "금융상품 한눈에", title: "예·적금이\n궁금하다면?", caption: "금융감독원 공시 정보를 확인해 보세요", image: CATEGORY_STYLE.finance.image, onPress: () => void openOfficialInfo(FSS_FINLIFE_URL, "home").then(opened => { if (!opened) notify("공식 페이지를 열지 못했어요."); }) },
     { key: "assistant", label: "복학·독립·취업 준비, 지금 필요한 혜택부터", badge: undefined, title: "복학·독립·취업 준비\n지금 필요한 혜택부터", caption: "상황별 후보 찾기 · 조건과 공통 서류 비교", image: figmaAssets.scholarship, onPress: () => router.push("/assistant") },
     { key: "search", label: "질문으로 혜택 찾기", badge: undefined, title: "질문으로\n혜택 찾기", caption: "예: 부산 사는 휴학생이 받을 수 있는 장학금?", image: figmaAssets.searchEmpty, onPress: () => router.push("/assistant-search") },
-  ].slice(0, 4);
+  ].slice(0, 5);
   const browseAll = () => router.navigate({ pathname: "/explore", params: { category: activeCategory } });
   // Figma 홈 34065:6155, top to bottom: title and link, hero, 마감 임박, banners, 내 조건 맞춤 추천.
   return <View style={ui.screen}>
@@ -125,7 +130,7 @@ export default function HomeScreen() {
       </View>
       <View style={s.section}><SectionTitle title="마감 임박 혜택" subtitle={`${IMMINENT_DAYS}일 안에 마감하는 혜택이에요`} onPress={() => router.navigate({ pathname: "/explore", params: { status: "open", sort: "deadline", category: ALL_TAB } })} />
         {imminent.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 16 }}>
-          {imminent.map(p => { const art = categoryStyleOf(p); return <Tappable key={p.id} onPress={() => router.push(`/programs/${p.id}`)} accessibilityRole="button" accessibilityLabel={`${displayTitle(p)} 상세 보기`} style={s.deadlineCard}>
+          {imminent.map(p => { const art = categoryStyleOf(p); return <Tappable key={p.id} onPress={() => { noteDetailEntry("home", p.id); router.push(`/programs/${p.id}`); }} accessibilityRole="button" accessibilityLabel={`${displayTitle(p)} 상세 보기`} style={s.deadlineCard}>
             <View style={[s.art, { backgroundColor: art.tile }]}><Image source={art.image} style={s.artImage} resizeMode="contain" accessibilityIgnoresInvertColors /><DeadlineBadge program={p} style={s.deadline} /></View>
             <View style={{ gap: 8 }}><Text style={s.category}>{fieldLabelOf(p, programTypeLabel(p.program_type))}</Text><View style={{ gap: 4 }}><Text numberOfLines={1} style={s.smallTitle}>{displayTitle(p)}</Text><Text numberOfLines={2} style={ui.muted}>{summaryLine(p) || "신청 조건을 확인해보세요"}</Text></View></View>
           </Tappable>; })}

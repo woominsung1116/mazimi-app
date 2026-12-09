@@ -1,5 +1,7 @@
-import React, { useRef, useState } from 'react';
-import { Image, Linking, ScrollView, StyleSheet, View } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Image, ScrollView, StyleSheet, View } from 'react-native';
+import { openExternal } from '@/lib/openExternalUrl';
+import { takeDetailEntry, trackEvent } from '@/lib/analytics';
 import Text from '@/components/Text';
 import Tappable from '@/components/Tappable';
 import ApplicationResourcesCard from '@/components/ApplicationResourcesCard';
@@ -46,6 +48,8 @@ const TOP_BAR_HEIGHT = 60;
 export default function ProgramDetail() {
   const { id } = useLocalSearchParams<{ id: string }>(); const router = useRouter(); const insets = useSafeAreaInsets();
   const user = useAuthStore(s => s.user); const client = useQueryClient(); const scroll = useRef<ScrollView>(null);
+  // One detail_view per opening, with where the person came from (noted by the tap that opened it).
+  useEffect(() => { if (id) trackEvent('detail_view', { source: takeDetailEntry(id), program_id: id }); }, [id]);
   const benefitProfile = useBenefitProfile();
   const profileStatus = useProfileStatus();
   const login = useLoginPrompt();
@@ -99,9 +103,9 @@ export default function ProgramDetail() {
   const agent = useQuery({ queryKey: ['agent-status', user?.id], queryFn: ({ signal }) => api.getAgentStatus(signal), enabled: !!user, staleTime: 60_000, retry: false });
   const progress = useQuery({ queryKey: ['program-progress', user?.id, id], queryFn: () => api.getProgramProgress(id), enabled: !!user && !!id, retry: false });
   const p = query.data;
-  async function official() { const url = p ? resolveApplyUrl(p) : null; if (!url) { setMessage('확인된 공식 안내 링크가 없어요. 신청 안내에서 확인해 주세요.'); return; } try { await Linking.openURL(url); } catch { setMessage('공식 안내를 열지 못했어요.'); } }
+  async function official() { const url = p ? resolveApplyUrl(p) : null; if (!url) { setMessage('확인된 공식 안내 링크가 없어요. 신청 안내에서 확인해 주세요.'); return; } try { await openExternal(url, { source: 'detail', linkKind: 'apply', programId: id }); } catch { setMessage('공식 안내를 열지 못했어요.'); } }
   // A corporate offer's "전체 조건 확인" opens the official page its text was read from.
-  async function sourcePage() { const url = p ? safeOfficialUrl(p.official_url) : null; if (!url) { setMessage('확인된 공식 페이지 링크가 없어요.'); return; } try { await Linking.openURL(url); } catch { setMessage('공식 페이지를 열지 못했어요.'); } }
+  async function sourcePage() { const url = p ? safeOfficialUrl(p.official_url) : null; if (!url) { setMessage('확인된 공식 페이지 링크가 없어요.'); return; } try { await openExternal(url, { source: 'detail', linkKind: 'source', programId: id }); } catch { setMessage('공식 페이지를 열지 못했어요.'); } }
   function application() { router.push(`/apply-assistant?programId=${id}`); }
   // The hero is a light category tile now (2026-10-31), not the photo of 34065:10919: the icons keep their on-white colours.
   const topBar = (title?: string) => <View style={[styles.topBar, { paddingTop: insets.top + 8 }, pastHero && styles.topBarSolid]}>
@@ -205,7 +209,7 @@ export default function ProgramDetail() {
       <View onLayout={e => { positions.current['필요 서류'] = e.nativeEvent.layout.y; }} style={styles.section}>
         {sectionHeader('필요 서류', docRows?.count ?? undefined, { label: '서류 관리', onPress: () => router.push('/document-vault') }, '700', true)}
         <View style={styles.box}>
-          {docs.length ? docs.map((doc, index) => { const row = docRows?.rows[index]; return <View key={doc.id} style={[styles.item, index === docs.length - 1 && styles.itemLast]}>{mark(row?.mark ?? 'unknown')}<View style={{ flex: 1, gap: 4 }}><Text style={styles.itemText}>{doc.document_name}{doc.is_required === false ? ' (해당 시)' : ''}</Text>{doc.description && <Text style={styles.itemNote}>{doc.description}</Text>}{row?.note ? <Text style={styles.itemNote}>{row.note}</Text> : null}</View></View>; }) : <Text style={styles.body}>{documentTextLines(p).join('\n') || '공식 신청처에서 제출 대상 여부와 필요 서류를 확인해 주세요.'}</Text>}
+          {docs.length ? docs.map((doc, index) => { const row = docRows?.rows[index]; return <View key={doc.id} style={[styles.item, index === docs.length - 1 && styles.itemLast]}>{mark(row?.mark ?? 'unknown')}<View style={{ flex: 1, gap: 4 }}><Text style={styles.itemText}>{doc.document_name}{doc.is_required === false ? ' (해당 시)' : ''}</Text>{doc.description && <Text style={styles.itemNote}>{doc.description}</Text>}{row?.note ? <Text style={styles.itemNote}>{row.note}</Text> : null}{row?.issue && <Tappable accessibilityRole="link" hitSlop={8} onPress={() => router.push(`/document-vault?issue=${row.issue}`)}><LinkLabel>서류 발급하기</LinkLabel></Tappable>}</View></View>; }) : <Text style={styles.body}>{documentTextLines(p).join('\n') || '공식 신청처에서 제출 대상 여부와 필요 서류를 확인해 주세요.'}</Text>}
           {(p.required_document_notes ?? []).map((note, index) => <Text key={index} style={ui.muted}>※ {note}</Text>)}
           {/* F6.2: what the notice does not list, the user adds */}
           <MyDocumentItems programId={id} inset={0} onGuest={() => login.prompt(GUEST_DOCUMENT_REASON)} />

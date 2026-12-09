@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { adminApi, AdminStats, AdminProgram } from "@/lib/api";
 import { programTypeLabel } from "@/lib/displayLabels";
+import BehaviorSection from "./BehaviorSection";
 
 export default function AdminDashboard() {
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -134,6 +135,8 @@ export default function AdminDashboard() {
           </div>
         </div>
       )}
+
+      <BehaviorSection />
 
       {recentPrograms.length > 0 && (
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">

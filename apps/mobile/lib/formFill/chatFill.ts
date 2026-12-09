@@ -16,7 +16,7 @@
  * other word (a name, a school, a diagnosis, a typo) may be a value, so the
  * message stays here, even when nothing in it can be matched to a box.
  */
-import { classifyLabel, datePart, isOtherPerson, MAPPING_RULES, parseDate, formatDate, sensitiveKindOf, type FieldKind, type FormTemplate, type TemplateField } from './fields';
+import { classifyLabel, dateFormatOf, datePart, isOtherPerson, MAPPING_RULES, parseDate, formatDate, sensitiveKindOf, type FieldKind, type FormTemplate, type TemplateField } from './fields';
 import { sensitiveRuns, valueProblem } from './digits';
 import COMMANDS from './chatCommands.json';
 import type { AgentConfirmation, AgentMessage, AgentRun } from '../agentTypes';
@@ -416,8 +416,9 @@ export function parseLocal(text: string, ctx: FormContext): LocalFill {
     if (boxes.some(b => b.type === 'date' || b.part)) {
       const parts = parseDate(value);
       if (!parts) { note(`‘${display(m)}’은(는) 날짜로 읽지 못해 넣지 않았어요.`); continue; }
-      final = formatDate(parts, boxes.find(b => b.type === 'date')?.format);
-      if (boxes.some(b => b.part)) perBox = Object.fromEntries(boxes.map(b => [b.id, b.part ? datePart(parts, b.part) : formatDate(parts, b.format)]));
+      const dateBox = boxes.find(b => b.type === 'date');
+      final = formatDate(parts, dateBox ? dateFormatOf(dateBox) : undefined);
+      if (boxes.some(b => b.part)) perBox = Object.fromEntries(boxes.map(b => [b.id, b.part ? datePart(parts, b.part) : formatDate(parts, dateFormatOf(b))]));
     }
     const ids = boxes.map(b => b.id);
     if (ids.some(id => used.has(id))) {

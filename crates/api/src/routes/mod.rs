@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod agent;
 pub mod ai_extraction;
+pub mod ai_training_consent;
 pub mod alerts;
 pub mod applicant_reviews;
 pub mod application_resources;
@@ -16,6 +17,7 @@ pub mod corporate_pipeline;
 pub mod dashboard;
 pub mod discovery;
 pub mod document_items;
+pub mod events;
 pub mod form_templates;
 pub mod health;
 pub mod journeys;

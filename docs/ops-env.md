@@ -22,6 +22,43 @@ Server-side settings (database, OAuth, crawler identity such as
 `CORPORATE_BOT_CONTACT_URL`) live in `.env.production` on the server; see
 `.env.production.example`.
 
+### Sign in with Apple
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `APPLE_TEAM_ID` | Apple Developer Team ID (Membership details) | none |
+| `APPLE_KEY_ID` | Key ID of a key with "Sign in with Apple" enabled (Certificates, Identifiers & Profiles → Keys) | none |
+| `APPLE_PRIVATE_KEY` | That key's `.p8` PEM; on one line, line breaks as `\n` | none |
+| `APPLE_BUNDLE_ID` | Audience Apple identity tokens must carry (the iOS bundle ID) | `kr.mazimi.app` |
+| `APPLE_SIGNIN_ENABLED` | `false` (or `0`) is a kill switch for new Apple sign-ins | on |
+
+Apple requires apps to revoke a user's Apple grant when the account is
+deleted, and revocation needs the key. So Apple sign-in is offered only when
+all three key variables are set and the PEM parses as an ES256 key (checked
+once at API startup; an unparsable key logs a warning). Otherwise
+`/auth/providers` reports `apple: false` and `POST /api/v1/auth/apple/native`
+answers 503.
+
+`APPLE_SIGNIN_ENABLED=false` stops new Apple sign-ins only. Deleting an
+existing Apple account still revokes its grant whenever the key is set.
+Revocation is best-effort: if Apple's endpoints fail or the app sends no
+code, the account is deleted anyway and the API logs
+`Apple token revocation skipped` with the reason. The App ID needs the
+"Sign in with Apple" capability.
+
+### General financial products (금융 콘텐츠 운영 E안)
+
+| Variable | Meaning | Read by |
+|---|---|---|
+| `FSS_FINANCIAL_COLLECTION_ENABLED` | Collect general bank deposit, savings and loan products from the 금융감독원 비교공시 API. Default `false` (compose passes `false` when unset); only `true`/`1`/`yes`/`on` turns it on. Needs `FSS_API_KEY` as well. | worker `daily:financial` (`crates/worker/src/sources/financial.rs`) |
+
+Turning collection back on does not show the products: every row of the
+`fss_financial` source stays out of the public catalogue while
+`withheld_program_sources` lists that source
+(`infra/migrations/20261209800001_withheld_program_sources.sql`). Showing them
+again is deleting that row, a separate decision. Admin routes see the rows
+either way.
+
 ## Mobile builds
 
 `apps/mobile/eas.json` carries no API origin. Each build profile names its EAS

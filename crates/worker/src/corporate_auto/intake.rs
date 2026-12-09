@@ -28,10 +28,11 @@
 //! 3. **scope**: a student or youth audience;
 //! 4. **reader B**: (b) the evidence verifier reads every quote back
 //!    ([`evidence::evaluate_fact`] must confirm, with the quoted age band),
-//!    (c) the display is composed from the facts' own sentences plus every
-//!    restricting clause of the offer's section word for word
-//!    ([`publish::compose_display`]; a condition that cannot be carried
-//!    refuses), and the row as it would be written passes
+//!    (c) the display evidence (internal, never shown) is composed from
+//!    the facts' own sentences plus every restricting clause of the offer's
+//!    section word for word ([`publish::compose_display`]; a condition that
+//!    cannot be carried refuses), the public summary is the Korean template
+//!    alone, and the row as it would be written passes
 //!    [`publish::verify_verbatim_fields`] (the §28 content invariant);
 //! 5. **dedup** (new offers): no identity for (brand, offer key), no live
 //!    programme of the brand on the host, no live programme or published
@@ -185,7 +186,11 @@ pub struct Checked {
     pub offer: Offer,
     pub offer_key: String,
     pub title: String,
+    /// The public summary: the Korean template of the facts only.
     pub summary: String,
+    /// The internal display evidence ([`publish::compose_display`]): the
+    /// page's own sentences and conditions, never shown.
+    pub evidence: String,
     pub page_url: String,
     pub quotes: Vec<String>,
     pub min_age: Option<i32>,
@@ -328,8 +333,10 @@ pub fn check_offer(decision: &Decision, brand: &str, brand_key: &str) -> Result<
         }
     }
     // Reader B(c): one own-heading section holds every fact with its notes.
-    let summary = publish::compose_display(html, offer)
+    let evidence = publish::compose_display(html, offer)
         .map_err(|reason| ("reader_b", format!("section:{reason}")))?;
+    let summary =
+        publish::korean_summary(offer).map_err(|reason| ("display", reason.to_string()))?;
     let title =
         publish::offer_title(brand, offer).map_err(|reason| ("display", reason.to_string()))?;
     let valid_until = offer.end_date.and_then(end_of_kst_day);
@@ -360,13 +367,14 @@ pub fn check_offer(decision: &Decision, brand: &str, brand_key: &str) -> Result<
         tags: None,
     };
     let quote_refs: Vec<&str> = quotes.iter().map(String::as_str).collect();
-    publish::verify_verbatim_fields(&shown, offer, &quote_refs, html, text, &page_url)
+    publish::verify_verbatim_fields(&shown, offer, &quote_refs, &evidence, html, text, &page_url)
         .map_err(|reason| ("display", reason))?;
     Ok(Checked {
         offer_key: offer_key(brand_key, offer),
         offer: offer.clone(),
         title,
         summary,
+        evidence,
         page_url,
         quotes,
         min_age,
@@ -1099,6 +1107,7 @@ async fn observe_and_publish(
     }
     let offer_json = serde_json::to_value(&checked.offer)?;
     let display = json!({"title": checked.title, "summary": checked.summary,
+                         "evidence": checked.evidence,
                          "min_age": checked.min_age, "max_age": checked.max_age,
                          "valid_until": checked.valid_until, "quotes": checked.quotes});
     // A different offer read from the same source replaces the earlier one.
@@ -1295,8 +1304,9 @@ async fn create_programme(
     let brand = source.brand_name.clone().unwrap_or_default();
     // An issuer the offer names pays for it (review H6): it is the sponsor,
     // provider and company (H3), the door brand is where it is redeemed,
-    // and the condition is the issuer's holder template plus the line that
-    // names it, verbatim (C2).
+    // and the condition is the issuer's holder template (C2) with a note
+    // that the page states the details; the line that names the issuer is
+    // page text and stays in the internal evidence (review 12-09 MEDIUM-3).
     let issuer = checked.offer.issuer.as_ref();
     let issuer_holder = issuer.and_then(|i| mazimi_core::holder::Holder::parse(&i.holder));
     if issuer.is_some() && issuer_holder.is_none() {
@@ -1305,21 +1315,29 @@ async fn create_programme(
     let provider = issuer.map_or(brand.clone(), |i| i.name.clone());
     let condition = issuer
         .zip(issuer_holder)
-        .map(|(i, holder)| super::doors::lifecycle::condition(&holder, &i.name, Some(&i.line)));
+        .map(|(i, holder)| super::doors::lifecycle::condition(&holder, &i.name, true));
+    // Categorised from the page's own sentences, as before the summary
+    // became the Korean template alone.
     let category_text = format!(
         "{} {} {}",
         checked.title,
-        checked.summary,
+        checked.evidence,
         checked.offer.audience.join(" ")
     );
     let mut payload = json!({
         "display": "verbatim",
+        "display_evidence": checked.evidence,
         "audience_scope": if checked.offer.scope_brand.is_some() { "general" } else { "higher_education" },
         "category_text": category_text,
         "intake": {"offer_key": checked.offer_key, "candidate_id": source.candidate_id},
     });
     if let Some(categorize) = CATEGORIZE {
         payload["corporate_category"] = json!(categorize(&category_text));
+    }
+    // Review 12-09 round 3 H2: the page's conditions stay in the evidence;
+    // the shown text says the official page states them.
+    if let Some(note) = publish::display_conditions(&checked.evidence, condition.as_deref()) {
+        payload["conditions"] = json!(note);
     }
     let raw = json!({"curation": {"status": "automated", "source": "corporate_intake",
                                   "official_url": checked.page_url}});

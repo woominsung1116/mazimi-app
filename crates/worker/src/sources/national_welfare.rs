@@ -42,6 +42,9 @@ const DETAIL_TEXT_MAX_CHARS: usize = 500;
 /// long: the text a review or the rule extraction reads.
 const DETAIL_CONDITION_MAX_CHARS: usize = 4000;
 const DETAIL_MAX_ENTRIES: usize = 60;
+/// Key of the kept related-homepage URLs inside the detail.
+pub const HOMEPAGES_KEY: &str = "inqplHmpgReldList";
+const DETAIL_MAX_HOMEPAGES: usize = 5;
 const PAGE_SIZE: u32 = 100;
 const MAX_PAGES: u32 = 200;
 
@@ -172,6 +175,19 @@ pub(crate) fn detail_projection(xml: &str, requested: &str) -> Option<Value> {
         return None;
     }
     let mut kept = json!({ "applmetList": entries });
+    // The service's related homepages (관련 홈페이지, code 020): the agency's
+    // own site for the programme, a link candidate of the resolver
+    // (`link_resolver::candidates`). URLs only, in source order.
+    let homepages: Vec<&str> = detail
+        .homepages
+        .iter()
+        .filter_map(|entry| entry.text.as_deref().map(str::trim))
+        .filter(|url| !url.is_empty() && url.len() <= DETAIL_TEXT_MAX_CHARS)
+        .take(DETAIL_MAX_HOMEPAGES)
+        .collect();
+    if !homepages.is_empty() {
+        kept[HOMEPAGES_KEY] = json!(homepages);
+    }
     // Where 복지로 publishes who is eligible (audit M10): side data, outside
     // the record hash, for review and replay.
     for (key, text) in [
@@ -198,6 +214,8 @@ struct DetailResponse {
     target: Option<String>,
     #[serde(rename = "slctCritCn", default)]
     criteria: Option<String>,
+    #[serde(rename = "inqplHmpgReldList", default)]
+    homepages: Vec<DetailEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -430,6 +448,18 @@ mod response_tests {
                 {"stage": "조사기관연락처목록", "text": "담당 시/군/구청 또는 한국토지주택공사, 지방공사(SH공사, 경기도시공사 등)에서 조사 및 심사"}
             ]})
         );
+    }
+
+    /// The related homepages (관련 홈페이지) are kept as URLs for the link
+    /// resolver (real answer, national_WLF00000024.xml).
+    #[test]
+    fn a_detail_keeps_its_related_homepages() {
+        let xml = include_str!("../../tests/fixtures/welfare_forms/national_WLF00000024.xml");
+        let detail = detail_projection(xml, "WLF00000024").unwrap();
+        assert_eq!(detail[HOMEPAGES_KEY], json!(["https://idolbom.go.kr/"]));
+        // The abridged answer lists none: no key.
+        let detail = detail_projection(DETAIL, "WLF00001071").unwrap();
+        assert!(detail.get(HOMEPAGES_KEY).is_none());
     }
 
     /// The daily-quota answer (HTTP 429 body) and any envelope without a

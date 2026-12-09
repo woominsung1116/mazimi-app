@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Pressable, ScrollView, View, StyleSheet, Linking, Platform } from 'react-native';
+import React, { useEffect, useRef, useState } from 'react';
+import { Pressable, ScrollView, View, StyleSheet, Platform } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,9 +14,12 @@ import { NOT_FOUND_PROGRAM, apiErrorText } from '@/lib/errorCopy';
 import { useAuthStore } from '@/store/auth';
 import { useVaultDocuments } from '@/lib/vault';
 import { documentReadiness, readinessLabels, readinessNote } from '@/lib/documentReadiness';
+import { issuanceTarget } from '@/lib/documentIssuance';
 import { rememberApplication } from '@/lib/pendingApplication';
 import NonMemberState from '@/components/NonMemberState';
 import { FINAL_CHECK_LINE } from '@/lib/displayCopy';
+import { trackEvent } from '@/lib/analytics';
+import { openExternal } from '@/lib/openExternalUrl';
 
 /** Host of an HTTPS link the app may open, or null. Mirrors the server's public-host rule. */
 function safeHttpsHost(value: string): string | null {
@@ -36,6 +39,10 @@ export default function ApplyAssistant() {
   const [error, setError] = useState(''); const [starting, setStarting] = useState(false);
   const key = ['preparation', user?.id, programId];
   const plan = useQuery({ queryKey: key, queryFn: () => api.getPreparation(programId), enabled: !!user && !!programId });
+  // Counted once per visit: the plan opened, then the first document step the member acts on.
+  const started = useRef(false); const documentsReached = useRef(false);
+  useEffect(() => { if (plan.data && !started.current) { started.current = true; trackEvent('apply_assistant_started', { source: 'apply_assistant', program_id: programId }); } }, [plan.data, programId]);
+  const reachDocuments = () => { if (documentsReached.current) return; documentsReached.current = true; trackEvent('documents_step_reached', { source: 'apply_assistant', program_id: programId }); };
   const journeyKey = ['application-journey', user?.id, programId];
   const journey = useQuery({ queryKey: journeyKey, queryFn: () => api.getApplicationJourney(programId), enabled: !!user && !!programId });
   const save = useMutation({ mutationFn: ({ completed, channel }: { completed: string[]; channel?: string }) => api.savePreparation(programId, plan.data!.revision, completed, channel),
@@ -67,8 +74,7 @@ export default function ApplyAssistant() {
       if (url) {
         const parsed = new URL(url);
         if (parsed.protocol !== 'https:' || parsed.origin !== destination?.origin) throw new Error('공식 신청 주소를 다시 확인해 주세요.');
-        if (popup) popup.location.replace(url);
-        else await Linking.openURL(url);
+        await openExternal(url, { source: 'apply_assistant', linkKind: infoOnly ? 'official' : 'apply', programId }, popup);
       }
     } catch (e) {
       popup?.close(); setError(e instanceof Error ? e.message : '신청 준비를 저장하지 못했어요.');
@@ -94,21 +100,24 @@ export default function ApplyAssistant() {
           const done = plan.data!.completed_tasks.includes(task.id);
           // Matched on this device; a match is a convenience, never proof of validity.
           const found = task.kind === 'document' ? documentReadiness([task], vault)[0] : undefined;
+          // Missing or out of date and issued online: 서류 발급하기 replaces 서류 보관함 열기 (the sheet is in the vault).
+          const issue = found?.type && (found.status === 'missing' || found.status === 'stale') && issuanceTarget(found.type) ? found.type : null;
           // Documents outside the type catalogue: the same exact-name match as before (re-review).
           const sameName = task.kind === 'document' && (!found || found.status === 'missing') && vault.some(d => d.name.replace(/\s/g, '') === task.title.replace(/\s/g, '') && d.fileUri && (!d.expiresAt || Date.parse(d.expiresAt) > Date.now()));
           return <View key={task.id} style={styles.task}>
-            <Pressable disabled={save.isPending} accessibilityRole="checkbox" aria-checked={done} accessibilityState={{ checked: done, disabled: save.isPending }} onPress={() => save.mutate({completed:done ? plan.data!.completed_tasks.filter(id => id !== task.id) : [...plan.data!.completed_tasks, task.id]})} style={styles.taskHeading}>
+            <Pressable disabled={save.isPending} accessibilityRole="checkbox" aria-checked={done} accessibilityState={{ checked: done, disabled: save.isPending }} onPress={() => { if (!done && task.kind === 'document') reachDocuments(); save.mutate({completed:done ? plan.data!.completed_tasks.filter(id => id !== task.id) : [...plan.data!.completed_tasks, task.id]}); }} style={styles.taskHeading}>
               <View style={[styles.check, done && styles.checked]}>{done ? <CheckMark color="#FFFFFF" /> : null}</View><Text style={styles.taskTitle}>{task.title}</Text>
             </Pressable><Text style={styles.detail}>{task.detail}</Text>
             {found && found.status !== 'missing' && <Text style={styles.notice}>{readinessLabels[found.status]} · {readinessNote(found)}. 내용을 확인해 주세요.</Text>}
             {sameName && <Text style={styles.notice}>보관함에 같은 이름의 서류가 있어요. 발급일과 내용을 확인해 주세요.</Text>}
-            {(task.kind === 'document' || task.kind === 'documents_unknown') && <Pressable onPress={() => router.push('/document-vault')} style={styles.link}><LinkLabel style={styles.linkText}>서류 보관함 열기</LinkLabel></Pressable>}
+            {issue ? <Pressable accessibilityRole="link" onPress={() => { reachDocuments(); router.push(`/document-vault?issue=${issue}`); }} style={styles.link}><LinkLabel style={styles.linkText}>서류 발급하기</LinkLabel></Pressable>
+              : (task.kind === 'document' || task.kind === 'documents_unknown') && <Pressable onPress={() => { reachDocuments(); router.push('/document-vault'); }} style={styles.link}><LinkLabel style={styles.linkText}>서류 보관함 열기</LinkLabel></Pressable>}
             {task.kind === 'information' && <Pressable onPress={() => router.push('/onboarding')} style={styles.link}><Text style={styles.linkText}>저장된 프로필 확인하기</Text></Pressable>}
           </View>;
         })}
         <View style={styles.policy}><Text style={styles.taskTitle}>공식 안내에 따라 신청을 이어가세요</Text><Text style={styles.detail}>{destinationForChannel(plan.data.policy, plan.data.selected_channel)?.explanation || FINAL_CHECK_LINE}</Text>
           {plan.data.official_links.map(link => { const host = safeHttpsHost(link.url); if (!host) return null;
-            return <View key={link.url} style={{ marginTop: 14, gap: 8 }}><Pressable accessibilityRole="button" accessibilityLabel={`공고에 적힌 링크 열기 ${host}`} onPress={() => { if (Platform.OS === 'web') window.open(link.url, '_blank', 'noopener,noreferrer'); else void Linking.openURL(link.url).catch(() => setError('링크를 열지 못했어요.')); }} style={ui.outlineButton}><Text style={ui.outlineButtonText}>{host} 열기</Text></Pressable></View>; })}
+            return <View key={link.url} style={{ marginTop: 14, gap: 8 }}><Pressable accessibilityRole="button" accessibilityLabel={`공고에 적힌 링크 열기 ${host}`} onPress={() => { void openExternal(link.url, { source: 'apply_assistant', linkKind: 'official', programId }).catch(() => setError('링크를 열지 못했어요.')); }} style={ui.outlineButton}><Text style={ui.outlineButtonText}>{host} 열기</Text></Pressable></View>; })}
         </View>
         {journey.data?.journey && <ApplicationJourneyCard key={journey.data.journey.id} journey={journey.data.journey} />}
         {journey.isError && <Text style={ui.muted}>이전에 저장한 접수 기록을 불러오지 못했어요. 새로 신청하기 전에 신청 이력을 확인해 주세요.</Text>}

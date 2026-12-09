@@ -38,7 +38,8 @@ const SCREENS = [
   ["recommend", "member", "/recommendations", "34065:5283"],
   ["manage", "member", "/manage", "34059:2750", 1053],
   ["vault", "member", "/vault", "34059:3468"],
-  ["profile", "member", "/profile", "32026:3562", 986],
+  // 1030: the 설정 heading split out of 약관 및 정책 (owner decision 2026-12-09; the .fig frame still has one section).
+  ["profile", "member", "/profile", "32026:3562", 1030],
   ["notifications", "member", "/notifications", "34065:14563"],
   ["applications", "member", "/applications", "34068:3699"],
   ["detail", "member", `/programs/${programs[0].id}`, "34065:10914", 1600],
@@ -109,10 +110,11 @@ try {
     results.push("탭 바: 홈, 탐색, 관심 혜택, 서류 보관함, 마이페이지 only.");
     await ctx.close();
   }
-  // 홈 banner carousel 34065:6235: always the frame's four slides (dots 34065:6259), for each 비서 state.
+  // 홈 banner carousel 34065:6235: five slides (dots 34065:6259), for each 비서 state. The frame draws four;
+  // 5 slides approved by owner 2026-12-09 (금융 슬라이드 추가, 04 §2.2).
   {
-    const SLIDES = { vault: "서류를 미리 준비하고 혜택을 놓치지 마세요", briefing: "저장한 혜택, 다음 할 일", agent: "마지미 비서", assistant: "복학·독립·취업 준비, 지금 필요한 혜택부터", search: "질문으로 혜택 찾기" };
-    const expected = { "member, 비서 on": ["vault", "briefing", "agent", "assistant"], "member, 비서 off": ["vault", "briefing", "assistant", "search"], guest: ["vault", "agent", "assistant", "search"] };
+    const SLIDES = { vault: "서류를 미리 준비하고 혜택을 놓치지 마세요", briefing: "저장한 혜택, 다음 할 일", agent: "마지미 비서", finance: "금융상품 한눈에, 금융감독원 사이트 열기", assistant: "복학·독립·취업 준비, 지금 필요한 혜택부터", search: "질문으로 혜택 찾기" };
+    const expected = { "member, 비서 on": ["vault", "briefing", "agent", "finance", "assistant"], "member, 비서 off": ["vault", "briefing", "finance", "assistant", "search"], guest: ["vault", "agent", "finance", "assistant", "search"] };
     for (const [state, keys] of Object.entries(expected)) {
       const { ctx, page } = await open(state === "guest" ? "guest" : "member", "/", 844, { agent: state !== "member, 비서 off" });
       await page.waitForTimeout(400);
@@ -124,7 +126,7 @@ try {
     const { ctx, page } = await open("member", "/agent", 844, { agent: false });
     await page.getByText("AI 비서는 준비 중이에요", { exact: true }).waitFor(); await page.getByText("저장한 혜택, 다음 할 일", { exact: true }).waitFor();
     await ctx.close();
-    results.push("홈 carousel: four slides for a member (비서 on or off) and a guest; with 비서 off, /agent still shows 다음 할 일.");
+    results.push("홈 carousel: five slides for a member (비서 on or off) and a guest; with 비서 off, /agent still shows 다음 할 일.");
   }
   // 상세 stepper 34065:10997: a member's done step DeepGray, current Primary, the rest GrayE1 (the frame draws all three).
   {
@@ -170,7 +172,11 @@ try {
     }
     const toggle = await page.getByRole("switch", { name: "마감 임박 알림" }).first().boundingBox();
     assert.ok(toggle && Math.round(toggle.width) === 36 && Math.round(toggle.height) === 20, `Figma toggle 34065:4967 is 36x20: ${toggle?.width}x${toggle?.height}`);
-    results.push("마이페이지: settings rows are 44px targets; alert toggles are the 36x20 Figma toggle.");
+    // Owner decision 2026-12-09: the toggles sit under 설정, then 약관 및 정책 (버전 정보, 약관).
+    const top = async text => (await page.getByText(text, { exact: true }).first().boundingBox())?.y ?? NaN;
+    const order = await Promise.all(["설정", "마감 임박 알림", "내 정보 변경 알림", "AI 비서 학습 데이터 활용", "약관 및 정책", "버전 정보", "이용약관", "개인정보처리방침"].map(top));
+    assert.ok(order.every((y, i) => i === 0 || y > order[i - 1]), `마이페이지 설정 then 약관 및 정책: ${order}`);
+    results.push("마이페이지: settings rows are 44px targets; alert toggles are the 36x20 Figma toggle; 설정 comes before 약관 및 정책.");
     await ctx.close();
   }
 

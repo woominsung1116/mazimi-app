@@ -561,7 +561,7 @@ test("a members-only tap while the session restores is kept and replayed through
   for (const [file, patterns] of [
     ["app/programs/[id].tsx", [/disabled=\{bookmark\.isPending\} loading=\{member\.waiting === 'save'\}/, /loading=\{alerts\.isPending \|\| member\.waiting === 'alert'\}/, /router\.push\(benefitProfile \? '\/profile-edit' : '\/onboarding\?mode=edit'\);\n\s*\}, ready: profileStatus\.state !== 'loading' \}/]],
     ["components/MyDocumentItems.tsx", [/loading=\{member\.waiting === "add"\} onPress=\{\(\) => member\.run\("add", onGuest\)\}/]],
-    ["app/document-vault.tsx", [/useMemberAction\(\{ add: \{ run: \(\) => setShowAddModal\(true\) \} \}\)/]],
+    ["app/document-vault.tsx", [/useMemberAction\(\{ add: \{ run: \(\) => openSheet\(null\) \} \}\)/]],
     ["app/(tabs)/index.tsx", [/reco: \{ run: goRecommendation, ready: profileStatus\.state !== "loading"/, /\{member\.toastElement\}/]],
     ["app/(tabs)/explore.tsx", [/local: \{ run: \(\) => selectTarget\("local"\), ready: profileStatus\.state !== "loading" \}/, /\{member\.toastElement\}/]],
     ["components/RecommendationList.tsx", [/conditions: \{ run: \(\) => openConditions\(\), ready: profileStatus\.state !== "loading" \}/, /\{member\.toastElement\}/]],

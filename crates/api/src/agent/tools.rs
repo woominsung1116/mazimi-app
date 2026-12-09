@@ -98,11 +98,14 @@ pub async fn resolve(
     available_only: bool,
 ) -> Result<Vec<Uuid>, ToolError> {
     let available = mazimi_core::currently_available_sql("p.", "now()");
+    // A closed or not-yet-open programme may still be named; a withheld
+    // source's row (금융 콘텐츠 운영 E안) never is.
+    let published = format!("NOT {}", mazimi_core::withheld::withheld_sql("p"));
     // Constants only: the table and filter never come from input.
     let (table, filter) = if available_only {
         ("current_programs", available.as_str())
     } else {
-        ("programs", "true")
+        ("programs", published.as_str())
     };
     let ids: Vec<Uuid> = match reference {
         ProgramRef::Saved => sqlx::query_scalar(&format!(
@@ -137,11 +140,7 @@ pub async fn resolve(
                     _ => tool_error("no_selection", "비교할 혜택을 2개 이상 골라 주세요."),
                 });
             }
-            let sql = if available_only {
-                format!("SELECT p.id FROM current_programs p WHERE p.id = ANY($1) AND {available}")
-            } else {
-                "SELECT p.id FROM programs p WHERE p.id = ANY($1)".to_owned()
-            };
+            let sql = format!("SELECT p.id FROM {table} p WHERE p.id = ANY($1) AND {filter}");
             let found: Vec<Uuid> = sqlx::query_scalar(&sql)
                 .bind(&wanted)
                 .fetch_all(pool)

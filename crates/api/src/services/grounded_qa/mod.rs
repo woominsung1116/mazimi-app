@@ -42,6 +42,10 @@ pub const NOT_FOUND_NOTICE: &str =
     "공고에서 이 질문에 대한 내용을 찾지 못했어요. 공식 공고에서 확인해 주세요.";
 const FOUND_NOTICE: &str =
     "공고 원문 문장을 그대로 보여 드려요. 문장을 바꿔 쓰거나 새 정보를 만들지 않아요.";
+/// A passage that is no notice's original (a row written in our own words,
+/// `text_label` "마지미에 등록된 공고 내용") is never called 원문.
+const REGISTERED_NOTICE: &str =
+    "마지미에 등록된 내용을 그대로 보여 드려요. 문장을 바꿔 쓰거나 새 정보를 만들지 않아요.";
 const UNSUPPORTED_NOTICE: &str =
     "이 질문은 공고 문장으로 답할 수 없는 요청이에요. 프로필·알림·신청 상태는 바꾸지 않았어요.";
 
@@ -119,8 +123,10 @@ pub fn answer(inputs: &Inputs) -> Answer {
         unsupported: false,
         notice: if retrieval.not_found {
             NOT_FOUND_NOTICE
-        } else {
+        } else if quoted.iter().all(|p| p.original) {
             FOUND_NOTICE
+        } else {
+            REGISTERED_NOTICE
         },
         passages: quoted,
     }

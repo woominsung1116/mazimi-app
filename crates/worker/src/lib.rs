@@ -3,6 +3,7 @@ pub mod ai_extraction;
 pub mod applicant_reviews;
 pub mod application_resources;
 pub mod assistant_agent;
+pub mod behavior_counts;
 pub mod categories;
 pub mod condition_reviews;
 pub mod corporate_auto;

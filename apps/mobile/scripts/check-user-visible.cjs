@@ -27,6 +27,7 @@ function load(relative) {
     if (name === "./deadline") return load("lib/deadline.ts");
     if (name === "./verifiedSections") return load("lib/verifiedSections.ts");
     if (name === "./documentReadiness") return load("lib/documentReadiness.ts");
+    if (name === "./documentIssuance") return load("lib/documentIssuance.ts");
     throw new Error(`Unmocked dependency ${name}`);
   };
   new Function("require", "module", "exports", source)(dependency, module, module.exports);

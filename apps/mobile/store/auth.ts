@@ -38,6 +38,8 @@ export interface AuthUser {
   id: string;
   nickname: string;
   image: string | null;
+  /** Sign-in provider ("kakao", "google", "apple"); deletion revokes an Apple grant. */
+  provider?: string;
 }
 
 interface AuthState {

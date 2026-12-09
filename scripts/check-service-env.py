@@ -94,7 +94,7 @@ API_UNREACHABLE_WORKER_FILES = {
     "crates/worker/src/corporate_auto/mod.rs",  # Flags::from_env: worker main, census, evidence, health, reextract, weekly audit, optout::run_scheduled
     "crates/worker/src/corporate_auto/reextract.rs",  # flag: reextract job (worker)
     "crates/worker/src/notifications/",  # KakaoClient/FCM from_env: notification dispatch (worker)
-    "crates/worker/src/assistant_agent.rs",  # proactive + retention purge (worker); the api reads ASSISTANT_RETENTION_DAYS itself
+    "crates/worker/src/assistant_agent.rs",  # proactive + retention purge (worker)
     "crates/worker/src/domain_approvals.rs",  # renewal job (worker)
     "crates/worker/src/condition_reviews.rs",  # confirmation_config_from_env: daily, confirm bin
     "crates/worker/src/application_resources/",  # Job::from_env (worker); live_page uses fetch helpers only

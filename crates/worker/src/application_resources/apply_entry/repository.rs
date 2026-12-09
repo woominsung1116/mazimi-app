@@ -44,7 +44,7 @@ pub async fn due(pool: &PgPool, limit: i64) -> Result<Vec<Programme>, sqlx::Erro
                   {INPUT_HASH_SQL} AS input_hash
            FROM programs p
            LEFT JOIN source_snapshots s ON s.source_name=p.source_type AND s.source_id=p.source_id
-           WHERE {available} AND p.official_url IS NOT NULL)
+           WHERE {available} AND NOT {withheld} AND p.official_url IS NOT NULL)
          SELECT i.id, i.detail, i.admin_set, i.input_hash
          FROM inputs i LEFT JOIN program_apply_link_scans sc ON sc.program_id=i.id
          WHERE sc.program_id IS NULL OR sc.next_scan_at <= now() OR sc.input_hash <> i.input_hash
@@ -53,6 +53,8 @@ pub async fn due(pool: &PgPool, limit: i64) -> Result<Vec<Programme>, sqlx::Erro
                   sc.next_scan_at NULLS FIRST, i.id
          LIMIT $1",
         available = currently_available_sql("p.", "now()"),
+        // A source no longer shown (금융 콘텐츠 운영 E안) gets no apply link.
+        withheld = mazimi_core::withheld::withheld_sql("p"),
     ))
     .bind(limit)
     .fetch_all(pool)

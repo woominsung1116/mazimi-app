@@ -45,7 +45,6 @@ function History({ userId }: { userId: string }) {
   const settings = proactive.data?.settings;
   return <ScrollView contentContainerStyle={s.content}>
     <Text style={s.heading}>대화 기록</Text>
-    <Text style={s.note}>요청은 연락처·긴 숫자를 가린 뒤 저장되고, {list.data?.retention_days ?? 30}일 동안 활동이 없으면 자동으로 지워져요. 지운 기록은 되살릴 수 없어요.</Text>
     {list.isLoading ? <Text style={s.note}>불러오는 중…</Text> : null}
     {list.data?.items.length === 0 ? <Text style={s.note}>아직 기록이 없어요.</Text> : null}
     {list.data?.items.map(item => <View key={item.id} style={s.card}>

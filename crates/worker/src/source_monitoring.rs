@@ -973,7 +973,7 @@ pub async fn hold_overdue_sources(
     Ok(summary)
 }
 
-async fn record_source_review_event(
+pub(crate) async fn record_source_review_event(
     tx: &mut Transaction<'_, Postgres>,
     candidate_id: Uuid,
     event_type: &str,
@@ -1069,7 +1069,9 @@ async fn mark_monitors_current(
 /// provider expiry, access revocation or a manual closed state prevents release.
 /// A hold placed because evidence failed or the page was gone
 /// (`evidence_failed`, `not_found`) is never released here, in any mode: an
-/// unchanged hash says nothing about an end date that passed.
+/// unchanged hash says nothing about an end date that passed. Nor is a hold
+/// only its own flow lifts (`reverify::ONLY_OWN_FLOW_LIFTS`: a publisher
+/// opt-out, a curated row waiting for a person).
 async fn restore_verified_programs(
     tx: &mut Transaction<'_, Postgres>,
     candidate_id: Uuid,
@@ -1083,10 +1085,11 @@ async fn restore_verified_programs(
             AND (LEAST(p.benefit_valid_until,p.application_end_at,p.deadline_at) IS NULL
                  OR LEAST(p.benefit_valid_until,p.application_end_at,p.deadline_at)>now())
             AND EXISTS(SELECT 1 FROM program_source_monitors m WHERE m.program_id=p.id AND m.candidate_id=$1)
-          GROUP BY p.id HAVING bool_and(h.hold_reason NOT IN ('access_revoked', 'publisher_optout', 'evidence_failed', 'not_found'))
+          GROUP BY p.id HAVING bool_and(h.hold_reason NOT IN ('access_revoked', 'evidence_failed', 'not_found')
+                                        AND NOT (h.hold_reason = ANY($2)))
         ) UPDATE programs p SET is_active=r.active, program_status=COALESCE(r.status,'review_required'), updated_at=now()
           FROM recoverable r WHERE p.id=r.id AND r.active")
-        .bind(candidate_id).execute(&mut **tx).await?;
+        .bind(candidate_id).bind(crate::corporate_auto::reverify::ONLY_OWN_FLOW_LIFTS).execute(&mut **tx).await?;
     sqlx::query(
         "UPDATE programs p SET official_url=c.url, updated_at=now()
          FROM program_source_monitors m JOIN benefit_source_candidates c ON c.id=m.candidate_id
@@ -1097,9 +1100,9 @@ async fn restore_verified_programs(
         "UPDATE program_source_holds h SET resolved_at=now(), resolution='confirmed_unchanged',
             resolution_note='Automatically restored: all source content matches verified hashes'
          FROM programs p WHERE p.id=h.program_id AND h.resolved_at IS NULL AND p.is_active AND p.source_health='current'
-           AND h.hold_reason NOT IN ('publisher_optout', 'evidence_failed', 'not_found')
+           AND h.hold_reason NOT IN ('evidence_failed', 'not_found') AND NOT (h.hold_reason = ANY($2))
            AND EXISTS(SELECT 1 FROM program_source_monitors m WHERE m.program_id=p.id AND m.candidate_id=$1)")
-        .bind(candidate_id).execute(&mut **tx).await?;
+        .bind(candidate_id).bind(crate::corporate_auto::reverify::ONLY_OWN_FLOW_LIFTS).execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -1442,6 +1445,65 @@ mod tests {
         warn_upcoming_manual_reviews(&pool).await.unwrap();
         assert_eq!(event(&pool, &upcoming).await.0, "resolved");
         cleanup_fixture(&pool, fixture).await;
+        pool.close().await;
+    }
+
+    /// Review 12-09 round 3 M1: an unchanged page releases an ordinary
+    /// hold, never one only its own flow lifts. A curated row waiting for a
+    /// person stays hidden however often its hash is confirmed.
+    #[tokio::test]
+    async fn an_unchanged_hash_never_lifts_a_curated_review_hold() {
+        let pool = test_pool().await;
+        let hash = "0123456789abcdef0123456789abcdef";
+        let mut fixtures = Vec::new();
+        for reason in ["verification_overdue", "curated_review"] {
+            let fixture = manual_review_fixture(&pool, 30).await;
+            let (_, program_id, candidate_id) = fixture;
+            sqlx::query("UPDATE program_source_monitors SET verified_content_hash = $2 WHERE candidate_id = $1")
+                .bind(candidate_id)
+                .bind(hash)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE programs SET is_active = false, program_status = 'review_required' WHERE id = $1")
+                .bind(program_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO program_source_holds (program_id, candidate_id, hold_reason, previous_is_active,
+                                                   previous_program_status)
+                 VALUES ($1, $2, $3, true, 'active')",
+            )
+            .bind(program_id)
+            .bind(candidate_id)
+            .bind(reason)
+            .execute(&pool)
+            .await
+            .unwrap();
+            record_not_modified(&pool, candidate_id, Some(hash), 2_592_000)
+                .await
+                .unwrap();
+            let (active, open): (bool, i64) = sqlx::query_as(
+                "SELECT is_active, (SELECT count(*) FROM program_source_holds
+                                    WHERE program_id = $1 AND resolved_at IS NULL)
+                 FROM programs WHERE id = $1",
+            )
+            .bind(program_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let expected = if reason == "curated_review" {
+                (false, 1)
+            } else {
+                (true, 0)
+            };
+            assert_eq!((active, open), expected, "{reason}");
+            fixtures.push(fixture);
+        }
+        for fixture in fixtures {
+            cleanup_fixture(&pool, fixture).await;
+        }
         pool.close().await;
     }
 

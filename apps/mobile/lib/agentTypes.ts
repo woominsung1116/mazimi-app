@@ -1,3 +1,4 @@
+import type { ExternalInfo } from './externalInfo';
 // Types of the AI benefit agent API (crates/api/src/agent, docs/mazimi-ai-agent.md).
 
 export type RunStatus =
@@ -60,6 +61,10 @@ export interface AgentMessage {
   topic_line?: string;
   /** One question for a profile field that blocked a check. */
   question?: string;
+  /** Approved official information pages (server allowlist), never benefits: no status, save or alert. */
+  external_info?: ExternalInfo[];
+  /** One grey footnote when only an external page is shown. */
+  external_note?: string;
 }
 
 export interface AgentConfirmation {

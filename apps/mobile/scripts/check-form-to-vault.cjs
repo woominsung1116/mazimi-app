@@ -33,7 +33,7 @@ const fsShim = {
   makeDirectoryAsync: async u => { fs.mkdirSync(local(u), { recursive: true }); },
   // The vault never copies a plaintext file anywhere: every write encrypts from memory.
   copyAsync: async () => { throw new Error('copyAsync must not be used by the vault'); },
-  deleteAsync: async u => fs.rmSync(local(u), { recursive: true, force: true }),
+  deleteAsync: async u => { if (failures.deleteMatch && u.includes(failures.deleteMatch)) throw new Error('busy'); fs.rmSync(local(u), { recursive: true, force: true }); },
   // Streams the body in 1 MiB chunks with progress callbacks, as the native task does;
   // cancelAsync stops it and downloadAsync then resolves undefined.
   createDownloadResumable: (url, target, _options, callback) => {
@@ -61,6 +61,10 @@ const fsShim = {
   },
   readDirectoryAsync: async u => fs.readdirSync(local(u)),
 };
+// The API the 서류 준비 알림 reads (public programme data only). `calls` counts reads.
+const auth = { user: null };
+const apiState = { prefs: { deadline: true }, saved: [], alerts: {}, programs: {}, fail: false, calls: 0 };
+const apiRead = fn => async (...args) => { apiState.calls++; if (apiState.fail) throw new Error('offline'); return fn(...args); };
 const shims = {
   'react-native': { Platform: platform },
   'expo-crypto': {
@@ -79,8 +83,25 @@ const shims = {
     removeItem: async k => { if (storage.hangRemove) await new Promise(r => setTimeout(r, 120)); storage.delete(k); },
   } },
   '@tanstack/react-query': { useQuery: () => ({ data: [] }) },
-  '@/store/auth': { useAuthStore: () => undefined },
+  '@/store/auth': { useAuthStore: Object.assign(() => undefined, { getState: () => ({ user: auth.user }) }) },
+  // 유효기간 알림 (lib/vaultReminders.ts): the OS schedule, as a list.
+  'expo-notifications': {
+    getAllScheduledNotificationsAsync: async () => notif.scheduled.map(n => ({ identifier: n.id, content: { data: n.data } })),
+    cancelScheduledNotificationAsync: async id => { notif.scheduled = notif.scheduled.filter(n => n.id !== id); },
+    getPermissionsAsync: async () => ({ status: notif.status }),
+  },
+  './api': {
+    displayTitle: p => p.title,
+    api: {
+      getNotificationPreferences: apiRead(() => apiState.prefs),
+      getSaved: apiRead(() => ({ items: apiState.saved })),
+      getAlertPreference: apiRead(id => ({ program_id: id, enabled: !!apiState.alerts[id] })),
+      getProgram: apiRead(id => apiState.programs[id]),
+    },
+  },
+  './notifications': { scheduleLocalNotification: async (title, body, data, date) => { const id = `n${++notif.seq}`; notif.scheduled.push({ id, title, body, data, date }); return id; } },
 };
+const notif = { scheduled: [], status: 'granted', seq: 0 };
 const load = Module._load;
 Module._load = function (request, ...rest) { return shims[request] ?? load.call(this, request, ...rest); };
 const V = { ...require('../lib/vault.ts'), ...require('../lib/vaultSave.ts') };
@@ -337,18 +358,24 @@ test('detail card: refetches the programme first, offers 공식 양식 받기 on
 
 test('vault screen: one save path, re-read on focus, and every change is a read-modify-write', () => {
   const vault = read('app/document-vault.tsx');
-  assert.match(vault, /import \{ addVaultEntry, decryptVaultFile, loadVaultDocuments, storeVaultFile, updateVault, vaultGeneration, VaultFileMissingError, type DocumentType, type StoredDocument, type VaultEntry \} from "@\/lib\/vault";/);
+  assert.match(vault, /import \{ addVaultEntry, inVaultTab, loadVaultDocuments, missingVaultFiles, removeVaultEntries, storeVaultFile, updateVaultEntry, VAULT_TABS, vaultGeneration, VaultFileMissingError, type DocumentType, type StoredDocument, type VaultEntry, type VaultEntryPatch \} from "@\/lib\/vault";/);
   assert.doesNotMatch(vault, /persistFile|persistBytes|async function saveDocuments\(|encryptFile|interface StoredDocument|copyAsync/, 'no second copy of the save path or the type');
   // One write path: the picked file goes through storeVaultFile with the generation taken at the start of the save.
-  assert.match(vault, /const started=vaultGeneration\(owner\);if\(file\)await storeVaultFile\(owner,\{sourceUri:file\.sourceUri\},\{\.\.\.entry,mimeType:file\.mimeType\},\{extension:file\.extension,started\}\);else await addVaultEntry\(owner,entry\);/);
+  assert.match(vault, /const started=vaultGeneration\(owner\);if\(file\)await storeVaultFile\(owner,"bytes" in file\?\{bytes:file\.bytes\}:\{sourceUri:file\.sourceUri\},\{\.\.\.entry,mimeType:file\.mimeType\},\{extension:file\.extension,started\}\);else await addVaultEntry\(owner,entry\);/);
   const lib = read('lib/vault.ts');
   assert.equal((lib.match(/encryptBytesToFile\(|encryptFileTo\(/g) ?? []).length, 2, 'storeVaultFile is the only place lib/vault.ts encrypts');
   assert.doesNotMatch(read('lib/vaultSave.ts'), /encryptBytesToFile|encryptFileTo|updateVault\(|persist(File|Bytes)|AsyncStorage|writeAsStringAsync/, 'vaultSave writes only through storeVaultFile');
   assert.match(vault, /useFocusEffect\(useCallback\(/);
-  assert.equal((vault.match(/updateVault\(owner,/g) ?? []).length, 1, 'delete');
-  assert.equal((vault.match(/if\(useAuthStore\.getState\(\)\.user\?\.id===owner\)setDocuments\(next\)/g) ?? []).length, 2, 'a late save never shows another account the old list');
-  const tabs = vault.match(/const tabs=\[(.*?)\];/)[1];
-  assert.equal(tabs, '["","전체"],["resident_register","주민등록"],["enrollment_cert","재학증명"],["income_proof","소득증빙"],["other","기타"]', 'the Figma tabs are unchanged');
+  // Edits and deletes are lib/vault.ts read-modify-writes inside the queue; the screen writes no list itself.
+  assert.doesNotMatch(vault, /updateVault\(|AsyncStorage\.|from "@react-native-async-storage/, 'no list write on the screen');
+  assert.match(vault, /await updateVaultEntry\(owner,id,patch\)/, 'edit');
+  assert.match(vault, /await removeVaultEntries\(owner,ids,\{onlyMissing\}\)/, 'delete');
+  // Every list the screen shows goes through show(), which drops it when another account signed in meanwhile.
+  assert.match(vault, /const show=useCallback\(async\(owner:string,docs:StoredDocument\[\]\)=>\{if\(useAuthStore\.getState\(\)\.user\?\.id!==owner\)return;setDocuments\(docs\)/, 'a late save never shows another account the old list');
+  assert.equal((vault.match(/setDocuments\(/g) ?? []).length, 2, 'only show() and the account reset set the list');
+  // Tabs by what the paper is for (user decision 2026-11-17, replaces the Figma tabs): every type has one home.
+  assert.match(vault, /\{VAULT_TABS\.map\(\(\{id,label\}\)=>/);
+  assert.match(vault, /const filtered=documents\.filter\(d=>inVaultTab\(d,category\)/);
 });
 
 test('no upload, no new route, no logging in the new path', () => {
@@ -495,11 +522,19 @@ test('L4: the startup sweep removes decrypted copies and plaintext leftovers, ne
   storage.set(V.vaultStorageKey(USER), JSON.stringify(list));
   fs.mkdirSync(path.join(dir, 'cache/vault_tmp'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'cache/vault_tmp/opened.pdf'), 'decrypted copy');
+  // Picker copies a sheet left behind (closed by the system before its cleanup ran).
+  for (const sub of ['DocumentPicker', 'ImagePicker', 'ImageManipulator']) {
+    fs.mkdirSync(path.join(dir, 'cache', sub), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'cache', sub, 'copy.pdf'), 'plaintext picker copy');
+  }
+  fs.writeFileSync(path.join(dir, 'cache/other-app-cache.bin'), 'not a picker copy');
   fs.mkdirSync(path.join(dir, 'docs/vault/not-an-account'), { recursive: true });
   fs.writeFileSync(path.join(dir, 'docs/vault/not-an-account/x.pdf'), 'left alone');
   await V.sweepVaultLeftovers();
   assert.deepEqual(fs.readdirSync(vaultDir).sort(), [path.basename(local(doc.fileUri)), 'doc_2_bb.jpg'].sort());
   assert.equal(fs.existsSync(path.join(dir, 'cache/vault_tmp')), false);
+  for (const sub of ['DocumentPicker', 'ImagePicker', 'ImageManipulator']) assert.equal(fs.existsSync(path.join(dir, 'cache', sub)), false, sub);
+  assert.ok(fs.existsSync(path.join(dir, 'cache/other-app-cache.bin')), 'only the picker folders are swept');
   assert.ok(fs.existsSync(path.join(dir, 'docs/vault/not-an-account/x.pdf')), 'only account folders are swept');
   assert.match(read('app/_layout.tsx'), /void sweepVaultLeftovers\(\)\.catch\(\(\) => \{\}\);/, 'runs at startup');
   platform.OS = 'web';
@@ -605,7 +640,430 @@ test('restored on another device: an entry whose file is gone gets its own messa
   secure.clear();
   await assert.rejects(V.decryptVaultFile(USER, doc), e => e instanceof V.VaultFileMissingError && e.message === '다른 기기에서 복원된 항목이라 파일이 없어요. 다시 등록해 주세요.');
   assert.equal(secure.size, 0, 'no key material is made for a missing file');
+  const viewer = read('app/vault-viewer.tsx');
+  assert.match(viewer, /copy = await decryptVaultFile\(userId, found\)/, 'the viewer opens through the helper');
+  assert.match(viewer, /e instanceof VaultFileMissingError \? e\.message : "서류를 열지 못했어요\. 다시 등록해 주세요\."/, 'same error, specific copy');
+});
+
+// ---------------------------------------------------------------------------
+// 서류 정보 수정, 발급일·유효기간, 유효기간 알림, 파일 없는 항목
+// ---------------------------------------------------------------------------
+const D = require('../lib/vaultDates.ts');
+const R = require('../lib/vaultReminders.ts');
+const { documentReadiness } = require('../lib/documentReadiness.ts');
+const label = type => ({ resident_register: '주민등록등본', income_proof: '소득증명원' }[type] ?? '기타 서류');
+
+test('dates are Korean calendar days: 발급일 at 00:00 KST, 유효기간 through the end of its day', () => {
+  const now = new Date('2026-11-16T15:30:00Z'); // 2026-11-17 00:30 KST
+  assert.equal(D.todayVaultDate(now), '2026-11-17', 'today is the Korean date, not the UTC one');
+  assert.equal(D.issuedAtIso('2026-11-17'), '2026-11-16T15:00:00.000Z');
+  assert.equal(D.expiresAtIso('2026-11-17'), '2026-11-17T14:59:59.999Z');
+  assert.equal(D.vaultDateOf(D.issuedAtIso('2026-02-28')), '2026-02-28');
+  assert.equal(D.vaultDateOf(D.expiresAtIso('2026-02-28')), '2026-02-28');
+  assert.equal(D.vaultDateOf('2026-08-01T00:00:00.000Z'), '2026-08-01', 'entries saved before (UTC midnight) keep their day');
+  assert.equal(D.displayVaultDate(D.issuedAtIso('2026-01-05')), '2026.01.05');
+  assert.equal(D.vaultDateOf('garbage'), '');
+  assert.equal(D.daysUntilExpiry(D.expiresAtIso('2026-11-24'), now), 7);
+  assert.equal(D.daysUntilExpiry(D.expiresAtIso('2026-11-17'), now), 0);
+  assert.throws(() => D.issuedAtIso('2026-02-30'));
+});
+
+test('the sheet refuses a future, half-picked or too old 발급일 and a 유효기간 before it', () => {
+  const now = new Date('2026-11-16T15:30:00Z');
+  const p = (i, e = '') => D.vaultDateProblem(i, e, now);
+  assert.equal(p('2026-11-17'), null, 'today');
+  assert.equal(p('2026-08-01', '2027-08-01'), null);
+  assert.equal(p('2026-11-18'), 'issued_future');
+  assert.equal(p(D.INCOMPLETE_DATE), 'issued_missing');
+  assert.equal(p(''), 'issued_missing');
+  assert.equal(p('1999-12-31'), 'issued_too_old');
+  assert.equal(p('2026-08-01', D.INCOMPLETE_DATE), 'expires_incomplete');
+  assert.equal(p('2026-08-01', '2026-07-31'), 'expires_before_issued');
+  assert.equal(p('2026-08-01', '2026-08-01'), null, 'valid for that one day');
+  assert.equal(p('2026-08-01', '2037-01-01'), 'expires_too_far');
+  for (const problem of Object.keys(D.VAULT_DATE_MESSAGES)) assert.ok(D.VAULT_DATE_MESSAGES[problem]);
+});
+
+test('the 발급일 the user picks is what the readiness check judges (a 100-day-old 등본 is stale for 3개월 이내)', () => {
+  const now = new Date('2026-11-16T03:00:00Z');
+  const doc = { id: 'd1', type: 'resident_register', name: '주민등록등본', fileUri: 'file:///x/doc_1_aa.pdf.enc', mimeType: 'application/pdf', issuedAt: D.issuedAtIso('2026-08-08'), expiresAt: null, addedAt: now.toISOString(), note: null, encrypted: true };
+  const task = { id: 't', title: '주민등록등본', detail: '최근 3개월 이내 발급', kind: 'document' };
+  const [row] = documentReadiness([task], [doc], now);
+  assert.equal(row.status, 'stale');
+  assert.equal(row.document.ageDays, 100);
+  const [fresh] = documentReadiness([task], [{ ...doc, issuedAt: D.issuedAtIso('2026-10-01') }], now);
+  assert.equal(fresh.status, 'have');
+  const [expired] = documentReadiness([{ ...task, detail: null }], [{ ...doc, issuedAt: D.issuedAtIso('2026-10-01'), expiresAt: D.expiresAtIso('2026-11-15') }], now);
+  assert.equal(expired.status, 'stale', 'a 유효기간 the user set is honoured');
+});
+
+test('edit: name, type and dates change; the file, its source and encryption stay; bad input writes nothing', async () => {
+  reset();
+  const doc = await V.saveOfficialForm(USER, PROGRAM, official('pdf').resource);
+  const issuedAt = D.issuedAtIso('2026-09-01'), expiresAt = D.expiresAtIso('2027-02-28');
+  const next = await V.updateVaultEntry(USER, doc.id, { type: 'income_proof', name: '  부모님‮ 소득증명원 ', issuedAt, expiresAt });
+  assert.deepEqual(next[0], { ...doc, type: 'income_proof', name: '부모님 소득증명원', issuedAt, expiresAt }, 'only the four fields change; the name is cleaned');
+  assert.deepEqual(await docs(), next, 'stored');
+  await assert.rejects(V.updateVaultEntry(USER, doc.id, { type: 'other', name: ' ​ ', issuedAt, expiresAt: null }), /Empty name/);
+  await assert.rejects(V.updateVaultEntry(USER, doc.id, { type: 'other', name: 'x', issuedAt: 'nope', expiresAt: null }), /Invalid date/);
+  await assert.rejects(V.updateVaultEntry(USER, 'doc_missing', { type: 'other', name: 'x', issuedAt, expiresAt: null }), /not found/);
+  assert.deepEqual(await docs(), next, 'a refused edit writes nothing');
+  storage.set(V.vaultStorageKey(USER), '{broken');
+  await assert.rejects(V.updateVaultEntry(USER, doc.id, { type: 'other', name: 'x', issuedAt, expiresAt: null }));
+  assert.equal(storage.get(V.vaultStorageKey(USER)), '{broken', 'an unreadable list is never overwritten');
+});
+
+test('a new entry keeps the dates it was given', async () => {
+  reset();
+  const issuedAt = D.issuedAtIso('2026-10-02'), expiresAt = D.expiresAtIso('2026-12-31');
+  const meta = await V.addVaultEntry(USER, { type: 'resident_register', name: '본인 등본', issuedAt, expiresAt });
+  assert.equal(meta.issuedAt, issuedAt);
+  assert.equal(meta.expiresAt, expiresAt);
+  assert.equal((await V.addVaultEntry(USER, { type: 'other', name: 'x' })).expiresAt, null, 'no 유효기간 by default');
+});
+
+test('delete: the list is written first, then the file; a failed file delete is swept at the next start', async () => {
+  reset();
+  const a = await V.saveOfficialForm(USER, PROGRAM, official('pdf').resource);
+  const b = await V.saveOfficialForm(USER, PROGRAM, official('pdf').resource);
+  const kept = await V.removeVaultEntries(USER, [a.id]);
+  assert.deepEqual(kept.map(d => d.id), [b.id]);
+  assert.equal(fs.existsSync(local(a.fileUri)), false, 'the file is gone');
+  assert.ok(fs.existsSync(local(b.fileUri)), 'the other file stays');
+  failures.deleteMatch = path.basename(local(b.fileUri));
+  assert.deepEqual(await V.removeVaultEntries(USER, [b.id]), [], 'the entry goes even when its file delete fails');
+  failures.deleteMatch = null;
+  assert.ok(fs.existsSync(local(b.fileUri)), 'an unlisted .enc is left');
+  await V.sweepVaultLeftovers();
+  assert.equal(fs.existsSync(local(b.fileUri)), false, 'the startup sweep removes an .enc no entry lists');
+});
+
+test('the sweep never deletes .enc files of an account whose list is missing or unreadable', async () => {
+  reset();
+  const doc = await V.saveOfficialForm(USER, PROGRAM, official('pdf').resource);
+  const raw = storage.get(V.vaultStorageKey(USER));
+  storage.set(V.vaultStorageKey(USER), '{broken');
+  await V.sweepVaultLeftovers();
+  assert.ok(fs.existsSync(local(doc.fileUri)), 'unreadable list');
+  storage.delete(V.vaultStorageKey(USER));
+  await V.sweepVaultLeftovers();
+  assert.ok(fs.existsSync(local(doc.fileUri)), 'missing list');
+  storage.set(V.vaultStorageKey(USER), raw);
+  await V.sweepVaultLeftovers();
+  assert.ok(fs.existsSync(local(doc.fileUri)), 'a listed file stays');
+});
+
+test('the app container moved (iOS update): files are found by name under the current vault folder', async () => {
+  reset(); secure.clear();
+  const doc = await V.saveOfficialForm(USER, PROGRAM, official('pdf').resource);
+  const name = path.basename(local(doc.fileUri));
+  // The list holds the path of the old container.
+  const moved = { ...doc, fileUri: `file:///var/mobile/Containers/Data/Application/OLD-UUID/Documents/vault/${USER}/${name}` };
+  storage.set(V.vaultStorageKey(USER), JSON.stringify([moved]));
+  assert.equal(V.vaultFileUri(USER, moved), `file://${dir}/docs/vault/${USER}/${name}`);
+  const opened = await V.decryptVaultFile(USER, moved);
+  assert.ok(fs.existsSync(local(opened)), 'opens');
+  assert.equal((await V.missingVaultFiles(USER, [moved])).size, 0, 'not shown as missing');
+  await V.sweepVaultLeftovers();
+  assert.ok(fs.existsSync(path.join(dir, 'docs/vault', USER, name)), 'the sweep keeps it (matched by name)');
+  await V.removeVaultEntries(USER, [moved.id]);
+  assert.equal(fs.existsSync(path.join(dir, 'docs/vault', USER, name)), false, 'delete finds it too');
+  assert.equal(V.vaultFileUri(USER, { fileUri: null }), null);
+  // A name the vault never writes (another account's folder, a parent folder) resolves to nothing:
+  // never opened, never deleted, and the entry counts as missing.
+  for (const fileUri of ['file:///x/../evil', `file://${dir}/docs/vault/22222222-2222-4333-8444-555555555555`, `file://${dir}/docs/vault`]) {
+    assert.equal(V.vaultFileUri(USER, { fileUri }), null, fileUri);
+  }
+  const other = path.join(dir, 'docs/vault/22222222-2222-4333-8444-555555555555');
+  fs.mkdirSync(other, { recursive: true });
+  fs.writeFileSync(path.join(other, 'keep.enc'), 'other account');
+  const crafted = { ...doc, id: 'doc_7_crafted', fileUri: `file://${other}` };
+  storage.set(V.vaultStorageKey(USER), JSON.stringify([crafted]));
+  assert.deepEqual([...await V.missingVaultFiles(USER, [crafted])], ['doc_7_crafted']);
+  await assert.rejects(V.decryptVaultFile(USER, crafted), e => e instanceof V.VaultFileMissingError);
+  await V.removeVaultEntries(USER, [crafted.id]);
+  assert.ok(fs.existsSync(path.join(other, 'keep.enc')), "deleting a crafted entry never touches another account's folder");
+});
+
+test('restored entries: only those whose file is absent are listed as missing', async () => {
+  reset();
+  const here = await V.saveOfficialForm(USER, PROGRAM, official('pdf').resource);
+  const gone = { ...here, id: 'doc_9_gone', fileUri: `file://${dir}/docs/vault/${USER}/doc_9_gone.pdf.enc` };
+  const meta = { ...here, id: 'doc_8_meta', fileUri: null };
+  assert.deepEqual([...await V.missingVaultFiles(USER, [here, gone, meta])], ['doc_9_gone']);
+  // A lookup that fails is not "missing", and the cleanup re-checks inside the queue.
+  const getInfo = fsShim.getInfoAsync;
+  fsShim.getInfoAsync = async u => { if (u.includes(path.basename(local(here.fileUri)))) throw new Error('io'); return getInfo(u); };
+  assert.deepEqual([...await V.missingVaultFiles(USER, [here, gone])], ['doc_9_gone']);
+  fsShim.getInfoAsync = getInfo;
+  storage.set(V.vaultStorageKey(USER), JSON.stringify([here, gone]));
+  const kept = await V.removeVaultEntries(USER, [here.id, gone.id], { onlyMissing: true });
+  assert.deepEqual(kept.map(d => d.id), [here.id], 'an entry whose file is there is kept, with its file');
+  assert.ok(fs.existsSync(local(here.fileUri)));
+  platform.OS = 'web';
+  assert.equal((await V.missingVaultFiles(USER, [gone])).size, 0, 'web keeps no files');
+});
+
+test('a restored official form with no file is not a duplicate of the same form', async () => {
+  reset();
+  const form = official('pdf');
+  const first = await V.saveOfficialForm(USER, PROGRAM, form.resource);
+  fs.rmSync(local(first.fileUri));
+  const second = await V.saveOfficialForm(USER, PROGRAM, form.resource);
+  assert.notEqual(second.id, first.id);
+  assert.ok(fs.existsSync(local(second.fileUri)));
+});
+
+test('the readiness note shows the Korean 발급일 the user picked', () => {
+  const { readinessNote } = require('../lib/documentReadiness.ts');
+  const row = { taskId: 't', title: '주민등록등본', done: false, type: 'resident_register', status: 'have', windowDays: 90, issuer: null, document: { id: 'd', name: '등본', issuedAt: D.issuedAtIso('2026-08-08'), ageDays: 100 } };
+  assert.match(readinessNote(row), /^2026\.08\.08 발급\(100일 전\)/);
+  assert.match(readinessNote({ ...row, document: { ...row.document, issuedAt: '2026-08-08T00:00:00.000Z' } }), /^2026\.08\.08 발급/, 'entries saved before keep their day');
+});
+
+test('reminders: 09:00 KST 7 days before and on the 유효기간 day, future only, type label only, nearest first, capped', () => {
+  const now = new Date('2026-11-16T03:00:00Z'); // 12:00 KST
+  const doc = (id, expires) => ({ id, type: 'resident_register', name: '엄마 등본 010-1234-5678', fileUri: null, mimeType: null, issuedAt: now.toISOString(), expiresAt: expires && D.expiresAtIso(expires), addedAt: now.toISOString(), note: null, encrypted: false });
+  const plan = D.planVaultReminders([doc('a', '2026-12-01'), doc('b', '2026-11-20'), doc('c', null), doc('d', '2026-11-16'), doc('e', '2026-11-01')], label, now);
+  assert.deepEqual(plan.map(r => [r.documentId, r.fireAt.toISOString()]), [
+    ['b', '2026-11-20T00:00:00.000Z'],
+    ['a', '2026-11-24T00:00:00.000Z'],
+    ['a', '2026-12-01T00:00:00.000Z'],
+  ], 'd fired at 09:00 today already, b is 4 days out (no D-7), c has none, e has passed');
+  assert.deepEqual(plan.map(r => r.title), ['서류 유효기간 마지막 날', '서류 유효기간 D-7', '서류 유효기간 마지막 날']);
+  assert.equal(plan[1].body, '보관함의 주민등록등본 유효기간이 7일 남았어요.');
+  assert.ok(plan.every(r => !r.body.includes('엄마') && !r.body.includes('010')), 'the typed name never reaches the lock screen');
+  const many = Array.from({ length: 30 }, (_, i) => doc(`m${i}`, `2027-0${1 + (i % 9)}-1${i % 10}`));
+  assert.equal(D.planVaultReminders(many, label, now).length, D.MAX_VAULT_REMINDERS);
+  // Default labels: health and disability papers are not named on the lock screen.
+  const sensitive = D.planVaultReminders([{ ...doc('s', '2026-12-31'), type: 'disability_cert' }, { ...doc('h', '2026-12-31'), type: 'health_insurance' }], undefined, now);
+  assert.ok(sensitive.length === 4 && sensitive.every(r => r.body.startsWith('보관함의 서류 유효기간')), sensitive.map(r => r.body).join(' / '));
+  // An official form replaced at 08:00 KST is expired from that moment: no "오늘까지예요" at 09:00.
+  assert.deepEqual(D.planVaultReminders([{ ...doc('r', null), expiresAt: '2026-11-15T23:00:00.000Z' }], label, new Date('2026-11-15T23:30:00.000Z')), []);
+});
+
+test('reminder sync: replaces every vault reminder from the stored list, leaves other notifications, schedules only when allowed', async () => {
+  reset();
+  notif.scheduled = [{ id: 'other', data: { type: 'program_deadline' } }, { id: 'stale', data: { type: D.VAULT_REMINDER_TYPE, documentId: 'old' } }];
+  notif.status = 'granted';
+  const x = await V.addVaultEntry(USER, { type: 'income_proof', name: '엄마 소득', issuedAt: D.issuedAtIso('2026-01-01'), expiresAt: D.expiresAtIso('2099-01-31') });
+  await R.syncVaultReminders(USER);
+  assert.deepEqual(notif.scheduled.map(n => n.data.documentId ?? n.id), ['other', x.id, x.id]);
+  assert.equal(notif.scheduled[1].body, '보관함의 소득증명원 유효기간이 7일 남았어요.');
+  await Promise.all([R.syncVaultReminders(USER), R.syncVaultReminders(USER)]);
+  assert.equal(notif.scheduled.length, 3, 'overlapping syncs never double up');
+  await V.removeVaultEntries(USER, [x.id]);
+  await R.syncVaultReminders(USER);
+  assert.deepEqual(notif.scheduled.map(n => n.id), ['other'], 'a sync reads the stored list: a deleted entry keeps no reminder');
+  await V.addVaultEntry(USER, { type: 'income_proof', name: 'y', expiresAt: D.expiresAtIso('2099-01-31') });
+  notif.status = 'denied';
+  await R.syncVaultReminders(USER);
+  assert.deepEqual(notif.scheduled.map(n => n.id), ['other'], 'no permission: cancelled, none scheduled');
+  notif.status = 'granted';
+  await R.syncVaultReminders(USER);
+  assert.equal(notif.scheduled.length, 3);
+  await R.syncVaultReminders(null);
+  assert.deepEqual(notif.scheduled.map(n => n.id), ['other'], 'signed out: every vault reminder is cancelled');
+  await R.syncVaultReminders(USER);
+  await V.clearAccountVault(USER);
+  assert.deepEqual(notif.scheduled.map(n => n.id), ['other'], 'deleting the account cancels its reminders');
+  platform.OS = 'web';
+  await R.syncVaultReminders(USER);
+  assert.deepEqual(notif.scheduled.map(n => n.id), ['other'], 'web schedules nothing');
+});
+
+test('vault screen: edit sheet, reminder sync and permission ask, restored-entry cleanup, tap routing', () => {
   const screen = read('app/document-vault.tsx');
-  assert.match(screen, /uri=await decryptVaultFile\(user\.id,doc\)/, 'the vault screen opens through the helper');
-  assert.match(screen, /catch\(e\)\{setError\(e instanceof VaultFileMissingError\?e\.message:"서류를 열지 못했어요\. 다시 등록해 주세요\."\)\}/, 'same error line, specific copy');
+  assert.doesNotMatch(screen, /new Date\(issuedDate\)|toISOString\(\)\.split\("T"\)/, 'no UTC date as the 발급일');
+  assert.match(screen, /const dates = \{ issuedAt: issuedAtIso\(issuedDate\), expiresAt: expiresDate \? expiresAtIso\(expiresDate\) : null \};/);
+  assert.match(screen, /if \(editing\) await onEdit\(editing\.id, \{ type: selectedType, name: docName, \.\.\.dates \}\);/);
+  assert.match(screen, /void syncVaultReminders\(owner\)/, 'every shown list re-plans the reminders');
+  assert.match(screen, /if\(!expiresAt\|\|Platform\.OS==="web"\)return;if\(!\(await requestPermissions\(\)/, 'permission is asked only when a 유효기간 is set');
+  assert.match(screen, /onConfirm:\(\)=>void remove\(missingIds,true\)/, 'restored entries are cleared together, after a confirm, re-checked in the queue');
+  assert.match(screen, /<AddDocModal key=\{sheetKey\}/, 'each opening starts fresh');
+  assert.match(screen, /const requiresHealthConsent = fileUnderNewType && \(selectedType === "health_insurance" \|\| selectedType === "disability_cert"\) && !hasHealthInsuranceConsent;/, 'a type change into 건강보험 or 장애인증명서 asks for the consent');
+  assert.match(screen, /const requiresMaskingConfirm = fileUnderNewType && !!RRN_MASKING_INFO\[selectedType\];/, 'a type change into a RRN type asks for the masking check');
+  const routing = read('components/PushRouting.tsx');
+  assert.match(routing, /if \(data\?\.type === VAULT_REMINDER_TYPE\) \{ router\.push\("\/vault"\); return; \}/);
+  assert.match(routing, /useEffect\(\(\) => \{ void syncVaultReminders\(userId \?\? null\)\.catch\(\(\) => \{\}\); \}, \[userId\]\);/, 'login, logout and app start re-plan the reminders');
+  assert.doesNotMatch(read('lib/vaultReminders.ts') + read('lib/vaultDates.ts') + read('lib/deadlineDocs.ts'), /fetch\(|console\./, 'reminders log nothing');
+  // The only server reads are public programme data and the user's own alert choices; the vault is never sent.
+  assert.deepEqual([...new Set(read('lib/vaultReminders.ts').match(/api\.\w+/g))].sort(), ['api.getAlertPreference', 'api.getNotificationPreferences', 'api.getProgram', 'api.getSaved']);
+  assert.doesNotMatch(read('lib/vaultDates.ts') + read('lib/deadlineDocs.ts'), /api\./);
+});
+
+test('tabs: every document type has exactly one tab besides 전체, and app-saved forms sit under 신청서', () => {
+  const types = ['resident_register', 'income_proof', 'enrollment_cert', 'leave_cert', 'graduation_cert', 'health_insurance', 'family_relation', 'bank_statement', 'disability_cert', 'other'];
+  const tabs = V.VAULT_TABS.filter(t => t.id);
+  for (const type of types) {
+    assert.deepEqual(tabs.filter(t => V.inVaultTab({ type }, t.id)).map(t => t.id).length, 1, type);
+    assert.ok(V.inVaultTab({ type }, ''), '전체');
+  }
+  const form = { type: 'other', source: { kind: 'official_form', programId: 'p', resourceId: 'r', contentHash: 'h' } };
+  assert.deepEqual(tabs.filter(t => V.inVaultTab(form, t.id)).map(t => t.label), ['신청서']);
+  assert.deepEqual(tabs.filter(t => V.inVaultTab({ type: 'income_proof', source: { kind: 'filled_form' } }, t.id)).map(t => t.label), ['신청서']);
+  assert.deepEqual(V.VAULT_TABS.map(t => t.label), ['전체', '주민·가족', '학교', '소득·보험', '신청서', '기타']);
+});
+
+// ---------------------------------------------------------------------------
+// 서류 준비 알림, 보기 화면, 여러 장 스캔, 발급처 바로가기
+// ---------------------------------------------------------------------------
+const DD = require('../lib/deadlineDocs.ts');
+
+const held = (type, issued) => ({ id: `v-${type}`, type, name: type, fileUri: `file:///x/doc_1_${type}.pdf.enc`, mimeType: 'application/pdf', issuedAt: D.issuedAtIso(issued), expiresAt: null, addedAt: '2026-01-01', note: null, encrypted: true });
+
+test('deadline docs: candidates are open deadlines within 30 days, nearest first, at most 10', () => {
+  const now = new Date('2026-11-16T03:00:00Z');
+  const at = days => new Date(now.getTime() + days * 86_400_000).toISOString();
+  const list = [{ id: 'far', deadline: at(40) }, { id: 'past', deadline: at(-1) }, { id: 'none', deadline: null }, { id: 'b', deadline: at(10) }, { id: 'a', deadline: at(2) }];
+  assert.deepEqual(DD.deadlineCandidates(list, now).map(p => p.id), ['a', 'b']);
+  const many = Array.from({ length: 15 }, (_, i) => ({ id: `p${i}`, deadline: at(1 + i) }));
+  assert.equal(DD.deadlineCandidates(many, now).length, DD.MAX_DEADLINE_DOCS_PROGRAMS);
+});
+
+test('deadline docs: only known, required papers that are missing or past their window count', () => {
+  const now = new Date('2026-11-16T03:00:00Z');
+  const program = { id: 'p', title: '청년 월세', deadline: '2026-11-30T14:59:59Z', documents: [
+    { name: '주민등록등본', detail: '최근 3개월 이내' },
+    { name: '소득금액증명원', detail: null },
+    { name: '가족관계증명서', required: false },
+    { name: '임대차계약서 사본' },
+  ] };
+  assert.equal(DD.documentsToPrepare(program, [], now), 2, '등본 and 소득 are missing; the optional one and the unknown one do not count');
+  assert.equal(DD.documentsToPrepare(program, [held('resident_register', '2026-10-01'), held('income_proof', '2026-11-01')], now), 0);
+  assert.equal(DD.documentsToPrepare(program, [held('resident_register', '2026-06-01'), held('income_proof', '2026-11-01')], now), 1, 'an old 등본 is past 3개월');
+  assert.equal(DD.documentsToPrepare(program, [{ ...held('resident_register', '2026-10-01'), fileUri: null }, held('income_proof', '2026-11-01')], now), 1, 'an entry without a file is not in hand');
+});
+
+test('deadline docs: 09:00 KST 7 and 3 days before, one reminder a day, none when everything is ready', () => {
+  const now = new Date('2026-11-16T03:00:00Z');
+  const p = (id, deadline, documents = [{ name: '주민등록등본' }]) => ({ id, title: `혜택 ${id}`, deadline, documents });
+  const plan = DD.planDeadlineDocsReminders([p('a', '2026-11-30T14:59:59Z'), p('b', '2026-11-26T14:59:59Z'), p('c', '2026-11-18T14:59:59Z')], [], now);
+  assert.deepEqual(plan.map(r => [r.fireAt.toISOString(), r.programId, r.title]), [
+    ['2026-11-19T00:00:00.000Z', 'b', '서류 준비 D-7'],
+    ['2026-11-23T00:00:00.000Z', 'b', '서류 준비'],
+    ['2026-11-27T00:00:00.000Z', 'a', '서류 준비 D-3'],
+  ], 'a D-7 and b D-3 share 11-23 (one combined reminder, opening the nearer one); c is under 3 days away');
+  assert.equal(plan[0].body, '혜택 b 마감이 7일 남았어요. 아직 준비하지 않은 서류가 1개 있어요.');
+  assert.equal(plan[1].body, '관심 혜택 2개의 마감이 다가와요. 아직 준비하지 않은 서류를 확인해 주세요.');
+  assert.equal(plan[2].body, '혜택 a 마감이 3일 남았어요. 아직 준비하지 않은 서류가 1개 있어요.');
+  assert.deepEqual(DD.planDeadlineDocsReminders([p('a', '2026-11-30T14:59:59Z')], [held('resident_register', '2026-11-10')], now), [], 'ready: no reminder');
+  assert.ok(plan.every(r => !/주민|등본/.test(r.body)), 'paper names stay off the lock screen');
+});
+
+test('reminder sync: 서류 준비 alerts only for saved programmes whose deadline alert is on, cached, offline-safe', async () => {
+  reset();
+  notif.scheduled = []; notif.status = 'granted'; auth.user = { id: USER };
+  R.deadlineCache.entry = null;
+  const soon = new Date(Date.now() + 20 * 86_400_000).toISOString();
+  apiState.prefs = { deadline: true }; apiState.fail = false; apiState.calls = 0;
+  apiState.saved = [
+    { id: 'on', title: '알림 켠 혜택', available: true, effective_deadline: soon },
+    { id: 'off', title: '알림 끈 혜택', available: true, effective_deadline: soon },
+    { id: 'closed', title: '마감된 혜택', available: false, effective_deadline: soon },
+  ];
+  apiState.alerts = { on: true, closed: true };
+  apiState.programs = { on: { required_documents: [{ document_name: '주민등록등본', description: null, is_required: true }] }, off: { required_documents: [{ document_name: '주민등록등본', description: null, is_required: true }] } };
+  await R.syncVaultReminders(USER);
+  const deadline = notif.scheduled.filter(n => n.data.type === DD.DEADLINE_DOCS_TYPE);
+  assert.deepEqual([...new Set(deadline.map(n => n.data.programId))], ['on']);
+  assert.equal(deadline.length, 2, 'D-7 and D-3');
+  const calls = apiState.calls;
+  await R.syncVaultReminders(USER);
+  assert.equal(apiState.calls, calls, 'a second sync within 6 hours reads nothing');
+  assert.equal(notif.scheduled.filter(n => n.data.type === DD.DEADLINE_DOCS_TYPE).length, 2, 'and does not double up');
+  // Ready now: the vault holds a fresh 등본, so the next sync drops the reminders.
+  await V.addVaultEntry(USER, { type: 'resident_register', name: '등본', issuedAt: D.issuedAtIso(D.todayVaultDate()) });
+  const list = JSON.parse(storage.get(V.vaultStorageKey(USER)));
+  fs.mkdirSync(path.join(dir, 'docs/vault', USER), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'docs/vault', USER, 'doc_1_ready.pdf.enc'), 'x');
+  list[0].fileUri = `file://${dir}/docs/vault/${USER}/doc_1_ready.pdf.enc`;
+  storage.set(V.vaultStorageKey(USER), JSON.stringify(list));
+  await R.syncVaultReminders(USER);
+  assert.equal(notif.scheduled.filter(n => n.data.type === DD.DEADLINE_DOCS_TYPE).length, 0);
+  // The 마감 알림 setting off: nothing; offline: the vault reminders still go in.
+  R.deadlineCache.entry = null; storage.delete(V.vaultStorageKey(USER));
+  apiState.prefs = { deadline: false };
+  await R.syncVaultReminders(USER);
+  assert.equal(notif.scheduled.filter(n => n.data.type === DD.DEADLINE_DOCS_TYPE).length, 0, 'setting off');
+  R.deadlineCache.entry = null; apiState.prefs = { deadline: true }; apiState.fail = true;
+  await V.addVaultEntry(USER, { type: 'income_proof', name: 'x', expiresAt: D.expiresAtIso('2099-01-31') });
+  await R.syncVaultReminders(USER);
+  assert.equal(notif.scheduled.filter(n => n.data.type === D.VAULT_REMINDER_TYPE).length, 2, 'offline: 유효기간 reminders are still scheduled');
+  apiState.fail = false;
+  await R.syncVaultReminders(null);
+  assert.deepEqual(notif.scheduled, [], 'signed out: both kinds are cancelled');
+  assert.equal(R.deadlineCache.entry, null, 'and the cache is dropped');
+  auth.user = null;
+});
+
+test('scan to PDF: several images become one A4 PDF in page order; bad input is refused', async () => {
+  const { imagesToPdf, MAX_SCAN_PAGES } = require('../lib/scanPdf.ts');
+  const { PDFDocument } = require('pdf-lib');
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const jpg = Buffer.from('/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/yQALCAABAAEBAREA/8wABgAQEAX/2gAIAQEAAD8A0s8g/9k=', 'base64');
+  const dirScan = path.join(dir, 'scan'); fs.mkdirSync(dirScan, { recursive: true });
+  const files = [['a.png', png], ['b.jpg', jpg], ['c.png', png]].map(([n, b]) => { fs.writeFileSync(path.join(dirScan, n), b); return `file://${dirScan}/${n}`; });
+  const bytes = await imagesToPdf(files);
+  assert.deepEqual([...bytes.slice(0, 5)], [...MAGIC.pdf.slice(0, 5)], '%PDF-');
+  const doc = await PDFDocument.load(bytes);
+  assert.equal(doc.getPageCount(), 3);
+  assert.deepEqual(doc.getPage(0).getSize().width.toFixed(0), '595', 'A4');
+  fs.writeFileSync(path.join(dirScan, 'x.gif'), 'GIF89a');
+  await assert.rejects(imagesToPdf([`file://${dirScan}/x.gif`]), /Unsupported image/);
+  await assert.rejects(imagesToPdf([]), /Page count/);
+  await assert.rejects(imagesToPdf(Array(MAX_SCAN_PAGES + 1).fill(files[0])), /Page count/);
+  const screen = read('app/document-vault.tsx');
+  assert.match(screen, /const \{ imagesToPdf \} = await import\("@\/lib\/scanPdf"\);/, 'the list screen loads pdf-lib only when saving pages');
+  assert.doesNotMatch(screen, /^import[^\n]*(scanPdf|pdf-lib)/m);
+  assert.match(screen, /finally \{ bytes\.fill\(0\); \}/, 'the built PDF is zeroed after the encrypted save');
+});
+
+test('viewer: decrypts in the app, blocks capture while focused, deletes the temp copy on close', () => {
+  const viewer = read('app/vault-viewer.tsx');
+  assert.match(viewer, /ScreenCapture\.preventScreenCaptureAsync\("vault-viewer"\)/);
+  assert.match(viewer, /ScreenCapture\.allowScreenCaptureAsync\("vault-viewer"\)/);
+  assert.match(viewer, /enableAppSwitcherProtectionAsync/);
+  assert.match(viewer, /const copy = temp\.current; temp\.current = null;\n\s*if \(copy\) void FileSystem\.deleteAsync\(copy, \{ idempotent: true \}\)/, 'temp copy removed on unmount');
+  assert.match(viewer, /<PdfRenderer job=\{job\}/, 'PDFs go through the sandboxed renderer');
+  assert.doesNotMatch(viewer, /fetch\(|api\.|console\./, 'nothing leaves the device from the viewer');
+  const screen = read('app/document-vault.tsx');
+  assert.match(screen, /const open=\(doc:StoredDocument\)=>router\.push\(\{pathname:"\/vault-viewer",params:\{id:doc\.id\}\}\);/, '확인 opens the viewer, not the share sheet');
+  assert.doesNotMatch(screen, /Sharing\.shareAsync/);
+  assert.match(read('app/_layout.tsx'), /<Stack\.Screen name="vault-viewer" options=\{\{ headerShown: false \}\} \/>/);
+});
+
+test('issuer links: one catalog, the official issuance page of each paper, matching the server', () => {
+  const { DOCUMENT_CATALOG } = require('../lib/documentReadiness.ts');
+  const url = type => DOCUMENT_CATALOG.find(e => e.type === type).issuer.url;
+  assert.equal(url('resident_register'), 'https://www.gov.kr/mw/AA020InfoCappView.do?HighCtgCD=A01010001&CappBizCD=13100000015');
+  assert.equal(url('family_relation'), 'https://efamily.scourt.go.kr/pt/PtFrrpApplrInfoInqW.do?menuFg=02');
+  assert.equal(url('income_proof'), 'https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=12100000021');
+  assert.equal(url('health_insurance'), 'https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=SG4CADM2017');
+  assert.equal(url('disability_cert'), 'https://www.gov.kr/mw/AA020InfoCappView.do?CappBizCD=14600000273');
+  for (const type of ['enrollment_cert', 'leave_cert', 'graduation_cert', 'bank_statement']) assert.equal(url(type), null, type);
+  const { ISSUER_HOSTS } = require('../lib/documentIssuance.ts');
+  for (const e of DOCUMENT_CATALOG) if (e.issuer.url) assert.ok(e.issuer.url.startsWith('https://') && ISSUER_HOSTS.includes(new URL(e.issuer.url).host), e.issuer.url);
+  const server = fs.readFileSync(path.join(root, '../../crates/api/src/agent/documents.rs'), 'utf8');
+  for (const type of ['resident_register', 'family_relation', 'income_proof', 'health_insurance']) {
+    const u = url(type).replace('HighCtgCD=A01010001&', '');
+    assert.ok(server.includes(u.replace('?', '?').split('?')[1].split('&').pop()), `server catalog has ${type}`);
+  }
+  const screen = read('app/document-vault.tsx');
+  assert.doesNotMatch(screen, /issuerUrl/, 'the vault screen keeps no second list of links');
+  assert.match(screen, /const entry = DOCUMENT_CATALOG\.find\(e => e\.type === type\);/);
+});
+
+test('date pickers: one DateSelect for 발급일·유효기간 and 생년월일; values read as values; errors announced; reminders in the app channel', () => {
+  const birth = read('components/BirthDatePicker.tsx');
+  assert.match(birth, /<DateSelect\r?\n\s*label="생년월일"/, 'the birth date picker renders DateSelect');
+  assert.doesNotMatch(birth, /<Dropdown/, 'no second copy of the three dropdowns');
+  const select = read('components/DateSelect.tsx');
+  // The button name stays "<label> 연도 선택" (tools/design/check-ui.mjs finds it by that exact name); the choice is its value.
+  assert.match(select, /accessibilityLabel=\{`\$\{label\} \$\{name\} 선택`\} accessibilityValue=\{\{ text: `\$\{current \? `\$\{current\}\$\{unit\}` : "선택 안 함"\}\$\{bad \? ", 확인 필요" : ""\}` \}\}/);
+  assert.match(read('components/FigmaUI.tsx'), /accessibilityLabel=\{accessibilityLabel\} accessibilityValue=\{accessibilityValue\}/);
+  assert.match(read('app/document-vault.tsx'), /AccessibilityInfo\.announceForAccessibility\(VAULT_DATE_MESSAGES\[dateProblem\]\);/);
+  const n = read('lib/notifications.ts');
+  assert.match(n, /await ensureAndroidChannel\(\);\r?\n\r?\n\s*const id = await Notifications\.scheduleNotificationAsync/);
+  assert.match(n, /date: fireAt,\r?\n\s*channelId: ANDROID_CHANNEL_ID,/);
 });

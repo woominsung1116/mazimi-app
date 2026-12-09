@@ -1,7 +1,8 @@
 // Keep the existing route stable, but replace speculative payout simulations
 // with an authenticated, read-only comparison of source-backed records.
 import React, { useCallback, useState } from 'react';
-import { Linking, Pressable, ScrollView, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
+import { openExternal } from '@/lib/openExternalUrl';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Text from '@/components/Text';
@@ -33,7 +34,7 @@ function Comparison({ userId, ids }: { userId: string; ids: string[] }) {
   useFocusEffect(useCallback(() => { void client.invalidateQueries({ queryKey: ['assistant-compare', userId, selection] }); }, [client, userId, selection]));
   const data = query.isError ? undefined : query.data;
   if (!data) return <View style={s.content}><EmptyState loading={query.isLoading} title={query.isError ? '현재 비교할 수 없는 혜택이 있어요' : '조건과 서류를 확인하고 있어요'} description={query.isError ? apiErrorText(query.error) : undefined} action="다시 확인" onAction={() => void query.refetch()} /><Pressable accessibilityRole="button" onPress={() => router.replace('/assistant')} style={ui.outlineButton}><Text style={ui.outlineButtonText}>혜택 다시 고르기</Text></Pressable></View>;
-  async function openSource(value: string | null) { const url = safeOfficialUrl(value); if (!url) { setMessage('확인된 공식 링크가 아니라서 열지 않았어요.'); return; } try { await Linking.openURL(url); } catch { setMessage('공식 공고를 열지 못했어요. 잠시 후 다시 시도해 주세요.'); } }
+  async function openSource(value: string | null, programId: string) { const url = safeOfficialUrl(value); if (!url) { setMessage('확인된 공식 링크가 아니라서 열지 않았어요.'); return; } try { await openExternal(url, { source: 'compare', linkKind: 'official', programId }); } catch { setMessage('공식 공고를 열지 못했어요. 잠시 후 다시 시도해 주세요.'); } }
   const names = new Map(data.programs.map(program => [program.program_id, program.title]));
   return <ScrollView contentContainerStyle={s.content}>
     <Text style={s.title}>같이 살펴보고{"\n"}따로 확인할 조건을 찾아요</Text>
@@ -47,7 +48,7 @@ function Comparison({ userId, ids }: { userId: string; ids: string[] }) {
         <Text style={s.body}>미확인 준비 {program.remaining_task_ids.length}개</Text>
         {program.preparation.progress_reset && <Text style={s.notice}>공고가 바뀌어 준비 목록을 다시 확인해야 해요.</Text>}
         <Pressable accessibilityRole="button" onPress={() => router.push(`/benefit-assistant?programId=${program.program_id}`)} style={ui.primaryButton}><Text style={ui.primaryButtonText}>조건·준비 자세히 보기</Text></Pressable>
-        {safeOfficialUrl(program.source.official_url) ? <Pressable accessibilityRole="link" onPress={() => void openSource(program.source.official_url)} style={ui.outlineButton}><Text style={ui.outlineButtonText}>공식 공고 확인</Text></Pressable> : <Text style={s.notice}>확인된 공식 링크가 없어요.</Text>}
+        {safeOfficialUrl(program.source.official_url) ? <Pressable accessibilityRole="link" onPress={() => void openSource(program.source.official_url, program.program_id)} style={ui.outlineButton}><Text style={ui.outlineButtonText}>공식 공고 확인</Text></Pressable> : <Text style={s.notice}>확인된 공식 링크가 없어요.</Text>}
       </View>;
     })}
     <View style={s.card}><Text style={s.heading}>함께 준비할 서류 후보</Text><Text style={s.note}>{data.documents_notice}</Text>

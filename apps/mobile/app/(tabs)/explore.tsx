@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, RefreshControl, ScrollView, StyleSheet, View } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { keepPreviousData, useInfiniteQuery, useIsFetching, useQuery } from "@tanstack/react-query";
 import Text from "@/components/Text";
 import Tappable from "@/components/Tappable";
@@ -17,7 +17,9 @@ import { GUEST_LOCAL_REASON } from "@/lib/displayCopy";
 import { findRegion } from "@/constants/regions";
 import { useAuthStore } from "@/store/auth";
 import { useCategorySupport, useRecommendations } from "@/lib/catalogue";
-import { ALL_TAB, CAMPUS_TAB, FIELD_TABS, fieldTab, providerTab, tabFromLegacy, tabQuery, type CategoryTab } from "@/constants/fields";
+import { ALL_TAB, CAMPUS_TAB, FIELD_TABS, fieldTab, parseTab, providerTab, tabFromLegacy, tabQuery, type CategoryTab } from "@/constants/fields";
+import { leaveSearch, noteSearch, submitSearch } from "@/lib/analytics";
+import { resultBucket, token } from "@/lib/eventQueue";
 import { ProgramListSkeleton } from "@/components/Skeleton";
 import { chipQuery, corporateChips, countFilters, keptSelection } from "@/lib/corporateChips";
 
@@ -81,6 +83,15 @@ export default function ExploreScreen() {
   const listLoading = programs.isLoading || (!campus && (categories === undefined || defaultPending));
   const loaded = programs.data?.pages.flatMap(page => page.items) ?? [];
   const total = programs.data?.pages[0]?.total;
+  // One search event per settled search (lib/analytics.ts): its filters as tokens and a result-count bucket, never the typed text.
+  useEffect(() => {
+    if (!query || listLoading || !programs.isSuccess) { noteSearch(query, null); return; }
+    const count = total ?? loaded.length;
+    const tab = parseTab(activeCategory);
+    const attrs = { category: tab.campus ? "campus" : tab.field, provider: tab.provider, purpose: token(corporateCategory), result_bucket: resultBucket(count) };
+    noteSearch(query, { event: count === 0 ? "search_failed" : "search", input: { source: "explore", attrs } });
+  }, [query, listLoading, programs.isSuccess, total, loaded.length, activeCategory, corporateCategory]);
+  useFocusEffect(useCallback(() => leaveSearch, []));
   // 기업혜택 chips by category, not by company, counted under the list's own search, status and region.
   // An older server without the category axis gets no chips. While new counts load the old ones stay, without numbers.
   const chipFilters = countFilters(filters);
@@ -117,7 +128,7 @@ export default function ExploreScreen() {
   // Figma 탐색 34065:2917: title header, tabs, filter bar, then the list with its count and sort row.
   return <View style={ui.screen}><ScreenHeader title="탐색" tabs action={<View style={{ flexDirection: "row" }}><Tappable style={ui.iconButton} accessibilityRole="button" accessibilityLabel="혜택 검색 열기" accessibilityState={{ expanded: showSearch }} onPress={() => { setShowSearch(!showSearch); if (showSearch) setSearch(""); }}><FigmaIcon name="searchMono" size={20} color={fig.color.grayC8} /></Tappable><NotificationBell /></View>} />
     <CategoryTabs value={activeCategory} showCampus={school.showCampus} onChange={changeCategory} />
-    {showSearch && <SearchBar value={search} onChange={setSearch} onSubmit={() => setQuery(search.trim())} placeholder="혜택명이나 기업명으로 검색" label="혜택 검색" />}
+    {showSearch && <SearchBar value={search} onChange={setSearch} onSubmit={() => { submitSearch(search.trim()); setQuery(search.trim()); }} placeholder="혜택명이나 기업명으로 검색" label="혜택 검색" />}
     <>
     {!campus && <View style={s.filters}><ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: 16 }}>
       <Dropdown accessibilityLabel="대상 필터" options={targetOptions} value={localOnly ? "local" : ""} onSelect={selectTarget} style={[s.filter, localOnly && s.filterActive]}><Text style={s.filterLabel}>대상</Text><Text style={s.filterValue}>{localOnly ? targetOptions[1].label : "전체"}</Text>{chevron}</Dropdown>

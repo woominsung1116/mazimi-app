@@ -1,5 +1,6 @@
 import React from "react";
 import { Linking, Pressable, StyleSheet, View } from "react-native";
+import { countOutboundClick } from "@/lib/openExternalUrl";
 import * as WebBrowser from "expo-web-browser";
 import Text from "./Text";
 import { FigmaIcon, FigmaSelect } from "./FigmaUI";
@@ -33,7 +34,7 @@ export function KosafBracketLink() {
   return <View style={styles.guide}>
     <FigmaIcon name="info" size={12} color={colors.skyblue} />
     <Text style={styles.kosafNote}>※ 한국장학재단 로그인 필요 (신규 산정 시 약 8주 소요)</Text>
-    <Pressable accessibilityRole="link" accessibilityLabel="내 지원구간 확인하기, 한국장학재단 사이트가 열려요" onPress={() => void WebBrowser.openBrowserAsync(KOSAF_BRACKET_URL).catch(() => Linking.openURL(KOSAF_BRACKET_URL))} hitSlop={{ top: 14, bottom: 14, left: 12, right: 12 }} style={styles.kosaf}>
+    <Pressable accessibilityRole="link" accessibilityLabel="내 지원구간 확인하기, 한국장학재단 사이트가 열려요" onPress={() => { countOutboundClick({ source: 'other', linkKind: 'other' }); void WebBrowser.openBrowserAsync(KOSAF_BRACKET_URL).catch(() => Linking.openURL(KOSAF_BRACKET_URL)); }} hitSlop={{ top: 14, bottom: 14, left: 12, right: 12 }} style={styles.kosaf}>
       <Text style={styles.kosafText}>내 지원구간 확인하기</Text><FigmaIcon name="link" size={12} color={colors.skyblue} />
     </Pressable>
   </View>;

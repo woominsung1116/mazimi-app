@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
 import * as Crypto from "expo-crypto";
+import * as AppleAuthentication from "expo-apple-authentication";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "@/components/Text";
 import { FigmaIcon, ui } from "@/components/FigmaUI";
@@ -17,18 +18,25 @@ import BrandBackdrop from "@/components/BrandBackdrop";
 import { colors, fig } from "@/constants/theme";
 import { API_BASE_URL as API_URL } from "@/lib/apiBaseUrl";
 type Provider = "kakao" | "google";
+// Apple is the native iOS sheet, not the server handoff Kakao and Google use
+type Method = Provider | "apple";
+const METHODS: Method[] = Platform.OS === "ios" ? ["kakao", "google", "apple"] : ["kakao", "google"];
+type Session = { token: string; refresh_token: string; is_new: boolean };
+// A failure this screen describes itself; any other error shows a fixed sentence, never its raw message
+class LoginError extends Error {}
 const verifierKey = (provider: Provider) => `mazimi_oauth_verifier_${provider}`;
-const providerName = (provider: Provider) => provider === "kakao" ? "카카오" : "Google";
+const providerName = (provider: Method) => provider === "kakao" ? "카카오" : provider === "google" ? "Google" : "Apple";
 // 응답 없는 요청이 버튼을 붙잡지 않게 한다. 시간 안에 못 받으면 누를 때 다시 확인한다
 const PROVIDERS_TIMEOUT_MS = 8000;
 const providersKey = ["login-providers"];
-async function fetchProviders(): Promise<Record<Provider, boolean>> {
+const randomHex = () => Array.from(Crypto.getRandomBytes(32), b => b.toString(16).padStart(2, "0")).join("");
+async function fetchProviders(): Promise<Record<Method, boolean>> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), PROVIDERS_TIMEOUT_MS);
   try {
     const response = await fetch(`${API_URL}/api/v1/auth/providers`, { signal: controller.signal });
     if (!response.ok) throw new Error("로그인 방식을 불러오지 못했어요.");
-    return await response.json() as Record<Provider, boolean>;
+    return await response.json() as Record<Method, boolean>;
   } finally { clearTimeout(timer); }
 }
 
@@ -44,9 +52,30 @@ export default function Login() {
   const handledCode = useRef<string | null>(null);
   const client = useQueryClient();
   const providers = useQuery({ queryKey: providersKey, staleTime: 60000, queryFn: fetchProviders, retry: 1, retryDelay: 500 });
-  const [pending, setPending] = useState<Provider | null>(null);
+  const [pending, setPending] = useState<Method | null>(null);
+  // A second tap before the first one's state update lands must not start a second sign-in
+  const inFlight = useRef(false);
   // 카카오에서 돌아온 게 아니면 예전에 취소한 로그인의 복귀 경로를 버린다
   useEffect(() => { if (Platform.OS === "web" && !/[?&](code|error)=/.test(window.location.search)) takeLoginReturn(); }, []);
+  // 모든 로그인 방식이 같은 응답(토큰 쌍, 신규 여부)으로 끝난다
+  const completeSignIn = useCallback(async (data: Session) => {
+    const me = await fetch(`${API_URL}/api/v1/auth/me`, { headers: { Authorization: `Bearer ${data.token}` } });
+    if (!me.ok) throw new LoginError("사용자 정보를 불러오지 못했어요.");
+    const user = await me.json();
+    await tokenStorage.setItemAsync("mazimi_auth_token", data.token);
+    await tokenStorage.setItemAsync("mazimi_refresh_token", data.refresh_token);
+    useAuthStore.setState({ token: data.token, refreshToken: data.refresh_token, user, isLoading: false });
+    // 돌아갈 화면이 있으면 신청 화면을 새로 쌓지 않고 그 화면으로 돌아간다
+    const next = data.is_new || returning.current ? null : await takePendingApplication();
+    if (returning.current) await clearPendingApplication();
+    // 다른 화면에서 로그인하러 왔으면 그 화면으로 돌려보낸다
+    if (data.is_new) { markFirstSignup(); router.replace(returning.current ? "/onboarding?mode=edit" : "/onboarding"); return; }
+    // An existing member: no welcome, even if an earlier sign-up was left unfinished.
+    takeFirstSignup();
+    if (next) { takeLoginReturn(); router.replace(next); }
+    else if (returning.current) router.back();
+    else router.replace(takeLoginReturn() ?? "/(tabs)");
+  }, [router]);
   const finish = useCallback(async (url: string) => {
     const parsed = Linking.parse(url);
     if (parsed.path !== "login" && parsed.hostname !== "login") return;
@@ -65,54 +94,58 @@ export default function Login() {
     try {
       const verifier = await tokenStorage.getItemAsync(verifierKey(provider))
         ?? (provider === "kakao" ? await tokenStorage.getItemAsync("mazimi_oauth_verifier") : null);
-      if (!verifier) throw new Error("로그인을 시작한 브라우저에서 다시 시도해 주세요.");
+      if (!verifier) throw new LoginError("로그인을 시작한 브라우저에서 다시 시도해 주세요.");
       const response = await fetch(`${API_URL}/api/v1/auth/${provider}/exchange`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, verifier }) });
-      if (!response.ok) throw new Error("로그인이 만료됐어요. 다시 시도해 주세요.");
-      const data = await response.json();
-      const me = await fetch(`${API_URL}/api/v1/auth/me`, { headers: { Authorization: `Bearer ${data.token}` } });
-      if (!me.ok) throw new Error("사용자 정보를 불러오지 못했어요.");
-      const user = await me.json();
-      await tokenStorage.setItemAsync("mazimi_auth_token", data.token);
-      await tokenStorage.setItemAsync("mazimi_refresh_token", data.refresh_token);
+      if (!response.ok) throw new LoginError("로그인이 만료됐어요. 다시 시도해 주세요.");
+      const data = await response.json() as Session;
       await tokenStorage.deleteItemAsync(verifierKey(provider));
       await tokenStorage.deleteItemAsync("mazimi_oauth_verifier");
-      useAuthStore.setState({ token: data.token, refreshToken: data.refresh_token, user, isLoading: false });
-      // 돌아갈 화면이 있으면 신청 화면을 새로 쌓지 않고 그 화면으로 돌아간다
-      const next = data.is_new || returning.current ? null : await takePendingApplication();
-      if (returning.current) await clearPendingApplication();
-      // 다른 화면에서 로그인하러 왔으면 그 화면으로 돌려보낸다
-      if (data.is_new) { markFirstSignup(); router.replace(returning.current ? "/onboarding?mode=edit" : "/onboarding"); return; }
-      // An existing member: no welcome, even if an earlier sign-up was left unfinished.
-      takeFirstSignup();
-      if (next) { takeLoginReturn(); router.replace(next); }
-      else if (returning.current) router.back();
-      else router.replace(takeLoginReturn() ?? "/(tabs)");
-    } catch (e) { setError(e instanceof Error ? e.message : "로그인에 실패했어요."); }
+      await completeSignIn(data);
+    } catch (e) { setError(e instanceof LoginError ? e.message : "로그인에 실패했어요."); }
     finally { setBusy(false); }
-  }, [router]);
+  }, [completeSignIn]);
   useEffect(() => {
     const sub = Linking.addEventListener("url", ({ url }) => void finish(url));
     void Linking.getInitialURL().then(url => { if (url) void finish(url); });
     return () => sub.remove();
   }, [finish]);
+  const startHandoff = async (provider: Provider) => {
+    const verifier = randomHex();
+    const challenge = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier);
+    await tokenStorage.setItemAsync(verifierKey(provider), verifier);
+    const url = `${API_URL}/api/v1/auth/${provider}/start?client=${Platform.OS === "web" ? "web" : "mobile"}&challenge=${challenge}`;
+    if (Platform.OS === "web") { if (returning.current) rememberLoginReturn(); window.location.assign(url); return; }
+    const result = await WebBrowser.openAuthSessionAsync(url, "mazimi://login");
+    if (result.type === "success") await finish(result.url);
+    else await tokenStorage.deleteItemAsync(verifierKey(provider));
+  };
+  // Apple gets SHA-256(nonce); the server checks the token's nonce against the raw one. No name or email is requested
+  const startApple = async () => {
+    const nonce = randomHex();
+    const hashedNonce = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, nonce);
+    const credential = await AppleAuthentication.signInAsync({ requestedScopes: [], nonce: hashedNonce });
+    if (!credential.identityToken) throw new LoginError("인증을 완료하지 못했어요. 다시 시도해 주세요.");
+    const response = await fetch(`${API_URL}/api/v1/auth/apple/native`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity_token: credential.identityToken, nonce }) });
+    if (!response.ok) throw new LoginError("인증을 완료하지 못했어요. 다시 시도해 주세요.");
+    await completeSignIn(await response.json() as Session);
+  };
   // 버튼은 로그인 방식 확인을 기다리지 않는다. 확인이 아직이면 누른 뒤에 받아서 이어 간다
-  const login = async (provider: Provider) => {
-    if (busy) return;
-    setError(""); setBusy(true); setPending(provider);
+  const login = async (method: Method) => {
+    if (busy || inFlight.current) return;
+    inFlight.current = true;
+    setError(""); setBusy(true); setPending(method);
     try {
       const available = providers.data ?? await client.fetchQuery({ queryKey: providersKey, queryFn: fetchProviders, staleTime: 60000 }).catch(() => null);
       if (!available) { setError("로그인 서버에 연결하지 못했어요. 연결을 확인하고 다시 눌러 주세요."); return; }
-      if (!available[provider]) { setError(`${providerName(provider)} 로그인은 아직 준비 중이에요.`); return; }
-      const verifier = Array.from(Crypto.getRandomBytes(32), b => b.toString(16).padStart(2, "0")).join("");
-      const challenge = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier);
-      await tokenStorage.setItemAsync(verifierKey(provider), verifier);
-      const url = `${API_URL}/api/v1/auth/${provider}/start?client=${Platform.OS === "web" ? "web" : "mobile"}&challenge=${challenge}`;
-      if (Platform.OS === "web") { if (returning.current) rememberLoginReturn(); window.location.assign(url); return; }
-      const result = await WebBrowser.openAuthSessionAsync(url, "mazimi://login");
-      if (result.type === "success") await finish(result.url);
-      else await tokenStorage.deleteItemAsync(verifierKey(provider));
-    } catch { setError("로그인을 시작하지 못했어요. 다시 시도해 주세요."); }
-    finally { setBusy(false); setPending(null); }
+      const ready = available[method] && (method !== "apple" || await AppleAuthentication.isAvailableAsync());
+      if (!ready) { setError(`${providerName(method)} 로그인은 아직 준비 중이에요.`); return; }
+      if (method === "apple") await startApple(); else await startHandoff(method);
+    } catch (e) {
+      // Closing the Apple sheet is silent, like closing the Kakao or Google browser
+      const cancelled = (e as { code?: string } | null)?.code === "ERR_REQUEST_CANCELED";
+      if (!cancelled) setError(e instanceof LoginError ? e.message : "로그인을 시작하지 못했어요. 다시 시도해 주세요.");
+    }
+    finally { inFlight.current = false; setBusy(false); setPending(null); }
   };
   const canGoBack = returning.current;
   return <View style={[ui.screen, { backgroundColor: colors.loginBackground, paddingTop: insets.top }]}>
@@ -129,13 +162,15 @@ export default function Login() {
       {providers.isError && <Pressable accessibilityRole="button" onPress={() => void providers.refetch()}><Text style={styles.feedback}>로그인 방식 다시 불러오기</Text></Pressable>}
       <Text style={styles.heading}>{busy ? "로그인 중…" : "소셜 계정으로 로그인"}</Text>
       <View style={styles.providers}>
-        {(["kakao", "google"] as const).map(provider => {
+        {METHODS.map(provider => {
           const name = providerName(provider);
           // 서버가 꺼 둔 방식만 흐리게 막는다. 확인 중이거나 확인에 실패해도 누를 수 있다
           const unavailable = providers.data?.[provider] === false;
-          const label = unavailable ? `${name} 로그인 준비 중` : `${name}로 시작하기`;
+          const label = unavailable ? `${name} 로그인 준비 중` : provider === "apple" ? "Apple로 로그인" : `${name}로 시작하기`;
           return <Pressable key={provider} onPress={() => void login(provider)} disabled={busy || unavailable} hitSlop={6} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: busy || unavailable, busy: pending === provider }} style={({ pressed }) => [styles.provider, unavailable && { opacity: 0.5 }, pressed && { opacity: 0.7, transform: [{ scale: 0.96 }] }]}>
-            {provider === "kakao" ? <View style={[styles.circle, { backgroundColor: fig.color.kakao }]}><FigmaIcon name="kakao" size={16} color={fig.color.apple} /></View> : <Image source={require("../assets/auth/google-signin.png")} style={styles.circle} />}
+            {provider === "kakao" ? <View style={[styles.circle, { backgroundColor: fig.color.kakao }]}><FigmaIcon name="kakao" size={16} color={fig.color.apple} /></View>
+              : provider === "apple" ? <View style={[styles.circle, styles.appleCircle]}><Image source={require("../assets/auth/apple-logo.png")} style={styles.appleLogo} resizeMode="contain" /></View>
+                : <Image source={require("../assets/auth/google-signin.png")} style={styles.circle} />}
             {pending === provider && <View style={styles.spinner}><ActivityIndicator color={fig.color.white} /></View>}
             {unavailable && <Text style={styles.unavailable}>준비 중</Text>}
           </Pressable>;
@@ -155,6 +190,12 @@ const styles = StyleSheet.create({
   providers: { flexDirection: "row", justifyContent: "center", gap: 8 },
   provider: { width: 44, height: 44, alignItems: "center", justifyContent: "center" },
   circle: { width: 40, height: 40, borderRadius: 20, justifyContent: "center", alignItems: "center" },
+  // Owner-approved addition to the Figma frame: Apple's logo-only button, black per Apple's guidelines.
+  // assets/auth/apple-logo.png: Apple's "Logo - SIWA - Logo-only - White@3x" artwork (developer.apple.com/design/resources),
+  // unmodified. Its 56pt canvas holds a 44pt black square; it is drawn at 56×40/44 so that square fills the 40pt circle
+  // with Apple's built-in padding intact, and the circle masks it (the mask Apple allows for logo-only buttons).
+  appleCircle: { backgroundColor: "#000000", overflow: "hidden" },
+  appleLogo: { width: 56 * 40 / 44, height: 56 * 40 / 44 },
   spinner: { position: "absolute", width: 40, height: 40, borderRadius: 20, backgroundColor: fig.color.overlay, alignItems: "center", justifyContent: "center" },
   unavailable: { position: "absolute", top: 43, ...fig.text.caption10, color: fig.color.white },
   feedback: { ...fig.text.body13, color: fig.color.white, textAlign: "center" },

@@ -176,7 +176,9 @@ struct Fixture {
 /// brand), Adobe (디자인, Busan only, `active`), 카페 (외식), 새 적금 (기타).
 /// Hidden: Sketch (inactive) and Framer (`review_required`). Off the tab: a
 /// policy row whose title names Figma, 부산대 and 경성대 campus offers and a
-/// bank's deposit (`fss_financial`).
+/// bank's deposit (`financial_product` from a source that stays public; the
+/// 금융감독원 bank-product source `fss_financial` is withheld from every
+/// list, finance_exclusion_cases).
 async fn seed(pool: &sqlx::PgPool) -> Fixture {
     let tag = format!("ccat{}", Uuid::new_v4().simple());
     let mut ids = Vec::new();
@@ -290,7 +292,7 @@ async fn seed(pool: &sqlx::PgPool) -> Fixture {
         ),
         (
             "financial_product",
-            "fss_financial",
+            "manual",
             "corporate",
             "농협 청년 적금",
             "finance",

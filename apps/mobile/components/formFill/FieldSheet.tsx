@@ -5,7 +5,7 @@ import Text from '@/components/Text';
 import { ui } from '@/components/FigmaUI';
 import { colors } from '@/constants/theme';
 import { SignaturePad, StampPreview } from '@/components/formFill/Signature';
-import { formatDate, isNumericSecret, isSensitive, isStampName, parseDate, seoulDate, textOf, textValue, type FieldGroup, type FieldState, type FieldValue, type Signature, type TemplateField } from '@/lib/formFill/fields';
+import { dateFormatOf, formatDate, isNumericSecret, isSensitive, isStampName, parseDate, seoulDate, textOf, textValue, type FieldGroup, type FieldState, type FieldValue, type Signature, type TemplateField } from '@/lib/formFill/fields';
 
 export interface FieldSheetProps {
   field: TemplateField | null;
@@ -60,7 +60,7 @@ export default function FieldSheet({ field, state, hint, position, group, proble
     if (field.type === 'signature') return { value: signature ? { kind: 'signature', ...signature } : null };
     if (field.type === 'date') {
       if (!date.y && !date.m && !date.d) return { value: null };
-      try { return { value: textValue(formatDate({ y: Number(date.y), m: Number(date.m), d: Number(date.d) }, field.format)) }; }
+      try { return { value: textValue(formatDate({ y: Number(date.y), m: Number(date.m), d: Number(date.d) }, dateFormatOf(field))) }; }
       catch { return { error: '날짜를 다시 확인해 주세요.' }; }
     }
     if (field.type === 'stamp') {
@@ -115,7 +115,7 @@ export default function FieldSheet({ field, state, hint, position, group, proble
               <Text>일</Text>
             </View>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-              <Text style={ui.muted}>양식 표기: {field.format ?? 'YYYY.MM.DD'}</Text>
+              <Text style={ui.muted}>양식 표기: {dateFormatOf(field)}</Text>
               <Pressable accessibilityRole="button" onPress={today} style={styles.chip}><Text style={styles.chipText}>오늘</Text></Pressable>
             </View>
           </View>}

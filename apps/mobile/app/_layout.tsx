@@ -24,6 +24,7 @@ import { trackWebPath } from "@/lib/navigation";
 import { purgeLegacyGuestData } from "@/lib/guest";
 import { clearFormFillCache } from "@/lib/formFill/cache";
 import { sweepVaultLeftovers } from "@/lib/vault";
+import { startBehaviorEvents } from "@/lib/analytics";
 import { colors, fig } from "@/constants/theme";
 
 // Hold the native launch screen until the consent record and fonts are ready.
@@ -58,6 +59,8 @@ function SessionRestore() {
       void sweepVaultLeftovers().catch(() => {});
       // 예전 빌드가 기기에 남긴 비회원 조건을 지운다
       void purgeLegacyGuestData();
+      // Behaviour events: app_open, periodic and background sends (lib/analytics.ts).
+      startBehaviorEvents();
     }
   }, []);
 
@@ -311,6 +314,7 @@ export default function RootLayout() {
               name="document-vault"
               options={{ headerShown: false }}
             />
+            <Stack.Screen name="vault-viewer" options={{ headerShown: false }} />
             <Stack.Screen
               name="apply-assistant"
               options={{ headerShown: false }}
@@ -328,6 +332,7 @@ export default function RootLayout() {
             name="terms"
             options={{ headerShown: false }}
           />
+          <Stack.Screen name="ai-training-consent" options={{ headerShown: false }} />
           <Stack.Screen name="account" options={{ headerShown: false }} />
         </Stack>
         </ThemeProvider>

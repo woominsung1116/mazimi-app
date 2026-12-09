@@ -4,7 +4,7 @@ import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Text from '@/components/Text';
 import { EmptyState, ScreenHeader, ui } from '@/components/FigmaUI';
-import { ConfirmationCard, MessageCard, ResultCard, RunTimeline } from '@/components/AgentCards';
+import { ConfirmationCard, ExternalInfoCards, MessageCard, ResultCard, RunTimeline } from '@/components/AgentCards';
 import AgentJourney from '@/components/AgentJourney';
 import { api } from '@/lib/api';
 import { streamAgentRun } from '@/lib/agentStream';
@@ -15,6 +15,7 @@ import { calendarEventOf, calendarNotice } from '@/lib/calendarEvent';
 import { addEventOnThisDevice } from '@/lib/deviceCalendar';
 import NonMemberState from '@/components/NonMemberState';
 import AssistantBriefingCard from '@/components/AssistantBriefingCard';
+import { useAiTrainingConsentPrompt } from '@/components/AiTrainingConsentDialog';
 import { openApplyUrl } from '@/lib/openExternalUrl';
 import { invalidateAfterApproval } from '@/lib/writeEffects';
 import { decideLocal, dispatchMessage, FORM_GOAL, handChatValues, heldContext, holdDictation, localRun, localValues, openFormContext, parseLocal, takeHeldDictation, LOCAL_PREFIX, type FormContext, type LocalFill } from '@/lib/formFill/chatFill';
@@ -69,6 +70,8 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  // 학습 동의: asked on entry, before the first turn (policy decision 2026-12-09 §3).
+  const consentDialog = useAiTrainingConsentPrompt(userId, entries.length > 0);
   const streams = useRef(new Map<string, AbortController>());
   useEffect(() => () => { streams.current.forEach(c => c.abort()); streams.current.clear(); }, []);
   const update = (runId: string, change: (e: Entry) => Entry) => setEntries(list => list.map(e => e.runId === runId ? change(e) : e));
@@ -214,7 +217,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         // An approved handoff: the official page opens in the browser (the
         // opener shows its domain first). Nothing is submitted.
         const official = officialHandoffUrl(decision.confirmation);
-        if (official && sameUser()) openApplyUrl(official);
+        if (official && sameUser()) openApplyUrl(official, { source: 'assistant', linkKind: 'apply', programId: decision.confirmation.program_id });
       } else await api.rejectAgentConfirmation(confirmation.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : '처리하지 못했어요.');
@@ -274,6 +277,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         {entry.error ? <Text accessibilityRole="alert" style={s.error}>{entry.error}</Text> : null}
         {entry.run?.message ? <MessageCard message={entry.run.message} /> : null}
         {entry.run?.results.map(result => <ResultCard key={`${entry.runId}:${result.seq}`} result={result} />)}
+        {entry.run?.message ? <ExternalInfoCards message={entry.run.message} /> : null}
         {entry.run?.confirmations.map(c => <ConfirmationCard key={c.id} confirmation={c} busy={busy === c.id} localFill={entry.local}
           onApprove={() => void decide(entry, c.id, true)} onReject={() => void decide(entry, c.id, false)}
           onCalendar={() => void writeCalendar(c.id, entry)} />)}
@@ -306,6 +310,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
           style={[s.send, !goal.trim() || busy ? s.disabled : null]}><Text style={s.sendText}>{busy === 'send' ? '…' : '보내기'}</Text></Pressable>
       </View>
     </View>
+    {consentDialog}
   </KeyboardAvoidingView>;
 }
 

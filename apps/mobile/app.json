@@ -23,6 +23,7 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "kr.mazimi.app",
+      "usesAppleSignIn": true,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
@@ -57,6 +58,7 @@
       ],
       "./plugins/withVaultBackupExclusion",
       "expo-web-browser",
+      "expo-apple-authentication",
       [
         "expo-calendar",
         {
@@ -76,7 +78,8 @@
             "backgroundColor": "#34BB84"
           }
         }
-      ]
+      ],
+      "expo-asset"
     ],
     "experiments": {
       "typedRoutes": true

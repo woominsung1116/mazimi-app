@@ -1,5 +1,6 @@
 import React from 'react';
-import { Linking, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
+import { openExternal } from '@/lib/openExternalUrl';
 import Text from '@/components/Text';
 import type { ApplicationProcedure, ApplicationStage } from '@/lib/api';
 import { safeOfficialUrl } from '@/lib/assistantTypes';
@@ -25,7 +26,7 @@ export function ApplicationProcedureBody({ procedure, fallback }: { procedure?: 
       const text = `${line.label}${line.value ? ` : ${line.value}` : ''}`;
       // One Text per line in the frame's body style; a linked line is its own focusable link.
       return url
-        ? <Text key={index} accessibilityRole="link" accessibilityLabel={`${text} 열기`} onPress={() => { void Linking.openURL(url).catch(() => undefined); }} style={styles.body}>{text}</Text>
+        ? <Text key={index} accessibilityRole="link" accessibilityLabel={`${text} 열기`} onPress={() => { void openExternal(url, { source: 'detail', linkKind: 'official' }).catch(() => undefined); }} style={styles.body}>{text}</Text>
         : <Text key={index} style={styles.body}>{text}</Text>;
     })}</View> : null}
     {procedure.intro ? <Text style={styles.body}>{procedure.intro}</Text> : null}

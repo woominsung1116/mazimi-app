@@ -118,9 +118,9 @@ awaiting_confirmation → completed (모두 취소·만료)
 
 | 엔드포인트 | 설명 | 꺼져 있을 때 |
 |---|---|---|
-| `GET /api/v1/assistant/agent` | `{enabled, model_planner_available, retention_days, goals[]}` | 200 `enabled:false` |
+| `GET /api/v1/assistant/agent` | `{enabled, model_planner_available, retention: {days}|{months}, retention_days, goals[]}` (`retention_days`는 이전 앱 빌드용) | 200 `enabled:false` |
 | `POST /api/v1/assistant/conversations` | `{context_program_id?}` → 201 | 404 `agent_disabled` |
-| `GET /api/v1/assistant/conversations` | 최근 50개, 마지막 상태, 승인 대기 수 | 동작 |
+| `GET /api/v1/assistant/conversations` | 최근 50개, 마지막 상태, 승인 대기 수, 대화별 `expires_at`, 목록 중 가장 짧은 `retention`과 `retention_days` | 동작 |
 | `GET /api/v1/assistant/conversations/{id}` | 메시지 + 최근 실행 20개 | 동작 |
 | `DELETE /api/v1/assistant/conversations/{id}` | 즉시 삭제(실행·확인 cascade), 진행 중 작업 취소 → `{deleted:true}` | 동작 |
 | `POST /api/v1/assistant/conversations/{id}/messages` | `{goal, program_id?, program_ids?}`, `Idempotency-Key` 선택 → 202 `{run_id, status, existing}` | 404 |
@@ -217,7 +217,7 @@ awaiting_confirmation → completed (모두 취소·만료)
 
 | 테이블 | 내용 | 보존 |
 |---|---|---|
-| `assistant_conversations` | 제목(가린 첫 목표 40자), 화면 혜택 | 마지막 활동 후 `ASSISTANT_RETENTION_DAYS`(기본 30, 1~90) → 워커가 매시 삭제. 사용자 즉시 삭제. 탈퇴 cascade |
+| `assistant_conversations` | 제목(가린 첫 목표 40자), 화면 혜택 | 마지막 활동 후 12개월(`mazimi_core::privacy_policy`, 개인정보처리방침 제3조. `ASSISTANT_12_MONTH_RETENTION_FROM`(배포일 + 30일, `scripts/set-policy-dates.sh`) 전에 시작한 대화는 30일, 배포한 뒤에는 이 날짜를 방침이 바뀌어도 옮기지 않는다) → 워커가 매시 삭제. 사용자 즉시 삭제. 탈퇴 cascade |
 | `assistant_messages` | 가린 목표(≤300), 템플릿 답변, 인용 | 대화와 같이 |
 | `assistant_runs` | 상태·계획·결과(도구 결과 + 메시지)·planner·model·지연 | 대화와 같이 |
 | `assistant_tool_calls` | 도구·권한·인자(질문은 길이만)·요약·상태·지연 | 대화와 같이 |
@@ -228,10 +228,12 @@ awaiting_confirmation → completed (모두 취소·만료)
 | `assistant_proactive_deliveries` | 능동 알림 발송 기록(빈도 제한 키) | 120일 |
 | `assistant_notification_outbox` | 늦게 끝난 실행의 푸시 | 6시간 뒤 drop, 7일 뒤 삭제 |
 
-> 마이그레이션 주석 정정(적용된 파일은 고치지 않는다): `20261013000001_assistant_agent.sql`의 "Nothing here is sent to a model"은 정확하지 않다. 규칙이 처리하지 못한 목표(`Unrecognized`)는 **가린** 목표 그대로 계획 모델에 간다. 모델은 자체 호스팅 Ollama 엔드포인트이고 제3자 서비스가 아니다. 가림 범위는 §2의 `redact_question`이다.
+> 마이그레이션 주석 정정(적용된 파일은 고치지 않는다): `20261013000001_assistant_agent.sql`의 `ASSISTANT_RETENTION_DAYS`(기본 30) 환경변수는 없어졌다. 보존 기간은 `mazimi_core::privacy_policy`가 정한다.
+>
+> 같은 파일의 "Nothing here is sent to a model"은 정확하지 않다. 규칙이 처리하지 못한 목표(`Unrecognized`)는 **가린** 목표 그대로 계획 모델에 간다. 모델은 자체 호스팅 Ollama 엔드포인트이고 제3자 서비스가 아니다. 가림 범위는 §2의 `redact_question`이다.
 
 - `assistant_expire_confirmations(user|NULL)` DB 함수 하나가 API(사용자별, 조회·결정 직전)와 워커(전체)의 만료 처리를 맡는다.
-- 개인정보처리방침 `apps/mobile/app/privacy-policy.tsx` 제6조의3에 저장 항목·30일 보존·모델 입력 범위·승인형 변경·능동 알림을 적었다. 보존 기간을 바꾸면 그 문구도 같이 바꿔야 한다. `PRIVACY_VERSION` 재동의 여부는 법무 판단으로 남겼다.
+- 개인정보처리방침 `apps/mobile/app/privacy-policy.tsx` 제3조와 제9조에 저장 항목·보존 기간·모델 입력 범위·승인형 변경·능동 알림을 적었다. 보존 기간은 `crates/core/src/privacy_policy.rs` 한 곳에 두고, `apps/mobile/scripts/check-event-queue.cjs`가 방침 문구와 맞는지 확인한다.
 
 ## 10. 능동 비서 (Phase 3, 워커 `mazimi_worker::assistant_agent`)
 
@@ -448,7 +450,7 @@ Oracle 게이트 측정(2026-11-27, holdout v4 148개). main `558ece9`로 빌드
 - **확인 승인 본문은 해시를 포함한다**: 스펙 §8은 "confirmation ID만"이라고 했다. 승인한 카드와 실행 내용을 묶으려고 카드의 해시를 같이 보낸다(기획 A-05 "해시가 다르면 거절").
 - **SSE 대신 NDJSON**: v2 답변 스트림과 같은 방식이다. 폴링 폴백이 있다.
 - **프로필 변경 도구**: v1에는 없었다. v2(`profile_patch`)는 본인 프로필의 6개 항목만, 목표 문장에 값이 하나 있을 때만 카드를 만든다. 값이 없거나 다른 사람·질문·부정·인젝션 표시가 있으면 v1처럼 거절하거나 넘긴다. 근거·보안 분석은 `.omc/handoff-20261008/agent-forms.md`.
-- **보존 기간 확정 제안**: 30일. 스펙 §24-2는 미결정이었다.
+- **보존 기간**: 처음 30일로 두었고, 2026-12-09 운영자 결정으로 12개월(배포일 + 30일인 `ASSISTANT_12_MONTH_RETENTION_FROM`부터 시작한 대화)로 바꿨다. 방침 시행일과 앱 이용 기록 수집 시작은 배포일 + 7일이다(같은 날 운영자 결정).
 - **하단 탭**: 기획 §9는 탭 추가를 미뤘지만 이번 요청에 따라 "비서" 탭을 넣었다. 서버 플래그가 꺼져 있으면 탭이 숨겨진다(`href: null`).
 
 ## 13. 켜는 순서와 게이트

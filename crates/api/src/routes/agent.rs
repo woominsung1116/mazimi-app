@@ -19,6 +19,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use mazimi_core::privacy_policy::ConversationRetention;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast::error::RecvError, mpsc};
@@ -43,12 +44,29 @@ fn idempotency_key(headers: &HeaderMap) -> Option<String> {
         .map(|v| v.trim().to_owned())
 }
 
+/// How long a conversation stays after its last activity (the worker's
+/// purge applies the same rule), as `retention` and, for builds that read
+/// only it, `retention_days`.
+fn retention(period: ConversationRetention) -> (Value, i32) {
+    let value = match period {
+        ConversationRetention::Days(days) => json!({"days": days}),
+        ConversationRetention::Months(months) => json!({"months": months}),
+    };
+    (value, period.approx_days())
+}
+
 /// GET /api/v1/assistant/agent: what the client may show.
 pub async fn status(_user: AuthUser, State(app): State<AppState>) -> Json<Value> {
+    // A conversation started now.
+    let (retention, retention_days) = retention(ConversationRetention::of(
+        chrono::Utc::now(),
+        app.policy_dates.twelve_month_retention_from,
+    ));
     Json(json!({
         "enabled": app.agent.enabled(),
         "model_planner_available": app.agent.enabled() && app.agent.model_planner_available(),
-        "retention_days": app.agent.config.retention_days,
+        "retention": retention,
+        "retention_days": retention_days,
         // The client keeps polling at least this long, so it never gives
         // up on a run the server is still working on.
         "run_timeout_secs": app.agent.config.run_timeout.as_secs(),
@@ -80,10 +98,20 @@ pub async fn list_conversations(
     user: AuthUser,
     State(app): State<AppState>,
 ) -> Result<Json<Value>, Error> {
-    let items = store::list_conversations(&app.pool, user.id).await?;
-    Ok(Json(
-        json!({"items": items, "retention_days": app.agent.config.retention_days}),
-    ))
+    let from = app.policy_dates.twelve_month_retention_from;
+    let items = store::list_conversations(&app.pool, user.id, from).await?;
+    // Each item has its own expires_at. Older app builds state one period
+    // (retention_days) on the history screen: the shortest the list holds.
+    let (retention, retention_days) = retention(ConversationRetention::shortest(
+        chrono::Utc::now(),
+        items.iter().map(|item| item.created_at),
+        from,
+    ));
+    Ok(Json(json!({
+        "items": items,
+        "retention": retention,
+        "retention_days": retention_days,
+    })))
 }
 
 pub async fn get_conversation(

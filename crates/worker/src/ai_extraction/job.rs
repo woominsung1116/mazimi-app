@@ -354,7 +354,7 @@ async fn select_programs(
              WHERE c.program_id = p.id AND c.provider = $1 AND c.model = $2
                AND c.prompt_version = $3 AND c.schema_version = $4
          ) last ON true
-         WHERE p.is_active AND NOT (p.program_type = ANY($5))
+         WHERE p.is_active AND NOT (p.program_type = ANY($5)) AND NOT {withheld}
            AND ($7::uuid[] IS NULL OR p.id = ANY($7))
            {lacking}
          ORDER BY (q.program_id IS NOT NULL) DESC, q.enqueued_at ASC NULLS LAST,
@@ -365,6 +365,8 @@ async fn select_programs(
                   p.updated_at DESC, p.id
          LIMIT $6",
         available = mazimi_core::currently_available_sql("p.", "now()"),
+        // A source no longer shown (금융 콘텐츠 운영 E안) is not extracted.
+        withheld = mazimi_core::withheld::withheld_sql("p"),
     );
     let excluded: Vec<String> = EXCLUDED_PROGRAM_TYPES
         .iter()

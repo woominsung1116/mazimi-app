@@ -10,7 +10,7 @@ import { downloadVerifiedTemplate } from "./formFill/device";
 import { MAX_TEMPLATE_BYTES, TemplateIntegrityError } from "./formFill/pdf";
 import { applicationFormName, cleanDocumentName } from "./documentName";
 import {
-  ACCOUNT_ID, MAX_VAULT_FILE_BYTES, loadVaultDocuments, storeVaultFile, vaultFilesSupported, vaultGeneration,
+  ACCOUNT_ID, MAX_VAULT_FILE_BYTES, loadVaultDocuments, missingVaultFiles, storeVaultFile, vaultFilesSupported, vaultGeneration,
   type StoredDocument, type VaultSource,
 } from "./vault";
 
@@ -94,7 +94,11 @@ export async function saveOfficialForm(userId: string, program: { id: string; ti
   const hash = resource.content_hash?.toLowerCase() ?? "";
   if (!/^[0-9a-f]{64}$/.test(hash)) throw new VaultSaveError("unverified");
   if (resource.byte_size != null && resource.byte_size > MAX_TEMPLATE_BYTES) throw new VaultSaveError("too_large");
-  if (findOfficialForm(await loadVaultDocuments(userId), program.id, resource.id, hash)) throw new VaultSaveError("duplicate");
+  // A copy whose file is not on this device (restored from another device's backup) is no duplicate.
+  const listed = await loadVaultDocuments(userId);
+  const missing = await missingVaultFiles(userId, listed);
+  const held = (docs: StoredDocument[]) => docs.filter(d => !missing.has(d.id));
+  if (findOfficialForm(held(listed), program.id, resource.id, hash)) throw new VaultSaveError("duplicate");
   let bytes: Uint8Array | null = null;
   try {
     try {
@@ -109,7 +113,7 @@ export async function saveOfficialForm(userId: string, program: { id: string; ti
       mimeType: FORMATS[format].mimeType,
       extension: format,
       source: { kind: "official_form", programId: program.id, resourceId: resource.id, contentHash: hash },
-    }, docs => !!findOfficialForm(docs, program.id, resource.id, hash), started);
+    }, docs => !!findOfficialForm(held(docs), program.id, resource.id, hash), started);
   } finally {
     if (bytes) bytes.fill(0);
   }

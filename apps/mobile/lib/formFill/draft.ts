@@ -8,7 +8,7 @@
  * are left empty. The draft lives in memory only; nothing here stores or
  * sends a value.
  */
-import { KIND_LABELS, cleanValue, formatDate, initialState, isOtherPerson, looksSensitive, normalizePart, parseDate, textValue, sensitiveKindOf, type FormState, type SuggestionContext, type TemplateField } from './fields';
+import { KIND_LABELS, cleanValue, dateFormatOf, formatDate, initialState, isOtherPerson, looksSensitive, normalizePart, parseDate, textValue, sensitiveKindOf, type FormState, type SuggestionContext, type TemplateField } from './fields';
 
 export interface DraftSummary {
   /** Fields with a proposed value waiting for the user's confirmation. */
@@ -65,8 +65,8 @@ export function applyChatValues(draft: Draft, fields: TemplateField[], values: R
     if (field.type === 'date') {
       const parts = parseDate(value);
       if (!parts) continue;
-      value = formatDate(parts, field.format);
-    } else if (field.part) value = normalizePart(value, field.part);
+      value = formatDate(parts, dateFormatOf(field));
+    } else if (field.part) value = normalizePart(value, field.part, field.mapping === 'birth_date');
     if (!value) continue;
     if (state[field.id]?.status !== 'suggested') {
       summary.suggested++;

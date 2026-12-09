@@ -97,11 +97,13 @@ fn a_real_offer_passes_with_a_verbatim_display() {
     )
     .unwrap();
     assert_eq!(checked.title, "Ableton 학생 50% 할인");
+    // The page's sentence is internal evidence; the summary is ours.
     assert!(
-        checked.summary.contains("50% discount"),
+        checked.evidence.contains("50% discount"),
         "{}",
-        checked.summary
+        checked.evidence
     );
+    assert!(!checked.summary.contains("원문"), "{}", checked.summary);
     assert!(checked.offer.audience.contains(&"student"));
     assert!(checked
         .quotes
@@ -507,6 +509,14 @@ async fn programmes(pool: &PgPool, candidate: Uuid) -> i64 {
         .unwrap()
 }
 
+async fn shown_conditions(pool: &PgPool, program: Uuid) -> Option<String> {
+    sqlx::query_scalar("SELECT normalized_payload->>'conditions' FROM programs WHERE id = $1")
+        .bind(program)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 fn robots_allowing() -> &'static str {
     "User-agent: *\nDisallow: /private\n"
 }
@@ -551,14 +561,30 @@ async fn a_new_offer_waits_a_day_then_publishes_hidden_for_the_evidence_job() {
     // Live: a hidden programme the evidence job owns.
     pass(&pool, Mode::Live, &[c]).await;
     assert_eq!(last(&pool, c).await, ("published".into(), "publish".into()));
-    let (program_id, active, title, summary, status): (Uuid, bool, String, String, String) = sqlx::query_as(
-        "SELECT id, is_active, title, summary, program_status FROM programs WHERE source_id = 'intake:' || $1::text",
+    let (program_id, active, title, summary, status, evidence): (Uuid, bool, String, String, String, Option<String>) = sqlx::query_as(
+        "SELECT id, is_active, title, summary, program_status, normalized_payload->>'display_evidence'
+         FROM programs WHERE source_id = 'intake:' || $1::text",
     )
     .bind(c).fetch_one(&pool).await.unwrap();
     assert!(!active, "nothing is shown before the evidence job confirms");
     assert_eq!(status, "review_required");
     assert_eq!(title, "Ableton 학생 50% 할인");
-    assert!(summary.contains("50% discount"));
+    // Review 12-09: a newly published offer's public summary is our Korean
+    // sentence; the quoted page text lives only in the internal evidence.
+    assert!(!summary.contains("원문"), "{summary}");
+    assert!(!summary.contains("50% discount"), "{summary}");
+    assert!(
+        evidence
+            .as_deref()
+            .is_some_and(|e| e.contains("원문:") && e.contains("50% discount")),
+        "{evidence:?}"
+    );
+    // Review 12-09 round 3 H2: the conditions follow the evidence (none
+    // here: the page states no condition of the offer).
+    assert_eq!(
+        shown_conditions(&pool, program_id).await.as_deref(),
+        super::publish::display_conditions(evidence.as_deref().unwrap(), None)
+    );
     let (mode, state): (String, String) = sqlx::query_as(
         "SELECT verification_mode, verification_state FROM program_source_monitors WHERE program_id = $1",
     )
@@ -1018,8 +1044,10 @@ fn restricting_clauses_are_carried_verbatim_as_notes() {
     ] {
         let checked = decide(&plain_page(&format!("{OFFER}{extra}")), "https://www.ableton.com/en/shop/education/", "Ableton")
             .unwrap_or_else(|e| panic!("{label}: {e}"));
-        assert!(checked.summary.contains("Students get a 50% discount"), "{label}: {}", checked.summary);
-        assert!(checked.summary.contains(condition), "{label} lost its condition: {}", checked.summary);
+        // Carried in the internal evidence; the public summary is ours.
+        assert!(checked.evidence.contains("Students get a 50% discount"), "{label}: {}", checked.evidence);
+        assert!(checked.evidence.contains(condition), "{label} lost its condition: {}", checked.evidence);
+        assert!(!checked.summary.contains("원문"), "{label}: {}", checked.summary);
     }
     // A long page is no reason to refuse.
     let long = plain_page(&format!(
@@ -1033,8 +1061,8 @@ fn restricting_clauses_are_carried_verbatim_as_notes() {
     )
     .unwrap();
     assert!(
-        !checked.summary.contains("instruments, effects"),
-        "only claims and conditions are shown"
+        !checked.evidence.contains("instruments, effects"),
+        "only claims and conditions are kept"
     );
 }
 
@@ -1331,10 +1359,10 @@ fn someone_elses_offer_is_not_the_pages_offer() {
     let checked = decide(&imgbot, "https://imgbot.net/github-students", "Imgbot").unwrap();
     assert!(
         checked
-            .summary
+            .evidence
             .contains("Free image optimization for students"),
         "{}",
-        checked.summary
+        checked.evidence
     );
 }
 
@@ -2166,7 +2194,7 @@ async fn a_door_page_publishes_its_issuer_offer_through_intake() {
     );
     assert_eq!(
         condition.as_deref(),
-        Some("SK텔레콤 휴대폰 이용 고객 · 대상: T 멤버십 할인형 고객")
+        Some("SK텔레콤 휴대폰 이용 고객 · 세부 조건은 공식 페이지에서 확인")
     );
     assert_eq!(scope.as_deref(), Some("general"));
     // The lead never claims a student audience the page does not name.
@@ -2180,6 +2208,9 @@ async fn a_door_page_publishes_its_issuer_offer_through_intake() {
         "{summary}"
     );
     assert!(!summary.contains("학생"), "{summary}");
+    // Review 12-09 round 3 H2: the eligibility already says the page states
+    // the details, so no second note in the conditions.
+    assert_eq!(shown_conditions(&pool, program).await, None);
     let links: Vec<String> = sqlx::query_scalar(
         "SELECT b.name || ':' || pb.relationship_type FROM program_brands pb JOIN brands b ON b.id = pb.brand_id
          WHERE pb.program_id = $1 ORDER BY 1",
@@ -2254,18 +2285,48 @@ async fn published_door_page(pool: &PgPool) -> (Fixture, Uuid, Uuid) {
     (f, c, program)
 }
 
+/// Ends a [`published_door_page`] test: its programme holds its (issuer,
+/// redeem brand) identity, which would keep a door test's hub offer of the
+/// same pair from publishing later in the run.
+async fn drop_door_page(pool: &PgPool, f: &Fixture, program: Uuid) {
+    retire(pool, f).await;
+    sqlx::query("DELETE FROM programs WHERE id = $1")
+        .bind(program)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
 /// Code review H-8 / verify F5: a held brand-scope programme whose quote is
 /// gone is re-adopted through the publish gate. The stored condition's
-/// holder template is server text, checked against the issuer's key; only
-/// the issuer line is checked against the page.
+/// holder template and our note are server text, checked against the
+/// issuer's key; a page line after the template is refused (review 12-09
+/// round 3 M2: 20261209600002 replaced every such line with our note).
 #[tokio::test]
 async fn brand_scope_offer_returns_after_hold() {
+    brand_scope_offer_after_hold(None).await;
+}
+
+#[tokio::test]
+async fn brand_scope_offer_with_a_page_line_in_its_condition_stays_held() {
+    brand_scope_offer_after_hold(Some("SK텔레콤 휴대폰 이용 고객 · 상시 혜택")).await;
+}
+
+async fn brand_scope_offer_after_hold(stored_condition: Option<&str>) {
     let Some(pool) = db().await else {
         eprintln!("TEST_DATABASE_URL unset; skipping");
         return;
     };
     let _guard = DB_LOCK.lock().await;
     let (f, c, program) = published_door_page(&pool).await;
+    if let Some(condition) = stored_condition {
+        sqlx::query("UPDATE programs SET eligibility_condition = $2 WHERE id = $1")
+            .bind(program)
+            .bind(condition)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
     // Shown first (the evidence job confirmed it), then held.
     for sql in [
         "UPDATE program_source_holds SET resolved_at = now(), resolution = 'confirmed_unchanged'
@@ -2294,14 +2355,25 @@ async fn brand_scope_offer_returns_after_hold() {
     backdate(&pool, c).await;
     pass(&pool, Mode::Live, &[c]).await;
     super::TEST_DOOR_LANES.with(|lanes| *lanes.borrow_mut() = None);
+    let active: bool = sqlx::query_scalar("SELECT is_active FROM programs WHERE id = $1")
+        .bind(program)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    if stored_condition.is_some() {
+        assert_ne!(last(&pool, c).await.0, "published");
+        assert!(!active, "a page line in the condition is not ours to show");
+        drop_door_page(&pool, &f, program).await;
+        return;
+    }
     assert_eq!(
         last(&pool, c).await.0,
         "published",
         "{:?}",
         last(&pool, c).await
     );
-    let (active, condition): (bool, Option<String>) =
-        sqlx::query_as("SELECT is_active, eligibility_condition FROM programs WHERE id = $1")
+    let condition: Option<String> =
+        sqlx::query_scalar("SELECT eligibility_condition FROM programs WHERE id = $1")
             .bind(program)
             .fetch_one(&pool)
             .await
@@ -2309,9 +2381,9 @@ async fn brand_scope_offer_returns_after_hold() {
     assert!(active, "restored by the publish gate");
     assert_eq!(
         condition.as_deref(),
-        Some("SK텔레콤 휴대폰 이용 고객 · 대상: T 멤버십 할인형 고객")
+        Some("SK텔레콤 휴대폰 이용 고객 · 세부 조건은 공식 페이지에서 확인")
     );
-    retire(&pool, &f).await;
+    drop_door_page(&pool, &f, program).await;
 }
 
 /// Code review H-8: the weekly audit reads a door page's programme under
@@ -2344,7 +2416,7 @@ async fn weekly_audit_reads_brand_scope_offer() {
         (1, 0, 0),
         "{summary:?}"
     );
-    retire(&pool, &f).await;
+    drop_door_page(&pool, &f, program).await;
 }
 
 // ── F4: every hold class has one exit, through one queue ─────────────────

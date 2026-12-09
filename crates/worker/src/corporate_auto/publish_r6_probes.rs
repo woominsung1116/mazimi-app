@@ -23,7 +23,7 @@ use crate::corporate_auto::evidence::visible_text;
         let programme = PublicProgramme {
             program_type: "corporate_benefit".into(),
             title: korean_title(brand, &offer).map_err(|r| format!("title:{r}"))?,
-            summary: Some(display.clone()),
+            summary: Some(korean_summary(&offer).map_err(|r| format!("summary:{r}"))?),
             official_url: Some("https://shop.example.com/student".into()),
             application_method: None,
             eligibility_condition: None,
@@ -50,6 +50,7 @@ use crate::corporate_auto::evidence::visible_text;
             &programme,
             &offer,
             &quotes,
+            &display,
             html,
             &visible_text(html),
             "https://shop.example.com/student",

@@ -13,6 +13,8 @@ import type { IncomeMedianBand, MaritalStatus } from "./optionalAnswers";
 import { useAuthStore } from "../store/auth";
 import type { BenefitGuidance, AssistantBriefing, AssistantBundle, AssistantScenario, AssistantSearch, AssistantTopic, BenefitComparison } from './assistantTypes';
 import type { AgentConversation, AgentConversationSummary, AgentRun, AgentStatus, Decision, ProactiveSettings, StartedRun } from './agentTypes';
+import type { AiTrainingConsent, AiTrainingConsentDecision } from './aiTrainingConsent';
+import type { ExternalInfo } from './externalInfo';
 
 import { API_BASE_URL } from "./apiBaseUrl";
 import { GENERIC_NOT_FOUND, errorCopy } from "./errorCopy";
@@ -291,6 +293,10 @@ export function summaryLine(program: { summary?: string | null; summary_display?
 export interface SavedProgram extends ApiProgram {
   /** Still in the public catalogue; false = 마감·종료 (the detail page would 404). */
   available: boolean;
+  /** No longer provided at all (a general financial product, 금융 콘텐츠 운영 E안); absent on older servers. */
+  withheld?: boolean;
+  /** The approved official page a withheld row points to instead of its detail. */
+  external_info?: ExternalInfo;
   effective_deadline: string | null;
 }
 
@@ -584,6 +590,9 @@ export interface ApplicationDetail {
   /** List only: the programme's provider and cleaned summary (신청 이력 card 34068:3827 / 3831). */
   provider_name?: string | null;
   summary_display?: string | null;
+  /** No longer provided (금융 콘텐츠 운영 E안): the record stays, without the programme's content. */
+  withheld?: boolean;
+  external_info?: ExternalInfo;
 }
 
 /** GET /api/v1/my/applications (user identity from JWT) */
@@ -680,7 +689,8 @@ export interface CorporateCategoryCounts {
 }
 
 export const api = {
-  deleteAccount: (): Promise<{ deleted: boolean }> => request("/api/v1/auth/me", { method: "DELETE", body: JSON.stringify({ confirmation: "회원 탈퇴" }) }),
+  /** `appleAuthorizationCode`: an Apple account's fresh code, so the server can revoke the app's Apple grant. */
+  deleteAccount: (appleAuthorizationCode?: string): Promise<{ deleted: boolean }> => request("/api/v1/auth/me", { method: "DELETE", body: JSON.stringify(appleAuthorizationCode ? { confirmation: "회원 탈퇴", apple_authorization_code: appleAuthorizationCode } : { confirmation: "회원 탈퇴" }) }),
   /** Revokes the rotating refresh token, which is the credential itself. Never refreshes: ending a session must not mint one. */
   /** Revokes the refresh token; with `pushToken`, also removes this device's push row. */
   logout: (refreshToken: string, pushToken?: string | null): Promise<unknown> => request("/api/v1/auth/logout", { method: "POST", body: JSON.stringify(pushToken ? { refresh_token: refreshToken, push_token: pushToken } : { refresh_token: refreshToken }), skipRefresh: true }),
@@ -789,6 +799,9 @@ export const api = {
   getAgentProactive: (): Promise<{ settings: ProactiveSettings; quiet_hours: string; note: string }> => request('/api/v1/assistant/agent/proactive'),
   saveAgentProactive: (settings: ProactiveSettings): Promise<{ settings: ProactiveSettings }> =>
     request('/api/v1/assistant/agent/proactive', { method: 'PUT', body: JSON.stringify(settings) }),
+  getAiTrainingConsent: (signal?: AbortSignal): Promise<AiTrainingConsent> => request('/api/v1/my/ai-training-consent', { signal }),
+  saveAiTrainingConsent: (decision: AiTrainingConsentDecision): Promise<AiTrainingConsent> =>
+    request('/api/v1/my/ai-training-consent', { method: 'PUT', body: JSON.stringify(decision) }),
   /** Cross-programme search from one question. Rules only, no profile change. */
   searchAssistant: (question: string, signal?: AbortSignal): Promise<AssistantSearch> =>
     request('/api/v1/assistant/search', { method: 'POST', signal, body: JSON.stringify({ question }) }),

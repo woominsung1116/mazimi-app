@@ -7,6 +7,7 @@ import { programTypeLabel } from "@/lib/displayLabels";
 import DeadlineBadge from "@/components/DeadlineBadge";
 import { effectiveDeadline } from "@/lib/deadline";
 import BookmarkButton from "@/components/BookmarkButton";
+import { safeHttpsUrl } from "@/lib/safeUrl";
 
 export default function SavedPage() {
   const [saved, setSaved] = useState<SavedProgram[]>([]);
@@ -64,6 +65,9 @@ export default function SavedPage() {
         <div className="space-y-3">
           {saved.map((program) => {
             const deadline = effectiveDeadline(program);
+            // No longer provided (금융 콘텐츠 운영 E안): its approved official page instead of the detail.
+            const official = program.withheld && program.external_info ? program.external_info : null;
+            const officialUrl = official ? safeHttpsUrl(official.url) : null;
             const body = (
               <>
                 <div className="flex items-center gap-2 mb-1">
@@ -79,9 +83,11 @@ export default function SavedPage() {
                   )}
                 </div>
                 <p className="font-semibold text-gray-900 truncate">{displayTitle(program)}</p>
-                <p className="text-sm text-gray-500 mt-0.5">{program.provider_name || program.company_name}</p>
+                {official ? null : <p className="text-sm text-gray-500 mt-0.5">{program.provider_name || program.company_name}</p>}
                 <p className="text-sm font-medium text-teal-600 mt-1">
-                  {program.available === false
+                  {official
+                    ? `더 이상 제공하지 않는 상품이에요. ${official.institution} ‘${official.button_label}’에서 확인해 주세요.`
+                    : program.available === false
                     ? "마감되었거나 종료된 혜택이에요. 저장 목록에는 남겨 둘게요."
                     : formatBenefit(program)}
                 </p>
@@ -94,7 +100,11 @@ export default function SavedPage() {
               >
                 <div className="flex items-start justify-between gap-3">
                   {/* A closed or retired programme has no detail page: no link to a 404. */}
-                  {program.available === false ? (
+                  {officialUrl ? (
+                    <a href={officialUrl} target="_blank" rel="noopener noreferrer" className="flex-1 min-w-0">
+                      {body}
+                    </a>
+                  ) : program.available === false ? (
                     <div className="flex-1 min-w-0">{body}</div>
                   ) : (
                     <Link href={`/programs/${program.id}`} className="flex-1 min-w-0">

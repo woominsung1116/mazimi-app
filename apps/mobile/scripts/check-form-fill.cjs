@@ -442,3 +442,88 @@ test('a two-digit year part prints 26 after a printed 20, never 2026', () => {
   // Templates without parts are unchanged.
   assert.equal(F.parseTemplate({ ...raw, fields: [{ ...raw.fields[0], part: undefined }] }, hash, 'pdf').fields[0].part, undefined);
 });
+
+test('the saved birth date fills a 생년월일 box in the format the form prints; a birth year alone never does', () => {
+  const withDate = ctx({ profile: { school_name: '부산대학교', school_year: 3, birth_year: 2003, birth_date: '2003-04-09' } });
+  const s = F.suggest(field('b', '생년월일'), withDate);
+  assert.deepEqual(s, { value: '2003.04.09', source: 'profile', sourceLabel: '마지미 프로필' });
+  assert.equal(F.hintFor(field('b', '생년월일'), withDate), null, 'no "year only" hint once the full date is saved');
+  // The printed label states the format: it wins over the template's default.
+  const cases = {
+    '생년월일(YYYY-MM-DD)': '2003-04-09', '생년월일 (yyyy.mm.dd)': '2003.04.09', '생년월일(6자리)': '030409',
+    '출생일 (0000년 00월 00일)': '2003년 04월 09일', '생년월일(YYYY. MM. DD.)': '2003. 04. 09.',
+  };
+  for (const [label, value] of Object.entries(cases)) assert.equal(F.suggest(field('b', label, { format: 'YYYY.MM.DD' }), withDate).value, value, label);
+  assert.equal(F.suggest(field('b', '생년월일', { format: 'YYYY년 MM월 DD일' }), withDate).value, '2003년 04월 09일', 'template format when the label states none');
+  assert.equal(F.dateFormatOf({ label: '생년월일' }), 'YYYY.MM.DD');
+  // 작성일 follows the same rule.
+  assert.equal(F.suggest(field('d', '작성일(YYYY-MM-DD)'), withDate).value, '2026-10-12');
+  // Never a made-up date: a malformed or partial stored value suggests nothing.
+  for (const bad of ['2003', '2003-13-01', '2003-02-30', ' ', null]) {
+    assert.equal(F.suggest(field('b', '생년월일'), ctx({ profile: { birth_year: 2003, birth_date: bad } })), null, String(bad));
+  }
+  // 년/월/일 boxes of the birth date take their parts and confirm together; another date's parts do not.
+  const part = (id, p, mapping, x) => ({ id, page: 0, rect: { x, y: 0.1, w: 0.04, h: 0.02 }, type: 'text', label: `생년월일 ${p}`, mapping, required: true, part: p });
+  const boxes = [part('by', 'year4', 'birth_date', 0.1), part('bm', 'month', 'birth_date', 0.2), part('bd', 'day', 'birth_date', 0.3), part('ay', 'year4', 'application_date', 0.5)];
+  assert.deepEqual(boxes.slice(0, 3).map(b => F.suggest(b, withDate).value), ['2003', '04', '09']);
+  let state = F.initialState(boxes, withDate);
+  state = F.confirmSuggestion(state, boxes[0], boxes);
+  assert.deepEqual(['by', 'bm', 'bd', 'ay'].map(id => state[id].status), ['confirmed', 'confirmed', 'confirmed', 'suggested']);
+  // Another person's 생년월일 gets nothing.
+  assert.equal(F.suggest(field('p', '보호자 생년월일'), withDate), null);
+});
+
+test('학년 is suggested only while the user is not a graduate; a typed value is never replaced', () => {
+  for (const [status, value] of [[null, '3'], ['enrolled', '3'], ['on_leave', '3'], ['graduated', null], ['졸업', null]]) {
+    const s = F.suggest(field('g', '학년'), ctx({ profile: { school_name: '부산대학교', school_year: 3, enrollment_status: status } }));
+    assert.equal(s?.value ?? null, value, String(status));
+  }
+  // What the user typed stays when the draft is built again around it: suggestions only fill empty boxes at load,
+  // and a chat value never lands on a box the user confirmed (applyChatValues only proposes).
+  const fields = [field('n', '성명'), field('b', '생년월일')];
+  const withDate = ctx({ profile: { birth_year: 2003, birth_date: '2003-04-09' } });
+  let state = F.initialState(fields, withDate);
+  state = setV(state, fields[1], '2003.04.10');
+  assert.equal(state.b.status, 'confirmed');
+  assert.equal(plain(state.b), '2003.04.10');
+  assert.equal(F.confirmSuggestion(state, fields[1], fields).b.value.value, '2003.04.10');
+});
+
+test('profile values go into the first box of their kind only; a birth date never goes into a 20[ ]년 group', () => {
+  const withDate = ctx({ profile: { school_name: '부산대학교', school_year: 3, birth_year: 1999, birth_date: '1999-04-09' } });
+  const at = (id, label, y, extra = {}) => ({ ...field(id, label, extra), rect: { x: 0.1, y, w: 0.3, h: 0.03 } });
+  // A household table: the applicant's row first, then members' rows with the same labels.
+  const household = [at('b1', '생년월일', 0.1), at('s1', '학교명', 0.15), at('b2', '생년월일', 0.3), at('b3', '생년월일', 0.4), at('s2', '학교명', 0.45), at('d1', '작성일', 0.8), at('d2', '작성일', 0.9)];
+  // Given out of order: reading order decides which box is first.
+  const state = F.initialState([...household].reverse(), withDate);
+  assert.equal(plain(state.b1), '1999.04.09');
+  assert.equal(plain(state.s1), '부산대학교');
+  for (const id of ['b2', 'b3', 's2']) assert.equal(state[id].status, 'empty', id);
+  // Today's date is not a profile value: every 작성일 box keeps it.
+  assert.equal(state.d1.status, 'suggested'); assert.equal(state.d2.status, 'suggested');
+  // 년/월/일 groups: the first group only; a group with a two-digit year box gets nothing at all.
+  const part = (id, p, y, x) => ({ id, page: 0, rect: { x, y, w: 0.04, h: 0.02 }, type: 'text', label: `생년월일 ${p}`, mapping: 'birth_date', required: true, part: p });
+  const two = [part('y2', 'year2', 0.1, 0.1), part('m2', 'month', 0.1, 0.2), part('dd2', 'day', 0.1, 0.3)];
+  let s = F.initialState(two, withDate);
+  for (const f of two) assert.equal(s[f.id].status, 'empty', `${f.id}: "20"+"99" is not 1999`);
+  assert.equal(F.suggest(two[0], withDate), null);
+  const groups = [part('y4', 'year4', 0.1, 0.1), part('m4', 'month', 0.1, 0.2), part('d4', 'day', 0.1, 0.3), part('y5', 'year4', 0.5, 0.1), part('m5', 'month', 0.5, 0.2), part('d5', 'day', 0.5, 0.3)];
+  s = F.initialState(groups, withDate);
+  assert.deepEqual(['y4', 'm4', 'd4'].map(id => plain(s[id])), ['1999', '04', '09']);
+  for (const id of ['y5', 'm5', 'd5']) assert.equal(s[id].status, 'empty', id);
+});
+
+test('a two-digit year typed into a 4-digit birth year box takes the past century; 8자리 prints YYYYMMDD', () => {
+  const today = new Date('2026-10-11T16:30:00Z');
+  assert.equal(F.normalizePart('99', 'year4', true, today), '1999');
+  assert.equal(F.normalizePart('03', 'year4', true, today), '2003');
+  assert.equal(F.normalizePart('26', 'year4', true, today), '2026');
+  assert.equal(F.normalizePart('99', 'year4'), '2099', 'other dates keep 20xx');
+  const box = { id: 'by', page: 0, rect: { x: 0.1, y: 0.1, w: 0.04, h: 0.02 }, type: 'text', label: '생년월일 연도', mapping: 'birth_date', required: true, part: 'year4' };
+  assert.equal(setV({}, box, '99').by.value.value, '1999');
+  assert.equal(setV({}, box, '85').by.value.value, '1985');
+  const withDate = ctx({ profile: { birth_year: 1999, birth_date: '1999-04-09' } });
+  for (const label of ['생년월일(8자리)', '생년월일 (YYYYMMDD)']) assert.equal(F.suggest(field('b', label), withDate).value, '19990409', label);
+  assert.equal(F.suggest(field('b', '생년월일(6자리)'), withDate).value, '990409');
+  assert.equal(F.dateFormatOf({ label: '생년월일(yyyymmdd)' }), 'YYYYMMDD');
+});

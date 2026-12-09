@@ -936,6 +936,85 @@ pub async fn seed_issuer_evidence(pool: &PgPool) -> Result<u64> {
     Ok(inserted)
 }
 
+/// The 2026-12-09 rewrite of the published offers
+/// (`20261209600001_corporate_published_23_fixes.sql`): its `$spec$` JSON,
+/// one entry per offer. The migration is the one source; the worker reads
+/// the page sentences each shown text rests on from it.
+pub fn curated_fixes_20261209() -> &'static [Value] {
+    static SPEC: LazyLock<Vec<Value>> = LazyLock::new(|| {
+        let sql = include_str!(
+            "../../../../infra/migrations/20261209600001_corporate_published_23_fixes.sql"
+        );
+        let start = sql.find("$spec$").expect("spec start") + "$spec$".len();
+        let end = start + sql[start..].find("$spec$").expect("spec end");
+        serde_json::from_str(&sql[start..end]).expect("spec is JSON")
+    });
+    &SPEC
+}
+
+/// `evidence_source` of the facts [`seed_curated_supports`] writes.
+pub const CURATED_SUPPORTS_SOURCE: &str = "curated_20261209";
+
+/// Idempotent (review 12-09 round 3 M3): every page sentence a rewritten
+/// offer's text rests on (`evidence.supports`) becomes a published fact of
+/// that programme with no baseline, which the next evidence pass adopts on
+/// the page as it reads. A sentence the page stops stating then fails like
+/// any fact: the offer is held (`evidence_failed`), its page re-extracted,
+/// and a curated row waits for a person (`curated_review`). A support marked
+/// `"fact": false` (page chrome such as a button label) stays internal
+/// evidence only. Only a row the
+/// migration rewrote (its backup key exists) that is still curated and not
+/// retired, closed or opted out gets them.
+pub async fn seed_curated_supports(conn: &mut sqlx::PgConnection) -> Result<u64> {
+    let read_on = NaiveDate::from_ymd_opt(2026, 12, 9).expect("valid date");
+    let day = read_on + chrono::Duration::days(AUDIT_ADOPTION_DAYS);
+    let adopt_before = Utc.from_utc_datetime(&day.and_hms_opt(0, 0, 0).expect("midnight"));
+    let mut inserted = 0;
+    for fix in curated_fixes_20261209() {
+        let Some(supports) = fix["evidence"]["supports"].as_array() else {
+            continue;
+        };
+        let (Some(key), Some(id)) = (
+            fix["key"].as_str(),
+            fix["id"].as_str().and_then(|id| id.parse::<Uuid>().ok()),
+        ) else {
+            continue;
+        };
+        let eligible: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM programs p
+                 WHERE p.id = $1 AND p.normalized_payload->>'display' = 'curated'
+                   AND p.retirement_reason IS NULL AND p.program_status <> 'closed'
+                   AND EXISTS (SELECT 1 FROM corporate_audit_fix_backup b WHERE b.fix_key = $2)
+                   AND NOT EXISTS (SELECT 1 FROM program_source_holds h
+                                   WHERE h.program_id = p.id AND h.resolved_at IS NULL
+                                     AND h.hold_reason = 'publisher_optout'))",
+        )
+        .bind(id)
+        .bind(format!("20261209:{key}"))
+        .fetch_one(&mut *conn)
+        .await?;
+        if !eligible {
+            continue;
+        }
+        for sentence in supports
+            .iter()
+            .filter(|s| s["fact"].as_bool() != Some(false))
+            .filter_map(|s| s["sentence"].as_str())
+        {
+            inserted += insert_seed_fragment_from(
+                &mut *conn,
+                id,
+                sentence,
+                adopt_before,
+                CURATED_SUPPORTS_SOURCE,
+            )
+            .await?;
+        }
+    }
+    Ok(inserted)
+}
+
 /// Inserts one audit fragment as evidence unless it is already there or a
 /// live relocation or applied update replaced it (it is then in some fact's
 /// `anchors.origin_quote` / `previous_quotes`): re-inserting it would bring
@@ -950,7 +1029,7 @@ async fn insert_seed_fragment(
 }
 
 async fn insert_seed_fragment_from(
-    pool: &PgPool,
+    pool: impl sqlx::PgExecutor<'_>,
     program_id: Uuid,
     fragment: &str,
     adopt_before: DateTime<Utc>,
@@ -1225,6 +1304,13 @@ pub(crate) async fn run_with_publish(
         info!(
             event = "corporate_evidence.issuer_seeded",
             issuer_facts, "issuer offers' reviewed statements seeded as evidence"
+        );
+    }
+    let curated_facts = seed_curated_supports(&mut *pool.acquire().await?).await?;
+    if curated_facts > 0 {
+        info!(
+            event = "corporate_evidence.curated_seeded",
+            curated_facts, "rewritten offers' supporting page sentences seeded as evidence"
         );
     }
     let promoted = promote_monitors(pool).await?;
@@ -2786,6 +2872,55 @@ pub fn fresh_anchors(
     }
 }
 
+/// How long a curated fact re-baselined by a person's approval may wait
+/// for the evidence pass to adopt it (the pass is scheduled at once).
+pub const CURATED_ADOPT_WITHIN_DAYS: i32 = 7;
+
+/// A person approved a curated row (`display = 'curated'`) in a source
+/// review: its facts are re-baselined on the page as it reads now (window,
+/// shadow window, fingerprint and pending section dropped, a fresh adoption
+/// window, published), and its source is checked at once, so the next
+/// evidence pass adopts and confirms them instead of hiding the row again.
+/// A fact whose quote the page no longer stated at its last check
+/// (`quote_missing`) is retired, not re-published: it would fail again on
+/// the next pass and hide the approved row. Returns the facts re-baselined;
+/// with none left the caller refuses the approval.
+pub async fn rebaseline_curated(
+    tx: &mut Transaction<'_, Postgres>,
+    program_id: Uuid,
+    candidate_id: Uuid,
+) -> std::result::Result<u64, sqlx::Error> {
+    sqlx::query(
+        "UPDATE corporate_offer_facts SET status = 'retired', updated_at = now()
+         WHERE program_id = $1 AND status <> 'retired' AND last_outcome = $2",
+    )
+    .bind(program_id)
+    .bind(FactOutcome::QuoteMissing.label())
+    .execute(&mut **tx)
+    .await?;
+    let facts = sqlx::query(
+        "UPDATE corporate_offer_facts
+         SET status = 'published', window_signature = NULL, shadow_window_signature = NULL,
+             anchors = anchors - 'fingerprint' - 'pending_section',
+             adopt_before = now() + make_interval(days => $2),
+             last_outcome = NULL, updated_at = now()
+         WHERE program_id = $1 AND status <> 'retired'",
+    )
+    .bind(program_id)
+    .bind(CURATED_ADOPT_WITHIN_DAYS)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    sqlx::query(
+        "UPDATE corporate_evidence_targets SET next_check_at = now(), updated_at = now()
+         WHERE candidate_id = $1",
+    )
+    .bind(candidate_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(facts)
+}
+
 /// P2's entry point: re-baselines one stored fact from a fresh extraction
 /// ([`fresh_anchors`]). Writes only the fact's anchors; the offer returns
 /// on the next evidence pass, through the normal confirmation and restore.
@@ -3532,7 +3667,7 @@ async fn restore_confirmed(tx: &mut Transaction<'_, Postgres>, candidate_id: Uui
                AND EXISTS (SELECT 1 FROM program_source_monitors m WHERE m.program_id = p.id AND m.candidate_id = $1)
                AND NOT EXISTS (SELECT 1 FROM program_source_monitors m
                                WHERE m.program_id = p.id AND m.verification_state NOT IN ('current', 'retired'))
-               -- reverify::ONLY_OWN_FLOW_LIFTS (a publisher opt-out).
+               -- reverify::ONLY_OWN_FLOW_LIFTS (a publisher opt-out, a curated review).
                AND NOT EXISTS (SELECT 1 FROM program_source_holds o
                                WHERE o.program_id = p.id AND o.resolved_at IS NULL
                                  AND o.hold_reason = ANY($2))
