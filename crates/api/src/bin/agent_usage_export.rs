@@ -79,6 +79,12 @@ async fn main() -> anyhow::Result<()> {
     let mut stdin = std::io::stdin().lock();
     let config = DatabaseConfig::from_env(PoolRole::OneShot)?;
     let pool = connect_database(&config).await?;
+    eprintln!(
+        "agent-usage-export: runs from {} on (the policy's training start)",
+        api::training_export::training_start(&pool)
+            .await?
+            .to_rfc3339()
+    );
     match mode {
         Mode::Count(from) => println!("{}", api::training_export::count(&pool, from).await?),
         Mode::Export(from) => {

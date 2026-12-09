@@ -138,8 +138,6 @@ pub fn line(row: Row) -> Value {
     })
 }
 
-/// Consented runs created at or after `since`, oldest first. `salt` makes
-/// the account number differ from every other export.
 /// The training start as SQL, the instant bound at `$param`.
 fn training_from(param: u8) -> String {
     format!(
@@ -147,6 +145,16 @@ fn training_from(param: u8) -> String {
     )
 }
 
+/// The training start this connection applies.
+pub async fn training_start(pool: &PgPool) -> Result<DateTime<Utc>, sqlx::Error> {
+    sqlx::query_scalar(&format!("SELECT {}", training_from(1)))
+        .bind(privacy_policy::assistant_training_from())
+        .fetch_one(pool)
+        .await
+}
+
+/// Consented runs created at or after `since`, oldest first. `salt` makes
+/// the account number differ from every other export.
 pub async fn rows(
     pool: &PgPool,
     since: DateTime<Utc>,

@@ -452,6 +452,21 @@ async fn nothing_is_asked_recorded_or_exported_before_the_policy_takes_effect() 
         all[1..].to_vec(),
         "a stored line from before the start leaves"
     );
+    // The count applies the start too: from tomorrow on there is nothing yet.
+    let tomorrow = (Utc::now() + Duration::days(1))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    let future = pool_from(&tomorrow).await;
+    let counted = api::training_export::count(&future, since).await.unwrap();
+    assert_eq!(counted["consented_runs"], 0, "{counted}");
+    assert_eq!(counted["consented_users"], 0, "{counted}");
+    let start = api::training_export::training_start(&future).await.unwrap();
+    assert_eq!(start.format("%Y-%m-%dT%H:%M:%SZ").to_string(), tomorrow);
+    let counted = api::training_export::count(&late, since).await.unwrap();
+    assert!(
+        counted["consented_runs"].as_i64().unwrap() >= 1,
+        "{counted}"
+    );
 }
 
 /// One run of `user`, `ago` before now.
