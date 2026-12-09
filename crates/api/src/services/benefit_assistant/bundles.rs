@@ -189,6 +189,7 @@ pub(crate) fn profile_input(p: UserProfile) -> Option<ProfileInput> {
         card_issuers: p.card_issuers,
         pay_apps: p.pay_apps,
         gender: p.gender,
+        military_status: p.military_status,
     })
 }
 pub async fn build(pool: &PgPool, user: Uuid, scenario: Scenario) -> Result<Bundle, Error> {

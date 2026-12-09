@@ -24,9 +24,9 @@ pub async fn get_dashboard(
             .await
             .map_err(db_err)?;
 
-    // Applying count (states: applying, applied, waiting)
+    // Applying count (states: applying, applied, waiting), hidden records excluded
     let applying_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM user_program_states WHERE user_id = $1 AND state IN ('applying','applied','waiting')",
+        "SELECT COUNT(*) FROM user_program_states WHERE user_id = $1 AND state IN ('applying','applied','waiting') AND hidden_at IS NULL",
     )
     .bind(user_id)
     .fetch_one(&pool)

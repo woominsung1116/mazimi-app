@@ -145,7 +145,7 @@ pub async fn start(
     }
     let journey:Journey=sqlx::query_as(&format!("INSERT INTO application_journeys(user_id,program_id,plan_revision,channel,snapshot) VALUES($1,$2,$3,$4,$5) ON CONFLICT(user_id,program_id) DO UPDATE SET id=gen_random_uuid(),plan_revision=EXCLUDED.plan_revision,channel=EXCLUDED.channel,snapshot=EXCLUDED.snapshot,outcome='checking',handoff_at=now(),reported_at=NULL,receipt_reference=NULL,updated_at=now() RETURNING {COLUMNS}"))
         .bind(user.id).bind(id).bind(&plan.revision).bind(channel.id).bind(snapshot).fetch_one(&mut *tx).await.map_err(crate::errors::internal_error)?;
-    sqlx::query("UPDATE user_program_states SET state='applying',updated_at=now() WHERE user_id=$1 AND program_id=$2")
+    sqlx::query("UPDATE user_program_states SET state='applying',hidden_at=NULL,updated_at=now() WHERE user_id=$1 AND program_id=$2")
         .bind(user.id).bind(id).execute(&mut *tx).await.map_err(crate::errors::internal_error)?;
     sqlx::query("INSERT INTO user_program_state_history(user_id,program_id,state,memo) VALUES($1,$2,'applying','신청 준비를 저장함. 기관 접수 완료 여부는 아직 확인되지 않음')")
         .bind(user.id).bind(id).execute(&mut *tx).await.map_err(crate::errors::internal_error)?;
@@ -251,7 +251,7 @@ pub async fn report(
         sqlx::query("UPDATE application_program_snapshots SET program=$3,capture_reason='handoff_report',submitted=true WHERE user_id=$1 AND program_id=$2 AND NOT submitted")
             .bind(user.id).bind(id).bind(&previous.snapshot["program"])
             .execute(&mut *tx).await.map_err(crate::errors::internal_error)?;
-        sqlx::query("UPDATE user_program_states SET state='applied',applied_at=COALESCE(applied_at,now()),updated_at=now() WHERE user_id=$1 AND program_id=$2")
+        sqlx::query("UPDATE user_program_states SET state='applied',applied_at=COALESCE(applied_at,now()),hidden_at=NULL,updated_at=now() WHERE user_id=$1 AND program_id=$2")
             .bind(user.id).bind(id).execute(&mut *tx).await.map_err(crate::errors::internal_error)?;
     }
     let history_status = if input.outcome == "reported_applied" {

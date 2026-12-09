@@ -272,6 +272,15 @@ fn normalize_optional_answers(input: &mut ProfileInput) -> Result<(), Error> {
             ));
         }
     }
+    if let Some(status) = input.military_status.as_deref() {
+        if !mazimi_core::models::MILITARY_STATUSES.contains(&status) {
+            return Err(field_error(
+                "군 복무 여부는 목록에서 선택해 주세요.",
+                "military_status",
+                "invalid",
+            ));
+        }
+    }
     Ok(())
 }
 

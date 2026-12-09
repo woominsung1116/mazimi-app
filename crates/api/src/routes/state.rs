@@ -38,6 +38,12 @@ pub struct UpdateStatusRequest {
     pub memo: Option<String>,
 }
 
+/// Body for PUT /api/v1/my/applications/{program_id}/hidden
+#[derive(Debug, Deserialize)]
+pub struct HiddenRequest {
+    pub hidden: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct StateHistoryEntry {
     pub state: String,
@@ -76,6 +82,27 @@ pub struct ApplicationDetail {
     pub withheld: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub external_info: Option<&'static mazimi_core::external_info::ExternalInfo>,
+}
+
+/// One 신청 이력 card: the record plus the programme facts the card shows,
+/// each as the catalogue and the detail page serve it. Empty for a
+/// programme no longer provided.
+#[derive(Debug, Serialize)]
+pub struct ApplicationListItem {
+    #[serde(flatten)]
+    pub detail: ApplicationDetail,
+    /// `field_category` of the catalogue list.
+    pub category: Option<String>,
+    /// The detail page's region line (`programRegionsLabel`): none for a
+    /// school's own offer or an unrecorded region list.
+    pub region_label: Option<String>,
+    /// `deadline_date` of the detail page.
+    pub deadline: Option<chrono::NaiveDate>,
+    /// The current stage of `GET /programs/{id}/progress`; none when every
+    /// stage is done.
+    pub stage_label: Option<&'static str>,
+    /// Names of the detail page's `required_documents`.
+    pub required_documents: Vec<String>,
 }
 
 // ── Helpers ──
@@ -176,6 +203,25 @@ async fn record_history(
     Ok(())
 }
 
+/// A programme row of the list with its stored field category.
+#[derive(sqlx::FromRow)]
+struct ListedProgram {
+    #[sqlx(flatten)]
+    program: mazimi_core::models::Program,
+    field_category: Option<String>,
+}
+
+/// The detail page's region line (`programRegionsLabel` in the app): none
+/// for a school's own offer, whose region says nothing about eligibility,
+/// or for an unrecorded region list.
+fn region_label(program: &mazimi_core::models::Program) -> Option<String> {
+    if program.program_type == "campus_benefit" {
+        return None;
+    }
+    let regions = program.regions.as_ref()?;
+    mazimi_core::regions_display(regions.iter().map(String::as_str))
+}
+
 // ── Handlers ──
 
 /// The withheld reason of a programme's source (`withheld_program_sources`,
@@ -261,6 +307,7 @@ pub async fn upsert_state(
             memo       = EXCLUDED.memo,
             applied_at = COALESCE(user_program_states.applied_at, EXCLUDED.applied_at),
             result_at  = COALESCE(user_program_states.result_at, EXCLUDED.result_at),
+            hidden_at  = NULL,
             updated_at = now()
         RETURNING *
         "#,
@@ -288,8 +335,8 @@ pub async fn upsert_state(
 
 /// GET /api/v1/my/applications
 ///
-/// Returns all programs the user has a status for, with program title and
-/// per-entry state-change history.
+/// Returns all programs the user has a status for and has not hidden, with
+/// program title and per-entry state-change history.
 /// The authenticated user's ID is taken from the JWT.
 pub async fn list_applications(
     auth_user: AuthUser,
@@ -326,7 +373,7 @@ pub async fn list_applications(
             (SELECT w.reason FROM withheld_program_sources w WHERE w.source_type = p.source_type) AS withheld_reason
         FROM   user_program_states ups
         JOIN   programs p ON p.id = ups.program_id
-        WHERE  ups.user_id = $1
+        WHERE  ups.user_id = $1 AND ups.hidden_at IS NULL
         ORDER  BY ups.updated_at DESC
         "#,
     )
@@ -365,7 +412,29 @@ pub async fn list_applications(
             .await
             .map_err(db_error)?;
     let mut journey_map: HashMap<Uuid, String> = journey_rows.into_iter().collect();
-    let mut items: Vec<ApplicationDetail> = Vec::with_capacity(rows.len());
+
+    // Programme facts of the cards, read once for every row.
+    let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
+    let programs = sqlx::query_as::<_, ListedProgram>(&format!(
+        "SELECT {}, field_category FROM programs WHERE id = ANY($1)",
+        super::programs::PROGRAM_COLUMNS
+    ))
+    .bind(&ids)
+    .fetch_all(&pool)
+    .await
+    .map_err(db_error)?;
+    let mut connection = pool.acquire().await.map_err(db_error)?;
+    let listed: Vec<&mazimi_core::models::Program> =
+        programs.iter().map(|row| &row.program).collect();
+    let mut documents = crate::services::required_documents::names(&mut connection, &listed)
+        .await
+        .map_err(db_error)?;
+    let mut program_map: HashMap<Uuid, ListedProgram> = programs
+        .into_iter()
+        .map(|row| (row.program.id, row))
+        .collect();
+
+    let mut items: Vec<ApplicationListItem> = Vec::with_capacity(rows.len());
     for (
         program_id,
         program_title,
@@ -386,26 +455,64 @@ pub async fn list_applications(
         let history = history_map.remove(&program_id).unwrap_or_default();
         let submission_check = journey_map.remove(&program_id);
         let (display_status, display_label) = display_status(&state, submission_check.as_deref());
-        items.push(ApplicationDetail {
-            program_id,
-            program_title,
-            current_status: state,
-            memo,
-            applied_at,
-            result_at,
-            updated_at,
-            history,
-            submission_check,
-            display_status,
-            display_label,
-            provider_name: provider_name.filter(|_| !withheld),
-            summary_display: if withheld {
-                None
-            } else {
-                mazimi_core::display_text::normalize(summary.as_deref()).display
+        let program = program_map.remove(&program_id).filter(|_| !withheld);
+        // The same stages as GET /programs/{id}/progress (none when withheld).
+        let stage_label = match program {
+            Some(_) => crate::services::application_procedure::progress(
+                &mut connection,
+                user_id,
+                program_id,
+            )
+            .await?
+            .and_then(|progress| {
+                mazimi_core::application_procedure::stages(&progress)
+                    .into_iter()
+                    .find(|stage| {
+                        stage.state == mazimi_core::application_procedure::StageState::Current
+                    })
+                    .map(|stage| stage.label)
+            }),
+            None => None,
+        };
+        let required_documents = match program {
+            Some(_) => documents.remove(&program_id).unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let (category, region_label, deadline) = match program {
+            Some(row) => (
+                row.field_category,
+                region_label(&row.program),
+                row.program.deadline_date(),
+            ),
+            None => (None, None, None),
+        };
+        items.push(ApplicationListItem {
+            detail: ApplicationDetail {
+                program_id,
+                program_title,
+                current_status: state,
+                memo,
+                applied_at,
+                result_at,
+                updated_at,
+                history,
+                submission_check,
+                display_status,
+                display_label,
+                provider_name: provider_name.filter(|_| !withheld),
+                summary_display: if withheld {
+                    None
+                } else {
+                    mazimi_core::display_text::normalize(summary.as_deref()).display
+                },
+                withheld,
+                external_info,
             },
-            withheld,
-            external_info,
+            category,
+            region_label,
+            deadline,
+            stage_label,
+            required_documents,
         });
     }
 
@@ -413,6 +520,38 @@ pub async fn list_applications(
         "total": items.len(),
         "items": items,
     })))
+}
+
+/// PUT /api/v1/my/applications/{program_id}/hidden
+///
+/// Hides the user's record from the list (`{"hidden": true}`) or shows it
+/// again (`false`). 204; 404 when the user has no record for the programme.
+/// A hidden record keeps its status and history; a new status shows it.
+pub async fn set_hidden(
+    auth_user: AuthUser,
+    State(pool): State<PgPool>,
+    Path(program_id): Path<Uuid>,
+    Json(payload): Json<HiddenRequest>,
+) -> Result<StatusCode, (StatusCode, Json<Value>)> {
+    let updated = sqlx::query(
+        "UPDATE user_program_states
+         SET hidden_at = CASE WHEN $3 THEN COALESCE(hidden_at, now()) END
+         WHERE user_id = $1 AND program_id = $2",
+    )
+    .bind(auth_user.id)
+    .bind(program_id)
+    .bind(payload.hidden)
+    .execute(&pool)
+    .await
+    .map_err(db_error)?
+    .rows_affected();
+    if updated == 0 {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "Application status not found" })),
+        ));
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// GET /api/v1/my/applications/{program_id}
@@ -592,6 +731,7 @@ pub(crate) async fn record_status_on(
                 state      = EXCLUDED.state,
                 memo       = EXCLUDED.memo,
                 applied_at = COALESCE(user_program_states.applied_at, now()),
+                hidden_at  = NULL,
                 updated_at = now()
             RETURNING state, memo, applied_at, result_at, updated_at
             "#
@@ -604,6 +744,7 @@ pub(crate) async fn record_status_on(
                 state     = EXCLUDED.state,
                 memo      = EXCLUDED.memo,
                 result_at = COALESCE(user_program_states.result_at, now()),
+                hidden_at = NULL,
                 updated_at = now()
             RETURNING state, memo, applied_at, result_at, updated_at
             "#
@@ -615,6 +756,7 @@ pub(crate) async fn record_status_on(
             ON CONFLICT (user_id, program_id) DO UPDATE SET
                 state      = EXCLUDED.state,
                 memo       = EXCLUDED.memo,
+                hidden_at  = NULL,
                 updated_at = now()
             RETURNING state, memo, applied_at, result_at, updated_at
             "#

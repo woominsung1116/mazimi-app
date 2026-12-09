@@ -1750,6 +1750,7 @@ mod tests {
             card_issuers: None,
             pay_apps: None,
             gender: None,
+            military_status: None,
         }
     }
 
@@ -1887,6 +1888,7 @@ mod tests {
             card_issuers: None,
             pay_apps: None,
             gender: None,
+            military_status: None,
         }
     }
 

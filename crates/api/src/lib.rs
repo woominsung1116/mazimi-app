@@ -554,6 +554,14 @@ fn build_app_with_options(
         )
         .route("/api/v1/admin/brands", post(routes::brands::upsert_brand))
         .route(
+            "/api/v1/admin/campus-verifications",
+            get(routes::campus_verification::admin_list),
+        )
+        .route(
+            "/api/v1/admin/campus-verifications/{id}/decision",
+            post(routes::campus_verification::admin_decide),
+        )
+        .route(
             "/api/v1/admin/benefit-feeds",
             post(routes::benefit_feeds::create),
         )
@@ -842,6 +850,10 @@ fn build_app_with_options(
         )
         .route("/api/v1/my/saved", get(routes::my::get_saved))
         .route(
+            "/api/v1/my/campus-verification",
+            get(routes::campus_verification::get).post(routes::campus_verification::request),
+        )
+        .route(
             "/api/v1/my/ai-training-consent",
             get(routes::ai_training_consent::get).put(routes::ai_training_consent::put),
         )
@@ -864,6 +876,10 @@ fn build_app_with_options(
         .route(
             "/api/v1/my/applications/{program_id}",
             put(routes::state::update_application),
+        )
+        .route(
+            "/api/v1/my/applications/{program_id}/hidden",
+            put(routes::state::set_hidden),
         )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

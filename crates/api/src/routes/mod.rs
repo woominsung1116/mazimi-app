@@ -12,6 +12,7 @@ pub mod benefit_feeds;
 pub mod bookmark;
 pub mod brands;
 pub mod campus;
+pub mod campus_verification;
 pub mod condition_reviews;
 pub mod corporate_pipeline;
 pub mod dashboard;

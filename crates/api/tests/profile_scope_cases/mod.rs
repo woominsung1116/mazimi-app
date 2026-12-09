@@ -598,3 +598,63 @@ async fn holder_answers_are_kept_when_absent_and_validated() {
     assert_eq!(body["profile"]["telecom_carrier"], "skt");
     assert_eq!(body["profile"]["card_issuers"], Value::Null);
 }
+
+/// 군 복무: one of the four codes, read back by GET; a save that omits it
+/// keeps it, an explicit null clears it, any other value is a field error.
+#[tokio::test]
+async fn military_status_is_validated_kept_when_absent_and_cleared_by_null() {
+    let base = start_test_server().await;
+    let client = Client::new();
+    let (_, token, _) = create_test_user(&base).await;
+    let save = |extra: Value| {
+        let client = client.clone();
+        let token = token.clone();
+        let base = base.clone();
+        async move {
+            let mut body = json!({"birth_year": 2001, "region_code": "busan"});
+            for (k, v) in extra.as_object().unwrap() {
+                body[k] = v.clone();
+            }
+            let response = client
+                .post(format!("{base}/api/v1/profile"))
+                .bearer_auth(&token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = response.status();
+            (status, response.json::<Value>().await.unwrap())
+        }
+    };
+    let (status, body) = save(json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["profile"]["military_status"], Value::Null);
+    for code in ["none", "planned", "serving", "discharged"] {
+        let (status, body) = save(json!({"military_status": code})).await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["profile"]["military_status"], code);
+    }
+    // An installed build's save does not name it: kept.
+    let (status, body) = save(json!({"employment_status": "unemployed"})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["profile"]["military_status"], "discharged");
+    let body: Value = client
+        .get(format!("{base}/api/v1/profile"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["profile"]["military_status"], "discharged");
+    for bad in ["", "전역", "exempt", "SERVING"] {
+        let (status, reply) = save(json!({"military_status": bad})).await;
+        assert_eq!(status, 400, "{bad}: {reply}");
+        assert_eq!(reply["field"], "military_status", "{reply}");
+        assert_eq!(reply["code"], "invalid", "{reply}");
+    }
+    let (status, body) = save(json!({"military_status": null})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["profile"]["military_status"], Value::Null);
+}

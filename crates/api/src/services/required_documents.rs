@@ -121,3 +121,38 @@ pub async fn load(
         text,
     })
 }
+
+/// The item names of [`load`] for several programmes in one query (the
+/// 신청 이력 list).
+pub async fn names(
+    connection: &mut sqlx::PgConnection,
+    programs: &[&Program],
+) -> Result<std::collections::HashMap<Uuid, Vec<String>>, sqlx::Error> {
+    let ids: Vec<Uuid> = programs.iter().map(|p| p.id).collect();
+    let mut curated: std::collections::HashMap<Uuid, Vec<String>> =
+        std::collections::HashMap::new();
+    for (program_id, name) in sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT program_id, document_name FROM program_documents
+         WHERE program_id = ANY($1)
+         ORDER BY program_id, sort_order ASC, document_name ASC",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *connection)
+    .await?
+    {
+        curated.entry(program_id).or_default().push(name);
+    }
+    Ok(programs
+        .iter()
+        .map(|program| {
+            let names = curated.remove(&program.id).unwrap_or_else(|| {
+                official(program)
+                    .0
+                    .into_iter()
+                    .map(|item| item.document_name)
+                    .collect()
+            });
+            (program.id, names)
+        })
+        .collect())
+}

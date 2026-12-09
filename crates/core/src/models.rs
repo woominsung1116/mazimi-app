@@ -88,6 +88,11 @@ pub struct UserProfile {
     #[sqlx(default)]
     #[serde(default)]
     pub gender: Option<String>,
+    /// 군 복무 ([`MILITARY_STATUSES`], migration 20261210000001). `None` =
+    /// not answered. No matching rule reads it yet.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub military_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +151,10 @@ pub struct ProfileInput {
     /// answer.
     #[serde(default)]
     pub gender: Option<String>,
+    /// 군 복무 ([`MILITARY_STATUSES`]). Optional; a save that omits it keeps
+    /// the stored answer.
+    #[serde(default)]
+    pub military_status: Option<String>,
 }
 
 // ── Eligibility Rules ──
@@ -344,6 +353,9 @@ pub const TARGET_GROUPS: &[&str] = &[
 
 /// `gender` rule values, and the answers `UserProfile::gender` takes.
 pub const GENDERS: &[&str] = &["male", "female"];
+
+/// `UserProfile::military_status` answers: 해당 없음, 복무 예정, 복무 중, 전역.
+pub const MILITARY_STATUSES: &[&str] = &["none", "planned", "serving", "discharged"];
 
 impl Program {
     /// The moment the program stops being available: the earliest of the
@@ -862,6 +874,7 @@ mod tests {
             card_issuers: None,
             pay_apps: None,
             gender: None,
+            military_status: None,
         };
         assert_eq!(input.birth_year, 2000);
         assert_eq!(input.region_code, "busan");
@@ -901,6 +914,7 @@ mod tests {
             card_issuers: None,
             pay_apps: None,
             gender: None,
+            military_status: None,
         };
         let json = serde_json::to_string(&input).expect("serialize");
         let decoded: ProfileInput = serde_json::from_str(&json).expect("deserialize");
@@ -1184,6 +1198,7 @@ mod tests {
             card_issuers: None,
             pay_apps: None,
             gender: None,
+            military_status: None,
         };
         assert_eq!(profile.profile_version, 1);
         assert_eq!(profile.region_code, Some("busan".to_string()));
