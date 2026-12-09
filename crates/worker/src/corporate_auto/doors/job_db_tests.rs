@@ -695,6 +695,57 @@ async fn a_reread_rewrites_a_shown_hub_offer_from_its_row() {
     .await
     .unwrap();
     assert_eq!(until.as_deref(), Some("2099-10-31"));
+
+    // Round 4 follow-up: the same curated row hidden by vanishing from the
+    // hub and back with the same offer key is published again through the
+    // first-publish write: its text stays, its end date is the hub's.
+    due_now(&pool, id).await;
+    run_with(
+        &pool,
+        &live,
+        &serve(
+            coupang_row
+                .replace(&hub("kbcard_brand_discounts.html"), "")
+                .into_owned(),
+        ),
+        spacing(),
+        Some(&[id]),
+    )
+    .await
+    .unwrap();
+    let state = || {
+        sqlx::query_as::<_, (bool, Option<String>)>(
+            "SELECT is_active, (benefit_valid_until AT TIME ZONE 'Asia/Seoul')::date::text
+             FROM programs WHERE id = $1",
+        )
+        .bind(program)
+        .fetch_one(&pool)
+    };
+    assert!(!state().await.unwrap().0, "hidden once gone from the hub");
+    let back = page("최대 50% 할인", "2099.09.30");
+    due_now(&pool, id).await;
+    run_with(&pool, &live, &serve(back.clone()), spacing(), Some(&[id]))
+        .await
+        .unwrap();
+    age_offers(&pool, id).await;
+    publish_all(&pool, &live, &serve(back), id).await;
+    let republished: Uuid = sqlx::query_scalar(
+        "SELECT program_id FROM corporate_door_offers WHERE door_id = $1 AND redeem_brand_id = $2 AND status = 'published'",
+    )
+    .bind(id)
+    .bind(coupang)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        republished, program,
+        "the same offer key, the same programme"
+    );
+    assert_eq!(shown().await, written);
+    assert_eq!(
+        state().await.unwrap(),
+        (true, Some("2099-09-30".to_string()))
+    );
 }
 
 /// Review §4.5: a display opt-out of the redeem brand's own domain hides

@@ -21,6 +21,9 @@
 --   review lifts; that review re-baselines the facts on the page as it
 --   reads, so the next evidence pass keeps it shown. The recommendation
 --   list keeps it 확인 필요 like an auto-published offer.
+-- - Dates: curated text never states a date (an end date, a period's
+--   last day). A door re-read keeps a curated row's text and moves only
+--   benefit_valid_until, so a date in the text would go stale unseen.
 -- - Numbers: a number is written only when the planning instructions state
 --   it AND the official page read on 2026-12-09 (one plain GET, recorded per
 --   row in `evidence`: URL, time, sha256 of the response body) shows it; the
