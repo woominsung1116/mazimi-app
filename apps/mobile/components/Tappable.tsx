@@ -43,7 +43,7 @@ const Tappable = forwardRef<View, TappableProps>(function Tappable(
     ref={ref}
     {...rest}
     disabled={disabled || busy}
-    accessibilityState={{ ...accessibilityState, disabled: !!(disabled ?? accessibilityState?.disabled), busy }}
+    accessibilityState={{ ...accessibilityState, disabled: !!(disabled ?? accessibilityState?.disabled), busy: busy || !!accessibilityState?.busy }}
     onPress={press}
     style={state => [resolveStyle(state), feedback === "opacity" && state.pressed && !busy && { opacity: PRESSED_OPACITY }]}
   >
