@@ -35,7 +35,8 @@ pub struct DecisionRequest {
     pub decision: String,
 }
 
-/// The latest verified and the pending request of `user`.
+/// The latest verified and the pending request of `user`, and the latest
+/// decision when it was a rejection with nothing pending after it.
 async fn status(pool: &PgPool, user: Uuid) -> Result<Value, Error> {
     let verified = sqlx::query_as::<_, (String, String, Option<DateTime<Utc>>)>(
         "SELECT school_name, school_type, decided_at FROM campus_verifications
@@ -54,6 +55,16 @@ async fn status(pool: &PgPool, user: Uuid) -> Result<Value, Error> {
     .fetch_optional(pool)
     .await
     .map_err(crate::errors::internal_error)?;
+    let last_decision = sqlx::query_as::<_, (String, String, String, DateTime<Utc>)>(
+        "SELECT status, school_name, school_type, decided_at FROM campus_verifications
+         WHERE user_id = $1 AND status <> 'pending'
+         ORDER BY decided_at DESC LIMIT 1",
+    )
+    .bind(user)
+    .fetch_optional(pool)
+    .await
+    .map_err(crate::errors::internal_error)?;
+    let rejected = last_decision.filter(|(status, ..)| status == "rejected" && pending.is_none());
     Ok(json!({
         "verified": verified.map(|(school_name, school_type, verified_at)| json!({
             "school_name": school_name,
@@ -64,6 +75,11 @@ async fn status(pool: &PgPool, user: Uuid) -> Result<Value, Error> {
             "school_name": school_name,
             "school_type": school_type,
             "requested_at": requested_at,
+        })),
+        "rejected": rejected.map(|(_, school_name, school_type, rejected_at)| json!({
+            "school_name": school_name,
+            "school_type": school_type,
+            "rejected_at": rejected_at,
         })),
     }))
 }

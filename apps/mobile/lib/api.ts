@@ -612,11 +612,12 @@ export interface ApplicationDetail {
   required_documents?: string[];
 }
 
-/** GET /api/v1/my/campus-verification: the verified school and a pending change request (reviewed later, no OTP). */
+/** GET /api/v1/my/campus-verification: the verified school, a pending change request (reviewed later, no OTP), and the latest decision when it was a rejection with nothing pending. */
 export type CampusSchoolType = "university" | "graduate";
 export interface CampusVerification {
   verified: { school_name: string; school_type: CampusSchoolType; verified_at: string } | null;
   pending: { school_name: string; school_type: CampusSchoolType; requested_at: string } | null;
+  rejected: { school_name: string; school_type: CampusSchoolType; rejected_at: string } | null;
 }
 
 /** GET /api/v1/my/applications (user identity from JWT) */

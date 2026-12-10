@@ -73,7 +73,7 @@ async fn requests_are_validated_replaced_and_decided_by_an_admin() {
 
     assert_eq!(
         status(&client, &base, &token).await,
-        json!({"verified": null, "pending": null})
+        json!({"verified": null, "pending": null, "rejected": null})
     );
     let anonymous = client
         .get(format!("{base}/api/v1/my/campus-verification"))
@@ -199,6 +199,10 @@ async fn requests_are_validated_replaced_and_decided_by_an_admin() {
     let body = status(&client, &base, &token).await;
     assert_eq!(body["pending"], Value::Null);
     assert_eq!(body["verified"]["school_name"], "경성대학교");
+    // The rejection is shown until the next request.
+    assert_eq!(body["rejected"]["school_name"], "동아대학교");
+    assert_eq!(body["rejected"]["school_type"], "university");
+    assert!(body["rejected"]["rejected_at"].is_string());
     let school: Option<String> =
         sqlx::query_scalar("SELECT school_name FROM user_profiles WHERE user_id=$1")
             .bind(user)
@@ -206,6 +210,16 @@ async fn requests_are_validated_replaced_and_decided_by_an_admin() {
             .await
             .unwrap();
     assert_eq!(school.as_deref(), Some("경성대학교"));
+    let (code, body) = request(
+        &client,
+        &base,
+        &token,
+        json!({"school_name": "동아대학교", "school_type": "university"}),
+    )
+    .await;
+    assert_eq!(code, 201);
+    assert_eq!(body["rejected"], Value::Null);
+    assert_eq!(body["pending"]["school_name"], "동아대학교");
 }
 
 /// The requests are private (RLS forced) and leave with the account.
