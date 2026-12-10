@@ -88,7 +88,7 @@ const color = {
   closeGray: "#626A75", // hide × 176:890
   dimPopup: "#11182778", // 이어 신청 dim 172:831
   dimConsent: "#15183273", // AI 학습 동의 dim 172:847
-  navy50: "#191A5480", // disabled send 166:1620
+  navy50: "#191A5480", // disabled send 234:945
   white80: "#FFFFFFCC", // login tagline 166:1598
 } as const;
 
@@ -136,7 +136,7 @@ const text = {
   bold17: t(17, "700", 24), // header title 172:759
   bold18Tight: t(18, "700", 26), // popup title 172:831
   bold19: t(19, "700", 28), // page title 172:759
-  bold20Tight: t(20, "700", 28), // title 166:1620
+  bold20Tight: t(20, "700", 28), // title 234:945
 } as const;
 
 /** Figma DROP_SHADOW as a CSS box shadow (React Native 0.76+ and react-native-web). */
