@@ -9,7 +9,7 @@ import { AI_TRAINING_SETTING_PLACE, TRAINING_FILE_PLACE, TRAINING_FILE_REMOVAL }
 // the consent popup. Items follow what the export prints (crates/api/src/training_export.rs: FIELDS,
 // masking with assistant_provider::redact_question); its tests hold these statements to the output.
 const SECTIONS: { title: string; items: string[] }[] = [
-  { title: "처리 목적", items: ["AI 비서 모델 학습: 비서의 AI 모델을 다시 학습시켜 요청을 더 정확히 이해하게 하는 데만 씁니다."] },
+  { title: "처리 목적", items: ["AI 비서 모델 학습: 비서의 AI 모델을 다시 학습시켜 요청을 더 정확히 이해하게 하는 데 씁니다.", "답변 품질 점검과 오류 분석: 비서가 틀리게 답하거나 처리하지 못한 대화를 찾아 고치는 데 씁니다. 이 두 가지 목적 밖으로는 쓰지 않습니다."] },
   {
     title: "처리 항목",
     items: [

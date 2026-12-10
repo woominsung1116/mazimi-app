@@ -329,7 +329,7 @@ test("the privacy policy states the assistant periods and 시행일 the server a
   assert.match(policy, new RegExp(`AI 비서 학습 자료 파일\\(제9조\\): 만든 날부터 ${files}개월`));
   for (const text of [policy, detail]) assert.match(text, new RegExp(`만든 날부터 ${files}개월이 지난 파일은 \\$\\{TRAINING_FILE_REMOVAL\\} 삭제합니다`));
   // Consented chats serve model training only (review round 2, M6).
-  assert.match(policy, /평가 이용 없음\(학습에 동의한 회원의 대화도 AI 비서 모델 학습에만 씀\)/);
+  assert.match(policy, /학습에 동의한 회원의 동의 뒤 대화만 답변 품질 점검과 오류 분석에 이용/);
   assert.match(policy, /동의하지 않은 회원의 대화는 학습, 평가, 오류 분석 등 어떤 자료로도 내보내지 않으며/);
   // 2026 작성지침 생성형 AI 부록: inputs and their period, training and its opt-out, reporting an answer.
   assert.match(policy, /최대 300자를 대화 기록으로 저장하고, 제3조의 기간 동안 보관합니다/);
