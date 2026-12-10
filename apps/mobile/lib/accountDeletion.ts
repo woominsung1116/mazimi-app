@@ -5,7 +5,6 @@ import { useRouter } from "expo-router";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { clearAccountVault } from "./vault";
-import { clearResumeDismissed } from "./resumeDismissal";
 import { confirmAction, notify } from "./notify";
 import { BIRTH_DATE_MESSAGES } from "./birthDate";
 import { useAuthStore } from "@/store/auth";
@@ -39,7 +38,6 @@ export async function deleteAccount(userId: string, cache: QueryClient, { delete
   let vaultCleared = true;
   try { await clearAccountVault(userId); } catch { vaultCleared = false; }
   await useAuthStore.getState().logout(); cache.clear();
-  await clearResumeDismissed();
   return vaultCleared;
 }
 

@@ -37,7 +37,7 @@ function fixture() {
       if (name === "./districts.generated") return load("constants/districts.generated.ts");
       if (name === "./notifications") return { thisDevicePushToken: async () => deviceToken };
       if (name === "./firstSignup") return load("lib/firstSignup.ts");
-      if (name === "./resumeDismissal") return load("lib/resumeDismissal.ts");
+      if (name === "./resumeDismissal" || name === "@/lib/resumeDismissal") return load("lib/resumeDismissal.ts");
       if (name === "@react-native-async-storage/async-storage") return { default: deviceStorage, __esModule: true };
       throw new Error(`Unmocked dependency ${name}`);
     }
@@ -78,11 +78,13 @@ test("temporary refresh outage retains the session and saved conditions", async 
   assert.equal(f.store.getState().refreshToken, "refresh-fixture"); assert.equal(f.resets(), 0);
 });
 
-test("rejected refresh logs out and deletes pending application intent", async () => {
+test("rejected refresh logs out and deletes pending application intent and the 다시 보지 않기 list", async () => {
   const f = fixture(); await f.tokens.setItemAsync("mazimi_pending_application", "fixture-intent");
+  f.deviceMemory.set("mazimi_resume_dismissed_v1:member-a", '["program-1"]');
   f.setFetch(async () => json(401, {}));
   await assert.rejects(f.api.getProfile(), error => error.status === 401);
   assert.equal(f.store.getState().user, null); assert.equal(f.memory.get("mazimi_pending_application"), undefined); assert.equal(f.resets(), 1);
+  assert.equal(f.deviceMemory.size, 0);
 });
 
 test("late refresh cannot resurrect a logged-out session", async () => {

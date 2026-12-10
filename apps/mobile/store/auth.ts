@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { useOnboardingStore } from "./onboarding";
 import { tokenStorage as SecureStore } from "@/lib/tokenStorage";
+import { clearResumeDismissed } from "@/lib/resumeDismissal";
 import { API_BASE_URL } from "../lib/apiBaseUrl";
 
 const SECURE_STORE_TOKEN_KEY = "mazimi_auth_token";
@@ -74,6 +75,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       SecureStore.deleteItemAsync(SECURE_STORE_TOKEN_KEY),
       SecureStore.deleteItemAsync(SECURE_STORE_REFRESH_KEY),
       SecureStore.deleteItemAsync("mazimi_pending_application"),
+      clearResumeDismissed(),
     ]);
   },
 
