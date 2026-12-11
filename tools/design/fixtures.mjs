@@ -52,6 +52,8 @@ export async function context(browser, { signedIn = false, consented = signedIn,
     let json;
     if (p === "/auth/providers") json = { kakao: true, google: false };
     else if (p === "/auth/me") json = { id: "fixture-user", nickname: "마지미", image: null };
+    // 필수 약관 동의 (lib/termsConsent.ts): an account that has not agreed is kept on the consent sheet.
+    else if (p === "/my/terms-consent") json = { required: !consented, terms_version: "2026-12-08", privacy_version: "2026-12-08", agreed_at: consented ? new Date().toISOString() : null };
     else if (p === "/profile") json = { profile, completeness: 80 };
     else if (p === "/recommend/preview" || p.startsWith("/recommendations")) json = { total_available: 3, estimated_monthly: 200000, estimated_semester: 0, items: programs.map(item => ({ program_id: item.id, title: item.title, program_type: item.program_type, provider_name: item.provider_name, summary: item.summary, deadline: item.deadline_at, reasons: [item.summary], missing_checks: [], eligibility_status: "unknown", match_score: 80, benefit_amount_monthly: 200000, benefit_amount_semester: null })) };
     else if (p === "/programs" || p === "/campus/programs") json = { items: programs, total: programs.length, has_next: false, page: 1 };

@@ -723,3 +723,151 @@ test("the kept tap: one at a time, dropped after 10 s with the pending toast, re
   assert.deepEqual(expired, [true]);
   t.mock.timers.reset();
 });
+
+// 필수 약관 동의 per account (lib/termsConsent.ts, GET/PUT /api/v1/my/terms-consent): the first launch opens
+// on login, and a signed-in account without the server's record of the current versions stays on the consent sheet.
+function loadConsent({ save, stored = null, deleteAccount = async () => ({ deleted: true }) } = {}) {
+  const { storage, memory } = recordingStorage();
+  if (stored) memory.set("mazimi_consent_v1", JSON.stringify(stored));
+  class ApiRequestError extends Error { constructor(message, status) { super(message); this.status = status; } }
+  const calls = [];
+  const load = loader({
+    zustand: { create },
+    "@react-native-async-storage/async-storage": { default: storage, __esModule: true },
+    "./apiBaseUrl": { API_BASE_URL: "https://api.example" },
+    "./api": { api: { saveTermsConsent: async body => save(body), deleteAccount: async (...args) => { calls.push(["deleteAccount", ...args]); return deleteAccount(...args); } }, ApiRequestError },
+    "./session": { signOut: async () => { calls.push(["signOut"]); } },
+  }, { "@/store/consent": "store/consent.ts", "./firstSignup": "lib/firstSignup.ts" });
+  const lib = load("lib/termsConsent.ts");
+  return { lib, store: load("store/consent.ts").useConsentStore, firstSignup: load("lib/firstSignup.ts"), calls, memory, ApiRequestError };
+}
+
+test("terms consent: the server's answer decides; an older server keeps the device record; nothing unknown lets an account in", () => {
+  const { lib } = loadConsent();
+  assert.equal(lib.checkOf(200, { required: false }), "agreed");
+  assert.equal(lib.checkOf(200, { required: true }), "required");
+  assert.equal(lib.checkOf(404, null), "unsupported", "a server without the API");
+  for (const [status, body] of [[500, null], [401, null], [200, null], [200, { items: [] }], [200, { required: "no" }]]) assert.equal(lib.checkOf(status, body), "failed", `${status} ${JSON.stringify(body)}`);
+  const gate = lib.consentGate;
+  for (const confirmed of [true, false]) for (const deviceAgreed of [true, false]) {
+    assert.equal(gate({ check: "agreed", confirmed, deviceAgreed }), "pass");
+    assert.equal(gate({ check: "required", confirmed, deviceAgreed }), "consent", "a device record or an older confirmation never outranks the server");
+    assert.equal(gate({ check: "unsupported", confirmed, deviceAgreed }), deviceAgreed ? "pass" : "consent");
+    assert.equal(gate({ check: "failed", confirmed, deviceAgreed }), confirmed ? "pass" : "consent", "a device record of someone else's agreement is not this account's");
+    assert.equal(gate({ check: undefined, confirmed, deviceAgreed }), confirmed ? "pass" : "wait");
+  }
+});
+
+test("terms consent store: a former device agreement counts as started, an agreement is kept per account and version", async () => {
+  const fresh = loadConsent();
+  await fresh.store.getState().loadConsent();
+  assert.equal(fresh.store.getState().started, false, "a new install opens on login");
+  await fresh.store.getState().markStarted();
+  assert.equal(JSON.parse(fresh.memory.get("mazimi_consent_v1")).started, true);
+
+  const legacy = loadConsent({ stored: { required: { termsAgreed: true, privacyAgreed: true, agreedAt: "2026-12-08", termsVersion: "2026-12-08", privacyVersion: "2026-12-08" }, healthInsurance: { agreed: true, agreedAt: "2026-12-09", version: "2026-12-08" } } });
+  const store = legacy.store.getState;
+  await store().loadConsent();
+  assert.equal(store().started, true, "agreed on the former first-launch sheet");
+  assert.equal(store().accountConfirmed("user-a"), false, "a device record is no account's agreement");
+  await store().setAccountCheck("user-a", "agreed");
+  assert.equal(store().accountConfirmed("user-a"), true);
+  assert.equal(store().accountConfirmed("user-b"), false);
+  assert.equal(JSON.parse(legacy.memory.get("mazimi_consent_v1")).account.userId, "user-a");
+  assert.equal(store().hasHealthInsuranceConsent(), true, "the separate health consent is untouched");
+  await store().setAccountCheck("user-a", "required");
+  assert.equal(store().accountConfirmed("user-a"), false, "the server's required forgets the confirmation");
+  await store().setAccountCheck("user-a", "agreed");
+  await store().clearAccount();
+  assert.equal(store().accountConfirmed("user-a"), false, "sign-out forgets it");
+  assert.equal(JSON.parse(legacy.memory.get("mazimi_consent_v1")).account, null);
+});
+
+test("terms consent: 동의하고 시작하기 sends the current versions with the age check; a 404 falls back to the device record", async () => {
+  const sent = [];
+  const ok = loadConsent({ save: async body => { sent.push(body); return { required: false, terms_version: body.terms_version, privacy_version: body.privacy_version, agreed_at: "2026-12-11T00:00:00Z" }; } });
+  await ok.store.getState().loadConsent();
+  assert.equal(await ok.lib.agreeTermsConsent("user-a"), true);
+  assert.deepEqual(sent, [{ terms_version: "2026-12-08", privacy_version: "2026-12-08", over_14: true }]);
+  assert.deepEqual(ok.store.getState().accountCheck, { userId: "user-a", check: "agreed" });
+  assert.equal(ok.store.getState().hasRequiredConsent(), false, "no device-wide record when the server keeps it");
+
+  let older;
+  older = loadConsent({ save: async () => { throw new older.ApiRequestError("없음", 404); } });
+  await older.store.getState().loadConsent();
+  assert.equal(await older.lib.agreeTermsConsent("user-a"), true);
+  assert.equal(older.store.getState().hasRequiredConsent(), true, "an older server: the device record, as before");
+  assert.equal(older.lib.consentGate({ check: older.store.getState().accountCheck.check, confirmed: false, deviceAgreed: true }), "pass");
+
+  let failing;
+  failing = loadConsent({ save: async () => { throw new failing.ApiRequestError("연결 실패", 0); } });
+  await failing.store.getState().loadConsent();
+  assert.equal(await failing.lib.agreeTermsConsent("user-a"), false, "not saved: the sheet stays");
+  assert.equal(failing.store.getState().accountCheck, null);
+  assert.equal(failing.store.getState().hasRequiredConsent(), false);
+
+  const afterConsent = ok.lib;
+  afterConsent.rememberAfterConsent("/onboarding");
+  assert.equal(afterConsent.takeAfterConsent(), "/onboarding");
+  assert.equal(afterConsent.takeAfterConsent(), null, "taken once");
+});
+
+test("terms consent: leaving the sheet deletes a new account with 회원 탈퇴's API, then signs out; a member only signs out", async t => {
+  const fresh = loadConsent();
+  fresh.firstSignup.markFirstSignup();
+  await fresh.lib.leaveWithoutConsent();
+  assert.deepEqual(fresh.calls, [["deleteAccount"], ["signOut"]], "deleted first, no Apple sheet on the way out");
+  assert.equal(fresh.firstSignup.takeFirstSignup(), false, "the mark is gone with the account");
+
+  const member = loadConsent();
+  await member.lib.leaveWithoutConsent();
+  assert.deepEqual(member.calls, [["signOut"]], "an existing member keeps the account");
+
+  const failing = loadConsent({ deleteAccount: async () => { throw new Error("연결 실패"); } });
+  failing.firstSignup.markFirstSignup();
+  await failing.lib.leaveWithoutConsent();
+  assert.deepEqual(failing.calls, [["deleteAccount"], ["signOut"]], "a failed deletion still signs out; the worker deletes it after 7 days");
+
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const hanging = loadConsent({ deleteAccount: () => new Promise(() => {}) });
+  hanging.firstSignup.markFirstSignup();
+  const leaving = hanging.lib.leaveWithoutConsent();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(hanging.calls, [["deleteAccount"]]);
+  t.mock.timers.tick(15_000);
+  await leaving;
+  assert.deepEqual(hanging.calls, [["deleteAccount"], ["signOut"]], "a deletion with no answer signs out after 15 s");
+  t.mock.timers.reset();
+});
+
+test("terms consent flow: login asks before opening the app, the layout keeps a non-agreed account on the sheet, back signs out", () => {
+  const login = read("app/login.tsx");
+  const signIn = login.slice(login.indexOf("const completeSignIn"), login.indexOf("const finish = useCallback"));
+  assert.ok(signIn.indexOf("readTermsConsent(data.token)") < signIn.indexOf("useAuthStore.setState"), "the answer is known before the account is signed in");
+  assert.ok(signIn.indexOf("setAccountCheck(user.id, consent)") < signIn.indexOf("useAuthStore.setState"));
+  assert.match(signIn, /markFirstSignup\(\); destination = returning\.current \? "\/onboarding\?mode=edit" : "\/onboarding"/, "a new account still goes to onboarding, after the sheet");
+  assert.match(signIn, /=== "consent"\) \{\s*rememberAfterConsent\(destination === "back" \? null : destination\);\s*return;/);
+  const guest = login.slice(login.indexOf("로그인 없이 둘러보기") - 400, login.indexOf("로그인 없이 둘러보기"));
+  assert.match(guest, /markStarted\(\)/, "browsing as a guest leaves the first screen for good");
+
+  const layout = read("app/_layout.tsx");
+  assert.match(layout, /<Stack\.Protected guard=\{needsConsent\}>\s*<Stack\.Screen\s+name="consent"/);
+  assert.match(layout, /<Stack\.Protected guard=\{!needsConsent && started\}>\s*<Stack\.Screen name="\(tabs\)"/, "no tabs before the first screen was left");
+  assert.match(layout, /<Stack\.Protected guard=\{!needsConsent\}>[\s\S]{0,120}<Stack\.Screen name="login"/);
+  assert.ok(layout.indexOf('name="(tabs)"') < layout.indexOf('name="login"'), "a started device opens on the tabs");
+  assert.match(layout, /const BEFORE_CONSENT = new Set\(\["\/consent", "\/terms", "\/privacy-policy"\]\)/);
+  assert.match(layout, /if \(ready && needsConsent && !BEFORE_CONSENT\.has\(pathname\)\) router\.replace\("\/consent"\)/, "no other screen, also the ones outside the guards");
+  assert.match(layout, /gate === "wait" && <View style=\{consentLoadingStyles\.hold\}>/, "a restored session waits for the answer");
+  assert.match(layout, /\{gate === "pass" && <PushRouting \/>\}/);
+  assert.match(layout, /if \(previousUser\.current && !userId\) void useConsentStore\.getState\(\)\.clearAccount\(\)/);
+
+  const consent = read("app/consent.tsx");
+  assert.doesNotMatch(consent, /agreeRequired|router\.replace\("\/login"\);\s*\}\s*const agreement/, "no device-only agreement");
+  assert.match(consent, /if \(!await agreeTermsConsent\(user\.id\)\)/);
+  assert.match(consent, /router\.replace\(takeAfterConsent\(\) \?\? \(user\.profile_complete === false \? "\/onboarding" : "\/\(tabs\)"\)\)/);
+  assert.match(consent, /async function leave\(\) \{[\s\S]*?await leaveWithoutConsent\(\);\s*router\.replace\("\/login"\);/);
+  assert.doesNotMatch(consent, /signOut\(/, "every way out goes through leaveWithoutConsent");
+  assert.match(consent, /BackHandler\.addEventListener\("hardwareBackPress", \(\) => \{ void leave\(\); return true; \}\)/);
+  assert.match(consent, /accessibilityLabel="동의하지 않고 로그아웃"/);
+  for (const label of ["만 14세 이상입니다", "이용약관 동의", "개인정보 처리 안내 확인", "동의하고 시작하기", "건강보험 등 민감정보 서류는 업로드할 때 별도로 동의를 받아요."]) assert.ok(consent.includes(label), label);
+});

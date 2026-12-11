@@ -196,7 +196,7 @@ test("회원가입을 환영합니다 only after a real first sign-up (login's i
   const login = read("app/login.tsx");
   assert.match(login, /if \(data\.is_new\) \{ markFirstSignup\(\);/, "set only from the server's is_new");
   assert.equal((login.match(/markFirstSignup\(\)/g) ?? []).length, 1);
-  assert.match(login, /return; \}\n\s*\/\/[^\n]*\n\s*takeFirstSignup\(\);/, "a login that is not new drops a lingering mark");
+  assert.match(login, /if \(data\.is_new\) \{ markFirstSignup\(\);[^\n]*\}\n\s*else \{\n\s*\/\/[^\n]*\n\s*takeFirstSignup\(\);/, "a login that is not new drops a lingering mark");
   assert.match(read("lib/session.ts"), /export async function signOut\(\): Promise<void> \{\n\s*takeFirstSignup\(\);/, "logout drops it too");
   const step3 = read("app/onboarding/step3.tsx");
   assert.match(step3, /const firstSignup = takeFirstSignup\(\);\s*\/\/[^\n]*\n\s*if \(mode === "edit" && router\.canDismiss\(\)\)/, "taken before any early return, so it never lingers");

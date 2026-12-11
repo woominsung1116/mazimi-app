@@ -34,6 +34,7 @@ try {
       if (!path.includes('/api/v1/')) { if (new URL(path, location.href).origin !== location.origin) throw new Error('External network disabled'); return nativeFetch(url, options); }
       let body = { items: [], total: 0, unread: 0 };
       if (path.endsWith('/auth/me')) body = { id: 'fixture-user', nickname: '테스트 사용자', role: 'user' };
+      if (path.endsWith('/my/terms-consent')) body = { required: false, terms_version: '2026-12-08', privacy_version: '2026-12-08', agreed_at: '2026-12-11T00:00:00Z' };
       if (path.endsWith('/assistant/agent')) body = { enabled: true, model_planner_available: false, retention: { months: 12 }, retention_days: 366, run_timeout_secs: 60, goals: [{ kind: 'find', goal: '받을 수 있는 혜택 찾아줘', needs_program: false }] };
       if (path.endsWith('/my/ai-training-consent')) {
         if (options.method === 'PUT') {

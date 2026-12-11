@@ -26,6 +26,7 @@ try {
     const request=route.request(),url=new URL(request.url());let body={items:[],total:0};
     if(url.pathname.startsWith('/api/v1/')) {
       if(url.pathname.endsWith('/auth/me'))body={id:'fixture-user',role:'user'};
+      else if(url.pathname.endsWith('/my/terms-consent'))body={required:false,terms_version:'2026-12-08',privacy_version:'2026-12-08',agreed_at:'2026-12-11T00:00:00Z'};
       else if(url.pathname.endsWith('/profile'))body={profile:{birth_year:2001,region_code:'busan'}};
       else if(url.pathname.endsWith('/preparation')){if(request.method()==='PUT'){Object.assign(plan,request.postDataJSON());}body=plan;}
       else if(url.pathname.endsWith('/submission'))body={connector:null,submission:null};

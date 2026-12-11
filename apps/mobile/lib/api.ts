@@ -16,6 +16,7 @@ import { useAuthStore } from "../store/auth";
 import type { BenefitGuidance, AssistantBriefing, AssistantBundle, AssistantScenario, AssistantSearch, AssistantTopic, BenefitComparison } from './assistantTypes';
 import type { AgentConversation, AgentConversationSummary, AgentRun, AgentStatus, Decision, ProactiveSettings, StartedRun } from './agentTypes';
 import type { AiTrainingConsent, AiTrainingConsentDecision } from './aiTrainingConsent';
+import type { TermsConsent } from './termsConsent';
 import type { ExternalInfo } from './externalInfo';
 
 import { API_BASE_URL } from "./apiBaseUrl";
@@ -827,6 +828,9 @@ export const api = {
   getAiTrainingConsent: (signal?: AbortSignal): Promise<AiTrainingConsent> => request('/api/v1/my/ai-training-consent', { signal }),
   saveAiTrainingConsent: (decision: AiTrainingConsentDecision): Promise<AiTrainingConsent> =>
     request('/api/v1/my/ai-training-consent', { method: 'PUT', body: JSON.stringify(decision) }),
+  /** 필수 약관 동의 (lib/termsConsent.ts). */
+  saveTermsConsent: (agreement: { terms_version: string; privacy_version: string; over_14: true }): Promise<TermsConsent> =>
+    request('/api/v1/my/terms-consent', { method: 'PUT', body: JSON.stringify(agreement) }),
   /** Cross-programme search from one question. Rules only, no profile change. */
   searchAssistant: (question: string, signal?: AbortSignal): Promise<AssistantSearch> =>
     request('/api/v1/assistant/search', { method: 'POST', signal, body: JSON.stringify({ question }) }),

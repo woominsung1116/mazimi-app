@@ -37,6 +37,7 @@ try {
         let body = { items: [], total: 0 }, status = 200;
         const detail = url.pathname.match(/^\/api\/v1\/programs\/([0-9a-f-]{36})(\/progress)?$/);
         if (url.pathname.endsWith('/auth/me')) { if (member) body = { id: 'fixture-user', role: 'user' }; else { status = 401; body = { error: 'unauthorized' }; } }
+        else if (url.pathname.endsWith('/my/terms-consent')) body = { required: false, terms_version: '2026-12-08', privacy_version: '2026-12-08', agreed_at: '2026-12-11T00:00:00Z' };
         else if (url.pathname.endsWith('/profile')) body = { profile: { birth_year: 2001, region_code: 'busan' } };
         else if (detail?.[2]) { progressCalls.push(request.headers().authorization ?? ''); body = { stages: stage(states) }; }
         else if (detail) body = fixtures[detail[1]];

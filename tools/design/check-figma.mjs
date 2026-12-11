@@ -53,7 +53,8 @@ const SCREENS = [
   ["applications", "member", "/applications", "34068:3699"],
   ["detail", "member", `/programs/${programs[0].id}`, "34065:10914", 1600],
   ["login", "guest", "/login", "32002:697"],
-  ["consent", "fresh", "/consent", "32002:906"],
+  // After a social login, for an account the server has no agreement of (lib/termsConsent.ts).
+  ["consent", "agreeing", "/consent", "32002:906"],
   ["onboarding-region", "member", "/onboarding/step1", "32002:1120"],
   ["onboarding-birth", "member", "/onboarding/step2", "34002:3810"],
   ["onboarding-school", "member", "/onboarding/school", "34003:2694"],
@@ -66,7 +67,7 @@ const server = await serve(web);
 const browser = await chromium.launch({ headless: true, ...(process.env.MAZIMI_CHROMIUM ? { executablePath: process.env.MAZIMI_CHROMIUM } : {}) });
 const errors = [], results = [];
 async function open(mode, route, height = 844, { agent = true } = {}) {
-  const ctx = await context(browser, { signedIn: mode === "member", consented: mode !== "fresh", width: 390, height, errors, agent });
+  const ctx = await context(browser, { signedIn: mode === "member" || mode === "agreeing", consented: mode !== "agreeing", width: 390, height, errors, agent });
   const page = await ctx.newPage(); page.setDefaultTimeout(15000);
   await page.goto(server.base + route); await settle(page); await page.waitForTimeout(600);
   return { ctx, page };

@@ -31,7 +31,7 @@ const browser = await chromium.launch({ headless: true, ...(process.env.MAZIMI_C
 let ctx;
 async function context(signedIn = false, width = 375, options = {}) {
   const c = await browser.newContext({ viewport: { width, height: 812 } });
-  const state = c.fixtureState = { profile: { ...profile, ...options.profile }, profileStatus: options.profileStatus ?? 200, requests: [], profileWrites: [] };
+  const state = c.fixtureState = { profile: { ...profile, ...options.profile }, profileStatus: options.profileStatus ?? 200, requests: [], profileWrites: [], termsAgreed: options.termsAgreed ?? true, termsWrites: [] };
   if (signedIn) await c.addInitScript(({ consent, draft }) => { if (!location.protocol.startsWith("http")) return; localStorage.setItem("mazimi_consent_v1", JSON.stringify(consent)); sessionStorage.setItem("mazimi_auth_token", "local-ui-fixture-only"); if (draft) localStorage.setItem("mazimi-onboarding-v1", JSON.stringify({ state: draft, version: 0 })); }, { consent, draft: options.draft });
   await c.route("**/api/v1/**", async route => {
     const u = new URL(route.request().url());
@@ -44,7 +44,12 @@ async function context(signedIn = false, width = 375, options = {}) {
     let json;
     if (p === "/auth/providers") json = { kakao: true, google: false };
     else if (p === "/auth/kakao/exchange") json = { token: "local-ui-fixture-only", refresh_token: "local-ui-refresh", is_new: options.isNew === true };
-    else if (p === "/auth/me") json = { id: "fixture-user", nickname: "마지미", image: null };
+    else if (p === "/auth/me") json = { id: "fixture-user", nickname: "마지미", image: null, profile_complete: state.profileStatus === 200 };
+    // 필수 약관 동의 per account (lib/termsConsent.ts): `termsAgreed: false` is an account the server has no agreement of.
+    else if (p === "/my/terms-consent") {
+      if (route.request().method() === "PUT") { state.termsWrites.push(route.request().postDataJSON()); state.termsAgreed = true; }
+      json = { required: !state.termsAgreed, terms_version: "2026-12-08", privacy_version: "2026-12-08", agreed_at: state.termsAgreed ? new Date().toISOString() : null };
+    }
     else if (p === "/profile") {
       if (route.request().method() === "POST") { const body = route.request().postDataJSON(); state.profileWrites.push(body); state.profile = { ...state.profile, ...body }; state.profileStatus = 200; }
       else if (options.profileGate) await options.profileGate;
@@ -91,16 +96,11 @@ async function pickBirth(page, year, month = 3, day = 15) {
 async function shot(page, name) { await page.waitForTimeout(500); await page.evaluate(() => document.fonts.ready); await page.screenshot({ path: path.join(output, name + ".png") }); }
 try {
   ctx = await context(); const page = await ctx.newPage(); page.setDefaultTimeout(15000);
-  await page.goto(base); await page.getByText("약관 동의", { exact: true }).waitFor();
-  const start = page.getByRole("button", { name: "동의하고 시작하기", exact: true });
-  assert(await start.isDisabled()); await shot(page, "consent");
-  await page.getByRole("link", { name: "이용약관 동의 보기" }).click(); await page.waitForURL("**/terms"); await page.getByText("이용약관", { exact: true }).first().waitFor(); await page.goBack();
-  await page.getByRole("checkbox", { name: "이용약관 동의", exact: true }).click(); assert(await start.isDisabled());
-  await page.getByRole("checkbox", { name: "개인정보 처리 안내 확인", exact: true }).click(); assert(await start.isDisabled());
-  await page.getByRole("checkbox", { name: "만 14세 이상입니다", exact: true }).click(); assert(await start.isEnabled()); await start.click();
-  await page.getByRole("button", { name: "카카오로 시작하기" }).waitFor();
+  // A fresh install opens on login: no consent sheet before signing in.
+  await page.goto(base); await page.getByRole("button", { name: "카카오로 시작하기" }).waitFor();
+  assert.equal(await page.getByText("약관 동의", { exact: true }).count(), 0, "no consent sheet before login");
   assert(await page.getByRole("button", { name: "Google 로그인 준비 중" }).isDisabled()); await shot(page, "login");
-  results.push("Fresh install still requires the age check and both legal consents; policy links and explicit login/guest choice work.");
+  results.push("A fresh install opens on login without the consent sheet; the login and guest choices are there.");
   // A guest goes from login straight to the tabs (app/login.tsx); the recommendation entry asks them to log in.
   await page.getByRole("button", { name: "로그인 없이 둘러보기" }).click();
   await page.getByText("로그인하면 내 조건에 맞는 혜택 수를 알려드려요", { exact: true }).waitFor(); await shot(page, "home-guest");
@@ -261,19 +261,74 @@ try {
   for (let i = 0; i < 2; i++) { await employment.getByRole("radio", { name: "대학 (전문대 포함)", exact: true }).click(); await employmentField(NO_EMPLOYMENT); }
   assert.equal((await saveEdit(3)).employment_status, null, "profile edit: 선택 안 함 clears and stays");
   results.push("취업 상태 at the save boundary: 재학/휴학 pre-show nothing (선택 안 함); onboarding and 내 정보 수정 send null when untouched, the pick when picked, null when cleared, also after the 학적 follow-up is toggled.");
-  // A real first sign-up: Kakao returns with a code and the exchange says is_new. The steps end on
-  // 회원가입을 환영합니다 (28023:1751); 시작하기 goes home (samePath next).
-  await ctx.close(); ctx = await context(false, 375, { profileStatus: 404, isNew: true });
-  await ctx.addInitScript(consentValue => { if (!location.protocol.startsWith("http")) return; localStorage.setItem("mazimi_consent_v1", JSON.stringify(consentValue)); sessionStorage.setItem("mazimi_oauth_verifier_kakao", "local-ui-verifier"); }, consent);
-  const signup = await ctx.newPage();
-  await signup.goto(base + "/login?code=local-ui-code"); await signup.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).fill("첫 회원"); await signup.getByRole("button", { name: "다음", exact: true }).click();
+  // A real first sign-up: Kakao returns with a code and the exchange says is_new. The account has no agreement
+  // on the server, so the consent sheet comes before onboarding; the steps end on 회원가입을 환영합니다 (28023:1751)
+  // and 시작하기 goes home (samePath next).
+  await ctx.close(); ctx = await context(false, 375, { profileStatus: 404, isNew: true, termsAgreed: false });
+  await ctx.addInitScript(() => { if (!location.protocol.startsWith("http")) return; sessionStorage.setItem("mazimi_oauth_verifier_kakao", "local-ui-verifier"); });
+  const signup = await ctx.newPage(); signup.setDefaultTimeout(15000);
+  await signup.goto(base + "/login?code=local-ui-code"); await signup.getByText("약관 동의", { exact: true }).waitFor();
+  assert.equal(new URL(signup.url()).pathname, "/consent");
+  const start = signup.getByRole("button", { name: "동의하고 시작하기", exact: true });
+  assert(await start.isDisabled()); await shot(signup, "consent");
+  await signup.getByRole("link", { name: "이용약관 동의 보기" }).click(); await signup.waitForURL("**/terms"); await signup.getByText("이용약관", { exact: true }).first().waitFor(); await signup.goBack();
+  await signup.getByRole("checkbox", { name: "이용약관 동의", exact: true }).click(); assert(await start.isDisabled());
+  await signup.getByRole("checkbox", { name: "개인정보 처리 안내 확인", exact: true }).click(); assert(await start.isDisabled());
+  await signup.getByRole("checkbox", { name: "만 14세 이상입니다", exact: true }).click(); assert(await start.isEnabled()); await shot(signup, "consent-checked");
+  // Leaving the sheet without agreeing (app killed) keeps the account out: the next launch opens the sheet again.
+  for (const route of ["/", "/profile", "/account-settings"]) { await signup.goto(base + route); await signup.getByText("약관 동의", { exact: true }).waitFor(); assert.equal(new URL(signup.url()).pathname, "/consent", route); }
+  assert.equal(ctx.fixtureState.termsWrites.length, 0);
+  for (const name of ["만 14세 이상입니다", "이용약관 동의", "개인정보 처리 안내 확인"]) await signup.getByRole("checkbox", { name, exact: true }).click();
+  await start.click();
+  await signup.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).fill("첫 회원"); await shot(signup, "signup-onboarding");
+  assert.deepEqual(ctx.fixtureState.termsWrites, [{ terms_version: "2026-12-08", privacy_version: "2026-12-08", over_14: true }]);
+  await signup.getByRole("button", { name: "다음", exact: true }).click();
   await pickBusan(signup); await signup.getByRole("button", { name: "다음", exact: true }).click();
   await pickBirth(signup, new Date().getFullYear() - 24); await signup.getByRole("button", { name: "다음", exact: true }).click(); await signup.getByRole("button", { name: "다음", exact: true }).click(); await signup.getByRole("button", { name: "맞춤 혜택 보기", exact: true }).click();
-  await signup.getByText("회원가입을 환영합니다 !", { exact: true }).waitFor(); await shot(signup, "onboarding-welcome");
-  await signup.getByRole("button", { name: "시작하기", exact: true }).click();
+  // The relaunch above dropped the in-memory first sign-up mark, so the steps end on home, not on 환영합니다.
   await signup.getByRole("button", { name: "맞춤 혜택 확인", exact: true }).waitFor();
-  assert(!new URL(signup.url()).pathname.includes("onboarding"), "시작하기 leaves onboarding for home");
-  results.push("A first sign-up (is_new) ends onboarding on 회원가입을 환영합니다 and 시작하기 goes home; an existing member never sees it.");
+  assert(!new URL(signup.url()).pathname.includes("onboarding"), "onboarding ends on home");
+  results.push("A new account signs in, gets the consent sheet before anything else (also after a relaunch or a typed route), and onboarding follows the recorded agreement.");
+  // The same sign-up without a relaunch: consent, onboarding, then 회원가입을 환영합니다 and 시작하기 home.
+  await ctx.close(); ctx = await context(false, 375, { profileStatus: 404, isNew: true, termsAgreed: false });
+  await ctx.addInitScript(() => { if (!location.protocol.startsWith("http")) return; sessionStorage.setItem("mazimi_oauth_verifier_kakao", "local-ui-verifier"); });
+  const welcome = await ctx.newPage(); welcome.setDefaultTimeout(15000);
+  await welcome.goto(base + "/login?code=local-ui-code"); await welcome.getByText("약관 동의", { exact: true }).waitFor();
+  await welcome.getByRole("checkbox", { name: "모두 확인하고 동의합니다.", exact: true }).click(); await welcome.getByRole("button", { name: "동의하고 시작하기", exact: true }).click();
+  await welcome.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).fill("첫 회원"); await welcome.getByRole("button", { name: "다음", exact: true }).click();
+  await pickBusan(welcome); await welcome.getByRole("button", { name: "다음", exact: true }).click();
+  await pickBirth(welcome, new Date().getFullYear() - 24); await welcome.getByRole("button", { name: "다음", exact: true }).click(); await welcome.getByRole("button", { name: "다음", exact: true }).click(); await welcome.getByRole("button", { name: "맞춤 혜택 보기", exact: true }).click();
+  await welcome.getByText("회원가입을 환영합니다 !", { exact: true }).waitFor(); await shot(welcome, "onboarding-welcome");
+  await welcome.getByRole("button", { name: "시작하기", exact: true }).click();
+  await welcome.getByRole("button", { name: "맞춤 혜택 확인", exact: true }).waitFor();
+  assert(!new URL(welcome.url()).pathname.includes("onboarding"), "시작하기 leaves onboarding for home");
+  results.push("A first sign-up (is_new) agrees, ends onboarding on 회원가입을 환영합니다 and 시작하기 goes home; an existing member never sees it.");
+  // An existing member whose agreement is on the server: login goes home, no sheet, nothing written.
+  await ctx.close(); ctx = await context(false, 375, { isNew: false });
+  await ctx.addInitScript(() => { if (!location.protocol.startsWith("http")) return; sessionStorage.setItem("mazimi_oauth_verifier_kakao", "local-ui-verifier"); });
+  const agreedMember = await ctx.newPage(); agreedMember.setDefaultTimeout(15000);
+  await agreedMember.goto(base + "/login?code=local-ui-code"); await agreedMember.getByRole("button", { name: "맞춤 혜택 확인", exact: true }).waitFor();
+  assert.equal(await agreedMember.getByText("약관 동의", { exact: true }).count(), 0); assert.equal(ctx.fixtureState.termsWrites.length, 0);
+  await shot(agreedMember, "member-login-home");
+  results.push("An existing member with an agreement on the server signs in straight to home.");
+  // A member from before the server record, with the former device agreement: asked once, then home.
+  await ctx.close(); ctx = await context(false, 375, { isNew: false, termsAgreed: false });
+  await ctx.addInitScript(consentValue => { if (!location.protocol.startsWith("http")) return; localStorage.setItem("mazimi_consent_v1", JSON.stringify(consentValue)); sessionStorage.setItem("mazimi_oauth_verifier_kakao", "local-ui-verifier"); }, consent);
+  const legacy = await ctx.newPage(); legacy.setDefaultTimeout(15000);
+  await legacy.goto(base + "/login?code=local-ui-code"); await legacy.getByText("약관 동의", { exact: true }).waitFor();
+  await legacy.getByRole("checkbox", { name: "모두 확인하고 동의합니다.", exact: true }).click(); await legacy.getByRole("button", { name: "동의하고 시작하기", exact: true }).click();
+  await legacy.getByRole("button", { name: "맞춤 혜택 확인", exact: true }).waitFor(); assert.equal(ctx.fixtureState.termsWrites.length, 1);
+  results.push("A member with only the former device agreement is asked once on the next login, then goes home.");
+  // Not agreeing: 동의하지 않고 로그아웃 ends the session and returns to login.
+  await ctx.close(); ctx = await context(false, 375, { profileStatus: 404, isNew: true, termsAgreed: false });
+  await ctx.addInitScript(() => { if (!location.protocol.startsWith("http")) return; sessionStorage.setItem("mazimi_oauth_verifier_kakao", "local-ui-verifier"); });
+  const leaving = await ctx.newPage(); leaving.setDefaultTimeout(15000);
+  await leaving.goto(base + "/login?code=local-ui-code"); await leaving.getByText("약관 동의", { exact: true }).waitFor();
+  await leaving.getByRole("button", { name: "동의하지 않고 로그아웃", exact: true }).click();
+  await leaving.getByRole("button", { name: "카카오로 시작하기" }).waitFor(); await shot(leaving, "consent-logout");
+  assert.equal(await leaving.evaluate(() => sessionStorage.getItem("mazimi_auth_token")), null, "signed out");
+  assert.equal(ctx.fixtureState.termsWrites.length, 0);
+  results.push("동의하지 않고 로그아웃 on the consent sheet signs out to login without recording anything.");
   await ctx.close(); ctx = await context(true, 375, { profileStatus: 404 }); const freshMember = await ctx.newPage();
   await freshMember.goto(base + "/onboarding"); await freshMember.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).fill("새 회원"); await freshMember.getByRole("button", { name: "다음", exact: true }).click();
   await pickBusan(freshMember); await freshMember.getByRole("button", { name: "다음", exact: true }).click();

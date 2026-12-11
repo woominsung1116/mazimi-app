@@ -1,5 +1,5 @@
 import { useFonts } from "expo-font";
-import { Stack, usePathname } from "expo-router";
+import { Stack, usePathname, useRouter } from "expo-router";
 import { DefaultTheme, ThemeProvider } from "@react-navigation/native";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
@@ -17,6 +17,7 @@ import Text from "@/components/Text";
 import { FigmaIcon } from "@/components/FigmaUI";
 import { retryTimedOutRefresh, useAuthStore } from "../store/auth";
 import { useConsentStore } from "../store/consent";
+import { consentGate, readTermsConsent } from "@/lib/termsConsent";
 import BrandBackdrop from "@/components/BrandBackdrop";
 import PushRouting from "@/components/PushRouting";
 import { SessionErrorBanner, useSessionProblem } from "@/components/SessionProblem";
@@ -27,7 +28,7 @@ import { sweepVaultLeftovers } from "@/lib/vault";
 import { startBehaviorEvents } from "@/lib/analytics";
 import { colors, fig } from "@/constants/theme";
 
-// Hold the native launch screen until the consent record and fonts are ready.
+// Hold the native launch screen until the device's consent record and fonts are ready.
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 
 const queryClient = new QueryClient({
@@ -113,6 +114,42 @@ function useConsentGate() {
   }, [loadConsent]);
 
   return { isLoaded, hasRequiredConsent };
+}
+
+/** Screens a signed-in account may see before it agrees: the consent sheet and the texts it links to. */
+const BEFORE_CONSENT = new Set(["/consent", "/terms", "/privacy-policy"]);
+
+/**
+ * 필수 약관 동의 of the signed-in account (lib/termsConsent.ts). Login asks the server itself; a restored
+ * session is asked here, and a failed ask again when the app comes back to the foreground. Sign-out
+ * forgets this device's record of the account.
+ */
+function useAccountConsent(deviceAgreed: boolean) {
+  const userId = useAuthStore(s => s.user?.id ?? null);
+  const check = useConsentStore(s => userId && s.accountCheck?.userId === userId ? s.accountCheck.check : undefined);
+  const confirmed = useConsentStore(s => !!userId && s.accountConfirmed(userId));
+  const previousUser = useRef<string | null>(null);
+  useEffect(() => {
+    if (previousUser.current && !userId) void useConsentStore.getState().clearAccount();
+    previousUser.current = userId;
+  }, [userId]);
+  useEffect(() => {
+    if (!userId) return;
+    const ask = () => {
+      const token = useAuthStore.getState().token;
+      if (!token) return;
+      void readTermsConsent(token).then(result => {
+        if (useAuthStore.getState().user?.id === userId) void useConsentStore.getState().setAccountCheck(userId, result);
+      });
+    };
+    if (useConsentStore.getState().accountCheck?.userId !== userId) ask();
+    const sub = AppState.addEventListener("change", state => {
+      const current = useConsentStore.getState().accountCheck;
+      if (state === "active" && current?.userId === userId && current.check === "failed") ask();
+    });
+    return () => sub.remove();
+  }, [userId]);
+  return userId ? consentGate({ check, confirmed, deviceAgreed }) : "pass";
 }
 
 interface ErrorBoundaryState {
@@ -214,7 +251,13 @@ const errorStyles = StyleSheet.create({
 export default function RootLayout() {
   const pathname = usePathname();
   useEffect(() => { trackWebPath(); }, [pathname]);
+  const router = useRouter();
   const { isLoaded, hasRequiredConsent } = useConsentGate();
+  const gate = useAccountConsent(hasRequiredConsent);
+  const needsConsent = gate === "consent";
+  const signedIn = useAuthStore(s => !!s.user);
+  // The first launch opens on login; after it (signed in, or browsing as a guest) the tabs come first.
+  const started = useConsentStore(s => s.started) || signedIn;
   const sessionProblem = useSessionProblem();
   const [fontsLoaded, fontError] = useFonts({
     "Pretendard-Light": require("../assets/fonts/Pretendard-Light.otf"),
@@ -223,6 +266,12 @@ export default function RootLayout() {
     "Pretendard-SemiBold": require("../assets/fonts/Pretendard-SemiBold.otf"),
     "Pretendard-Bold": require("../assets/fonts/Pretendard-Bold.otf"),
   });
+  // An account that has not agreed sees only the consent sheet and the texts it links to,
+  // however it got here (login, a restored session, a link).
+  const ready = isLoaded && (fontsLoaded || !!fontError);
+  useEffect(() => {
+    if (ready && needsConsent && !BEFORE_CONSENT.has(pathname)) router.replace("/consent");
+  }, [ready, needsConsent, pathname, router]);
 
   // Avoid a false "not agreed" flash while the AsyncStorage read resolves —
   // render nothing but the background until we actually know the state.
@@ -242,7 +291,7 @@ export default function RootLayout() {
       <QueryClientProvider client={queryClient}>
         <StatusBar style={pathname === "/login" || pathname === "/consent" ? "light" : "dark"} backgroundColor={pathname === "/login" || pathname === "/consent" ? colors.loginBackground : colors.background} />
         <SessionRestore />
-        {hasRequiredConsent && <PushRouting />}
+        {gate === "pass" && <PushRouting />}
         <View style={{ flex: 1 }} onLayout={() => { void SplashScreen.hideAsync().catch(() => {}); }}>
         <ThemeProvider value={NAV_THEME}>
         <Stack
@@ -255,20 +304,26 @@ export default function RootLayout() {
             contentStyle: { backgroundColor: "#FFFFFF" },
           }}
         >
-          {/* 필수 동의(이용약관+개인정보) 전에는 이 화면만 보여진다. 뒤로가기로 빠져나갈
-              수 없도록 gestureEnabled: false. 동의 완료 시 hasRequiredConsent가 true로
-              바뀌면서 아래 그룹으로 자동 전환된다. */}
-          <Stack.Protected guard={!hasRequiredConsent}>
+          {/* 로그인한 계정이 필수 동의(만 14세, 이용약관, 개인정보 처리 안내)를 서버에 남기기 전에는
+              이 화면만 보인다. 뒤로 가기는 로그아웃이고(app/consent.tsx), 동의하면 needsConsent가
+              false로 바뀌면서 아래 그룹으로 넘어간다. */}
+          <Stack.Protected guard={needsConsent}>
             <Stack.Screen
               name="consent"
               options={{ headerShown: false, gestureEnabled: false }}
             />
           </Stack.Protected>
 
-          <Stack.Protected guard={hasRequiredConsent}>
+          {/* 처음 켠 앱은 (tabs)가 없어 로그인 화면부터 보인다 */}
+          <Stack.Protected guard={!needsConsent && started}>
             <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          </Stack.Protected>
+          <Stack.Protected guard={!needsConsent}>
             {/* 연타나 반복 진입으로 같은 화면이 여러 장 쌓이지 않게 한다 */}
             <Stack.Screen name="login" options={{ headerShown: false }} dangerouslySingular />
+          </Stack.Protected>
+
+          <Stack.Protected guard={!needsConsent && started}>
             <Stack.Screen name="notifications" options={{ headerShown: false }} dangerouslySingular />
             <Stack.Screen name="application/[id]" options={{ headerShown: false }} />
             <Stack.Screen name="applications" options={{ headerShown: false }} />
@@ -346,6 +401,8 @@ export default function RootLayout() {
         </Stack>
         </ThemeProvider>
         {sessionProblem && showsSessionBanner(pathname) && <SessionErrorBanner />}
+        {/* A restored session waits here for the server's answer instead of opening the app or the consent sheet. */}
+        {gate === "wait" && <View style={consentLoadingStyles.hold}><BrandBackdrop splash /></View>}
         </View>
       </QueryClientProvider>
     </GlobalErrorBoundary>
@@ -357,4 +414,5 @@ const consentLoadingStyles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.primary,
   },
+  hold: { ...StyleSheet.absoluteFillObject, backgroundColor: colors.primary },
 });

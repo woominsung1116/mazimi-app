@@ -11,7 +11,9 @@ export function markFirstSignup(): void {
 }
 
 /** True once after `markFirstSignup`, then false. Also called to drop the mark on a login
- * that is not new and on logout, so it never reaches another account's onboarding. */
+ * that is not new and on logout, so it never reaches another account's onboarding. Leaving
+ * the consent screen without agreeing takes it to tell a new account, which is deleted
+ * (lib/termsConsent.ts). */
 export function takeFirstSignup(): boolean {
   const pending = firstSignup;
   firstSignup = false;

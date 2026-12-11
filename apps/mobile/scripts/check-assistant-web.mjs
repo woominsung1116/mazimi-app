@@ -42,6 +42,7 @@ try {
       if (!path.includes('/api/v1/')) { if(new URL(path,location.href).origin!==location.origin) throw new Error('External network disabled in smoke test'); return nativeFetch(url, options); }
       let body={items:[],total:0,unread:0};
       if(path.endsWith('/auth/me')) body={id:'fixture-user',nickname:'테스트 사용자',role:'user'};
+      if(path.endsWith('/my/terms-consent')) body={required:!!sessionStorage.getItem('__skipConsentFixture'),terms_version:'2026-12-08',privacy_version:'2026-12-08',agreed_at:null};
       if(path.includes('/assistant/bundles?')) body={version:1,scenario:'returning_student',profile_version:1,required_profile_fields:[],groups:[{title:'학비·학교생활',basis:'published_type_or_title_keyword',total_candidates:2,items:candidates.map(p=>({program_id:p.program_id,title:p.title,program_type:'scholarship',eligibility_status:'unknown',deadline:null,reasons:['저장한 조건으로 찾은 후보'],missing_checks:[]}))}]};
       if(path.endsWith('/assistant/compare')) {
         const request=JSON.parse(options.body);window.__comparisons.push(request);
@@ -101,7 +102,7 @@ try {
   await click('혜택 다시 고르기'); await waitText('복학 장학금');
   await evaluate(`sessionStorage.setItem('__skipConsentFixture','true');localStorage.removeItem('mazimi_consent_v1')`);
   await reloadApp(page); await waitText('약관 동의');
-  assert.equal(await evaluate('document.body.innerText.includes("복학 장학금")'), false, 'direct assistant route bypassed the required consent gate');
+  assert.equal(await evaluate('document.body.innerText.includes("복학 장학금")'), false, 'direct assistant route bypassed the account consent gate');
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ passed: true, checks: ['registered routes', 'profile gap', 'read-only question', 'explicit alert write', 'network error recovery', 'scenario selection', 'read-only comparison', 'separate document evidence', 'narrow viewport', 'expired comparison recovery', 'required consent gate'], screenshots: [join(output, 'assistant.png'),join(output,'comparison.png')] }));
 } finally {

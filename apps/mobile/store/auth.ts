@@ -41,6 +41,8 @@ export interface AuthUser {
   image: string | null;
   /** Sign-in provider ("kakao", "google", "apple"); deletion revokes an Apple grant. */
   provider?: string;
+  /** A birth year is saved (onboarding done); false for a new account. */
+  profile_complete?: boolean;
 }
 
 interface AuthState {

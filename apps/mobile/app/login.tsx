@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { markFirstSignup, takeFirstSignup } from "@/lib/firstSignup";
 import { ActivityIndicator, Image, Platform, Pressable, StyleSheet, useWindowDimensions, View } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useRouter, type Href } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
@@ -11,6 +11,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "@/components/Text";
 import { FigmaIcon, ui } from "@/components/FigmaUI";
 import { useAuthStore } from "@/store/auth";
+import { useConsentStore } from "@/store/consent";
+import { consentGate, readTermsConsent, rememberAfterConsent } from "@/lib/termsConsent";
 import { tokenStorage } from "@/lib/tokenStorage";
 import { clearPendingApplication, takePendingApplication } from "@/lib/pendingApplication";
 import { rememberLoginReturn, takeLoginReturn } from "@/lib/navigation";
@@ -63,19 +65,33 @@ export default function Login() {
     const me = await fetch(`${API_URL}/api/v1/auth/me`, { headers: { Authorization: `Bearer ${data.token}` } });
     if (!me.ok) throw new LoginError("사용자 정보를 불러오지 못했어요.");
     const user = await me.json();
+    // 이 계정의 필수 약관 동의를 서버에 먼저 묻는다. 동의 기록이 없으면 앱 대신 동의 화면이 열린다(app/_layout.tsx)
+    const consent = await readTermsConsent(data.token);
     await tokenStorage.setItemAsync("mazimi_auth_token", data.token);
     await tokenStorage.setItemAsync("mazimi_refresh_token", data.refresh_token);
+    const consentStore = useConsentStore.getState();
+    await consentStore.markStarted();
+    await consentStore.setAccountCheck(user.id, consent);
     useAuthStore.setState({ token: data.token, refreshToken: data.refresh_token, user, isLoading: false });
     // 돌아갈 화면이 있으면 신청 화면을 새로 쌓지 않고 그 화면으로 돌아간다
     const next = data.is_new || returning.current ? null : await takePendingApplication();
     if (returning.current) await clearPendingApplication();
     // 다른 화면에서 로그인하러 왔으면 그 화면으로 돌려보낸다
-    if (data.is_new) { markFirstSignup(); router.replace(returning.current ? "/onboarding?mode=edit" : "/onboarding"); return; }
-    // An existing member: no welcome, even if an earlier sign-up was left unfinished.
-    takeFirstSignup();
-    if (next) { takeLoginReturn(); router.replace(next); }
-    else if (returning.current) router.back();
-    else router.replace(takeLoginReturn() ?? "/(tabs)");
+    let destination: Href | "back";
+    if (data.is_new) { markFirstSignup(); destination = returning.current ? "/onboarding?mode=edit" : "/onboarding"; }
+    else {
+      // An existing member: no welcome, even if an earlier sign-up was left unfinished.
+      takeFirstSignup();
+      if (next) { takeLoginReturn(); destination = next; }
+      else destination = returning.current ? "back" : takeLoginReturn() ?? "/(tabs)";
+    }
+    // 동의 화면이 먼저다. 동의하면 그 화면이 이 목적지로 보낸다(로그인 전 화면은 동의 화면이 대신해 홈으로 간다)
+    if (consentGate({ check: consent, confirmed: consentStore.accountConfirmed(user.id), deviceAgreed: consentStore.hasRequiredConsent() }) === "consent") {
+      rememberAfterConsent(destination === "back" ? null : destination);
+      return;
+    }
+    if (destination === "back") router.back();
+    else router.replace(destination);
   }, [router]);
   const finish = useCallback(async (url: string) => {
     const parsed = Linking.parse(url);
@@ -169,7 +185,7 @@ export default function Login() {
           </Pressable>;
         })}
       </View>
-      <Pressable accessibilityRole="button" disabled={busy} style={({ pressed }) => [styles.guest, pressed && { opacity: 0.7 }]} onPress={() => { void clearPendingApplication().finally(() => canGoBack ? router.back() : router.replace("/(tabs)")); }}>
+      <Pressable accessibilityRole="button" disabled={busy} style={({ pressed }) => [styles.guest, pressed && { opacity: 0.7 }]} onPress={() => { void Promise.all([clearPendingApplication(), useConsentStore.getState().markStarted()]).finally(() => canGoBack ? router.back() : router.replace("/(tabs)")); }}>
         <Text style={styles.guestText}>로그인 없이 둘러보기</Text><View style={styles.guestArrow}><FigmaIcon name="arrow" size={16} color={fig.color.white} /></View>
       </Pressable>
       {!!error && <Text accessibilityRole="alert" style={styles.feedback}>{error}</Text>}
