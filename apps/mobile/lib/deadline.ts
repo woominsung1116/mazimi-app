@@ -16,7 +16,7 @@ type DeadlineFields = {
 };
 
 /** Day number of the KST calendar day of `ms`. */
-function kstDay(ms: number): number {
+export function kstDay(ms: number): number {
   return Math.floor((ms + KST_OFFSET_MS) / DAY_MS);
 }
 

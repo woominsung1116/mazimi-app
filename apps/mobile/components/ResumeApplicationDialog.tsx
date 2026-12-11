@@ -6,6 +6,7 @@ import Text from "./Text";
 import Tappable from "./Tappable";
 import { api, type ApplicationDetail } from "@/lib/api";
 import { dismissResume, readResumeDismissed } from "@/lib/resumeDismissal";
+import { resumeTarget } from "@/lib/resumeTarget";
 import { fig } from "@/constants/theme";
 
 const briefcase = require("../assets/figma/icon-briefcase.png");
@@ -14,8 +15,8 @@ const briefcase = require("../assets/figma/icon-briefcase.png");
 let shownThisLaunch = false;
 
 /**
- * 이어 신청 팝업 (Figma 174:896): the member's most recently updated application still in
- * progress, unless 다시 보지 않기 was chosen for it on this device. `inProgress`: the home's filter.
+ * 이어 신청 팝업 (Figma 174:896): the application `resumeTarget` picks, unless 다시 보지 않기
+ * was chosen for it on this device. `inProgress`: the home's filter.
  */
 export default function ResumeApplicationDialog({ userId, items, inProgress }: { userId?: string; items?: ApplicationDetail[]; inProgress: (item: ApplicationDetail) => boolean }) {
   const router = useRouter();
@@ -23,7 +24,7 @@ export default function ResumeApplicationDialog({ userId, items, inProgress }: {
   const [open, setOpen] = useState(false);
   useEffect(() => { setDismissed(null); if (userId) void readResumeDismissed(userId).then(setDismissed); }, [userId]);
   const target = userId && dismissed && !shownThisLaunch
-    ? (items ?? []).filter(item => inProgress(item) && !item.withheld && !dismissed.includes(item.program_id)).sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))[0]
+    ? resumeTarget(items ?? [], inProgress, dismissed)
     : undefined;
   const [shown, setShown] = useState<ApplicationDetail | undefined>();
   const progress = useQuery({ queryKey: ["program-progress", userId, target?.program_id ?? shown?.program_id], queryFn: () => api.getProgramProgress((target ?? shown)!.program_id), enabled: !!(target ?? shown), retry: false });
