@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ActivityIndicator, Image, RefreshControl, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
+import { Image, RefreshControl, ScrollView, StyleSheet, useWindowDimensions, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import Text from "@/components/Text";
@@ -29,6 +29,8 @@ import { FSS_FINLIFE_URL, openOfficialInfo } from "@/lib/externalInfo";
 import { notify } from "@/lib/notify";
 import { largestStatedAmount } from "@/lib/displayCopy";
 import { noteDetailEntry } from "@/lib/analytics";
+import { readCandidateCount, saveCandidateCount } from "@/lib/candidateCount";
+import { HomeBenefitListSkeleton, HomeTileRowSkeleton } from "@/components/Skeleton";
 
 /** Application states still in progress (이어 신청 팝업 174:896). */
 const IN_PROGRESS = new Set(["planning", "applying", "submission_unconfirmed"]);
@@ -93,6 +95,14 @@ export default function HomeScreen() {
   const cardsQuery = activeCategory === CAMPUS_TAB ? campus : showRecommended ? recommend : browse;
   const cardsFailed = cardsQuery.isError;
   const candidateCount = recommend.isError ? undefined : recommend.data?.total_available;
+  // The member's last count on this device, shown while the count is read again (none yet: 찾는 중이에요, same line height).
+  const userId = user?.id;
+  const [lastCount, setLastCount] = useState<{ userId: string; count: number | null }>();
+  useEffect(() => { if (!userId) { setLastCount(undefined); return; } let live = true; void readCandidateCount(userId).then(count => { if (live) setLastCount({ userId, count }); }); return () => { live = false; }; }, [userId]);
+  useEffect(() => { if (userId && candidateCount != null) void saveCandidateCount(userId, candidateCount); }, [userId, candidateCount]);
+  const storedCount = lastCount && lastCount.userId === userId ? lastCount.count : null;
+  const countPending = candidateCount == null && (recommend.isFetching || restoring || (!!user && profileStatus.state === "loading"));
+  const heroCount = candidateCount != null ? `${candidateCount.toLocaleString()}건` : !countPending ? "어떤 혜택이 있을까요?" : storedCount != null ? `${storedCount.toLocaleString()}건` : "찾는 중이에요";
   // 34065:6176 "지원금 최대": only from an amount a 조건 확인됨 candidate states; otherwise the hero keeps the count.
   const largest = recommend.isError ? null : largestStatedAmount(recommend.data);
   const refresh = () => { void deadlines.refetch(); if (user && profile) void recommend.refetch(); void cardsQuery.refetch(); };
@@ -127,7 +137,7 @@ export default function HomeScreen() {
           <Tappable accessibilityRole="button" accessibilityLabel="맞춤 혜택 확인" onPress={openRecommendation} style={s.hero}>
             <View style={{ flex: 1, gap: 8 }}>
               {largest ? <View style={{ gap: 4 }}><View><Text style={s.heroLabel}>지원금 최대</Text><Text style={s.heroAmount}>{largest}</Text></View><Text style={s.heroBody}>놓치지 말고{"\n"}간편하게 신청해보세요 !</Text></View>
-                : <View style={{ gap: 4 }}><View><Text style={s.heroLabel}>나에게 맞는 혜택 후보</Text>{recommend.isFetching && candidateCount == null ? <ActivityIndicator color={fig.color.navy} style={{ alignSelf: "flex-start", marginVertical: 8 }} /> : <Text style={s.heroAmount}>{candidateCount != null ? `${candidateCount.toLocaleString()}건` : "어떤 혜택이 있을까요?"}</Text>}</View><Text style={s.heroBody}>조건과 준비 서류를{"\n"}함께 확인해보세요!</Text></View>}
+                : <View style={{ gap: 4 }}><View><Text style={s.heroLabel}>나에게 맞는 혜택 후보</Text><Text style={s.heroAmount}>{heroCount}</Text></View><Text style={s.heroBody}>조건과 준비 서류를{"\n"}함께 확인해보세요!</Text></View>}
               {largest ? <View style={s.heroNoteRow}><FigmaIcon name="info" size={12} color={fig.color.secondary32} /><Text style={s.heroNote}>실제 수령 금액은 달라질 수 있어요</Text></View> : null}
             </View>
             <Image source={figmaAssets.gift} style={{ width: 124, height: 124 }} resizeMode="contain" />
@@ -140,7 +150,7 @@ export default function HomeScreen() {
             <View style={[s.art, { height: fig.component.tile.height * tileScale, backgroundColor: art.tile }]}><Image source={art.image} style={{ width: fig.component.tile.image * tileScale, height: fig.component.tile.image * tileScale }} resizeMode="contain" accessibilityIgnoresInvertColors /><DeadlineBadge program={p} style={s.deadline} /></View>
             <View style={{ gap: 8 }}><Text style={s.category}>{fieldLabelOf(p, programTypeLabel(p.program_type))}</Text><View style={{ gap: 4 }}><Text numberOfLines={1} style={s.smallTitle}>{displayTitle(p)}</Text><Text numberOfLines={2} style={ui.muted}>{summaryLine(p) || "신청 조건을 확인해보세요"}</Text></View></View>
           </Tappable>; })}
-        </ScrollView> : <EmptyState loading={deadlines.isLoading} title={deadlines.isError ? "혜택을 불러오지 못했어요" : `${IMMINENT_DAYS}일 안에 마감하는 혜택이 없어요`} action={deadlines.isError ? "다시 시도" : "마감순 전체 보기"} onAction={() => { if (deadlines.isError) void deadlines.refetch(); else router.navigate({ pathname: "/explore", params: { status: "open", sort: "deadline", category: ALL_TAB } }); }} />}
+        </ScrollView> : deadlines.isLoading ? <HomeTileRowSkeleton width={tileWidth} scale={tileScale} /> : <EmptyState title={deadlines.isError ? "혜택을 불러오지 못했어요" : `${IMMINENT_DAYS}일 안에 마감하는 혜택이 없어요`} action={deadlines.isError ? "다시 시도" : "마감순 전체 보기"} onAction={() => { if (deadlines.isError) void deadlines.refetch(); else router.navigate({ pathname: "/explore", params: { status: "open", sort: "deadline", category: ALL_TAB } }); }} />}
       </View>
       {/* 34065:6235: one banner carousel with its page dots 34065:6259; a swipe moves one slide however hard (disableIntervalMomentum) */}
       <View style={s.banners}>
@@ -159,7 +169,7 @@ export default function HomeScreen() {
           <View style={ui.sectionChevron}><FigmaIcon name="arrow" size={12} color={fig.color.primary} /></View>
         </Tappable>
         <CategoryTabs value={activeCategory} showCampus={school.showCampus} onChange={setCategory} line={fig.color.grayF1} />
-        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>{cards.map(p => { const match = recommendationById.get(p.id); return <BenefitCard key={p.id} home program={p} eligibility={match ? cardEligibility(match, sectionEnabled) : undefined} />; })}{!cards.length && <EmptyState loading={!cardsFailed && (cardsQuery.isLoading || categories === undefined || (showRecommended && (recommend.isLoading || topPrograms.isFetching)))} title={cardsFailed ? "혜택을 불러오지 못했어요" : "이 조건에 맞는 혜택이 아직 없어요"} description={cardsFailed ? "연결을 확인한 뒤 다시 시도해 주세요." : undefined} action={cardsFailed ? "다시 시도" : "전체 혜택 보기"} onAction={() => { if (cardsFailed) void cardsQuery.refetch(); else router.push("/explore"); }} />}</View>
+        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>{cards.map(p => { const match = recommendationById.get(p.id); return <BenefitCard key={p.id} home program={p} eligibility={match ? cardEligibility(match, sectionEnabled) : undefined} />; })}{!cards.length && (!cardsFailed && (cardsQuery.isLoading || categories === undefined || (showRecommended && (recommend.isLoading || topPrograms.isFetching))) ? <HomeBenefitListSkeleton /> : <EmptyState title={cardsFailed ? "혜택을 불러오지 못했어요" : "이 조건에 맞는 혜택이 아직 없어요"} description={cardsFailed ? "연결을 확인한 뒤 다시 시도해 주세요." : undefined} action={cardsFailed ? "다시 시도" : "전체 혜택 보기"} onAction={() => { if (cardsFailed) void cardsQuery.refetch(); else router.push("/explore"); }} />)}</View>
         {/* Figma 34065:6354: the round chevron between two lines opens the full list */}
         <Tappable accessibilityRole="button" accessibilityLabel={`${listTitle} 전체 보기`} onPress={browseAll} style={s.more}><View style={s.moreLine} /><View style={s.moreButton}><FigmaIcon name="arrow" size={12} color={fig.color.primary} rotate={90} /></View><View style={s.moreLine} /></Tappable>
       </View>

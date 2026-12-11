@@ -14,7 +14,7 @@ function fixture() {
   let transport = () => { throw new Error("Unexpected HTTP request"); };
   let resets = 0, deviceToken = "ExponentPushToken[fixture-device]";
   const storage = { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, value), removeItem: key => memory.delete(key) };
-  // AsyncStorage (lib/resumeDismissal)
+  // AsyncStorage (lib/resumeDismissal, lib/candidateCount)
   const deviceMemory = new Map();
   const deviceStorage = { getAllKeys: async () => [...deviceMemory.keys()], multiRemove: async keys => { for (const key of keys) deviceMemory.delete(key); } };
   function load(relative) {
@@ -38,6 +38,7 @@ function fixture() {
       if (name === "./notifications") return { thisDevicePushToken: async () => deviceToken };
       if (name === "./firstSignup") return load("lib/firstSignup.ts");
       if (name === "./resumeDismissal" || name === "@/lib/resumeDismissal") return load("lib/resumeDismissal.ts");
+      if (name === "@/lib/candidateCount") return load("lib/candidateCount.ts");
       if (name === "@react-native-async-storage/async-storage") return { default: deviceStorage, __esModule: true };
       throw new Error(`Unmocked dependency ${name}`);
     }
@@ -178,9 +179,9 @@ test("sign-out without a device push token skips the push revocation and still r
   assert.equal(f.store.getState().user, null);
 });
 
-test("sign-out removes every member's 다시 보지 않기 list from the device and keeps other keys", async () => {
+test("sign-out removes every member's 다시 보지 않기 list and 혜택 후보 count from the device and keeps other keys", async () => {
   const f = fixture();
-  f.deviceMemory.set("mazimi_resume_dismissed_v1:member-a", '["program-1"]'); f.deviceMemory.set("mazimi_resume_dismissed_v1:member-b", '["program-2"]'); f.deviceMemory.set("other-key", "kept");
+  f.deviceMemory.set("mazimi_resume_dismissed_v1:member-a", '["program-1"]'); f.deviceMemory.set("mazimi_resume_dismissed_v1:member-b", '["program-2"]'); f.deviceMemory.set("mazimi_candidate_count_v1:member-a", "12"); f.deviceMemory.set("other-key", "kept");
   f.setFetch(async () => json(200, { logged_out: true }));
   await f.signOut();
   assert.deepEqual([...f.deviceMemory.keys()], ["other-key"]);

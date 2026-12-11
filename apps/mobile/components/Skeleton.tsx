@@ -10,8 +10,8 @@
  */
 
 import React, { useEffect, useRef } from "react";
-import { View, StyleSheet, Animated, type ViewStyle, type DimensionValue } from "react-native";
-import { colors, spacing, borderRadius, shadows, layout } from "@/constants/theme";
+import { View, StyleSheet, Animated, type ViewStyle, type TextStyle, type DimensionValue } from "react-native";
+import { colors, spacing, borderRadius, shadows, layout, fig } from "@/constants/theme";
 
 // ---------------------------------------------------------------------------
 // Base shimmer block
@@ -59,7 +59,7 @@ export function SkeletonBlock({
           width,
           height,
           borderRadius: radius,
-          backgroundColor: colors.surfaceContainerHigh,
+          backgroundColor: fig.color.grayF1,
           opacity,
         },
         style,
@@ -250,6 +250,80 @@ export function ProgramDetailSkeleton() {
 }
 
 // ---------------------------------------------------------------------------
+// Preset — Home 마감 임박 tile (index.tsx deadlineCard, 34065:6201) and home BenefitCard (34065:6288)
+// ---------------------------------------------------------------------------
+
+/** One text line: a bar of the font's size inside the line's height. */
+function TextLine({ text, width }: { text: TextStyle; width: DimensionValue }) {
+  const size = text.fontSize ?? 14, lineHeight = text.lineHeight ?? size;
+  return <SkeletonBlock width={width} height={size} style={{ marginVertical: (lineHeight - size) / 2 }} />;
+}
+
+/** `width` and `scale`: the real tiles' tileWidth and tileScale. */
+export function HomeTileRowSkeleton({ width, scale, count = 3 }: { width: number; scale: number; count?: number }) {
+  const T = fig.text;
+  return (
+    <View style={styles.tileRow} accessible accessibilityLabel="마감 임박 혜택을 불러오는 중">
+      {Array.from({ length: count }).map((_, i) => (
+        <View key={i} style={{ width, gap: 8 }}>
+          <SkeletonBlock width={width} height={fig.component.tile.height * scale} borderRadius={fig.component.tile.radius} />
+          <TextLine text={T.badge11} width="35%" />
+          <View style={{ gap: 4 }}>
+            <TextLine text={T.bold14} width="80%" />
+            <View>
+              <TextLine text={T.body12} width="100%" />
+              <TextLine text={T.body12} width="60%" />
+            </View>
+          </View>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function HomeBenefitCardSkeleton() {
+  const T = fig.text, K = fig.component;
+  const cell = (first: boolean) => (
+    <View style={[styles.benefitFooterCell, first && { paddingLeft: 0 }]}>
+      <SkeletonBlock width={68} height={14} />
+      <SkeletonBlock width={52} height={(T.badge11.lineHeight ?? 16) + K.badge.paddingVertical * 2} borderRadius={K.badge.radius} />
+    </View>
+  );
+  return (
+    <View style={styles.benefitCard}>
+      <View style={styles.benefitTop}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <SkeletonBlock width={K.cardIcon.size} height={K.cardIcon.size} borderRadius={K.cardIcon.radius} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+              <View style={{ flex: 1 }}><TextLine text={T.bold16} width="80%" /></View>
+              <SkeletonBlock width={40} height={(T.badge11.lineHeight ?? 16) + K.badge.paddingVertical * 2} borderRadius={K.badge.radius} />
+            </View>
+            <TextLine text={T.body12} width="45%" />
+          </View>
+        </View>
+        <View>
+          <TextLine text={T.body13} width="100%" />
+          <TextLine text={T.body13} width="65%" />
+        </View>
+      </View>
+      <View style={styles.benefitFooter}>{cell(true)}<View style={{ width: 1 }} />{cell(false)}</View>
+    </View>
+  );
+}
+
+/** Home 내 조건 맞춤 추천 list cards (BenefitCard with `home`). */
+export function HomeBenefitListSkeleton({ count = 3 }: { count?: number }) {
+  return (
+    <View accessible accessibilityLabel="혜택 목록을 불러오는 중">
+      {Array.from({ length: count }).map((_, i) => (
+        <HomeBenefitCardSkeleton key={i} />
+      ))}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Styles — reuse the shapes/paddings of the real cards they stand in for
 // ---------------------------------------------------------------------------
 
@@ -319,4 +393,21 @@ const styles = StyleSheet.create({
     padding: spacing[5],
     ...shadows.card,
   },
+
+  tileRow: { flexDirection: "row", gap: 16, paddingHorizontal: 16, overflow: "hidden" },
+  benefitCard: {
+    borderWidth: 1,
+    borderColor: fig.component.card.borderColor,
+    borderRadius: fig.component.card.radiusHome,
+    paddingTop: fig.component.card.padding,
+    paddingHorizontal: fig.component.card.padding,
+    paddingBottom: fig.component.card.paddingBottom,
+    gap: fig.component.card.gap,
+    backgroundColor: fig.color.white,
+    boxShadow: fig.shadow.card,
+    marginBottom: 16,
+  },
+  benefitTop: { gap: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: fig.color.grayF7 },
+  benefitFooter: { flexDirection: "row", alignItems: "center", minHeight: 44 },
+  benefitFooterCell: { flex: 1, paddingVertical: 4, paddingHorizontal: 12, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 4 },
 });
