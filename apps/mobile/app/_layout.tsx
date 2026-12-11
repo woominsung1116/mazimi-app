@@ -90,7 +90,7 @@ const NO_SESSION_BANNER = new Set([
   "/", "/profile", "/manage", "/profile-edit", "/login", "/consent",
   "/agent", "/assistant", "/assistant-search", "/benefit-assistant", "/apply-assistant", "/compare", "/agent-history", "/briefing",
   "/notifications", "/applications", "/account",
-  "/account-settings", "/campus-verification", "/campus-change", "/login-info", "/login-methods", "/data-requests",
+  "/account-settings", "/campus-verification", "/campus-change", "/login-info", "/login-methods", "/data-requests", "/ai-training-settings",
 ]);
 const showsSessionBanner = (pathname: string) => !NO_SESSION_BANNER.has(pathname) && !pathname.startsWith("/onboarding");
 
