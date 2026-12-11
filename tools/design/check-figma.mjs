@@ -96,9 +96,11 @@ try {
     sameColor(bar.bg, c.tabBar.fill, "tab bar fill"); sameColor(bar.line, c.tabBar.stroke, "tab bar line"); assert.equal(bar.radius, `${c.tabBar.radius[0]}px`, "tab bar corners");
     const hero = await style(page, '[aria-label="맞춤 혜택 확인"]', ["border-top-left-radius", "background-color"]);
     assert.equal(hero["border-top-left-radius"], `${c.hero.radius}px`); sameColor(hero["background-color"], c.hero.fill, "hero fill 34065:6169");
-    const radii = await page.locator(`[aria-label="${programs[0].title} 상세 보기"]`).evaluateAll(els => els.map(el => getComputedStyle(el).borderTopLeftRadius));
-    assert.ok(radii.includes(`${c.deadlineTile.radius}px`), `마감 임박 tile 34065:6201 radius: ${radii}`);
-    assert.ok(radii.includes(`${c.cardHome.radius}px`), `home list card 34065:6288 radius: ${radii}`);
+    // The list skips what 마감 임박 shows: programs[0] (D-4) is a tile only, programs[2] (D-9) a list card only.
+    const radiiOf = program => page.locator(`[aria-label="${program.title} 상세 보기"]`).evaluateAll(els => els.map(el => getComputedStyle(el).borderTopLeftRadius));
+    const tileRadii = await radiiOf(programs[0]), cardRadii = await radiiOf(programs[2]);
+    assert.ok(tileRadii.includes(`${c.deadlineTile.radius}px`), `마감 임박 tile 34065:6201 radius: ${tileRadii}`);
+    assert.ok(cardRadii.includes(`${c.cardHome.radius}px`), `home list card 34065:6288 radius: ${cardRadii}`);
     results.push("홈: tab bar 34065:6364 (11/16 labels, White 98%, GrayF1 line, 12px corners) and hero 34065:6169 match.");
     await ctx.close();
   }
