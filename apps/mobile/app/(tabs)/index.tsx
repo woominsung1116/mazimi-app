@@ -10,7 +10,7 @@ import { BenefitCard, CategoryTabs, EmptyState, figmaAssets, FigmaIcon, ScreenHe
 import { useLoginPrompt } from "@/components/LoginPromptDialog";
 import { useMemberAction } from "@/components/MemberAction";
 import { useSchoolSelection } from "@/lib/useSchoolSelection";
-import { api, ApiRequestError, displayTitle } from "@/lib/api";
+import { api, ApiRequestError, displayTitle, programTypeLabel, summaryLine } from "@/lib/api";
 import { PROFILE_RETRY_TOAST, useBenefitProfile, useProfileStatus } from "@/lib/useBenefitProfile";
 import { useAuthStore } from "@/store/auth";
 import { useIsGuest } from "@/lib/guest";
@@ -22,7 +22,7 @@ import { loadEach } from "@/lib/programBatch";
 import { cardEligibility } from "@/lib/verifiedSections";
 import { useCategorySupport, useRecommendations } from "@/lib/catalogue";
 import { CATEGORY_STYLE, categoryStyleOf } from "@/constants/categoryStyle";
-import { ALL_TAB, CAMPUS_TAB, tabQuery, type CategoryTab } from "@/constants/fields";
+import { ALL_TAB, CAMPUS_TAB, fieldLabelOf, tabQuery, type CategoryTab } from "@/constants/fields";
 import { fig } from "@/constants/theme";
 import { useAgentEntryHidden } from "@/lib/useAgentEntry";
 import { FSS_FINLIFE_URL, openOfficialInfo } from "@/lib/externalInfo";
@@ -132,10 +132,10 @@ export default function HomeScreen() {
         </LockedSection>
       </View>
       <View style={s.section}><SectionTitle title="마감 임박 혜택" subtitle={`${IMMINENT_DAYS}일 안에 마감하는 혜택이에요`} onPress={() => router.navigate({ pathname: "/explore", params: { status: "open", sort: "deadline", category: ALL_TAB } })} />
-        {imminent.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 12 }}>
-          {imminent.map(p => { const art = categoryStyleOf(p); const provider = p.provider_name ?? p.company_name; return <Tappable key={p.id} onPress={() => { noteDetailEntry("home", p.id); router.push(`/programs/${p.id}`); }} accessibilityRole="button" accessibilityLabel={`${displayTitle(p)} 상세 보기`} style={s.deadlineCard}>
+        {imminent.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 16 }}>
+          {imminent.map(p => { const art = categoryStyleOf(p); return <Tappable key={p.id} onPress={() => { noteDetailEntry("home", p.id); router.push(`/programs/${p.id}`); }} accessibilityRole="button" accessibilityLabel={`${displayTitle(p)} 상세 보기`} style={s.deadlineCard}>
             <View style={[s.art, { backgroundColor: art.tile }]}><Image source={art.image} style={s.artImage} resizeMode="contain" accessibilityIgnoresInvertColors /><DeadlineBadge program={p} style={s.deadline} /></View>
-            <View style={{ gap: 4 }}><Text numberOfLines={2} style={s.tileTitle}>{displayTitle(p)}</Text>{provider ? <Text numberOfLines={1} style={s.tileProvider}>{provider}</Text> : null}</View>
+            <View style={{ gap: 8 }}><Text style={s.category}>{fieldLabelOf(p, programTypeLabel(p.program_type))}</Text><View style={{ gap: 4 }}><Text numberOfLines={1} style={s.smallTitle}>{displayTitle(p)}</Text><Text numberOfLines={2} style={ui.muted}>{summaryLine(p) || "신청 조건을 확인해보세요"}</Text></View></View>
           </Tappable>; })}
         </ScrollView> : <EmptyState loading={deadlines.isLoading} title={deadlines.isError ? "혜택을 불러오지 못했어요" : `${IMMINENT_DAYS}일 안에 마감하는 혜택이 없어요`} action={deadlines.isError ? "다시 시도" : "마감순 전체 보기"} onAction={() => { if (deadlines.isError) void deadlines.refetch(); else router.navigate({ pathname: "/explore", params: { status: "open", sort: "deadline", category: ALL_TAB } }); }} />}
       </View>
@@ -175,10 +175,9 @@ const s = StyleSheet.create({
   heroNoteRow: { flexDirection: "row", alignItems: "center", gap: 4 }, heroNote: { ...T.caption10, color: C.gray99 },
   // 34065:6188
   section: { paddingVertical: 16 },
-  // 마지미ui비교_기획자의견반영 홈 .tile, 360dp에서도 셋째 카드가 걸쳐 보이는 고정 폭
-  deadlineCard: { width: 140, gap: 8, borderRadius: K.tile.radius },
-  art: { height: 104, borderRadius: K.tile.radius, alignItems: "center", justifyContent: "center" }, artImage: { width: 80, height: 80 }, deadline: { position: "absolute", top: 8, left: 8 },
-  tileTitle: { ...T.bold15, color: C.title }, tileProvider: { ...T.meta12, color: C.gray66 },
+  deadlineCard: { width: K.tile.width, gap: 8, borderRadius: K.tile.radius },
+  art: { height: K.tile.height, borderRadius: K.tile.radius, alignItems: "center", justifyContent: "center", paddingVertical: 12, paddingHorizontal: 28 }, artImage: { width: K.tile.image, height: K.tile.image }, deadline: { position: "absolute", top: 8, left: 8 }, // 34065:6201
+  category: { ...T.badge11, color: C.secondary }, smallTitle: { ...T.bold14, color: C.black },
   // 34065:6235 / 34065:6237
   banners: { paddingHorizontal: 16, paddingVertical: 16, gap: 8 },
   dots: { flexDirection: "row", justifyContent: "center", gap: 4 }, dot: { width: 4, height: 4, borderRadius: 2, backgroundColor: C.deepGray }, dotActive: { width: 12, backgroundColor: C.primary }, // 34065:6259
