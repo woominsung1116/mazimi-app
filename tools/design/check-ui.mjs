@@ -82,6 +82,8 @@ async function pickBusan(page) {
   await field.click(); await page.getByRole("radio", { name: /^부산광역시/ }).click();
   const whole = page.getByRole("radio", { name: /부산광역시 전체/ }); if (await whole.count()) await whole.click();
 }
+// 취업 상태 field placeholder (components/ConditionFields.tsx StatusSelect) when nothing is chosen.
+const NO_EMPLOYMENT = "상태를 선택해 주세요";
 // BirthDatePicker: three Figma dropdowns, 연도 / 월 / 일 (step2 asks for a birth date, not an age).
 async function pickBirth(page, year, month = 3, day = 15) {
   for (const [field, value] of [["연도", `${year}년`], ["월", `${month}월`], ["일", `${day}일`]]) { await page.getByRole("button", { name: `생년월일 ${field} 선택`, exact: true }).click(); await page.getByRole("radio", { name: value, exact: true }).click(); }
@@ -123,10 +125,10 @@ try {
   await pickBirth(onboarding, new Date().getFullYear() - 24); await shot(onboarding, "onboarding-birth"); await onboarding.getByRole("button", { name: "다음", exact: true }).click();
   await onboarding.getByRole("radio", { name: /^재학 중/ }).click(); await shot(onboarding, "onboarding-school");
   await onboarding.getByRole("button", { name: "대학 선택", exact: true }).click(); await onboarding.getByRole("radio", { name: /부산대학교/ }).click();
+  // 취업 상태 is on the 학업 step (166:1719). 재학 leaves it empty: the field shows its placeholder (the web drops the
+  // 선택 안 함 accessibilityValue), nothing is pre-shown, and the save carries no answer.
+  assert.equal(await onboarding.getByRole("button", { name: "취업 상태 선택", exact: true }).innerText(), NO_EMPLOYMENT, "onboarding: 미취업 is not pre-shown");
   await onboarding.getByRole("button", { name: "다음", exact: true }).click(); await shot(onboarding, "onboarding-income");
-  // 재학 leaves 취업 상태 empty: the field reads 선택 안 함, nothing is pre-shown, and the save carries no answer.
-  await onboarding.getByRole("button", { name: "취업 상태 선택, 선택 안 함", exact: true }).waitFor();
-  assert.equal(await onboarding.getByRole("button", { name: "취업 상태 선택, 미취업", exact: true }).count(), 0, "onboarding: 미취업 is not pre-shown");
   await onboarding.getByRole("button", { name: "맞춤 혜택 보기", exact: true }).click();
   // Entered from 홈 (mode=edit): conditions only, no 회원가입을 환영합니다.
   await onboarding.waitForFunction(() => !location.pathname.includes("onboarding"));
@@ -245,16 +247,18 @@ try {
   const employment = await ctx.newPage();
   const openEdit = async () => { await employment.goto(base + "/profile-edit"); await employment.waitForFunction(() => document.querySelector('input[aria-label="닉네임 (필수)"]')?.value === "마지미"); };
   const saveEdit = async count => { await employment.getByRole("button", { name: "저장", exact: true }).click(); await employment.waitForFunction(() => !location.pathname.includes("profile-edit")); assert.equal(ctx.fixtureState.profileWrites.length, count); return ctx.fixtureState.profileWrites[count - 1]; };
-  const employmentField = async name => { await employment.getByRole("button", { name: `취업 상태 선택, ${name}`, exact: true }).waitFor(); assert.equal(await employment.getByRole("button", { name: /^취업 상태 선택,/ }).count(), 1); };
+  // The field is named 취업 상태 선택 and shows what is chosen, or its placeholder.
+  const employmentButton = () => employment.getByRole("button", { name: "취업 상태 선택", exact: true });
+  const employmentField = async text => { await employment.waitForFunction(text => document.querySelector('[aria-label="취업 상태 선택"]')?.innerText === text, text); assert.equal(await employmentButton().count(), 1); };
   await openEdit(); await employment.getByRole("radio", { name: /^휴학 중/ }).click();
-  await employmentField("선택 안 함"); // 휴학 pre-shows nothing
+  await employmentField(NO_EMPLOYMENT); // 휴학 pre-shows nothing
   assert.equal((await saveEdit(1)).employment_status, null, "profile edit: an untouched 취업 상태 is sent as null");
-  await openEdit(); await employment.getByRole("button", { name: /^취업 상태 선택,/ }).click(); await employment.getByRole("radio", { name: "미취업", exact: true }).click();
+  await openEdit(); await employmentButton().click(); await employment.getByRole("radio", { name: "미취업", exact: true }).click();
   assert.equal((await saveEdit(2)).employment_status, "unemployed", "profile edit: the pick is sent");
-  await openEdit(); await employment.getByRole("button", { name: "취업 상태 선택, 미취업", exact: true }).click(); await employment.getByRole("radio").filter({ hasText: /^선택 안 함$/ }).click(); // the menu row (the 지원구간 slider step of that name has no text)
-  await employmentField("선택 안 함");
+  await openEdit(); await employmentField("미취업"); await employmentButton().click(); await employment.getByRole("radio").filter({ hasText: /^선택 안 함$/ }).click(); // the menu row (the 지원구간 slider step of that name has no text)
+  await employmentField(NO_EMPLOYMENT);
   // The 과정 follow-up of 휴학 on and off: 선택 안 함 stays, nothing reappears.
-  for (let i = 0; i < 2; i++) { await employment.getByRole("radio", { name: "대학 (전문대 포함)", exact: true }).click(); await employmentField("선택 안 함"); }
+  for (let i = 0; i < 2; i++) { await employment.getByRole("radio", { name: "대학 (전문대 포함)", exact: true }).click(); await employmentField(NO_EMPLOYMENT); }
   assert.equal((await saveEdit(3)).employment_status, null, "profile edit: 선택 안 함 clears and stays");
   results.push("취업 상태 at the save boundary: 재학/휴학 pre-show nothing (선택 안 함); onboarding and 내 정보 수정 send null when untouched, the pick when picked, null when cleared, also after the 학적 follow-up is toggled.");
   // A real first sign-up: Kakao returns with a code and the exchange says is_new. The steps end on
@@ -278,7 +282,8 @@ try {
   await freshMember.getByRole("button", { name: "맞춤 혜택 확인", exact: true }).waitFor();
   assert.equal(await freshMember.getByText("회원가입을 환영합니다 !", { exact: true }).count(), 0, "an existing member never sees the welcome");
   assert.equal(ctx.fixtureState.profileWrites.length, 1); assert.equal(ctx.fixtureState.profileWrites[0].region_code, "busan");
-  await freshMember.goto(base + "/profile"); await freshMember.getByRole("button", { name: "로그아웃", exact: true }).click(); await freshMember.getByText("로그인하면 관심 혜택과 신청 이력, 내 서류를 모아볼 수 있어요.", { exact: true }).waitFor();
+  // 로그아웃 is on 계정 관리 (172:710), opened from 마이페이지.
+  await freshMember.goto(base + "/account-settings"); await freshMember.getByRole("button", { name: "로그아웃", exact: true }).click(); await freshMember.getByText("로그인하면 관심 혜택과 신청 이력, 내 서류를 모아볼 수 있어요.", { exact: true }).waitFor();
   assert.equal(await freshMember.evaluate(() => sessionStorage.getItem("mazimi_auth_token")), null);
   // Logout removes the draft, or leaves it empty: either way no personal condition stays on the device.
   const clearedDraft = await freshMember.evaluate(() => JSON.parse(localStorage.getItem("mazimi-onboarding-v1") ?? "null")?.state ?? null);
