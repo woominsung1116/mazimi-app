@@ -158,6 +158,8 @@ export function BenefitCard({ program, saved, onSave, eligibility, home = false 
   const { tone: status, label } = eligibility ?? UNCHECKED_ELIGIBILITY;
   const urgent = deadlineTone(program) === "urgent";
   const category = categoryStyleOf(program);
+  // 폭 390 미만에서는 자격·서류 상태 아이콘을 빼야 배지가 칸 안에 들어감
+  const statusIcons = useWindowDimensions().width >= 390;
   const summary = official ? `더 이상 제공하지 않는 상품이에요. ${official.institution} ‘${official.button_label}’에서 확인해 주세요.` : gone ? "마감되었거나 종료된 혜택이에요." : summaryLine(program);
   const provider = program.provider_name ?? program.company_name;
   const open = () => { if (official) void openOfficialInfo(official.url, "saved").then(opened => { if (!opened) notify("공식 페이지를 열지 못했어요."); }); else if (!gone) { noteDetailEntry(sourceOfPath(pathname), program.id); router.push(`/programs/${program.id}`); } };
@@ -176,9 +178,9 @@ export function BenefitCard({ program, saved, onSave, eligibility, home = false 
     </View>
     {!gone && <View style={ui.cardFooter}>
       {/* "met" is no verified eligibility: neutral colours, never a success state. Only "verified" (조건 확인됨) is. */}
-      <View style={[ui.cardFooterCell, { paddingLeft: 0 }]}><View style={ui.statusGroup}><View style={ui.statusCaption}><FigmaIcon name={status === "open" ? "minusCircle" : "checkCircle"} size={16} color={status === "verified" ? C.primary : status === "met" ? C.grayE8 : C.grayE1} /><Text style={ui.statusLabel}>자격 상태</Text></View><View style={[ui.statusBadge, status === "verified" && ui.statusPass]}><Text style={[ui.statusText, status === "met" && { color: C.gray66 }, status === "verified" && { color: C.primary }]}>{label}</Text></View></View></View>
+      <View style={[ui.cardFooterCell, { paddingLeft: 0 }]}><View style={ui.statusGroup}><View style={ui.statusCaption}>{statusIcons && <FigmaIcon name={status === "open" ? "minusCircle" : "checkCircle"} size={16} color={status === "verified" ? C.primary : status === "met" ? C.grayE8 : C.grayE1} />}<Text style={ui.statusLabel}>자격 상태</Text></View><View style={[ui.statusBadge, status === "verified" && ui.statusPass]}><Text style={[ui.statusText, status === "met" && { color: C.gray66 }, status === "verified" && { color: C.primary }]}>{label}</Text></View></View></View>
       {/* 서류 상태 34065:6314: no document status reaches the card, so it says where to check, never 구비/미구비 */}
-      <FadeDivider /><View style={ui.cardFooterCell}><View style={ui.statusGroup}><View style={ui.statusCaption}><FigmaIcon name="minusCircle" size={16} color={C.grayE1} /><Text style={ui.statusLabel}>서류 상태</Text></View><View style={ui.statusBadge}><Text style={ui.statusText}>공고 확인</Text></View></View></View>
+      <FadeDivider /><View style={ui.cardFooterCell}><View style={ui.statusGroup}><View style={ui.statusCaption}>{statusIcons && <FigmaIcon name="minusCircle" size={16} color={C.grayE1} />}<Text style={ui.statusLabel}>서류 상태</Text></View><View style={ui.statusBadge}><Text style={ui.statusText}>공고 확인</Text></View></View></View>
     </View>}
   </Tappable>;
 }
@@ -329,7 +331,7 @@ export const ui = StyleSheet.create({
   cardSummary: { ...T.body13, color: C.gray66 },
   cardFooter: { flexDirection: "row", alignItems: "center", minHeight: 44 }, // 34065:2951
   cardFooterCell: { flex: 1, paddingVertical: 4, paddingHorizontal: 12, justifyContent: "center" }, // 34065:2952
-  statusGroup: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 4 },
+  statusGroup: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 4 }, // 큰 글씨 설정에서는 배지가 다음 줄로
   statusCaption: { flexDirection: "row", alignItems: "center", gap: 4 },
   cardSave: { width: 20, height: 20, padding: 2, alignItems: "center", justifyContent: "center", alignSelf: "flex-start" }, // 34059:3452
   statusLabel: { ...T.semibold12, color: C.black },
