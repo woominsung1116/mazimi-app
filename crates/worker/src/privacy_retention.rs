@@ -11,13 +11,32 @@
 //!   CASCADE). Daily counts (`behavior_daily_counts`) stay.
 //! - `behavior_anonymous_receipts`: ids of counted non-member events, 8 days
 //!   (the app retries an event for at most 7).
+//! - `users` that never agreed to the required terms: an account a social
+//!   login made, whose consent sheet was left without agreeing, 7 days after
+//!   sign-up (방침 제4조). The app deletes a new account at once when it
+//!   leaves the sheet; this catches an app closed on the sheet or a failed
+//!   deletion. See [`delete_unconsented_accounts`].
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use sqlx::PgPool;
+use uuid::Uuid;
 
 pub const PUSH_TICKET_RETENTION_DAYS: i32 = 30;
 pub const BEHAVIOR_EVENT_RETENTION_MONTHS: i32 = 36;
 pub const ANONYMOUS_RECEIPT_RETENTION_DAYS: i32 = 8;
+pub const UNCONSENTED_ACCOUNT_DAYS: i32 = 7;
+
+/// The migration that added `terms_consents`. Members who joined before it
+/// was applied have no row either and are never deleted for that.
+const TERMS_CONSENTS_MIGRATION: i64 = 20261211000001;
+
+/// An account that never agreed: no `terms_consents` row for any version, no
+/// birth year (onboarding never finished, `profile_complete` of `/auth/me`),
+/// made after the cutoff ($1) and more than $2 days ago.
+const NEVER_AGREED: &str = "NOT EXISTS (SELECT 1 FROM terms_consents c WHERE c.user_id = u.id) \
+     AND NOT EXISTS (SELECT 1 FROM user_profiles p WHERE p.user_id = u.id AND p.birth_year IS NOT NULL) \
+     AND u.created_at > $1 AND u.created_at < now() - make_interval(days => $2)";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct RetentionSummary {
@@ -25,6 +44,7 @@ pub struct RetentionSummary {
     pub admin_access_logs_deleted: u64,
     pub behavior_events_deleted: u64,
     pub anonymous_receipts_deleted: u64,
+    pub unconsented_accounts_deleted: u64,
 }
 
 pub async fn run(pool: &PgPool) -> Result<RetentionSummary> {
@@ -59,12 +79,74 @@ pub async fn run(pool: &PgPool) -> Result<RetentionSummary> {
     .await
     .context("anonymous event receipt retention failed")?
     .rows_affected();
+    let unconsented_accounts_deleted = match terms_consent_cutoff(pool).await? {
+        Some(cutoff) => delete_unconsented_accounts(pool, cutoff).await?,
+        None => {
+            tracing::warn!(
+                migration = TERMS_CONSENTS_MIGRATION,
+                "terms_consents migration not in the ledger; no unconsented account deleted"
+            );
+            0
+        }
+    };
     Ok(RetentionSummary {
         push_tickets_deleted,
         admin_access_logs_deleted,
         behavior_events_deleted,
         anonymous_receipts_deleted,
+        unconsented_accounts_deleted,
     })
+}
+
+/// When this database got `terms_consents`: the `installed_on` of its
+/// migration in SQLx's ledger, written once by `api-migrate` at the deploy
+/// that started recording agreements. No ledger row: nothing is deleted.
+/// A database rebuilt from a backup gets no ledger rows from it
+/// (scripts/backup.sh), so its migrations are installed again at the
+/// restore: the cutoff can only move later, never before a member who
+/// joined without the table.
+pub async fn terms_consent_cutoff(pool: &PgPool) -> Result<Option<DateTime<Utc>>> {
+    sqlx::query_scalar("SELECT installed_on FROM _sqlx_migrations WHERE version = $1 AND success")
+        .bind(TERMS_CONSENTS_MIGRATION)
+        .fetch_optional(pool)
+        .await
+        .context("terms consent cutoff read failed")
+}
+
+/// Deletes the accounts made after `cutoff` that never agreed
+/// ([`NEVER_AGREED`]) with 회원 탈퇴's deletion. Each account is locked and
+/// looked at again first, so an agreement saved meanwhile keeps it.
+pub async fn delete_unconsented_accounts(pool: &PgPool, cutoff: DateTime<Utc>) -> Result<u64> {
+    let candidates: Vec<Uuid> =
+        sqlx::query_scalar(&format!("SELECT u.id FROM users u WHERE {NEVER_AGREED}"))
+            .bind(cutoff)
+            .bind(UNCONSENTED_ACCOUNT_DAYS)
+            .fetch_all(pool)
+            .await
+            .context("unconsented account lookup failed")?;
+    let mut deleted = 0;
+    for id in candidates {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let never_agreed: bool = sqlx::query_scalar(&format!(
+            "SELECT EXISTS (SELECT 1 FROM users u WHERE u.id = $3 AND {NEVER_AGREED})"
+        ))
+        .bind(cutoff)
+        .bind(UNCONSENTED_ACCOUNT_DAYS)
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if never_agreed && mazimi_core::accounts::delete_account(&mut *tx, id).await? {
+            deleted += 1;
+        }
+        tx.commit()
+            .await
+            .context("unconsented account deletion failed")?;
+    }
+    Ok(deleted)
 }
 
 #[cfg(test)]
@@ -232,6 +314,85 @@ mod tests {
         assert_eq!(rows, 0);
         sqlx::query("DELETE FROM behavior_anonymous_receipts WHERE event_id=$1")
             .bind(kept_receipt)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    async fn account_made(pool: &PgPool, ago: &str) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO users (auth_provider, auth_provider_id, created_at) \
+             VALUES ('test', $1, now() - $2::interval) RETURNING id",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(ago)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn new_accounts_that_never_agreed_go_after_7_days_and_no_one_else() {
+        let pool = pool().await;
+        assert!(
+            terms_consent_cutoff(&pool).await.unwrap().is_some(),
+            "the terms_consents migration is in the ledger"
+        );
+        // A deploy 30 days ago, so accounts on both sides of it can be made.
+        let cutoff: DateTime<Utc> = sqlx::query_scalar("SELECT now() - interval '30 days'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+        // Social login keeps the nickname; the consent sheet was left.
+        let never_agreed = account_made(&pool, "8 days").await;
+        sqlx::query("INSERT INTO user_profiles (user_id, nickname) VALUES ($1, '익명')")
+            .bind(never_agreed)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let before_deploy = account_made(&pool, "31 days").await;
+        let agreed = account_made(&pool, "8 days").await;
+        sqlx::query(
+            "INSERT INTO terms_consents (user_id, terms_version, privacy_version, over_14) \
+             VALUES ($1, '2026-12-08', '2026-12-08', true)",
+        )
+        .bind(agreed)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let onboarded = account_made(&pool, "8 days").await;
+        sqlx::query(
+            "INSERT INTO user_profiles (user_id, nickname, birth_year) VALUES ($1, '마지미', 2001)",
+        )
+        .bind(onboarded)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let recent = account_made(&pool, "6 days").await;
+        let all = vec![never_agreed, before_deploy, agreed, onboarded, recent];
+
+        delete_unconsented_accounts(&pool, cutoff).await.unwrap();
+
+        let mut left: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE id = ANY($1)")
+            .bind(&all)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        left.sort();
+        let mut kept = vec![before_deploy, agreed, onboarded, recent];
+        kept.sort();
+        assert_eq!(left, kept, "only the new account that never agreed goes");
+        let profiles: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM user_profiles WHERE user_id=$1")
+                .bind(never_agreed)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(profiles, 0, "the profile goes with the account");
+
+        sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+            .bind(&all)
             .execute(&pool)
             .await
             .unwrap();

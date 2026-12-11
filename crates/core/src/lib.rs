@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod agent;
 pub mod applicant_review;
 pub mod application_procedure;

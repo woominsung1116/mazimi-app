@@ -32,3 +32,4 @@ pub mod push;
 pub mod recommend;
 pub mod stack_check;
 pub mod state;
+pub mod terms_consent;

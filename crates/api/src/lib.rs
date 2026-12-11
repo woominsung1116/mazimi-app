@@ -858,6 +858,10 @@ fn build_app_with_options(
             get(routes::ai_training_consent::get).put(routes::ai_training_consent::put),
         )
         .route(
+            "/api/v1/my/terms-consent",
+            get(routes::terms_consent::get).put(routes::terms_consent::put),
+        )
+        .route(
             "/api/v1/my/document-items",
             get(routes::document_items::list).post(routes::document_items::create),
         )

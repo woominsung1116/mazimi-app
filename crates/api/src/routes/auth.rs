@@ -134,9 +134,7 @@ pub async fn delete_account(
             revoke_apple_grant(&state, sub, code).await;
         }
     }
-    sqlx::query("DELETE FROM users WHERE id=$1")
-        .bind(auth_user.id)
-        .execute(&state.pool)
+    mazimi_core::accounts::delete_account(&state.pool, auth_user.id)
         .await
         .map_err(crate::errors::internal_error)?;
     Ok(Json(json!({"deleted":true})))
