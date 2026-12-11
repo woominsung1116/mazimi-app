@@ -432,12 +432,14 @@ test("추천 혜택 목록 header is the Figma count row only, and the verified 
   assert.match(list, /ListEmptyComponent=\{onlyVerified && ranked\.length \? <EmptyState title="조건 확인됨 혜택이 아직 없어요"[^>]*action="전체 보기" onAction=\{\(\) => setVerifiedOnly\(false\)\}/, "a filtered-empty list says so and offers the full list");
 });
 
-test("홈 banner carousel keeps the frame's four slides plus 금융상품 한눈에; 질문으로 혜택 찾기 stays reachable from /assistant", () => {
+test("홈 banner carousel (166:1077) starts with the 비서, every slide badge, title and caption; 질문으로 혜택 찾기 stays reachable from /assistant", () => {
   const home = read("app/(tabs)/index.tsx");
   const slides = home.slice(home.indexOf("const slides = ["), home.indexOf("].slice(0, 5);") + 14);
   assert.match(slides, /\]\.slice\(0, 5\);$/, "five dots (34065:6259): 5 slides approved by owner 2026-12-09 (금융 슬라이드 추가, 04 §2.2)");
   const order = [...slides.matchAll(/key: "(\w+)"/g)].map(m => m[1]);
-  assert.deepEqual(order, ["vault", "briefing", "agent", "finance", "assistant", "search"], "priority order: the briefing and 비서 come before the search slide; 금융상품 한눈에 right after the 비서");
+  assert.deepEqual(order, ["agent", "vault", "briefing", "finance", "assistant", "search"], "priority order: the 비서 first, the search slide only in a free slot");
+  for (const key of order) assert.match(slides, new RegExp(`key: "${key}", label: "[^"]+", badge: "[^"]+", title: "[^"]+", caption: "[^"]+"`), `${key}: badge, two-line title and caption`);
+  assert.doesNotMatch(slides, /gap: \d/, "one gap for every slide");
   assert.match(slides, /key: "finance"[^\n]*openOfficialInfo\(FSS_FINLIFE_URL, "home"\)/, "the finance slide opens the approved 금융감독원 page only");
   assert.match(read("app/assistant.tsx"), /router\.push\('\/assistant-search'\)/, "the search screen keeps its own entry");
 });

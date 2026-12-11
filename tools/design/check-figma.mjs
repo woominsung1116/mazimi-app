@@ -106,12 +106,17 @@ try {
     sameColor(bar.bg, c.tabBar.fill, "tab bar fill"); sameColor(bar.line, c.tabBar.stroke, "tab bar line"); assert.equal(bar.radius, `${c.tabBar.radius[0]}px`, "tab bar corners");
     const hero = await style(page, '[aria-label="맞춤 혜택 확인"]', ["border-top-left-radius", "background-color"]);
     assert.equal(hero["border-top-left-radius"], `${c.hero.radius}px`); sameColor(hero["background-color"], c.hero.fill, "hero fill 34065:6169");
+    // 166:1024: every block 24 from the next; 166:1156: the list ends in a 13/20 Secondary text button.
+    const heroBox = await page.locator('[aria-label="맞춤 혜택 확인"]').first().boundingBox(), deadlineBox = await page.getByText("7일 안에 마감하는 혜택이에요", { exact: true }).boundingBox();
+    assert.equal(Math.round(deadlineBox.y - heroBox.y - heroBox.height), 24, "hero to 마감 임박 166:1024");
+    const more = await page.getByRole("button", { name: "추천 혜택 전체 보기", exact: true }).locator('div[dir="auto"]').first().evaluate(el => { const s = getComputedStyle(el); return { size: s.fontSize, line: s.lineHeight, color: s.color }; });
+    assert.deepEqual([more.size, more.line], ["13px", "20px"], "more button 166:1156"); sameColor(more.color, theme.color.secondary, "more button 166:1156 colour");
     // The list skips what 마감 임박 shows: programs[0] (D-4) is a tile only, programs[2] (D-9) a list card only.
     const radiiOf = program => page.locator(`[aria-label="${program.title} 상세 보기"]`).evaluateAll(els => els.map(el => getComputedStyle(el).borderTopLeftRadius));
     const tileRadii = await radiiOf(programs[0]), cardRadii = await radiiOf(programs[2]);
     assert.ok(tileRadii.includes(`${c.deadlineTile.radius}px`), `마감 임박 tile 34065:6201 radius: ${tileRadii}`);
     assert.ok(cardRadii.includes(`${c.cardHome.radius}px`), `home list card 34065:6288 radius: ${cardRadii}`);
-    results.push("홈: tab bar 34065:6364 (11/16 labels, White 98%, GrayF1 line, 12px corners) and hero 34065:6169 match.");
+    results.push("홈: tab bar 34065:6364 (11/16 labels, White 98%, GrayF1 line, 12px corners), hero 34065:6169, 24 between blocks and the text button 166:1156 match.");
     await ctx.close();
   }
   // Tab bar has the frame's four items (170:1027); the home banner carousel has its page dots.
@@ -122,23 +127,23 @@ try {
     results.push("탭 바: 홈, 탐색, 서류 보관함, 마이페이지 only.");
     await ctx.close();
   }
-  // 홈 banner carousel 34065:6235: five slides (dots 34065:6259), for each 비서 state. The frame draws four;
-  // 5 slides approved by owner 2026-12-09 (금융 슬라이드 추가, 04 §2.2).
+  // 홈 banner carousel 166:1077: five slides in this order (dots 166:1110), for each 비서 state;
+  // 5 slides approved by owner 2026-12-09 (금융 슬라이드 추가, 04 §2.2), the 비서 first (166:1024).
   {
     const SLIDES = { vault: "서류를 미리 준비하고 혜택을 놓치지 마세요", briefing: "저장한 혜택, 다음 할 일", agent: "마지미 비서", finance: "금융상품 한눈에, 금융감독원 사이트 열기", assistant: "복학·독립·취업 준비, 지금 필요한 혜택부터", search: "질문으로 혜택 찾기" };
-    const expected = { "member, 비서 on": ["vault", "briefing", "agent", "finance", "assistant"], "member, 비서 off": ["vault", "briefing", "finance", "assistant", "search"], guest: ["vault", "agent", "finance", "assistant", "search"] };
+    const expected = { "member, 비서 on": ["agent", "vault", "briefing", "finance", "assistant"], "member, 비서 off": ["vault", "briefing", "finance", "assistant", "search"], guest: ["agent", "vault", "finance", "assistant", "search"] };
     for (const [state, keys] of Object.entries(expected)) {
       const { ctx, page } = await open(state === "guest" ? "guest" : "member", "/", 844, { agent: state !== "member, 비서 off" });
       await page.waitForTimeout(400);
-      const shown = []; for (const [key, label] of Object.entries(SLIDES)) if (await page.getByRole("button", { name: label, exact: true }).count()) shown.push(key);
-      assert.deepEqual(shown, keys, `carousel slides, ${state}`);
+      const shown = []; for (const [key, label] of Object.entries(SLIDES)) { const slide = page.getByRole("button", { name: label, exact: true }); if (await slide.count()) shown.push({ key, x: (await slide.boundingBox()).x }); }
+      assert.deepEqual(shown.sort((a, b) => a.x - b.x).map(s => s.key), keys, `carousel slides in order, ${state}`);
       await ctx.close();
     }
     // 비서 off: /agent still gives the member their 다음 할 일.
     const { ctx, page } = await open("member", "/agent", 844, { agent: false });
     await page.getByText("AI 비서는 준비 중이에요", { exact: true }).waitFor(); await page.getByText("저장한 혜택, 다음 할 일", { exact: true }).waitFor();
     await ctx.close();
-    results.push("홈 carousel: five slides for a member (비서 on or off) and a guest; with 비서 off, /agent still shows 다음 할 일.");
+    results.push("홈 carousel: five slides in order for a member (비서 on or off) and a guest; with 비서 off, /agent still shows 다음 할 일.");
   }
   // 상세 stepper 34065:10997: a member's done step DeepGray, current Primary, the rest GrayE1 (the frame draws all three).
   {
