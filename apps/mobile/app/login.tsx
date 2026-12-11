@@ -175,7 +175,8 @@ export default function Login() {
       {!!error && <Text accessibilityRole="alert" style={styles.feedback}>{error}</Text>}
       {providers.isError && <Pressable accessibilityRole="button" onPress={() => void providers.refetch()} style={styles.retry}><Text style={styles.feedback}>로그인 방식 다시 불러오기</Text></Pressable>}
     </View>
-    <View style={{ flex: 1 }} />
+    {/* Painted over the absolute login block, so it must let taps through */}
+    <View pointerEvents="none" style={{ flex: 1 }} />
     <Text style={[styles.copyright, { paddingBottom: Math.max(insets.bottom, 28) }]}>© mazimi.corp.</Text>
   </View>;
 }
