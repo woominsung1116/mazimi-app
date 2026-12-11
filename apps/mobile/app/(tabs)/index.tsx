@@ -99,6 +99,9 @@ export default function HomeScreen() {
   const listTitle = activeCategory ? "분야별 혜택" : showRecommended ? "추천 혜택" : "혜택 둘러보기";
   const { width } = useWindowDimensions();
   const slideWidth = Math.min(width, 520) - 32;
+  // 폭 390(166:1024) 미만에서만 마감 임박 카드를 줄여 셋째 카드가 390일 때처럼 30 걸쳐 보이게
+  const tileWidth = Math.min(fig.component.tile.width, Math.floor((width - 16 * 3 - 30) / 2));
+  const tileScale = tileWidth / fig.component.tile.width;
   const [activeSlide, setSlide] = useState(0);
   const agentHidden = useAgentEntryHidden();
   // Banner slides (34065:6237, dots 34065:6259), in priority order: the frame's four plus 금융상품 한눈에
@@ -133,8 +136,8 @@ export default function HomeScreen() {
       </View>
       <View style={s.section}><SectionTitle title="마감 임박 혜택" subtitle={`${IMMINENT_DAYS}일 안에 마감하는 혜택이에요`} onPress={() => router.navigate({ pathname: "/explore", params: { status: "open", sort: "deadline", category: ALL_TAB } })} />
         {imminent.length ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: 16, gap: 16 }}>
-          {imminent.map(p => { const art = categoryStyleOf(p); return <Tappable key={p.id} onPress={() => { noteDetailEntry("home", p.id); router.push(`/programs/${p.id}`); }} accessibilityRole="button" accessibilityLabel={`${displayTitle(p)} 상세 보기`} style={s.deadlineCard}>
-            <View style={[s.art, { backgroundColor: art.tile }]}><Image source={art.image} style={s.artImage} resizeMode="contain" accessibilityIgnoresInvertColors /><DeadlineBadge program={p} style={s.deadline} /></View>
+          {imminent.map(p => { const art = categoryStyleOf(p); return <Tappable key={p.id} onPress={() => { noteDetailEntry("home", p.id); router.push(`/programs/${p.id}`); }} accessibilityRole="button" accessibilityLabel={`${displayTitle(p)} 상세 보기`} style={[s.deadlineCard, { width: tileWidth }]}>
+            <View style={[s.art, { height: fig.component.tile.height * tileScale, backgroundColor: art.tile }]}><Image source={art.image} style={{ width: fig.component.tile.image * tileScale, height: fig.component.tile.image * tileScale }} resizeMode="contain" accessibilityIgnoresInvertColors /><DeadlineBadge program={p} style={s.deadline} /></View>
             <View style={{ gap: 8 }}><Text style={s.category}>{fieldLabelOf(p, programTypeLabel(p.program_type))}</Text><View style={{ gap: 4 }}><Text numberOfLines={1} style={s.smallTitle}>{displayTitle(p)}</Text><Text numberOfLines={2} style={ui.muted}>{summaryLine(p) || "신청 조건을 확인해보세요"}</Text></View></View>
           </Tappable>; })}
         </ScrollView> : <EmptyState loading={deadlines.isLoading} title={deadlines.isError ? "혜택을 불러오지 못했어요" : `${IMMINENT_DAYS}일 안에 마감하는 혜택이 없어요`} action={deadlines.isError ? "다시 시도" : "마감순 전체 보기"} onAction={() => { if (deadlines.isError) void deadlines.refetch(); else router.navigate({ pathname: "/explore", params: { status: "open", sort: "deadline", category: ALL_TAB } }); }} />}
@@ -175,8 +178,8 @@ const s = StyleSheet.create({
   heroNoteRow: { flexDirection: "row", alignItems: "center", gap: 4 }, heroNote: { ...T.caption10, color: C.gray99 },
   // 34065:6188
   section: { paddingVertical: 16 },
-  deadlineCard: { width: K.tile.width, gap: 8, borderRadius: K.tile.radius },
-  art: { height: K.tile.height, borderRadius: K.tile.radius, alignItems: "center", justifyContent: "center", paddingVertical: 12, paddingHorizontal: 28 }, artImage: { width: K.tile.image, height: K.tile.image }, deadline: { position: "absolute", top: 8, left: 8 }, // 34065:6201
+  deadlineCard: { gap: 8, borderRadius: K.tile.radius },
+  art: { borderRadius: K.tile.radius, alignItems: "center", justifyContent: "center" }, deadline: { position: "absolute", top: 8, left: 8 }, // 34065:6201
   category: { ...T.badge11, color: C.secondary }, smallTitle: { ...T.bold14, color: C.black },
   // 34065:6235 / 34065:6237
   banners: { paddingHorizontal: 16, paddingVertical: 16, gap: 8 },
