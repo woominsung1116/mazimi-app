@@ -42,20 +42,21 @@ export default function ConsentGateScreen() {
         <Text style={styles.title}>약관 동의</Text>
         <Text style={styles.description}>서비스 이용을 위해 약관에 동의해 주세요</Text>
         {agreement("모두 확인하고 동의합니다.", all, () => { setOver14(!all); setTerms(!all); setPrivacy(!all); })}
+        <View style={styles.divider} />
         {agreement("만 14세 이상입니다", over14, () => setOver14(!over14), undefined, true)}
         {agreement("이용약관 동의", terms, () => setTerms(!terms), "/terms")}
         {agreement("개인정보 처리 안내 확인", privacy, () => setPrivacy(!privacy), "/privacy-policy")}
         <Text style={styles.note}>건강보험 등 민감정보 서류는 업로드할 때 별도로 동의를 받아요.</Text>
       </ScrollView>
       <View style={styles.actions}>
-        <Pressable accessibilityRole="button" accessibilityLabel="동의하고 시작하기" accessibilityState={{ disabled: !all || busy }} disabled={!all || busy} onPress={() => void continueToLogin()} style={[ui.primaryButton, styles.button, styles.agree, (!all || busy) && { backgroundColor: fig.color.disabled }]}><Text style={styles.buttonText}>{busy ? "시작 중…" : "동의하기"}</Text></Pressable>
-        <Pressable accessibilityRole="button" onPress={() => { setOver14(true); setTerms(true); setPrivacy(true); }} style={[ui.primaryButton, styles.button, styles.agreeAll]}><Text style={styles.buttonText}>모두 동의하기</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel="동의하고 시작하기" accessibilityState={{ disabled: !all || busy }} disabled={!all || busy} onPress={() => void continueToLogin()} style={[ui.primaryButton, styles.button, styles.agree, (!all || busy) && { backgroundColor: fig.color.disabled }]}><Text style={styles.buttonText}>{busy ? "시작 중…" : "동의하고 시작하기"}</Text></Pressable>
       </View>
     </View>
   </View>;
 }
-// Figma 32002:1000: sheet, rows 32002:1007 / 32002:1013, buttons 32002:1033 / 32002:1035. Title, description
-// and button text in the review page's roles (title 173:717, description 166:1524, button 166:1597).
+// Figma 32002:1000: sheet, rows 32002:1007 / 32002:1013. Title, description and button text in the review page's
+// roles (title 173:717, description 166:1524, button 166:1597). One 동의하고 시작하기 button and the bold 전체 동의 row
+// with a line under it follow 마지미ui비교_로그인_약관동의.html.
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.loginBackground, justifyContent: "flex-end" },
   sheet: { backgroundColor: fig.color.white, borderTopLeftRadius: fig.component.sheet.radius, borderTopRightRadius: fig.component.sheet.radius, borderWidth: 1, borderColor: fig.color.grayF1 },
@@ -66,10 +67,11 @@ const styles = StyleSheet.create({
   row: { minHeight: 48, flexDirection: "row", alignItems: "center", paddingLeft: 12, borderRadius: 8 },
   all: { backgroundColor: fig.color.secondary4 },
   check: { flex: 1, minHeight: 48, flexDirection: "row", alignItems: "center", gap: 8 },
-  label: { flex: 1, ...fig.text.body13, color: fig.color.black }, labelAll: { fontWeight: "500" },
+  label: { flex: 1, ...fig.text.body13, color: fig.color.black }, labelAll: { fontWeight: "700" },
+  divider: { height: 1, backgroundColor: fig.color.grayF1, marginTop: 8 },
   note: { ...fig.text.body11, color: fig.color.deepGray, paddingVertical: 8, paddingHorizontal: 12 },
   actions: { flexDirection: "row", gap: 8, paddingHorizontal: 16, paddingVertical: 8, backgroundColor: fig.color.white96, boxShadow: fig.shadow.bar },
   button: { flex: 1, boxShadow: "0px 5px 10px 0px #1A1A1A1A" },
-  agree: { backgroundColor: fig.color.black }, agreeAll: { backgroundColor: fig.color.primaryBright },
+  agree: { backgroundColor: fig.color.black },
   buttonText: { ...fig.text.bold16, color: fig.color.white },
 });

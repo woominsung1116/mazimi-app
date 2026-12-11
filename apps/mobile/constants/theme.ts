@@ -44,7 +44,7 @@ const color = {
   // Frame values without a variable
   title: "#111111", // card titles 34065:2937
   heading: "#052236", // 홈 title 34065:6162
-  primaryBright: "#15D688", // back arrow 34065:14634, 모두 동의하기 32002:1035
+  primaryBright: "#15D688", // back arrow 34065:14634
   footnote: "#8EA0AC", // 34065:14597
   white92: "#FFFFFFEB", // header 34065:6393
   white96: "#FFFFFFF5", // bottom bar 34002:3829
