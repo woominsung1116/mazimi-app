@@ -11,6 +11,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import sharp from "sharp";
 import { serve, context, settle, programs, MISSING_PROGRAM } from "./fixtures.mjs";
 import { figFile } from "./figma-source.mjs";
@@ -23,6 +24,14 @@ fs.mkdirSync(output, { recursive: true });
 
 const tokens = JSON.parse(fs.readFileSync(path.join(root, "apps/mobile/constants/figma-tokens.json"), "utf8"));
 const c = tokens.components;
+// The app's tokens (constants/theme.ts), loaded as scripts/check-figma-tokens.cjs does; theme.color holds the 검토안 colours.
+const { fig: theme } = (() => {
+  const ts = createRequire(path.join(root, "apps/mobile/package.json"))("typescript");
+  const source = ts.transpileModule(fs.readFileSync(path.join(root, "apps/mobile/constants/theme.ts"), "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const module = { exports: {} };
+  new Function("require", "module", "exports", source)(() => ({}), module, module.exports);
+  return module.exports;
+})();
 const rgb = hex => { const v = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16)); const a = hex.length > 7 ? Math.round(parseInt(hex.slice(7, 9), 16) / 255 * 1000) / 1000 : 1; return a === 1 ? `rgb(${v.join(", ")})` : `rgba(${v.join(", ")}, ${a})`; };
 const sameColor = (actual, hex, label) => {
   const nums = s => s.match(/[\d.]+/g).map(Number);
@@ -140,14 +149,15 @@ try {
     results.push("상세: the member's stepper draws done DeepGray, current Primary and later GrayE1, as 34065:10997.");
     await ctx.close();
   }
-  // Onboarding bottom bar and button (34002:3810).
+  // Onboarding bottom bar and button (34002:3810); the field is the 검토안's 173:743.
   {
     const { ctx, page } = await open("member", "/onboarding/step1");
     const next = await style(page, '[role="button"]:has-text("다음")', ["height", "border-top-left-radius", "background-color"]);
     assert.equal(next.height, `${c.buttonPrimary.height}px`); assert.equal(next["border-top-left-radius"], `${c.buttonPrimary.radius}px`); sameColor(next["background-color"], c.buttonDisabled.fill, "disabled 다음 34002:3961");
     const field = await style(page, '[aria-label="거주지역 선택"]', ["min-height", "border-top-left-radius", "background-color"]);
-    assert.equal(field["min-height"], `${c.input.height}px`); assert.equal(field["border-top-left-radius"], `${c.input.radius}px`); sameColor(field["background-color"], c.input.fill, "input fill 34002:3818");
-    results.push("온보딩: input 34002:3818 and disabled button 34002:3961 match.");
+    // 173:743 is 44 high; no token carries that height (the app writes 44 in each field style).
+    assert.equal(field["min-height"], "44px", "field 173:743 height"); assert.equal(field["border-top-left-radius"], `${theme.component.input.radius}px`); sameColor(field["background-color"], theme.color.chipFill, "field fill 173:743");
+    results.push("온보딩: field 173:743 and disabled button 34002:3961 match.");
     await ctx.close();
   }
 
