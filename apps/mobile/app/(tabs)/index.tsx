@@ -139,9 +139,9 @@ export default function HomeScreen() {
           </Tappable>; })}
         </ScrollView> : <EmptyState loading={deadlines.isLoading} title={deadlines.isError ? "혜택을 불러오지 못했어요" : `${IMMINENT_DAYS}일 안에 마감하는 혜택이 없어요`} action={deadlines.isError ? "다시 시도" : "마감순 전체 보기"} onAction={() => { if (deadlines.isError) void deadlines.refetch(); else router.navigate({ pathname: "/explore", params: { status: "open", sort: "deadline", category: ALL_TAB } }); }} />}
       </View>
-      {/* 34065:6235: one banner carousel with its page dots 34065:6259 */}
+      {/* 34065:6235: one banner carousel with its page dots 34065:6259; a swipe moves one slide however hard (disableIntervalMomentum) */}
       <View style={s.banners}>
-        <ScrollView horizontal pagingEnabled={false} snapToInterval={slideWidth + 12} decelerationRate="fast" showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }} onScroll={e => setSlide(Math.round(e.nativeEvent.contentOffset.x / (slideWidth + 12)))} scrollEventThrottle={64}>
+        <ScrollView horizontal pagingEnabled={false} snapToInterval={slideWidth + 12} disableIntervalMomentum decelerationRate="fast" showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }} onScroll={e => setSlide(Math.max(0, Math.round(e.nativeEvent.contentOffset.x / (slideWidth + 12))))} scrollEventThrottle={64}>
           {slides.map(slide => <Tappable key={slide.key} accessibilityRole="button" accessibilityLabel={slide.label} onPress={slide.onPress} style={[s.banner, { width: slideWidth }]}>
             <View style={[s.bannerText, slide.gap ? { gap: slide.gap } : null]}>{slide.badge ? <View style={s.bannerBadge}><Text style={s.badgeText}>{slide.badge}</Text></View> : null}<View style={{ gap: slide.gap ?? 4 }}><Text style={s.bannerTitle} numberOfLines={2}>{slide.title}</Text>{slide.caption ? <Text style={ui.muted} numberOfLines={1}>{slide.caption}</Text> : null}</View></View>
             <Image source={slide.image} style={{ width: 92, height: 92 }} resizeMode="contain" />
