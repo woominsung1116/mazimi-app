@@ -24,13 +24,14 @@ export interface CardEligibility {
   label: string;
 }
 
-/** The one copy table of the server's status. */
+/** The card badge's copy table of the server's status: short enough for one line at 360dp
+ * (web and server keep the longer wording). */
 export function conditionStatusLabel(status: ConditionStatus): string {
   switch (status.status) {
-    case "all_met": return "모든 확인 조건 충족";
-    case "failed": return "신청 조건 미충족";
+    case "all_met": return "모두 충족";
+    case "failed": return "미충족";
     case "partial": return `${status.met}/${status.total} 충족`;
-    case "none": return "신청 조건 직접 확인";
+    case "none": return "직접 확인";
   }
 }
 
@@ -38,7 +39,7 @@ export function conditionStatusLabel(status: ConditionStatus): string {
 export const UNCHECKED_ELIGIBILITY: CardEligibility = { tone: "open", label: conditionStatusLabel({ status: "none" }) };
 
 /** Wording of a server older than condition_status. */
-const LEGACY_LABEL: Record<CardStatus, string> = { verified: "조건 확인됨", pass: "일부 조건 맞음", unknown: "공고 확인 필요" };
+const LEGACY_LABEL: Record<CardStatus, string> = { verified: "조건 확인됨", pass: "일부 맞음", unknown: "확인 필요" };
 
 /** A card's 자격 상태 from a server status alone (the explore list's rows). */
 export function statusEligibility(status: ConditionStatus | undefined): CardEligibility | undefined {

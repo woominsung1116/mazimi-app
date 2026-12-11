@@ -252,9 +252,9 @@ test("no unused module keeps its own deadline or income rules (L5)", () => {
 test("관심 혜택 cards read each saved row's own status, hidden rows included (L2, round-2 M2)", () => {
   const { savedStatusEligibility } = load("lib/verifiedSections.ts");
   const allMet = { status: "all_met", met: 2, total: 2 };
-  assert.deepEqual(savedStatusEligibility({ condition_status: allMet, verified: true }, true), { tone: "verified", label: "모든 확인 조건 충족" });
-  assert.deepEqual(savedStatusEligibility({ condition_status: allMet, verified: true }, false), { tone: "met", label: "모든 확인 조건 충족" }, "flag off: never 조건 확인됨");
-  assert.deepEqual(savedStatusEligibility({ condition_status: { status: "failed" }, verified: false }, true), { tone: "open", label: "신청 조건 미충족" }, "a hidden saved row says it fails, not 직접 확인");
+  assert.deepEqual(savedStatusEligibility({ condition_status: allMet, verified: true }, true), { tone: "verified", label: "모두 충족" });
+  assert.deepEqual(savedStatusEligibility({ condition_status: allMet, verified: true }, false), { tone: "met", label: "모두 충족" }, "flag off: never 조건 확인됨");
+  assert.deepEqual(savedStatusEligibility({ condition_status: { status: "failed" }, verified: false }, true), { tone: "open", label: "미충족" }, "a hidden saved row says it fails, not 직접 확인");
   assert.equal(savedStatusEligibility(undefined, true), undefined, "statuses not loaded: the card's own default");
   const manage = fs.readFileSync(path.resolve(__dirname, "..", "app/(tabs)/manage.tsx"), "utf8");
   assert.match(manage, /useConditionStatuses\(useBenefitProfile\(\), \(saved\.data\?\.items \?\? \[\]\)\.map\(p => p\.id\)\)/);
@@ -267,22 +267,22 @@ test("관심 혜택 cards read each saved row's own status, hidden rows included
 
 test("the card status line is the server's condition_status, worded in one table (rule 2026-12-09)", () => {
   const { conditionStatusLabel, cardEligibility, statusEligibility, UNCHECKED_ELIGIBILITY } = load("lib/verifiedSections.ts");
-  assert.equal(conditionStatusLabel({ status: "all_met", met: 2, total: 2 }), "모든 확인 조건 충족");
-  assert.equal(conditionStatusLabel({ status: "failed" }), "신청 조건 미충족");
+  assert.equal(conditionStatusLabel({ status: "all_met", met: 2, total: 2 }), "모두 충족");
+  assert.equal(conditionStatusLabel({ status: "failed" }), "미충족");
   assert.equal(conditionStatusLabel({ status: "partial", met: 3, total: 5 }), "3/5 충족");
-  assert.equal(conditionStatusLabel({ status: "none" }), "신청 조건 직접 확인");
+  assert.equal(conditionStatusLabel({ status: "none" }), "직접 확인");
   // A recommendation: the line from condition_status; only `verified` (flag on) is highlighted.
   const partial = { verified: false, eligibility_status: "unknown", condition_status: { status: "partial", met: 1, total: 2 } };
   assert.deepEqual(cardEligibility(partial, true), { tone: "open", label: "1/2 충족" });
   const verified = { verified: true, eligibility_status: "pass", condition_status: { status: "all_met", met: 2, total: 2 } };
-  assert.deepEqual(cardEligibility(verified, true), { tone: "verified", label: "모든 확인 조건 충족" });
-  assert.deepEqual(cardEligibility(verified, false), { tone: "met", label: "모든 확인 조건 충족" });
+  assert.deepEqual(cardEligibility(verified, true), { tone: "verified", label: "모두 충족" });
+  assert.deepEqual(cardEligibility(verified, false), { tone: "met", label: "모두 충족" });
   // An older server without condition_status keeps its own wording.
-  assert.deepEqual(cardEligibility({ verified: false, eligibility_status: "unknown" }, false), { tone: "open", label: "공고 확인 필요" });
+  assert.deepEqual(cardEligibility({ verified: false, eligibility_status: "unknown" }, false), { tone: "open", label: "확인 필요" });
   // Explore: a failed row is shown with its status, never highlighted.
-  assert.deepEqual(statusEligibility({ status: "failed" }), { tone: "open", label: "신청 조건 미충족" });
+  assert.deepEqual(statusEligibility({ status: "failed" }), { tone: "open", label: "미충족" });
   assert.equal(statusEligibility(undefined), undefined);
-  assert.deepEqual(UNCHECKED_ELIGIBILITY, { tone: "open", label: "신청 조건 직접 확인" });
+  assert.deepEqual(UNCHECKED_ELIGIBILITY, { tone: "open", label: "직접 확인" });
   // 탐색 asks the status endpoint for the listed rows, not the whole recommendation list.
   const explore = fs.readFileSync(path.resolve(__dirname, "..", "app/(tabs)/explore.tsx"), "utf8");
   assert.match(explore, /useConditionStatuses\(profile, items\.map/);
