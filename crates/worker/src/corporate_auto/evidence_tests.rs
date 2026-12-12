@@ -5480,6 +5480,141 @@ async fn an_inconclusive_reading_waits_out_grace_then_hides_and_stays_queued() {
     cleanup(&pool, &f).await;
 }
 
+/// Review 12-12 (High): only a section that moved is inconclusive. A
+/// neutral sentence added to it is still new text no reader here clears:
+/// the offer hides at once, inside its grace window, and is queued for
+/// intake's whole re-reading.
+#[tokio::test]
+async fn a_sentence_added_to_the_section_hides_at_once() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let site = site_with(nike_page("10", "30", "12"));
+    let f = fixture(&pool, &serve(site.clone()).await).await;
+    pass(&pool, &f, VerifyMode::Live).await;
+    assert!(state(&pool, &f).await.0);
+    site.page.lock().unwrap().1 = nike_page("10", "30", "12")
+        .replace("</main>", "<p>신학기 혜택 안내를 확인하세요</p></main>");
+    pass(&pool, &f, VerifyMode::Live).await;
+    assert_eq!(last_outcome(&pool, &f).await, ("ambiguous".into(), true));
+    assert!(!state(&pool, &f).await.0, "hidden inside grace");
+    assert_eq!(
+        last_details(&pool, &f).await["class"].as_str(),
+        Some("refuted")
+    );
+    assert_eq!(reextract_of(&pool, &f).await.as_deref(), Some("ambiguous"));
+    cleanup(&pool, &f).await;
+}
+
+/// Review 12-12 (Medium): a quote gone with no trace of what it stated
+/// (`10%` now `20%`, no proposal read) is a changed value, not an
+/// inconclusive reading. With every value still on the page (the sentence
+/// reworded around `10%`) the quote's own reading is inconclusive; the
+/// reworded sentence is still new text in the section of the offer's
+/// other fact, so the offer hides at once either way.
+#[tokio::test]
+async fn a_quote_gone_with_its_value_is_definite_and_with_its_value_is_not() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    for (now, quote_class) in [("20", "refuted"), ("10", "inconclusive")] {
+        let site = site_with(nike_page("10", "30", "12"));
+        let f = fixture(&pool, &serve(site.clone()).await).await;
+        pass(&pool, &f, VerifyMode::Live).await;
+        assert!(state(&pool, &f).await.0);
+        site.page.lock().unwrap().1 = nike_page("10", "30", "12").replace(
+            "학생 인증 후 10% 할인 혜택을 제공해 드립니다.",
+            &format!("학생 인증을 하시면 {now}% 할인 혜택과 추가 쿠폰을 받으실 수 있어요."),
+        );
+        pass(&pool, &f, VerifyMode::Live).await;
+        let details = last_details(&pool, &f).await;
+        let missing = details["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|fact| fact["outcome"] == "quote_missing")
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(missing["class"].as_str(), Some(quote_class), "{details}");
+        assert_eq!(details["class"].as_str(), Some("refuted"), "{details}");
+        assert!(!state(&pool, &f).await.0, "hidden at once");
+        cleanup(&pool, &f).await;
+    }
+}
+
+/// Review 12-12 (High): a fact confirmed before section sentences were
+/// kept has no record of what was judged; a changed section with an
+/// ending banner is definite, never left to wait.
+#[test]
+fn a_changed_section_without_a_record_is_definite() {
+    let quote = "학생 인증 후 10% 할인 혜택을 제공해 드립니다.";
+    let before = nike_page("10", "30", "12");
+    let pv = resilience::PageView::new(&before, &visible_text(&before));
+    let mut fingerprint = resilience::capture(&pv, quote).unwrap();
+    for identity in &mut fingerprint.identities {
+        identity.said.clear();
+    }
+    let anchors = Anchors {
+        fingerprint: Some(fingerprint),
+        ..Anchors::default()
+    };
+    let stored = StoredFact {
+        quote,
+        baseline: None,
+        ages: no_ages(),
+        adoption_open: false,
+        anchors: &anchors,
+    };
+    for after in [
+        nike_page_moved("10", "30", "12"),
+        before.replace("</main>", "<p>본 혜택은 종료되었습니다.</p></main>"),
+    ] {
+        let view = resilience::PageView::new(&after, &visible_text(&after));
+        let reason = resilience::section_change_reason(&view, &stored);
+        assert!(reason.is_some(), "no record: definite");
+        assert_eq!(
+            fact_class(&Resolution::Ambiguous(reason.unwrap().into()), false),
+            Class::Refuted
+        );
+    }
+}
+
+/// Review 12-12 (Medium): every place that holds a fragment of the quote
+/// is compared with the one section it was judged in, never with the
+/// union: a quote split across two sections whose second section gained a
+/// sentence is not re-baselined.
+#[test]
+fn a_quote_split_across_two_sections_checks_each_section() {
+    let quote = "학생 인증 후 10% 할인 혜택을 제공해 드립니다. / 30일마다 인증 갱신 시, 할인 쿠폰이 재발급됩니다.";
+    let two = |extra: &str| {
+        page(&format!(
+            "<section><h2>학생 할인</h2><p>학생 인증 후 10% 할인 혜택을 제공해 드립니다.</p><p>대상 상품 최대 12개월</p></section>\
+             <section><h2>쿠폰 갱신</h2><p>30일마다 인증 갱신 시, 할인 쿠폰이 재발급됩니다.</p>{extra}</section>"
+        ))
+    };
+    let before = two("");
+    let pv = resilience::PageView::new(&before, &visible_text(&before));
+    let anchors = Anchors {
+        fingerprint: resilience::capture(&pv, quote),
+        ..Anchors::default()
+    };
+    let stored = StoredFact {
+        quote,
+        baseline: None,
+        ages: no_ages(),
+        adoption_open: false,
+        anchors: &anchors,
+    };
+    let added = two("<p>신학기 혜택 안내를 확인하세요</p>");
+    let view = resilience::PageView::new(&added, &visible_text(&added));
+    assert!(resilience::section_text_unchanged(&view, &stored).is_err());
+    assert!(resilience::section_change_reason(&view, &stored).is_some());
+}
+
 /// An ending added to the offer's section is definite, not inconclusive:
 /// the offer is hidden at once, inside its grace window.
 #[tokio::test]
@@ -6990,4 +7125,25 @@ async fn health_counts_section_holds_on_unchanged_text_and_expired_manual_timers
         "the backlog is reported"
     );
     cleanup(&pool, &f).await;
+}
+
+/// The way back is on when its flag is unset; set, empty or an off word
+/// turns it off, and a value that is neither fails closed.
+#[tokio::test]
+async fn the_way_back_flag_is_on_unless_set_otherwise() {
+    let _guard = DB_LOCK.lock().await;
+    for (value, on) in [
+        (None, true),
+        (Some(""), false),
+        (Some("false"), false),
+        (Some("true"), true),
+        (Some("maybe"), false),
+    ] {
+        match value {
+            Some(v) => std::env::set_var(super::WAY_BACK_FLAG, v),
+            None => std::env::remove_var(super::WAY_BACK_FLAG),
+        }
+        assert_eq!(super::way_back_enabled(), on, "{value:?}");
+    }
+    std::env::remove_var(super::WAY_BACK_FLAG);
 }

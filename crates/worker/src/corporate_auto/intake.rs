@@ -8,9 +8,10 @@
 //! with no facts (`human_source`); or a candidate whose live monitors are
 //! all `evidence_auto` on held corporate programmes the evidence job queued
 //! for fresh reading (`held_source`, [`HELD_FOR_REREADING_SQL`]: the one
-//! exit of every hold the page can settle, so the offer returns only
-//! through the same whole chain; the in-pass way back stays off and the
-//! separate fresh-extraction job is retired). The domain passes
+//! exit of every hold the page can settle that the evidence pass cannot:
+//! the offer returns through the same whole chain; the evidence pass's own
+//! way back re-baselines only a section that moved with no text added, and
+//! the separate fresh-extraction job is retired). The domain passes
 //! [`policy::ELIGIBLE_DOMAIN_SQL`].
 //!
 //! Every attempt, in order (the first failing gate is recorded):
@@ -726,6 +727,32 @@ const HELD_FOR_REREADING_SQL: &str = "m.verification_mode = 'evidence_auto'
                 WHERE t.candidate_id = m.candidate_id AND t.reextract_requested_at IS NOT NULL)";
 
 async fn select_sources(pool: &PgPool, only: Option<Vec<Uuid>>, cap: i64) -> Result<Vec<Source>> {
+    select_sources_due(pool, only, cap, Duration::zero()).await
+}
+
+/// Held sources ([`Source::held_programs`] or [`Source::human_programs`])
+/// that intake would read now and that have been due for at least `over`:
+/// the same selection as a run, so a source intake never picks (an
+/// ineligible domain, a rejected candidate, a hub door, a source the
+/// evidence job did not queue) never counts. A source never attempted is
+/// not counted (it has no due time; intake reads those first).
+pub(crate) async fn held_sources_overdue(pool: &PgPool, over: Duration) -> Result<i64> {
+    Ok(select_sources_due(pool, None, 200, over)
+        .await?
+        .iter()
+        .filter(|s| {
+            s.last_outcome.is_some()
+                && (!s.held_programs.is_empty() || !s.human_programs.is_empty())
+        })
+        .count() as i64)
+}
+
+async fn select_sources_due(
+    pool: &PgPool,
+    only: Option<Vec<Uuid>>,
+    cap: i64,
+    overdue: Duration,
+) -> Result<Vec<Source>> {
     let mut sources = sqlx::query_as::<_, Source>(&format!(
         "SELECT c.id AS candidate_id, c.url, d.id AS domain_id, d.domain, d.organization_name,
                 d.compliance_status, d.policy_notes, d.allow_subdomains, d.verification_status,
@@ -771,7 +798,7 @@ async fn select_sources(pool: &PgPool, only: Option<Vec<Uuid>>, cap: i64) -> Res
            AND NOT EXISTS (SELECT 1 FROM corporate_doors hub WHERE hub.candidate_id = c.id AND hub.kind = 'hub_rows')
            AND c.status <> 'rejected'
            AND ($2::uuid[] IS NULL OR c.id = ANY($2))
-           AND (s.candidate_id IS NULL OR s.next_attempt_at <= now())
+           AND (s.candidate_id IS NULL OR s.next_attempt_at <= now() - make_interval(secs => $4))
            AND (
                ((b.id IS NOT NULL OR dr.id IS NOT NULL) AND NOT EXISTS (
                     SELECT 1 FROM program_source_monitors m
@@ -801,6 +828,7 @@ async fn select_sources(pool: &PgPool, only: Option<Vec<Uuid>>, cap: i64) -> Res
     .bind(cap.clamp(0, 200))
     .bind(only)
     .bind(live_door_lanes())
+    .bind(overdue.num_seconds() as f64)
     .fetch_all(pool)
     .await
     .context("failed to select intake sources")?;
@@ -1259,19 +1287,21 @@ async fn observe_and_publish(
     };
     match result {
         Ok(program_id) => {
-            // One published offer per URL: a republish of this source (a
-            // held source read again) replaces the offer this source
-            // published before, which would otherwise break the
-            // published-URL index and stall the source at the head of the
-            // queue. Another source's offer on the same URL is never touched:
-            // that conflict fails, backs off and alerts ([`settle_or_back_off`]).
+            // One published offer per programme: a republish of this
+            // source (a held source read again) replaces the offer this
+            // source published before for the same programme, at any URL,
+            // which would otherwise break the published-URL index and stall
+            // the source at the head of the queue. An offer of another
+            // programme or another source on the same URL is never touched:
+            // that conflict fails, backs off and alerts
+            // ([`settle_or_back_off`]).
             sqlx::query(
                 "UPDATE corporate_intake_offers SET status = 'superseded', decided_at = now()
-                 WHERE status = 'published' AND id <> $1 AND candidate_id = $2 AND url_key = $3",
+                 WHERE status = 'published' AND id <> $1 AND candidate_id = $2 AND program_id = $3",
             )
             .bind(offer_id)
             .bind(source.candidate_id)
-            .bind(url_key(&checked.page_url))
+            .bind(program_id)
             .execute(&mut *savepoint)
             .await?;
             sqlx::query(

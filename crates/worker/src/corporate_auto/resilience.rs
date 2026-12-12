@@ -3440,6 +3440,11 @@ pub const PAGE_STRUCTURED_OTHER: &str =
 /// which re-reads it and re-baselines the fact
 /// ([`super::evidence::rebaseline_from_fresh`]).
 pub const SECTION_CHANGED: &str = "the offer's section changed since the last confirmation";
+/// The offer's section has a sentence added or reworded since the last
+/// confirmation ([`section_change_reason`]): the page says something new
+/// about the offer that no reader here clears.
+pub const SECTION_TEXT_ADDED: &str =
+    "the offer's section has text added since the last confirmation";
 /// A stored baseline (a section digest, a value window) was written by a
 /// reader this build does not have: it can neither confirm nor refute the
 /// page. Re-baselined on the same page bytes, otherwise held for fresh
@@ -3447,10 +3452,14 @@ pub const SECTION_CHANGED: &str = "the offer's section changed since the last co
 pub const BASELINE_UNREADABLE: &str = "the stored baseline was written by another reader version";
 
 /// The reasons that say our reader cannot tell, not that the offer ended,
-/// changed or excludes anyone: the section reads otherwise with the quote,
-/// its values, dates and endings as before, or the stored baseline is
-/// another reader version's. Every other hide reason is a reading of the
-/// page against the offer. See [`super::reverify::Class::Inconclusive`].
+/// changed or excludes anyone: [`SECTION_CHANGED`] once the evidence pass
+/// found every sentence of the section judged before (it only moved; a
+/// section with any sentence added is re-read as [`SECTION_TEXT_ADDED`] or
+/// a definite reason, [`section_change_reason`]), and
+/// [`BASELINE_UNREADABLE`] once the page's quote and its endings, dates and
+/// exclusions were read as on first sight and none fired. Every other hide
+/// reason is a reading of the page against the offer. See
+/// [`super::reverify::Class::Inconclusive`].
 pub const INCONCLUSIVE_REASONS: &[&str] = &[SECTION_CHANGED, BASELINE_UNREADABLE];
 
 /// The key of a hide reason: `section_date_past`, `section_changed`, …
@@ -3469,6 +3478,7 @@ pub fn reason_key(reason: &str) -> Option<&'static str> {
         PAGE_STRUCTURED_ENDED => "structured_ended",
         PAGE_STRUCTURED_OTHER => "structured_other",
         SECTION_CHANGED => "section_changed",
+        SECTION_TEXT_ADDED => "section_text_added",
         BASELINE_UNREADABLE => "baseline_unreadable",
         _ => return None,
     })
@@ -3489,6 +3499,7 @@ pub const HIDE_REASONS: &[&str] = &[
     PAGE_STRUCTURED_ENDED,
     PAGE_STRUCTURED_OTHER,
     SECTION_CHANGED,
+    SECTION_TEXT_ADDED,
     BASELINE_UNREADABLE,
 ];
 
@@ -5725,71 +5736,105 @@ pub fn held_section(view: &PageView, fact: &StoredFact<'_>) -> Option<String> {
     Some(section_digest(view, i))
 }
 
+/// The sentences a held fact's section was judged on, one set per element
+/// that held the quote at its last confirmation ([`Identity::said`]); empty
+/// without such a record.
+fn judged_sets<'f>(fact: &'f StoredFact<'_>) -> Vec<HashSet<&'f str>> {
+    fact.anchors
+        .fingerprint
+        .iter()
+        .flat_map(|f| f.identities.iter())
+        .map(|identity| {
+            identity
+                .said
+                .iter()
+                .map(String::as_str)
+                .collect::<HashSet<_>>()
+        })
+        .filter(|said| !said.is_empty())
+        .collect()
+}
+
+/// Each place that now holds a fragment of the quote, with the sentences
+/// of its section that no single judged section contains: for every
+/// holder, the judged set it shares most sentences with is the one it is
+/// compared with (sets are never merged, so a sentence judged in another
+/// section is still new here). `None` without a record or a holder.
+fn unjudged_sentences(view: &PageView, fact: &StoredFact<'_>) -> Option<Vec<Vec<String>>> {
+    let judged = judged_sets(fact);
+    if judged.is_empty() {
+        return None;
+    }
+    let fragments = split_fragments(fact.quote);
+    if fragments.is_empty() {
+        return None;
+    }
+    let mut out = Vec::new();
+    for fragment in &fragments {
+        let held = holders(view, &fold_str(fragment));
+        if held.is_empty() {
+            return None;
+        }
+        for i in held {
+            let sentences = section_sentences(view, i);
+            let best = judged
+                .iter()
+                .max_by_key(|said| {
+                    sentences
+                        .iter()
+                        .filter(|s| said.contains(said_hash(s).as_str()))
+                        .count()
+                })
+                .expect("judged is not empty");
+            out.push(
+                sentences
+                    .into_iter()
+                    .filter(|s| !best.contains(said_hash(s).as_str()))
+                    .collect(),
+            );
+        }
+    }
+    Some(out)
+}
+
 /// The way back's one rule about text: a held fact is re-baselined only
-/// when every sentence of its section now is a sentence judged at its last
-/// confirmation ([`Identity::said`]); the section moved by markup, layout,
-/// order or a sentence taken out, never by text added or reworded. Any
-/// sentence added (a banner, a pause, a restriction, a rewording of the
-/// statement itself) is not read here at all: the source goes to fresh
-/// extraction, which reads the whole page with every first-sight reader
+/// when, for every place that holds a fragment of its quote, every
+/// sentence of that place's section is a sentence judged in one section at
+/// its last confirmation ([`Identity::said`]): the section moved by markup,
+/// layout, order or a sentence taken out, never by text added or reworded.
+/// Any sentence added (a banner, a pause, a restriction, a rewording of the
+/// statement itself) is not read here at all: the source goes to intake's
+/// re-reading, which reads the whole page with every first-sight reader
 /// (release review 2026-10-28: an ending reader alone let pauses, refusals
 /// and exclusions through). A fact with no record of what was judged has
 /// nothing to compare with and is refused the same way.
 pub fn section_text_unchanged(view: &PageView, fact: &StoredFact<'_>) -> Result<(), &'static str> {
-    let said: HashSet<&str> = fact
-        .anchors
-        .fingerprint
-        .iter()
-        .flat_map(|f| f.identities.iter())
-        .flat_map(|identity| identity.said.iter().map(String::as_str))
-        .collect();
-    if said.is_empty() {
+    if judged_sets(fact).is_empty() {
         return Err("no_record");
     }
-    let fragment = split_fragments(fact.quote)
-        .into_iter()
-        .next()
-        .ok_or("quote_missing")?;
-    let i = holders(view, &fold_str(&fragment))
-        .into_iter()
-        .next()
-        .ok_or("quote_missing")?;
-    if section_sentences(view, i)
-        .iter()
-        .any(|s| !said.contains(said_hash(s).as_str()))
-    {
+    let places = unjudged_sentences(view, fact).ok_or("quote_missing")?;
+    if places.iter().any(|added| !added.is_empty()) {
         return Err("text_added");
     }
     Ok(())
 }
 
-/// What the sentences added to a held fact's section since its last
-/// confirmation say against the offer, read with the first-sight ending
-/// and exclusion readers: an ending ([`text_ending`]) or an exclusion
-/// (exclusion wording past ordinary commerce wording, not a hypothetical).
-/// It only ever makes a section change definite (the offer is hidden at
-/// once instead of waiting out its grace window); it never clears one: a
-/// sentence it reads as harmless still keeps the fact from being
-/// re-baselined ([`section_text_unchanged`]). Without a record of what was
-/// judged it reads nothing.
-pub fn added_text_reason(view: &PageView, fact: &StoredFact<'_>) -> Option<&'static str> {
-    let said: HashSet<&str> = fact
-        .anchors
-        .fingerprint
-        .iter()
-        .flat_map(|f| f.identities.iter())
-        .flat_map(|identity| identity.said.iter().map(String::as_str))
-        .collect();
-    if said.is_empty() {
+/// Why a section held for a change is a definite reading against the
+/// offer, or `None` when it only moved ([`section_text_unchanged`]): the
+/// added sentences read with the first-sight ending and exclusion readers
+/// name the reason ([`SECTION_ENDED`], [`SECTION_EXCLUDED`], …); any other
+/// added or reworded sentence is [`SECTION_TEXT_ADDED`]. Without a record
+/// of what was judged, the page is read in full ([`page_blocked`]) and any
+/// change is [`SECTION_TEXT_ADDED`]. A moved section is inconclusive
+/// ([`INCONCLUSIVE_REASONS`]); every reason returned here hides at once.
+pub fn section_change_reason(view: &PageView, fact: &StoredFact<'_>) -> Option<&'static str> {
+    let Some(places) = unjudged_sentences(view, fact) else {
+        return Some(page_blocked(view, fact.quote).unwrap_or(SECTION_TEXT_ADDED));
+    };
+    let added: Vec<String> = places.into_iter().flatten().collect();
+    if added.is_empty() {
         return None;
     }
-    let fragment = split_fragments(fact.quote).into_iter().next()?;
-    let needle = fold_str(&fragment);
-    let i = holders(view, &needle).into_iter().next()?;
-    let added: Vec<String> = section_sentences(view, i)
-        .into_iter()
-        .filter(|s| !fold_str(s).contains(&needle) && !said.contains(said_hash(s).as_str()))
-        .collect();
     let text = squash(&added.join(" | "));
     match text_ending(&text) {
         Some(Ending::Past) => return Some(SECTION_ENDED_PAST),
@@ -5797,13 +5842,15 @@ pub fn added_text_reason(view: &PageView, fact: &StoredFact<'_>) -> Option<&'sta
         Some(Ending::NotStarted) => return Some(SECTION_NOT_STARTED),
         None => {}
     }
-    clauses(&text)
-        .into_iter()
-        .any(|clause| {
-            let clause = GENERIC_EXCLUSION.replace_all(clause, " # ");
-            says_excluded(&clause) && !EXCLUSION_CONDITION.is_match(&clause)
-        })
-        .then_some(SECTION_EXCLUDED)
+    let excluded = clauses(&text).into_iter().any(|clause| {
+        let clause = GENERIC_EXCLUSION.replace_all(clause, " # ");
+        says_excluded(&clause) && !EXCLUSION_CONDITION.is_match(&clause)
+    });
+    Some(if excluded {
+        SECTION_EXCLUDED
+    } else {
+        SECTION_TEXT_ADDED
+    })
 }
 
 /// The second reader on the page itself: every element that holds a

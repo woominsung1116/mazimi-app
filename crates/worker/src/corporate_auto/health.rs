@@ -35,32 +35,33 @@ const REDESIGN_OUTCOMES: &[&str] = &[
     "ambiguous",
 ];
 
-/// A held source due for intake this long without an attempt is stalled:
+/// A held source intake would read but has not for this long is stalled:
 /// intake runs hourly, so a due source is read within hours.
-pub const REREAD_STALL_HOURS: i32 = 24;
+pub const REREAD_STALL_HOURS: i64 = 24;
 
 /// The queue that brings held corporate offers back, measured so it cannot
 /// stall unseen (design: no person watches an admin queue). Every held
 /// corporate offer must be on one automatic path: the evidence job's
-/// schedule (`corporate_evidence_targets`) or intake's (`corporate_intake_state`,
-/// human and held sources). Counts:
+/// schedule (`corporate_evidence_targets`) or intake's
+/// (`corporate_intake_state`, human and held sources). Counts, holds a
+/// publisher asked for (`publisher_optout`) left out:
 /// - `held`: corporate programmes with an open hold;
 /// - `pending` / `oldest_pending_hours`: held sources queued for fresh
 ///   reading (`reextract_requested_at`) and the age of the oldest request;
-/// - `stalled`: held sources due for intake for more than
-///   [`REREAD_STALL_HOURS`] without an attempt;
+/// - `stalled`: held sources intake's own selection would read, due for
+///   more than [`REREAD_STALL_HOURS`] ([`super::intake::held_sources_overdue`]);
 /// - `record_failed_24h`: intake decisions that could not be saved;
 /// - `no_path`: held programmes on neither schedule.
 ///
 /// `stalled + record_failed_24h + no_path > 0` raises `reread_stalled`.
 pub async fn reread_queue(pool: &PgPool) -> Result<Value> {
-    let (held, pending, oldest, stalled, record_failed, no_path): (i64, i64, Option<f64>, i64, i64, i64) =
+    let (held, pending, oldest, record_failed, no_path): (i64, i64, Option<f64>, i64, i64) =
         sqlx::query_as(
             "WITH held AS (
                  SELECT DISTINCT h.program_id, h.candidate_id
                  FROM program_source_holds h JOIN programs p ON p.id = h.program_id
-                 WHERE h.resolved_at IS NULL AND p.program_type = 'corporate_benefit'
-                   AND p.retirement_reason IS NULL
+                 WHERE h.resolved_at IS NULL AND h.hold_reason <> 'publisher_optout'
+                   AND p.program_type = 'corporate_benefit' AND p.retirement_reason IS NULL
              )
              SELECT
                (SELECT count(DISTINCT program_id) FROM held),
@@ -71,19 +72,18 @@ pub async fn reread_queue(pool: &PgPool) -> Result<Value> {
                 FROM corporate_evidence_targets t
                 WHERE t.reextract_requested_at IS NOT NULL
                   AND t.candidate_id IN (SELECT candidate_id FROM held)),
-               (SELECT count(*) FROM corporate_intake_state s
-                WHERE s.candidate_id IN (SELECT candidate_id FROM held)
-                  AND s.next_attempt_at < now() - make_interval(hours => $1)),
                (SELECT count(*) FROM corporate_intake_decisions d
-                WHERE d.outcome = $2 AND d.decided_at > now() - interval '24 hours'),
+                WHERE d.outcome = $1 AND d.decided_at > now() - interval '24 hours'),
                (SELECT count(DISTINCT program_id) FROM held
                 WHERE NOT EXISTS (SELECT 1 FROM corporate_evidence_targets t WHERE t.candidate_id = held.candidate_id)
                   AND NOT EXISTS (SELECT 1 FROM corporate_intake_state s WHERE s.candidate_id = held.candidate_id))",
         )
-        .bind(REREAD_STALL_HOURS)
         .bind(super::intake::RECORD_FAILED)
         .fetch_one(pool)
         .await?;
+    let stalled =
+        super::intake::held_sources_overdue(pool, chrono::Duration::hours(REREAD_STALL_HOURS))
+            .await?;
     Ok(json!({
         "held": held, "pending": pending, "oldest_pending_hours": oldest,
         "stalled": stalled, "record_failed_24h": record_failed, "no_path": no_path,

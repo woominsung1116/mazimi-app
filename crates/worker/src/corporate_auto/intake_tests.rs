@@ -2658,6 +2658,97 @@ async fn a_decision_that_cannot_be_saved_backs_off_instead_of_stalling() {
     retire(&pool, &f).await;
 }
 
+/// Review 12-12 (Medium): the republish supersedes only this source's
+/// earlier offer for the same programme. An earlier offer of the same
+/// source for another programme on the same URL is left published; the
+/// conflict is recorded and backed off.
+#[tokio::test]
+async fn a_republish_never_supersedes_another_programmes_offer() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let site = Site::default();
+    site.route("/robots.txt", 200, robots_allowing());
+    site.route("/held", 200, &offer_page(ABLETON));
+    let base = serve(site.clone()).await;
+    let f = domain(&pool).await;
+    let url = format!("{base}/held");
+    let (c, p) = held_source(&pool, &f, &url, "quote_missing", None).await;
+    let (_, other_programme) =
+        held_source(&pool, &f, &format!("{url}?other"), "quote_missing", None).await;
+    sqlx::query(
+        "INSERT INTO corporate_intake_offers (candidate_id, kind, offer_key, url_key, page_url, offer, display, status, program_id, decided_at)
+         VALUES ($1, 'new_offer', repeat('c', 64), $2, $3, '{}'::jsonb, '{}'::jsonb, 'published', $4, now())",
+    )
+    .bind(c)
+    .bind(super::url_key(&url))
+    .bind(&url)
+    .bind(other_programme)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pass(&pool, Mode::Seeded, &[c]).await;
+    backdate(&pool, c).await;
+    pass(&pool, Mode::Seeded, &[c]).await;
+    assert_eq!(last(&pool, c).await.0, super::RECORD_FAILED);
+    assert!(!active(&pool, p).await);
+    let other: String = sqlx::query_scalar(
+        "SELECT status FROM corporate_intake_offers WHERE candidate_id = $1 AND program_id = $2",
+    )
+    .bind(c)
+    .bind(other_programme)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(other, "published", "another programme's offer is untouched");
+    retire(&pool, &f).await;
+}
+
+/// Review 12-12 (Medium): `stalled` counts only held sources intake's own
+/// selection would read. One the evidence job did not queue (parked: a
+/// multi-offer page, a withdrawn request) never counts, however overdue;
+/// queued and a day overdue, it does.
+#[tokio::test]
+async fn only_a_source_intake_would_read_counts_as_stalled() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let site = Site::default();
+    site.route("/robots.txt", 200, robots_allowing());
+    site.route("/held", 200, &offer_page(ABLETON));
+    let base = serve(site.clone()).await;
+    let f = domain(&pool).await;
+    let (c, _) = held_source(&pool, &f, &format!("{base}/held"), "quote_missing", None).await;
+    sqlx::query(
+        "INSERT INTO corporate_intake_state (candidate_id, attempts, consecutive_failures, next_attempt_at, last_attempt_at, last_outcome)
+         VALUES ($1, 1, 0, now() - interval '3 days', now() - interval '4 days', 'awaiting_stability')",
+    )
+    .bind(c)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let overdue = || super::held_sources_overdue(&pool, chrono::Duration::hours(24));
+    sqlx::query("UPDATE corporate_evidence_targets SET reextract_requested_at = NULL WHERE candidate_id = $1")
+        .bind(c)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let parked = overdue().await.unwrap();
+    sqlx::query("UPDATE corporate_evidence_targets SET reextract_requested_at = now() WHERE candidate_id = $1")
+        .bind(c)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let queued = overdue().await.unwrap();
+    assert_eq!(queued - parked, 1, "parked {parked}, queued {queued}");
+    assert!(queued >= 1);
+    retire(&pool, &f).await;
+}
+
 /// Must refuse: a held source whose page now says the offer ended is read
 /// and refused by the chain; it stays hidden. A source the evidence job
 /// did not queue (its request withdrawn) is not read at all.

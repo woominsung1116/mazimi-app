@@ -529,6 +529,24 @@ impl PageEvidence {
         !needle.is_empty() && !occurrences(&self.text, &needle).is_empty()
     }
 
+    /// Whether the page still carries what a quote no longer found
+    /// verbatim stated: every value it states (`10%`, `5만원`) is still
+    /// somewhere on the page, or, for a quote stating no value, some
+    /// fragment of it still is. Without that trace the quote's offer is
+    /// gone or its value changed, a definite reading ([`fact_class`]).
+    pub fn keeps_trace_of(&self, quote: &str) -> bool {
+        let values = value_signature(quote);
+        if values.is_empty() {
+            return split_fragments(quote).iter().any(|f| self.contains(f));
+        }
+        let page = value_signature(&self.text);
+        let page: std::collections::HashSet<&str> = page.split(',').collect();
+        values
+            .split(',')
+            .filter(|v| !v.is_empty())
+            .all(|v| page.contains(v))
+    }
+
     /// Signature of the neighbourhood of every occurrence of every fragment.
     pub fn window_signature(&self, quote: &str) -> Option<String> {
         let mut parts = Vec::new();
@@ -1857,20 +1875,22 @@ pub fn fact_exit(resolution: &Resolution) -> Exit {
 /// about the offer, which decides whether the offer waits out its grace
 /// window or is hidden at once. Exhaustive over [`Resolution`] and
 /// [`FactOutcome`]. Only a definite reading refutes: the page says the
-/// offer ended, is not on, excludes its audience, or states another value
-/// (a value window or field that differs, a changed value read where the
-/// quote was: `value_read`, [`resilience::shadow_update`]). A quote gone
-/// with no value read in its place, a section that moved with its values
-/// and dates as before, or a baseline of another reader is inconclusive
+/// offer ended, is not on, excludes its audience, adds or rewords text in
+/// its section, or states another value (a value window or field that
+/// differs; a quote gone with a changed value read in its place, or with
+/// no trace of what it stated left on the page: `definite_change`,
+/// [`PageEvidence::keeps_trace_of`]). A quote gone with every value it
+/// stated still on the page, a section that only moved, or a baseline of
+/// another reader on which no first-sight reader fires is inconclusive
 /// ([`resilience::INCONCLUSIVE_REASONS`]).
-pub fn fact_class(resolution: &Resolution, value_read: bool) -> Class {
+pub fn fact_class(resolution: &Resolution, definite_change: bool) -> Class {
     match resolution {
         Resolution::Exact(FactOutcome::Confirmed { .. })
         | Resolution::Fuzzy { .. }
         | Resolution::Relocated { .. } => Class::Confirmed,
         // Our adoption window closed: nothing was decided about the offer.
         Resolution::Exact(FactOutcome::AdoptionExpired) => Class::Blocked,
-        Resolution::Exact(FactOutcome::QuoteMissing) if value_read => Class::Refuted,
+        Resolution::Exact(FactOutcome::QuoteMissing) if definite_change => Class::Refuted,
         Resolution::Exact(FactOutcome::QuoteMissing) => Class::Inconclusive,
         Resolution::Exact(FactOutcome::FieldMismatch(_) | FactOutcome::WindowChanged)
         | Resolution::Proposed(_) => Class::Refuted,
@@ -2447,7 +2467,10 @@ async fn decide_and_record(
                     && read_class == Class::Inconclusive
                 {
                     // The source page was read and the reader could not
-                    // tell: the offer waits out its grace window from its
+                    // tell (a rediscovered page hides until its URL is
+                    // adopted, whatever it reads: no wait there; its
+                    // inconclusive facts keep their status and the hold
+                    // covers the offer): the offer waits out its grace window from its
                     // last confirmation, never re-confirmed meanwhile, and
                     // is held once the window ran out. The readers that can
                     // settle it (the way back, fresh extraction) keep
@@ -2903,18 +2926,18 @@ pub const FRESH_STABLE_HOURS: i64 = 24;
 /// `false` to stop it; a held fact then waits for fresh extraction.
 pub(crate) const WAY_BACK_FLAG: &str = "CORPORATE_EVIDENCE_WAY_BACK_ENABLED";
 
-/// [`WAY_BACK_FLAG`]: on unless set to an off word. A value that is neither
+/// [`WAY_BACK_FLAG`]: on when unset; set, it is read as every strict flag
+/// (empty or an off word is off). A value that is neither
 /// an on nor an off word turns it off (fail closed) and says so.
 pub(crate) fn way_back_enabled() -> bool {
     match std::env::var(WAY_BACK_FLAG) {
         Err(_) => true,
-        Ok(raw) => super::parse_strict_flag(WAY_BACK_FLAG, &raw)
-            .map(|on| on || raw.trim().is_empty())
-            .unwrap_or_else(|error| {
-                warn!(event = "corporate_evidence.config_invalid", error = %error,
+        // Set but empty reads as off, as every strict flag does.
+        Ok(raw) => super::parse_strict_flag(WAY_BACK_FLAG, &raw).unwrap_or_else(|error| {
+            warn!(event = "corporate_evidence.config_invalid", error = %error,
                       "the way back is off until its flag reads true or false");
-                false
-            }),
+            false
+        }),
     }
 }
 
@@ -3193,6 +3216,20 @@ fn assess(
                   "a baseline of another reader version was re-read on the same page bytes");
         }
     }
+    // On other bytes the stored baseline cannot be compared, but the page
+    // can still be read for what is definite: the quote gone, or an ending,
+    // a date or an exclusion read as on first sight. Only when none of that
+    // fires does the reading stay inconclusive.
+    if resolution == unreadable() {
+        if !split_fragments(&fact.quote)
+            .iter()
+            .all(|f| view.evidence.contains(f))
+        {
+            resolution = Resolution::Exact(FactOutcome::QuoteMissing);
+        } else if let Some(reason) = resilience::page_blocked(view, &fact.quote) {
+            resolution = Resolution::Ambiguous(reason.into());
+        }
+    }
     // The way back from a hold: a section changed since the last
     // confirmation holds the fact; once the same new section has stood a
     // day, the second reader agrees on the quote and the text added says no
@@ -3234,13 +3271,14 @@ fn assess(
             }
         }
     }
-    // A section still held for a change: what its added sentences say
-    // against the offer makes the hold definite (an ending, an exclusion:
-    // refuted, hidden at once); otherwise it stays inconclusive and waits
-    // out its grace window ([`fact_class`]).
+    // A section still held for a change: one that only moved (every
+    // sentence judged before) stays inconclusive and waits out its grace
+    // window; one with any sentence added or reworded, or with no record of
+    // what was judged, is a definite reading and hides at once, under the
+    // reason its new text gives ([`resilience::section_change_reason`]).
     if resolution == Resolution::Ambiguous(resilience::SECTION_CHANGED.into()) {
         if let Some(reason) =
-            resilience::added_text_reason(view, &as_stored(fact, baseline, open, &stored))
+            resilience::section_change_reason(view, &as_stored(fact, baseline, open, &stored))
         {
             resolution = Resolution::Ambiguous(reason.into());
         }
@@ -3304,7 +3342,10 @@ fn assess(
         .as_ref()
         .is_some_and(|f| f.page != view.page_digest());
     Assessed {
-        class: fact_class(&resolution, shadow_update.is_some()),
+        class: fact_class(
+            &resolution,
+            shadow_update.is_some() || !view.evidence.keeps_trace_of(&fact.quote),
+        ),
         resolution,
         anchors,
         shadow_update,
