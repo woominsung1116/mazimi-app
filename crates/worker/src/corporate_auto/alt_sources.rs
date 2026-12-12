@@ -1170,10 +1170,12 @@ async fn switch_source(
         .execute(&mut **tx)
         .await?;
         // Intake reads it at its next run.
-        sqlx::query("DELETE FROM corporate_intake_state WHERE candidate_id = $1")
-            .bind(candidate_id)
-            .execute(&mut **tx)
-            .await?;
+        sqlx::query(
+            "UPDATE corporate_intake_state SET next_attempt_at = now() WHERE candidate_id = $1",
+        )
+        .bind(candidate_id)
+        .execute(&mut **tx)
+        .await?;
     }
     sqlx::query(
         "UPDATE program_source_holds
