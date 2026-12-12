@@ -321,14 +321,22 @@ async fn world(
         }
     }
     if let Some((lane, reason)) = verdict {
-        let run: Uuid = sqlx::query_scalar("INSERT INTO corporate_census_runs (status, finished_at) VALUES ('completed', now()) RETURNING id")
-            .fetch_one(pool).await.unwrap();
-        sqlx::query("INSERT INTO corporate_census_entries (run_id, subject_kind, domain_id, candidate_id, program_id, url, lane, reason, probed, robots_state, tos_signal)
-                     VALUES ($1, 'monitor', $2, $3, $4, $5, $6, $7, $8, 'ok', 'none')")
-            .bind(run).bind(w.closed_domain).bind(w.closed_candidate).bind(w.program).bind(&w.closed_url)
-            .bind(lane).bind(reason).bind(lane == "direct").execute(pool).await.unwrap();
+        // Two runs of the window, as the census leaves them.
+        for days_ago in [20, 0] {
+            census(pool, &w, lane, reason, days_ago).await;
+        }
     }
     w
+}
+
+/// One completed census run, `days_ago` days old, rating the closed source.
+async fn census(pool: &PgPool, w: &World, lane: &str, reason: &str, days_ago: i32) {
+    let run: Uuid = sqlx::query_scalar("INSERT INTO corporate_census_runs (status, finished_at) VALUES ('completed', now() - make_interval(days => $1)) RETURNING id")
+        .bind(days_ago).fetch_one(pool).await.unwrap();
+    sqlx::query("INSERT INTO corporate_census_entries (run_id, subject_kind, domain_id, candidate_id, program_id, url, lane, reason, probed, robots_state, tos_signal)
+                 VALUES ($1, 'monitor', $2, $3, $4, $5, $6, $7, $8, 'ok', 'none')")
+        .bind(run).bind(w.closed_domain).bind(w.closed_candidate).bind(w.program).bind(&w.closed_url)
+        .bind(lane).bind(reason).bind(lane == "direct").execute(pool).await.unwrap();
 }
 
 async fn round(pool: &PgPool, w: &World, mode: Mode) -> Summary {
@@ -2593,11 +2601,29 @@ async fn one_wall_reply_does_not_name_a_held_source_closed() {
         .await
         .unwrap()
     };
-    for failures in 1..reverify::WALL_PROVEN_AFTER {
-        assert_eq!(
-            check().await,
-            ("evidence_failed".into(), None, "blocked".into(), failures)
+    // Timeouts first: they are no wall, however many came before one.
+    let answer = |status: u16| {
+        closed.routes.lock().unwrap().insert(
+            "/benefit/student".into(),
+            (status, "text/html; charset=utf-8", "no".into()),
         );
+    };
+    answer(503);
+    for _ in 0..reverify::WALL_PROVEN_AFTER {
+        let (reason, blocked_at, outcome, _) = check().await;
+        assert_eq!(
+            (reason.as_str(), blocked_at, outcome.as_str()),
+            ("evidence_failed", None, "fetch_failed")
+        );
+    }
+    answer(403);
+    for _ in 1..reverify::WALL_PROVEN_AFTER {
+        let (reason, blocked_at, outcome, failures) = check().await;
+        assert_eq!(
+            (reason.as_str(), blocked_at, outcome.as_str()),
+            ("evidence_failed", None, "blocked")
+        );
+        assert!(i64::from(failures) > reverify::WALL_PROVEN_AFTER);
     }
     let (reason, blocked_at, outcome, _) = check().await;
     assert_eq!(
@@ -2631,20 +2657,73 @@ async fn a_source_the_census_never_reached_a_verdict_on_is_named_closed() {
         vec!["verification_overdue".to_string()]
     );
     cleanup(&pool, &w).await;
-    // Looked at, robots unreachable: no verdict, closed.
-    let w = world(
-        &pool,
-        &closed_base,
-        &open_base,
-        false,
-        31,
-        Some(("impossible", "robots_unavailable")),
-    )
-    .await;
-    sqlx::query("UPDATE program_source_holds SET hold_reason = 'verification_overdue' WHERE program_id = $1 AND resolved_at IS NULL")
-        .bind(w.program).execute(&pool).await.unwrap();
+    // One run without a verdict says nothing (a timeout, our own pause).
+    let overdue = |program: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE program_source_holds SET hold_reason = 'verification_overdue' WHERE program_id = $1 AND resolved_at IS NULL")
+                .bind(program).execute(&pool).await.unwrap();
+        }
+    };
+    let w = world(&pool, &closed_base, &open_base, false, 31, None).await;
+    overdue(w.program).await;
+    census(&pool, &w, "impossible", "robots_unavailable", 0).await;
+    relabel().await.unwrap();
+    assert_eq!(
+        state(&pool, &w).await.3,
+        vec!["verification_overdue".to_string()]
+    );
+    // Nor do two runs days apart, nor a run that never probed the page.
+    census(&pool, &w, "impossible", "page_unreachable", 5).await;
+    census(&pool, &w, "direct", "robots_allowed_unprobed", 20).await;
+    relabel().await.unwrap();
+    assert_eq!(
+        state(&pool, &w).await.3,
+        vec!["verification_overdue".to_string()]
+    );
+    // Unanswered across the span: closed, and the reason says which rule.
+    census(&pool, &w, "impossible", "robots_unavailable", 20).await;
     assert!(relabel().await.unwrap() >= 1);
     assert_eq!(state(&pool, &w).await.3, vec!["access_revoked".to_string()]);
+    let why = |candidate: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT last_error FROM benefit_source_candidates WHERE id = $1",
+            )
+            .bind(candidate)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let said = why(w.closed_candidate).await;
+    assert!(said.starts_with("no census"), "{said}");
     assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    cleanup(&pool, &w).await;
+    // One old run alone is one run.
+    let w = world(&pool, &closed_base, &open_base, false, 31, None).await;
+    overdue(w.program).await;
+    census(&pool, &w, "impossible", "robots_unavailable", 20).await;
+    relabel().await.unwrap();
+    assert_eq!(
+        state(&pool, &w).await.3,
+        vec!["verification_overdue".to_string()]
+    );
+    cleanup(&pool, &w).await;
+    // A domain our own policy withdrew says that, not "no census".
+    let w = world(&pool, &closed_base, &open_base, false, 31, None).await;
+    overdue(w.program).await;
+    sqlx::query("UPDATE benefit_source_domains SET collection_mode = 'blocked' WHERE id = $1")
+        .bind(w.closed_domain)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(relabel().await.unwrap() >= 1);
+    assert_eq!(state(&pool, &w).await.3, vec!["access_revoked".to_string()]);
+    assert_eq!(
+        why(w.closed_candidate).await,
+        "our own policy withdrew this source's domain"
+    );
     cleanup(&pool, &w).await;
 }

@@ -2421,6 +2421,11 @@ async fn hold_curated_for_review(
     }
     // The same page already waiting for its person is one review, not a
     // new one per read. A read with no page hash is never known the same.
+    // A changed page opens a new review and the older one stays `pending`:
+    // `review_status` has no value for a review a newer one replaced
+    // (`not_required`, `pending`, `confirmed`, `retired`), and closing it
+    // as `confirmed` or `retired` would say a person decided. The hold
+    // points at the newest one.
     let waiting: Option<Uuid> = sqlx::query_scalar(
         "SELECT c.id FROM program_source_holds h
          JOIN benefit_source_checks c ON c.id = h.source_check_id

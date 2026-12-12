@@ -2797,7 +2797,7 @@ async fn decide_and_record(
                             *program_id,
                             reason,
                             outcome,
-                            reverify::proven_closed(outcome, failures),
+                            reverify::proven_closed(outcome),
                         )
                         .await?;
                         if class.waits() && *active {
@@ -3926,9 +3926,11 @@ async fn restore_confirmed(tx: &mut Transaction<'_, Postgres>, candidate_id: Uui
 /// official source takes over ([`super::alt_sources`]). The hold is renamed
 /// only for a closure that is proven: `proven_closed` (the caller's
 /// outcome, [`reverify::proven_closed`], or a fallback page read because
-/// the source is closed) or the census rule every job shares
-/// ([`policy::source_closed_sql`]). One refused request renames nothing. A
-/// hold only its own flow lifts keeps its name.
+/// the source is closed), a wall that has stood (the offer's last
+/// [`reverify::WALL_PROVEN_AFTER`] checks all `blocked`), or the census
+/// rule every job shares ([`policy::source_closed_sql`]). One refused
+/// request renames nothing. Only a corporate benefit's hold is renamed, and
+/// a hold only its own flow lifts keeps its name.
 async fn hide_program(
     tx: &mut Transaction<'_, Postgres>,
     candidate_id: Uuid,
@@ -3954,8 +3956,18 @@ async fn hide_program(
          WHERE EXCLUDED.hold_reason = 'access_revoked'
            AND program_source_holds.hold_reason <> 'access_revoked'
            AND program_source_holds.hold_reason <> ALL($5)
-           AND ($6 OR {closed})",
+           AND EXISTS (SELECT 1 FROM programs held
+                       WHERE held.id = program_source_holds.program_id
+                         AND held.program_type = 'corporate_benefit')
+           AND ($6
+                OR ($8 = 'blocked'
+                    AND (SELECT count(*) = {walls} AND bool_and(last.outcome = 'blocked')
+                         FROM (SELECT ec.outcome FROM corporate_evidence_checks ec
+                               WHERE ec.candidate_id = $2 AND ec.program_id = $1
+                               ORDER BY ec.checked_at DESC, ec.id DESC LIMIT {walls}) last))
+                OR {closed})",
         closed = policy::source_closed_sql("$2", "$7"),
+        walls = reverify::WALL_PROVEN_AFTER,
     ))
     .bind(program_id)
     .bind(candidate_id)
@@ -3964,6 +3976,7 @@ async fn hide_program(
     .bind(reverify::ONLY_OWN_FLOW_LIFTS)
     .bind(proven_closed)
     .bind(CENSUS_MAX_AGE_DAYS as i32)
+    .bind(outcome)
     .execute(&mut **tx)
     .await?;
     let state = match reason {

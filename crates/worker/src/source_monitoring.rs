@@ -780,9 +780,11 @@ async fn manual_corporate_hold(
         return Ok(None);
     }
     // Closed by the one rule every job reads; the verdict words the why.
-    let (closed, verdict): (bool, Option<String>) = sqlx::query_as(&format!(
-        "SELECT {closed}, (SELECT entry.reason FROM ({verdicts}) entry WHERE entry.candidate_id = $2)",
+    let (closed, withdrawn, verdict): (bool, bool, Option<String>) = sqlx::query_as(&format!(
+        "SELECT {closed}, {withdrawn},
+                (SELECT entry.reason FROM ({verdicts}) entry WHERE entry.candidate_id = $2)",
         closed = crate::corporate_auto::policy::source_closed_sql("$2", "$1"),
+        withdrawn = crate::corporate_auto::policy::source_withdrawn_sql("$2"),
         verdicts = crate::corporate_auto::policy::census_verdicts_sql("$1"),
     ))
     .bind(crate::corporate_auto::evidence::CENSUS_MAX_AGE_DAYS as i32)
@@ -795,7 +797,12 @@ async fn manual_corporate_hold(
             .find(|reason| reason.as_str() == text)
             .copied()
     });
-    Ok(Some(if closed {
+    Ok(Some(if withdrawn {
+        (
+            "access_revoked",
+            "our own policy withdrew this source's domain",
+        )
+    } else if closed {
         (
             "access_revoked",
             reason
@@ -853,7 +860,15 @@ pub async fn relabel_unreadable_manual_holds(pool: &PgPool) -> Result<u64> {
         sqlx::query(
             "UPDATE program_source_holds SET hold_reason = 'access_revoked', blocked_at = now()
              WHERE candidate_id = $1 AND resolved_at IS NULL AND hold_reason <> 'access_revoked'
-               AND hold_reason <> ALL($2)",
+               AND hold_reason <> ALL($2)
+               AND EXISTS (
+                   SELECT 1 FROM program_source_monitors monitor
+                   JOIN programs program ON program.id = monitor.program_id
+                   WHERE monitor.program_id = program_source_holds.program_id
+                     AND monitor.candidate_id = program_source_holds.candidate_id
+                     AND monitor.verification_state <> 'retired'
+                     AND monitor.verification_mode = 'human'
+                     AND program.program_type = 'corporate_benefit')",
         )
         .bind(candidate_id)
         .bind(crate::corporate_auto::reverify::ONLY_OWN_FLOW_LIFTS)

@@ -732,29 +732,53 @@ pub const MAX_SAME_HOST_HOPS: usize = 3;
 /// the evidence job never waits a census cycle for a redirecting URL.
 pub const CENSUS_DIRECT_SQL: &str = "(entry.lane = 'direct' AND entry.probed)";
 
+/// Census runs without a verdict before a source counts as closed, and the
+/// days they must span: one unanswered run (a timeout, our own pause) says
+/// nothing about the source.
+pub const NO_VERDICT_RUNS: i64 = 2;
+pub const NO_VERDICT_SPAN_DAYS: i64 = 14;
+
+/// Whether the domain of the source `candidate` (an SQL expression for a
+/// candidate id) is one our own policy withdrew: the census never rates it
+/// again.
+pub fn source_withdrawn_sql(candidate: &str) -> String {
+    format!(
+        "NOT EXISTS (SELECT 1 FROM benefit_source_candidates closed_candidate
+                     JOIN benefit_source_domains d ON d.id = closed_candidate.domain_id
+                     WHERE closed_candidate.id = {candidate} AND {eligible})",
+        eligible = ELIGIBLE_DOMAIN_SQL,
+    )
+}
+
 /// Whether the source `candidate` (an SQL expression for a candidate id)
 /// is closed to our reader, the one rule every job reads: its domain is
-/// one our own policy withdrew (the census never rates it again), or its
-/// census verdict of the last `days` (a bind parameter) is other than
-/// direct, or the census looked at it in that window and never reached a
-/// verdict (our pause after a wall, robots unreachable, every time). A
-/// source the census has not looked at in the window is not closed: no
-/// one has said so.
+/// withdrawn ([`source_withdrawn_sql`]), or its census verdict of the last
+/// `days` (a bind parameter) is other than direct, or the census looked at
+/// it in that window and never reached a verdict (our pause after a wall,
+/// robots unreachable): on at least [`NO_VERDICT_RUNS`] runs, the first of
+/// them [`NO_VERDICT_SPAN_DAYS`] days ago or more. A run that did not
+/// probe the page (`robots_allowed_unprobed`) did not look at it. A source
+/// the census has not looked at so is not closed: no one has said so.
 pub fn source_closed_sql(candidate: &str, days: &str) -> String {
     format!(
-        "(NOT EXISTS (SELECT 1 FROM benefit_source_candidates closed_candidate
-                      JOIN benefit_source_domains d ON d.id = closed_candidate.domain_id
-                      WHERE closed_candidate.id = {candidate} AND {eligible})
+        "({withdrawn}
           OR COALESCE(
               (SELECT NOT {direct} FROM ({verdicts}) entry WHERE entry.candidate_id = {candidate}),
-              EXISTS (SELECT 1 FROM corporate_census_entries entry
-                      JOIN corporate_census_runs run ON run.id = entry.run_id
-                      WHERE entry.candidate_id = {candidate}
-                        AND entry.subject_kind = 'monitor' AND run.status = 'completed'
-                        AND run.finished_at > now() - make_interval(days => {days}))))",
-        eligible = ELIGIBLE_DOMAIN_SQL,
+              (SELECT count(DISTINCT run.id) >= {runs}
+                      AND min(run.finished_at) <= now() - make_interval(days => {span})
+               FROM corporate_census_entries entry
+               JOIN corporate_census_runs run ON run.id = entry.run_id
+               WHERE entry.candidate_id = {candidate}
+                 AND entry.subject_kind = 'monitor' AND run.status = 'completed'
+                 AND entry.reason <> '{unprobed}'
+                 AND run.finished_at > now() - make_interval(days => {days})),
+              false))",
+        withdrawn = source_withdrawn_sql(candidate),
         direct = CENSUS_DIRECT_SQL,
         verdicts = census_verdicts_sql(days),
+        runs = NO_VERDICT_RUNS,
+        span = NO_VERDICT_SPAN_DAYS,
+        unprobed = LaneReason::RobotsAllowedUnprobed.as_str(),
     )
 }
 

@@ -125,20 +125,20 @@ pub fn class_of(outcome: &str) -> Class {
     }
 }
 
-/// Consecutive unconfirmed checks ending in a wall after which the wall
-/// counts as standing (weekly checks once the offer is hidden).
-pub const WALL_PROVEN_AFTER: i32 = 3;
+/// Walls in a row (the offer's last checks, each `blocked`) after which
+/// the wall counts as standing: weekly checks once the offer is hidden. A
+/// timeout or any other answer in between starts the count again.
+pub const WALL_PROVEN_AFTER: i64 = 3;
 
-/// Whether a source-level outcome proves the source closed to our reader,
-/// not merely unanswered once: robots or our own policy says so, or a wall
-/// has stood for [`WALL_PROVEN_AFTER`] checks in a row. One 403 or
-/// challenge proves nothing. `failures` counts this check.
-pub fn proven_closed(outcome: &str, failures: i32) -> bool {
-    match outcome {
-        "robots_disallowed" | "policy_blocked" | "domain_withdrawn" => true,
-        "blocked" => failures >= WALL_PROVEN_AFTER,
-        _ => false,
-    }
+/// Whether a source-level outcome by itself proves the source closed to
+/// our reader: robots or our own policy says so. A wall (`blocked`) proves
+/// it only once it has stood ([`WALL_PROVEN_AFTER`], read from the offer's
+/// checks where the hold is renamed); one 403 or challenge proves nothing.
+pub fn proven_closed(outcome: &str) -> bool {
+    matches!(
+        outcome,
+        "robots_disallowed" | "policy_blocked" | "domain_withdrawn"
+    )
 }
 
 /// The hold an offer gets when its grace window ran out unconfirmed. Both
