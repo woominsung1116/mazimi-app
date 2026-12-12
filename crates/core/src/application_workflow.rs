@@ -140,6 +140,45 @@ pub fn classify(method: Option<&str>) -> Workflow {
         result.needs_confirmation = true;
         return result;
     };
+    // "신청(청년센터 누리집) > 접수 및 승인 > 사진관 방문" describes
+    // fulfilment after approval. A later visit is not an intake option.
+    let compact_method = compact(method);
+    if let Some((first, tail)) = compact_method.split_once('>') {
+        if let Some(site) = first
+            .strip_prefix("신청(")
+            .and_then(|s| s.strip_suffix("누리집)"))
+        {
+            if !site.is_empty()
+                && site.chars().count() <= 40
+                && site.chars().all(char::is_alphanumeric)
+                && !negated(first, "신청")
+                && tail.starts_with("접수및승인")
+                && !negated(tail, "접수및승인")
+                && ![
+                    "방문신청",
+                    "방문접수",
+                    "또는",
+                    "대리신청",
+                    "신청불가",
+                    "신청불필요",
+                ]
+                .iter()
+                .any(|w| compact_method.contains(w))
+            {
+                result.channels.push(channel(
+                    "online",
+                    method
+                        .split('>')
+                        .next()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
+                ));
+                result.needs_confirmation = true;
+                return result;
+            }
+        }
+    }
     let pieces = method_pieces(method);
     let exact = pieces.iter().all(|s| enumerated(s).is_some());
     let mut add = |id, evidence: &str| {
@@ -248,6 +287,25 @@ pub fn classify(method: Option<&str>) -> Workflow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_visit_after_approval_does_not_turn_a_portal_intake_into_walk_in() {
+        assert_eq!(
+            ids("신청(청년센터 누리집) > 접수 및 승인(청년센터) > 대여(3박 4일, 청년센터 방문)"),
+            vec!["online"]
+        );
+        assert_eq!(
+            ids("신청(지원센터 누리집) > 접수 및 승인 > 촬영일에 사진관 방문"),
+            vec!["online"]
+        );
+        for text in [
+            "신청(누리집) > 방문접수",
+            "신청(센터 누리집) > 접수 및 승인 불가",
+            "신청(센터 누리집) > 접수 및 승인 또는 방문신청",
+            "누리집 공고 확인 후 방문신청",
+        ] {
+            assert!(!ids(text).contains(&"online"));
+        }
+    }
     fn ids(text: &str) -> Vec<&'static str> {
         classify(Some(text)).channels.iter().map(|c| c.id).collect()
     }

@@ -124,6 +124,8 @@ fn browser_step(
     let site = match d.url.as_str() {
         "https://gg24.gg.go.kr/svcreqst/selectSvcReqst.do?svc_seq=850" => "gg24",
         "https://www.gg.go.kr/ggcare/hmpg/srap/appl/srapInfoForm.do" => "ggcare",
+        "https://www.naju.go.kr/najuyouth/policy/index?mode=apply&idx=3" => "naju_suit",
+        "https://www.naju.go.kr/najuyouth/policy/index?mode=apply&idx=4" => "naju_photo",
         _ => return None,
     };
     let material = serde_json::to_vec(&(id, revision, &d.origin, &d.url, d.kind, site)).ok()?;

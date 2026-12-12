@@ -216,6 +216,18 @@ async fn the_selected_link_replaces_the_official_url_with_a_server_chosen_label(
             "ggcare",
         ),
         (
+            "https://www.naju.go.kr/najuyouth/policy/index?mode=apply&idx=3",
+            "naju_suit",
+        ),
+        (
+            "https://www.naju.go.kr/najuyouth/policy/index?mode=apply&idx=4",
+            "naju_photo",
+        ),
+        (
+            "https://www.naju.go.kr/najuyouth/policy/index?mode=apply&idx=40",
+            "",
+        ),
+        (
             "https://gg24.gg.go.kr/svcreqst/selectSvcReqst.do?svc_seq=850&next=foo",
             "",
         ),
@@ -245,6 +257,7 @@ async fn the_selected_link_replaces_the_official_url_with_a_server_chosen_label(
         }
     }
     assert_ne!(fingerprints[0], fingerprints[1]);
+    assert_ne!(fingerprints[2], fingerprints[3]);
     // Everything broken: no button, and not the dead official URL either.
     select(&pool, id, "none", None, None).await;
     let policy = &program(&base, id).await["application_policy"];
