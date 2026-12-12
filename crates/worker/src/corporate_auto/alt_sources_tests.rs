@@ -2451,3 +2451,70 @@ async fn a_held_source_that_became_unreadable_is_named_closed_and_searched() {
     assert_eq!(state(&pool, &w).await.3, vec!["curated_review".to_string()]);
     cleanup(&pool, &w).await;
 }
+
+/// A source only a person's review kept shown, held because its page was
+/// found gone (`not_found`), had no exit: the hold names no closed source,
+/// and a page that cannot be read is never refused for its content. The
+/// monitoring job names the hold `access_revoked` once the census rates the
+/// source unreadable, as it does for an overdue hold; from there the
+/// programme is searched and, with no other official page, retired with
+/// the reason. Never stuck.
+#[tokio::test]
+async fn a_human_source_found_gone_is_named_closed_then_searched_and_retired() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    // A person's review was all it rested on (a `human` monitor).
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        false,
+        31,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    sqlx::query("UPDATE program_source_holds SET hold_reason = 'not_found' WHERE program_id = $1 AND resolved_at IS NULL")
+        .bind(w.program).execute(&pool).await.unwrap();
+    // As it was: neither searched nor retired, on any day.
+    assert!(round(&pool, &w, Mode::Live).await.outcomes.is_empty());
+    // A hold only its own flow lifts keeps its name.
+    let rename = |to: &'static str| {
+        sqlx::query("UPDATE program_source_holds SET hold_reason = $2 WHERE program_id = $1 AND resolved_at IS NULL")
+            .bind(w.program)
+            .bind(to)
+            .execute(&pool)
+    };
+    rename("publisher_optout").await.unwrap();
+    crate::source_monitoring::relabel_unreadable_manual_holds(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        state(&pool, &w).await.3,
+        vec!["publisher_optout".to_string()]
+    );
+    rename("not_found").await.unwrap();
+    assert!(
+        crate::source_monitoring::relabel_unreadable_manual_holds(&pool)
+            .await
+            .unwrap()
+            >= 1
+    );
+    assert_eq!(
+        state(&pool, &w).await,
+        (
+            false,
+            None,
+            vec![(w.closed_candidate, "human".into())],
+            vec!["access_revoked".into()]
+        )
+    );
+    for expected in ["no_alternate", "no_alternate", "retired"] {
+        assert_eq!(only(&round(&pool, &w, Mode::Live).await), expected);
+    }
+    assert_eq!(state(&pool, &w).await.1, Some(RETIREMENT_REASON.into()));
+    cleanup(&pool, &w).await;
+}

@@ -800,12 +800,15 @@ async fn manual_corporate_hold(
     }))
 }
 
-/// Holds the overdue sweep placed on manual corporate sources before it
-/// stated the reason (RC5): each open `verification_overdue` hold whose
-/// source the census rates unreadable to our reader becomes
-/// `access_revoked` with that reason, and its overdue incident is closed,
-/// since nobody can act on it. The offer stays hidden: no hold is resolved
-/// and nothing is shown. Idempotent; at most `RELABEL_LIMIT` sources a run.
+/// Holds on manual corporate sources that do not state why the source
+/// cannot return (RC5): each open hold (the overdue sweep's, a page found
+/// gone, redirected or changed) whose source the census rates unreadable
+/// to our reader becomes `access_revoked` with that reason, and its
+/// incident is closed, since nobody can act on it. Named closed, the
+/// source has an exit: the search for another official source
+/// ([`crate::corporate_auto::alt_sources`]). A hold only its own flow
+/// lifts keeps its name. The offer stays hidden: no hold is resolved and
+/// nothing is shown. Idempotent; at most `RELABEL_LIMIT` sources a run.
 pub async fn relabel_unreadable_manual_holds(pool: &PgPool) -> Result<u64> {
     const RELABEL_LIMIT: i64 = 200;
     let candidates: Vec<Uuid> = sqlx::query_scalar(
@@ -813,7 +816,8 @@ pub async fn relabel_unreadable_manual_holds(pool: &PgPool) -> Result<u64> {
         // one (`manual_corporate_hold`'s own condition), so overdue holds of
         // other kinds cannot fill the limit (review A-L2).
         "SELECT DISTINCT hold.candidate_id FROM program_source_holds hold
-         WHERE hold.resolved_at IS NULL AND hold.hold_reason = 'verification_overdue'
+         WHERE hold.resolved_at IS NULL AND hold.hold_reason <> 'access_revoked'
+           AND hold.hold_reason <> ALL($2)
            AND NOT EXISTS (
                SELECT 1 FROM program_source_monitors monitor
                JOIN programs program ON program.id = monitor.program_id
@@ -824,9 +828,10 @@ pub async fn relabel_unreadable_manual_holds(pool: &PgPool) -> Result<u64> {
          ORDER BY hold.candidate_id LIMIT $1",
     )
     .bind(RELABEL_LIMIT)
+    .bind(crate::corporate_auto::reverify::ONLY_OWN_FLOW_LIFTS)
     .fetch_all(pool)
     .await
-    .context("failed to select overdue holds")?;
+    .context("failed to select holds to relabel")?;
     let mut relabelled = 0;
     for candidate_id in candidates {
         let mut tx = pool.begin().await?;
@@ -837,9 +842,11 @@ pub async fn relabel_unreadable_manual_holds(pool: &PgPool) -> Result<u64> {
         };
         sqlx::query(
             "UPDATE program_source_holds SET hold_reason = 'access_revoked'
-             WHERE candidate_id = $1 AND resolved_at IS NULL AND hold_reason = 'verification_overdue'",
+             WHERE candidate_id = $1 AND resolved_at IS NULL AND hold_reason <> 'access_revoked'
+               AND hold_reason <> ALL($2)",
         )
         .bind(candidate_id)
+        .bind(crate::corporate_auto::reverify::ONLY_OWN_FLOW_LIFTS)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
