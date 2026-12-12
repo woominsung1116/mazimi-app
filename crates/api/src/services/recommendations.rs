@@ -2991,6 +2991,78 @@ mod tests {
         assert!(decision_columns().contains("'scope_note', normalized_payload->'scope_note'"));
     }
 
+    /// View counts drift every day. A drift that moves a row inside its
+    /// reach step rewrites nothing and leaves the catalogue generation (and
+    /// every cached list) as it was; a move across steps changes it.
+    #[tokio::test]
+    async fn a_view_count_drift_inside_a_reach_step_keeps_the_generation() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .expect("isolated test database required (TEST_DATABASE_URL)");
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        let tag = format!("reach{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,
+                 regions,region_districts,deadline_at,raw_payload)
+             SELECT 'policy','gov_benefits',$1 || '-' || n,'청년 ' || $1 || ' ' || n,'active',true,
+                 ARRAY['gangwon'],'{}',now()+interval '40 days',
+                 jsonb_build_object('지원대상','청년','사용자구분','개인','조회수',(n * 100)::text)
+             FROM generate_series(1, 30) n",
+        )
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let set_views = |n: i32, views: i32| {
+            let pool = pool.clone();
+            let tag = tag.clone();
+            async move {
+                sqlx::query(
+                    "UPDATE programs SET raw_payload = jsonb_set(raw_payload, '{조회수}', to_jsonb($2::text))
+                     WHERE source_type='gov_benefits' AND source_id = $1",
+                )
+                .bind(format!("{tag}-{n}"))
+                .bind(views)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        let refresh = || {
+            let pool = pool.clone();
+            async move {
+                let mut connection = pool.acquire().await.unwrap();
+                let run = mazimi_core::usefulness::refresh_reach(&mut connection)
+                    .await
+                    .unwrap();
+                let generation = super::super::recommendation_cache::snapshot(&mut connection)
+                    .await
+                    .unwrap()
+                    .generation;
+                (run.written, generation)
+            }
+        };
+        let (_, before) = refresh().await;
+        // The third and fourth least viewed rows trade places: 7 and 10 as
+        // exact percentiles, one step as stored.
+        set_views(3, 450).await;
+        let (drift_written, after_drift) = refresh().await;
+        // The least viewed row becomes the most viewed.
+        set_views(1, 1_000_000).await;
+        let (jump_written, after_jump) = refresh().await;
+        sqlx::query(
+            "DELETE FROM programs WHERE source_type='gov_benefits' AND source_id LIKE $1 || '-%'",
+        )
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+        assert_eq!(drift_written, 0);
+        assert_eq!(after_drift, before);
+        assert!(jump_written > 0);
+        assert_ne!(after_jump, before);
+    }
+
     /// The owner's report: a suicide-attempt treatment subsidy led a general
     /// 부산 profile's list. By fit alone it does (its own city, a youth
     /// title); ranked with usefulness, the benefits most people use lead.

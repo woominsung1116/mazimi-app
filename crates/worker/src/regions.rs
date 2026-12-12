@@ -501,28 +501,7 @@ pub fn province_label(label: &str, district: Option<&str>) -> Vec<String> {
     if let Some(code) = mazimi_core::canonical_region_code(label) {
         return vec![code.into()];
     }
-    for name in [
-        "서울특별시",
-        "부산광역시",
-        "대구광역시",
-        "인천광역시",
-        "광주광역시",
-        "대전광역시",
-        "울산광역시",
-        "세종특별자치시",
-        "경기도",
-        "강원특별자치도",
-        "강원도",
-        "충청북도",
-        "충청남도",
-        "전북특별자치도",
-        "전라북도",
-        "전라남도",
-        "경상북도",
-        "경상남도",
-        "제주특별자치도",
-        "제주도",
-    ] {
+    for name in SIDO_LABELS {
         if label.starts_with(name) {
             return vec![mazimi_core::canonical_region_code(name).unwrap().into()];
         }
@@ -530,16 +509,94 @@ pub fn province_label(label: &str, district: Option<&str>) -> Vec<String> {
     unknown()
 }
 
+/// The full sido names a provider label may start with.
+const SIDO_LABELS: [&str; 20] = [
+    "서울특별시",
+    "부산광역시",
+    "대구광역시",
+    "인천광역시",
+    "광주광역시",
+    "대전광역시",
+    "울산광역시",
+    "세종특별자치시",
+    "경기도",
+    "강원특별자치도",
+    "강원도",
+    "충청북도",
+    "충청남도",
+    "전북특별자치도",
+    "전라북도",
+    "전라남도",
+    "경상북도",
+    "경상남도",
+    "제주특별자치도",
+    "제주도",
+];
+
+/// The districts of a local body (지방공기업, 지방출자·출연기관) whose name
+/// starts with its sido's full name, read from what follows the sido:
+/// - a 시·군·구 of that sido ("서울특별시중구시설관리공단", with or without
+///   a space) is that district;
+/// - anything that reads as a 구 or 군 the code table does not know (a
+///   district created after the table, "…서해구시설관리공단") is not
+///   determined: `None`;
+/// - otherwise the body is the sido's own ("경기도의료원",
+///   "경상북도문화관광공사"), which the source registers for the whole sido:
+///   collected and sido-wide, an empty list.
+///
+/// `None` as well when the name does not start with one sido's full name.
+fn sido_body_districts(provider: &str) -> Option<Vec<String>> {
+    use crate::district_codes::DISTRICTS;
+    static UNLISTED_DISTRICT: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new("^[가-힣]{1,4}[구군]").unwrap());
+    let provider = provider.trim();
+    let sido = SIDO_LABELS
+        .iter()
+        .find(|name| provider.starts_with(**name))?;
+    let block = sido_block(sido)?;
+    let rest: String = provider[sido.len()..]
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    // The longest district name the rest starts with ("수원시영통구" before
+    // "수원시").
+    let named = DISTRICTS
+        .iter()
+        .filter(|(code, _, name)| {
+            code.starts_with(block) && rest.starts_with(&name.replace(' ', ""))
+        })
+        .max_by_key(|(_, _, name)| name.chars().count());
+    match named {
+        Some((code, ..)) => Some(with_aliases(with_children(code))),
+        None if UNLISTED_DISTRICT.is_match(&rest) => None,
+        None => Some(Vec::new()),
+    }
+}
+
 /// Residence scope of a 복지로 지자체 record from `ctpvNm` and `sggNm`
 /// ("경상남도" + "밀양시"). Districts are kept only when `sggNm` names a
-/// 시·군·구 of that sido; a sido-only record or a name that does not resolve
-/// has no district list.
+/// 시·군·구 of that sido. A record with no `sggNm` (empty, or a placeholder
+/// with no letter such as "-") is registered by the sido for the whole sido:
+/// collected and sido-wide, an empty district list. A name that does not
+/// resolve has no district list.
 pub fn local_welfare_scope(payload: &Value) -> Scope {
     let Some(sido) = payload["ctpvNm"].as_str() else {
         return Scope::regions(unknown());
     };
     let district = payload["sggNm"].as_str().map(str::trim).unwrap_or("");
+    let district = if district.chars().any(char::is_alphanumeric) {
+        district
+    } else {
+        ""
+    };
     let regions = province_label(sido, Some(district));
+    if district.is_empty() && regions != [UNKNOWN] {
+        return Scope {
+            regions,
+            districts: Some(Vec::new()),
+            note: None,
+        };
+    }
     // One district name only ("창원시 의창구" is one): a list ("해운대구
     // 수영구") or a trailing department would otherwise narrow the scope to
     // its first district, so two tokens must be one official name of the sido.
@@ -589,7 +646,15 @@ pub fn government_scope(payload: &Value) -> Scope {
                 return local_body_scope(provider, code);
             }
             let districts = (regions != [UNKNOWN])
-                .then(|| provider_districts(provider))
+                .then(|| {
+                    provider_districts(provider).or_else(|| {
+                        // A corporation named by its sido alone is the
+                        // sido's; a 시군구 office never is.
+                        (kind == "지방공기업")
+                            .then(|| sido_body_districts(provider))
+                            .flatten()
+                    })
+                })
                 .flatten();
             Scope {
                 regions,
@@ -615,7 +680,12 @@ pub fn government_scope(payload: &Value) -> Scope {
             if regions == [UNKNOWN] {
                 local_body_scope(provider, code)
             } else {
-                Scope::regions(regions)
+                Scope {
+                    regions,
+                    districts: provider_districts(provider)
+                        .or_else(|| sido_body_districts(provider)),
+                    note: None,
+                }
             }
         }
         // 공공기관 are the national public institutions (공공기관운영법:
@@ -833,7 +903,8 @@ pub fn scholarship(payload: &Value) -> Vec<String> {
 
 /// Residence scope of a 학자금지원정보 row from `지역거주여부 상세내용`, the
 /// row's own residence condition: 제한없음 is nationwide; a bare sido label
-/// ("경기도") is that sido; any other text stays unknown.
+/// ("경기도") is that whole sido (collected and sido-wide, an empty district
+/// list); any other text stays unknown.
 ///
 /// Free text is not read for a place (review B2, verify V-H1 rounds 1-2):
 /// resolving a place only hides the row from everyone outside it, so it
@@ -856,7 +927,11 @@ pub fn scholarship_scope(payload: &Value) -> Scope {
         return Scope::regions(vec![]);
     }
     if let Some(code) = mazimi_core::canonical_region_code(residence) {
-        return Scope::regions(vec![code.to_string()]);
+        return Scope {
+            regions: vec![code.to_string()],
+            districts: Some(Vec::new()),
+            note: None,
+        };
     }
     Scope::regions(unknown())
 }
@@ -873,6 +948,73 @@ mod tests {
             NOTE_HOUSING_SUPPLY_LOCATION,
             mazimi_core::structural::NOTE_HOUSING_SUPPLY_LOCATION
         );
+    }
+
+    /// A source that registers a record for a whole sido stores it as
+    /// collected and sido-wide (an empty district list), never as "districts
+    /// not collected": 복지로 with no sggNm, a 학자금 row whose residence is
+    /// a bare sido, and a local body named by its sido alone. A body of one
+    /// of the sido's districts is that district, and a 구 the code table
+    /// does not know stays undetermined.
+    #[test]
+    fn a_whole_sido_record_is_collected_and_sido_wide() {
+        let wide = Some(Vec::<String>::new());
+        for sgg in ["", "  ", "-"] {
+            let scope = local_welfare_scope(&json!({"ctpvNm": "부산광역시", "sggNm": sgg}));
+            assert_eq!(
+                (scope.regions, scope.districts),
+                (vec!["busan".to_owned()], wide.clone()),
+                "{sgg:?}"
+            );
+        }
+        let no_key = local_welfare_scope(&json!({"ctpvNm": "경상남도"}));
+        assert_eq!(no_key.districts, wide);
+        let named = local_welfare_scope(&json!({"ctpvNm": "경상남도", "sggNm": "밀양시"}));
+        assert_eq!(named.districts, Some(vec!["48270".to_owned()]));
+        // An unreadable sggNm is still not determined.
+        let list =
+            local_welfare_scope(&json!({"ctpvNm": "부산광역시", "sggNm": "해운대구 수영구"}));
+        assert_eq!(list.districts, None);
+
+        let scholarship = scholarship_scope(&json!({"지역거주여부 상세내용": "경기도"}));
+        assert_eq!(
+            (scholarship.regions, scholarship.districts),
+            (vec!["gyeonggi".to_owned()], wide.clone())
+        );
+
+        let body = |kind: &str, name: &str| {
+            let scope = government_scope(&json!({"소관기관유형": kind, "소관기관명": name}));
+            (scope.regions.join(","), scope.districts)
+        };
+        for (kind, name, region) in [
+            ("지방출자_출연기관", "경기도의료원", "gyeonggi"),
+            ("지방출자_출연기관", "충청남도천안의료원", "chungnam"),
+            ("지방출자_출연기관", "서울특별시50플러스재단", "seoul"),
+            ("지방공기업", "경상북도문화관광공사", "gyeongbuk"),
+            ("지방공기업", "대전광역시시설관리공단", "daejeon"),
+            ("지방공기업", "울산광역시도시공사", "ulsan"),
+        ] {
+            assert_eq!(
+                body(kind, name),
+                (region.to_owned(), wide.clone()),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            body("지방공기업", "서울특별시중구시설관리공단"),
+            ("seoul".to_owned(), provider_districts("서울특별시 중구"))
+        );
+        assert_eq!(
+            body("지방출자_출연기관", "부산광역시 수영구 장학재단"),
+            ("busan".to_owned(), Some(vec!["26500".to_owned()]))
+        );
+        // A 구 or 군 the table does not know, and a 시군구 office with no
+        // district named, are not the whole sido.
+        assert_eq!(
+            body("지방공기업", "서울특별시가나구시설관리공단"),
+            ("seoul".to_owned(), None)
+        );
+        assert_eq!(body("시군구", "부산광역시"), ("busan".to_owned(), None));
     }
 
     /// Every region a source can resolve to is shown in Korean. A code added

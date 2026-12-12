@@ -367,8 +367,9 @@ pub fn assess_with_overrides(
                 .iter()
                 .any(|o| o.structural_kind() == Some(c.kind))
         })
-        // A region the row is only shown by is no condition to cite as met.
-        .filter(|c| !(c.exposure_only && c.status == RuleVerdict::Pass))
+        // A region the row is only shown by is no condition: neither met
+        // nor unmet is cited for it.
+        .filter(|c| !c.exposure_only)
     {
         if let Some(field) = check.missing_field {
             missing.insert(field.to_owned());
@@ -1372,6 +1373,47 @@ mod tests {
         let mut undecided = card();
         undecided.apply_list_decision(None);
         assert_eq!(undecided.status, RuleVerdict::Unknown);
+    }
+
+    /// A notice whose region is where its homes are, or where a pass is
+    /// used, states no residence condition: the card of a user of another
+    /// sido has no region check to fail (and the card of a user of that
+    /// sido none to pass). A residence region is checked as before.
+    #[test]
+    fn a_supply_location_is_no_region_check_on_the_card() {
+        let regional = |c: &Check| matches!(c.label, "지역" | "시·군·구");
+        let labels = |card: &Assessment| {
+            card.checks
+                .iter()
+                .map(|c| (c.label, c.status))
+                .collect::<Vec<_>>()
+        };
+        for note in mazimi_core::structural::EXPOSURE_SCOPE_NOTES {
+            let mut p = program("policy", Some(vec!["gyeongnam"]), None, (None, None));
+            p.normalized_payload = Some(json!({ "scope_note": note }));
+            for region in ["seoul", "gyeongnam"] {
+                let profile = saved(&input(2000, region, None, None));
+                let card = assess_with_overrides(&p, None, Some(&profile), None, None, &[], None);
+                assert!(
+                    !card.checks.iter().any(regional),
+                    "{note} {region}: {:?}",
+                    labels(&card)
+                );
+                assert!(
+                    card.checks.iter().all(|c| c.status != RuleVerdict::Fail),
+                    "{note} {region}: {:?}",
+                    labels(&card)
+                );
+                assert_ne!(card.status, RuleVerdict::Fail, "{note} {region}");
+            }
+        }
+        let p = program("policy", Some(vec!["gyeongnam"]), None, (None, None));
+        let profile = saved(&input(2000, "seoul", None, None));
+        let card = assess_with_overrides(&p, None, Some(&profile), None, None, &[], None);
+        assert!(card
+            .checks
+            .iter()
+            .any(|c| regional(c) && c.status == RuleVerdict::Fail));
     }
 
     /// Re-review M: the 37-year-old veteran case. The list shows the row

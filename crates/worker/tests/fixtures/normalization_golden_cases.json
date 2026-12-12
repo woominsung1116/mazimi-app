@@ -50,7 +50,7 @@
     "name": "government_housing",
     "source_name": "gov_benefits",
     "source_id": "GOV-1",
-    "normalizer_version": 9,
+    "normalizer_version": 10,
     "raw": {
       "서비스명": "청년 전세 지원",
       "서비스목적요약": "무주택 청년의 전세 비용을 지원합니다.",
@@ -87,7 +87,7 @@
     "name": "private_scholarship",
     "source_name": "scholarship",
     "source_id": "KOSAF-1",
-    "normalizer_version": 5,
+    "normalizer_version": 6,
     "raw": {
       "상품명": "미래인재 장학금",
       "지원내역 상세내용": "학기당 200만원",
@@ -280,7 +280,7 @@
     "name": "local_welfare_region_code",
     "source_name": "local_welfare",
     "source_id": "LW-1",
-    "normalizer_version": 5,
+    "normalizer_version": 6,
     "raw": {
       "servNm": "부산 청년 자격시험 응시료 지원",
       "servDgst": "미취업 청년의 시험 응시료를 지원합니다.",
@@ -369,7 +369,7 @@
     "name": "government_yongin_must_not_reach_busan",
     "source_name": "gov_benefits",
     "source_id": "region-replay-yongin",
-    "normalizer_version": 9,
+    "normalizer_version": 10,
     "raw": {
       "서비스명": "청년 전세 지원",
       "서비스목적요약": "무주택 청년의 전세 비용을 지원합니다.",
@@ -508,7 +508,7 @@
     "name": "government_stated_window",
     "source_name": "gov_benefits",
     "source_id": "GOV-1",
-    "normalizer_version": 9,
+    "normalizer_version": 10,
     "raw": {
       "서비스명": "청년 전세 지원",
       "서비스목적요약": "무주택 청년의 전세 비용을 지원합니다.",
@@ -665,7 +665,7 @@
     "name": "government_support_conditions_and_district",
     "source_name": "gov_benefits",
     "source_id": "GOV-SUYEONG-1",
-    "normalizer_version": 9,
+    "normalizer_version": 10,
     "raw": {
       "서비스ID": "GOV-SUYEONG-1",
       "서비스명": "수영구 장애청년 주거 지원",
@@ -759,7 +759,7 @@
     "name": "government_new_applications_closed",
     "source_name": "gov_benefits",
     "source_id": "GOV-CLOSED-1",
-    "normalizer_version": 9,
+    "normalizer_version": 10,
     "raw": {
       "서비스명": "장수수당",
       "서비스목적요약": "장수 어르신께 수당을 지급합니다.",
@@ -1009,7 +1009,7 @@
     "name": "government_one_gender_and_unanswered_group",
     "source_name": "gov_benefits",
     "source_id": "GOV-SUYEONG-2",
-    "normalizer_version": 9,
+    "normalizer_version": 10,
     "raw": {
       "서비스ID": "GOV-SUYEONG-2",
       "서비스명": "수영구 여성농업인 지원",
@@ -1124,7 +1124,7 @@
     "name": "scholarship_school_and_year_conditions",
     "source_name": "scholarship",
     "source_id": "광주남구장학회_행복나눔 장학생",
-    "normalizer_version": 5,
+    "normalizer_version": 6,
     "raw": {
       "상품명": "행복나눔 장학생",
       "지원내역 상세내용": "1인당 100만원",
@@ -1187,7 +1187,7 @@
     "name": "scholarship_loan_is_a_financial_product",
     "source_name": "scholarship",
     "source_id": "미래장학재단_생활비 대출",
-    "normalizer_version": 5,
+    "normalizer_version": 6,
     "raw": {
       "상품명": "생활비 대출",
       "지원내역 상세내용": "학기당 200만원",
@@ -1226,7 +1226,7 @@
     "name": "scholarship_free_text_residence_stays_unknown",
     "source_name": "scholarship",
     "source_id": "영천시장학회_영천인재",
-    "normalizer_version": 5,
+    "normalizer_version": 6,
     "raw": {
       "상품명": "영천인재 장학금",
       "지원내역 상세내용": "학기당 200만원",
@@ -1264,7 +1264,7 @@
     "name": "scholarship_guardian_residence_stays_unknown",
     "source_name": "scholarship",
     "source_id": "영천시장학회_영천인재",
-    "normalizer_version": 5,
+    "normalizer_version": 6,
     "raw": {
       "상품명": "영천인재 장학금",
       "지원내역 상세내용": "학기당 200만원",
@@ -1302,7 +1302,7 @@
     "name": "government_rounds_store_the_current_one",
     "source_name": "gov_benefits",
     "source_id": "GOV-ROUNDS-1",
-    "normalizer_version": 9,
+    "normalizer_version": 10,
     "raw": {
       "서비스명": "청년 전세 지원",
       "서비스목적요약": "무주택 청년의 전세 비용을 지원합니다.",
@@ -1468,7 +1468,7 @@
     "name": "government_birth_years_and_year_age",
     "source_name": "gov_benefits",
     "source_id": "GOV-DONGGU-1",
-    "normalizer_version": 9,
+    "normalizer_version": 10,
     "raw": {
       "서비스ID": "GOV-DONGGU-1",
       "서비스명": "동구 여성청소년 생리용품 지원",

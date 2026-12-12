@@ -8,9 +8,13 @@
 //! and has no word list:
 //! - Reach: the view count the source itself publishes with the record
 //!   ([`VIEW_COUNT_KEYS`]), as the row's percentile among the current rows of
-//!   its own source and scope (nationwide or regional), so a source with
-//!   larger counts or a larger audience does not outrank the others. Stored
-//!   in `program_reach` by [`refresh_reach`].
+//!   its own source and scope (nationwide, or one sido), so a source with
+//!   larger counts or a sido with more viewers does not outrank the others.
+//!   Stored in `program_reach` by [`refresh_reach`] in steps of
+//!   [`REACH_STEP`], so the daily drift of the counts rarely changes a
+//!   stored value (and with it the recommendation cache's generation). A
+//!   row of several sidos, and one with too few peers ([`MIN_PEERS`]), has
+//!   no percentile and sits in the middle.
 //! - Field: the stored field category ([`crate::categories::FIELDS`]); the
 //!   fields every young adult deals with (housing, work, study, money) count
 //!   above the catch-all ones ([`FIELD_POINTS`]).
@@ -77,17 +81,22 @@ pub fn score_sql(reach_expr: &str, field_expr: &str) -> String {
     )
 }
 
-/// The stored reach percentile of the programme `id_expr` (NULL = none).
+/// The stored reach percentile of the programme `id_expr` (NULL = none),
+/// as a scalar subquery: for a query that reads one column per row.
 pub fn reach_sql(id_expr: &str) -> String {
     format!("(SELECT reach.percentile FROM program_reach reach WHERE reach.program_id = {id_expr})")
 }
 
-/// [`score_sql`] of the row `alias` of `current_programs` (or `programs`).
-pub fn row_score_sql(alias: &str) -> String {
-    score_sql(
-        &reach_sql(&format!("{alias}.id")),
-        &crate::categories::field_sql(alias),
-    )
+/// The join that puts the stored reach of each row of `alias` at
+/// `reach.percentile`, for a list ordered by [`joined_score_sql`].
+pub fn reach_join_sql(alias: &str) -> String {
+    format!("LEFT JOIN program_reach reach ON reach.program_id = {alias}.id")
+}
+
+/// [`score_sql`] of the row `alias` of `current_programs` (or `programs`)
+/// in a query that carries [`reach_join_sql`].
+pub fn joined_score_sql(alias: &str) -> String {
+    score_sql("reach.percentile", &crate::categories::field_sql(alias))
 }
 
 /// The raw-payload key of each source's own view count.
@@ -102,6 +111,9 @@ pub const VIEW_COUNT_KEYS: [(&str, &str); 4] = [
 /// a rank among a handful of rows says nothing.
 pub const MIN_PEERS: i64 = 20;
 
+/// The step stored percentiles are rounded to (0, 10, … 100).
+pub const REACH_STEP: i32 = 10;
+
 /// What one [`refresh_reach`] wrote.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReachRefresh {
@@ -112,8 +124,11 @@ pub struct ReachRefresh {
 }
 
 /// Recompute `program_reach` over the current catalogue in one statement:
-/// each counted row's percentile among the rows of its source and scope.
-/// Only rows whose percentile changed are written. Reads `current_programs`
+/// each counted row's percentile among the rows of its source and scope,
+/// rounded to [`REACH_STEP`]. The scope is the whole country for a
+/// nationwide row and the sido for a row of one sido; a row of several
+/// sidos, or of an unresolved region, has none. Only rows whose stored
+/// value changed are written. Reads `current_programs`
 /// and writes the side table only, so it never holds a lock on a programme
 /// row.
 pub async fn refresh_reach(conn: &mut sqlx::PgConnection) -> sqlx::Result<ReachRefresh> {
@@ -124,18 +139,22 @@ pub async fn refresh_reach(conn: &mut sqlx::PgConnection) -> sqlx::Result<ReachR
     let sql = format!(
         "WITH read AS (
              SELECT id, source_type,
-                    (regions IS NULL OR cardinality(regions) = 0
-                     OR cardinality(regions) >= {sidos}) AS nationwide,
+                    CASE WHEN regions IS NULL OR cardinality(regions) = 0
+                              OR cardinality(regions) >= {sidos} THEN ''
+                         WHEN cardinality(regions) = 1 AND regions[1] <> 'unknown'
+                              THEN regions[1]
+                    END AS scope,
                     btrim(CASE source_type {count_keys}END) AS raw_count
              FROM current_programs
          ), counted AS (
-             SELECT id, source_type, nationwide, raw_count::bigint AS views
-             FROM read WHERE raw_count ~ '^[0-9]{{1,15}}$'
+             SELECT id, source_type, scope, raw_count::bigint AS views
+             FROM read WHERE scope IS NOT NULL AND raw_count ~ '^[0-9]{{1,15}}$'
          ), ranked AS (
              SELECT id,
-                    round(100 * percent_rank() OVER (
-                        PARTITION BY source_type, nationwide ORDER BY views))::smallint AS percentile,
-                    count(*) OVER (PARTITION BY source_type, nationwide) AS peers
+                    (round({steps} * percent_rank() OVER (
+                        PARTITION BY source_type, scope ORDER BY views))
+                     * {REACH_STEP})::smallint AS percentile,
+                    count(*) OVER (PARTITION BY source_type, scope) AS peers
              FROM counted
          ), kept AS (
              SELECT id, percentile FROM ranked WHERE peers >= {MIN_PEERS}
@@ -153,6 +172,7 @@ pub async fn refresh_reach(conn: &mut sqlx::PgConnection) -> sqlx::Result<ReachR
          )
          SELECT (SELECT count(*) FROM written), (SELECT count(*) FROM removed)",
         sidos = crate::structural::SIDO_COUNT,
+        steps = 100 / REACH_STEP,
     );
     let (written, removed): (i64, i64) = sqlx::query_as(&sql).fetch_one(conn).await?;
     Ok(ReachRefresh { written, removed })
@@ -195,14 +215,15 @@ mod tests {
 
     #[test]
     fn the_sql_formula_names_every_field_and_reads_the_side_table() {
-        let sql = row_score_sql("programs");
+        let sql = joined_score_sql("programs");
         for (code, points) in FIELD_POINTS {
             assert!(
                 sql.contains(&format!("WHEN '{code}' THEN {points}")),
                 "{sql}"
             );
         }
-        assert!(sql.contains("program_reach"));
+        assert!(sql.contains("reach.percentile"));
+        assert!(reach_join_sql("programs").contains("program_reach reach"));
         assert!(sql.contains("programs.field_category"));
     }
 }

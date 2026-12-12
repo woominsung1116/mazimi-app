@@ -471,16 +471,17 @@ mod district_tests {
         );
         assert_eq!(
             scope(Some("전남광주통합특별시"), None),
-            (vec!["gwangju".into(), "jeonnam".into()], None)
+            (vec!["gwangju".into(), "jeonnam".into()], Some(vec![]))
         );
     }
 
     #[test]
-    fn a_sido_wide_or_unresolved_district_has_no_district_list() {
+    fn a_sido_wide_record_is_collected_and_an_unresolved_district_is_not() {
+        // No sggNm: registered for the whole sido, an empty district list.
         for sgg in [None, Some(""), Some("  ")] {
             assert_eq!(
                 scope(Some("경상남도"), sgg),
-                (vec!["gyeongnam".into()], None),
+                (vec!["gyeongnam".into()], Some(vec![])),
                 "{sgg:?}"
             );
         }

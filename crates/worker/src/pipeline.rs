@@ -83,13 +83,17 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // "외국인근로자" is no longer read as 인근 (audit M9). A stated age
         // reference day is stored as age_basis and a birth-date range
         // becomes a birth_year rule (R-M1).
-        "gov_benefits" => 9,
+        // v10: a local body named by its sido alone (지방공기업, 지방출자·
+        // 출연기관) is stored as collected and sido-wide, and one named with
+        // a 시·군·구 of its sido keeps that district even without a space.
+        "gov_benefits" => 10,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
         // into the source rule and types a 상품구분 학자금대출 row as a
         // financial product (audit H2); a residence text naming exactly one
         // place is that place, with its districts (audit M2).
-        "scholarship" => 5,
+        // v6: a residence that is a bare sido is collected and sido-wide.
+        "scholarship" => 6,
         "local_scraper" => 2,
         // v4 (fss_financial) reads "만19세~만34세" (만 repeated after the
         // separator) as 19–34 instead of no age bound.
@@ -113,7 +117,10 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // applied through the full replay (renormalize-snapshots), which also
         // runs the welfare ↔ 보조금24 duplicate check on every stored row.
         "national_welfare" => 3,
-        "local_welfare" => 5,
+        // v6 (local_welfare): a record with no sggNm is registered for the
+        // whole sido: collected and sido-wide (an empty district list), not
+        // "districts not collected".
+        "local_welfare" => 6,
         _ => 1,
     }
 }
@@ -2601,11 +2608,11 @@ mod lifecycle_tests {
         };
         assert_eq!(
             row(district.source_id.clone()).await,
-            (vec!["gyeongnam".into()], Some(vec!["48270".into()]), 5, 5)
+            (vec!["gyeongnam".into()], Some(vec!["48270".into()]), 6, 6)
         );
         assert_eq!(
             row(sido.source_id.clone()).await,
-            (vec!["gyeongnam".into()], None, 5, 5)
+            (vec!["gyeongnam".into()], Some(vec![]), 6, 6)
         );
 
         sqlx::query("DELETE FROM ingestion_items WHERE run_id=$1")

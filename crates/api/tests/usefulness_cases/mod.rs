@@ -157,7 +157,7 @@ async fn the_sorts_break_ties_by_usefulness() {
         .unwrap();
     let percentiles: Vec<(String, i16)> = sqlx::query_as(
         "SELECT p.title, r.percentile FROM programs p JOIN program_reach r ON r.program_id = p.id
-         WHERE p.source_id LIKE $1 || '-%' AND p.title LIKE $2 || ' %' ORDER BY r.percentile",
+         WHERE p.source_id LIKE $1 || '-%' AND p.title LIKE $2 || ' %' ORDER BY r.percentile, p.title",
     )
     .bind(&tag)
     .bind(&token)
@@ -178,7 +178,10 @@ async fn the_sorts_break_ties_by_usefulness() {
         "SELECT programs.title, {reach}, programs.field_category, {score}
          FROM programs WHERE programs.source_id LIKE $1 || '-%'",
         reach = mazimi_core::usefulness::reach_sql("programs.id"),
-        score = mazimi_core::usefulness::row_score_sql("programs"),
+        score = mazimi_core::usefulness::score_sql(
+            &mazimi_core::usefulness::reach_sql("programs.id"),
+            "programs.field_category"
+        ),
     ))
     .bind(&tag)
     .fetch_all(&mut *connection)
@@ -226,13 +229,110 @@ async fn the_sorts_break_ties_by_usefulness() {
     );
     assert!(first.written >= 34, "{first:?}");
     assert_eq!(again.written, 0, "an unchanged catalogue writes nothing");
-    let order: Vec<&str> = percentiles
+    // Stored in steps of ten.
+    let stored: Vec<(&str, i16)> = percentiles
         .iter()
-        .map(|(title, _)| title.rsplit(' ').next().unwrap())
+        .map(|(title, percentile)| (title.rsplit(' ').next().unwrap(), *percentile))
         .collect();
-    assert_eq!(order, ["crisis", "next-week", "rolling", "rent"]);
+    assert_eq!(
+        stored,
+        [
+            ("crisis", 0),
+            ("next-week", 90),
+            ("rent", 100),
+            ("rolling", 100)
+        ]
+    );
     assert_eq!(seen.0, ["rent", "crisis", "next-week", "rolling"]);
     assert_eq!(seen.1, ["rent", "rolling", "next-week", "crisis"]);
     // The plain deadline order is unchanged.
     assert_eq!(seen.2, ["crisis", "rent", "next-week", "rolling"]);
+}
+
+/// A regional row is ranked among the counted rows of its own source and
+/// sido: a sido whose rows are little viewed still has a most viewed row,
+/// whatever another sido's counts are. A sido with too few counted rows, and
+/// a row of several sidos, has no percentile (the score's middle).
+#[tokio::test]
+async fn a_regional_row_is_ranked_within_its_own_sido() {
+    let _catalog_guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let pool = pool().await;
+    let tag = Uuid::new_v4().simple().to_string()[..10].to_owned();
+    // (sido, rows, view-count unit).
+    let (quiet, busy, small) = ("jeju".to_owned(), "ulsan".to_owned(), "sejong".to_owned());
+    for (region, rows, unit) in [(&quiet, 25, 1), (&busy, 25, 100_000), (&small, 5, 1_000)] {
+        sqlx::query(
+            "INSERT INTO programs (title, source_type, source_id, program_type, program_status, is_active, regions, region_districts, raw_payload)
+             SELECT $2 || ' ' || n, 'youth_center', $1 || '-' || $2 || '-' || n, 'policy', 'active', true,
+                    ARRAY[$2], '{}', jsonb_build_object('inqCnt', (n * $4)::text)
+             FROM generate_series(1, $3) n",
+        )
+        .bind(&tag)
+        .bind(region)
+        .bind(rows)
+        .bind(unit)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO programs (title, source_type, source_id, program_type, program_status, is_active, regions, region_districts, raw_payload)
+         VALUES ('two sidos', 'youth_center', $1 || '-two', 'policy', 'active', true, ARRAY[$2, $3], '{}',
+                 jsonb_build_object('inqCnt', '999999999'))",
+    )
+    .bind(&tag)
+    .bind(&quiet)
+    .bind(&busy)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    mazimi_core::usefulness::refresh_reach(&mut connection)
+        .await
+        .unwrap();
+    // (sido, rows with a percentile, lowest, highest).
+    let ranked: Vec<(String, i64, Option<i16>, Option<i16>)> = sqlx::query_as(
+        "SELECT p.regions[1], count(r.program_id), min(r.percentile), max(r.percentile)
+         FROM programs p LEFT JOIN program_reach r ON r.program_id = p.id
+         WHERE p.source_id LIKE $1 || '-%' AND cardinality(p.regions) = 1
+         GROUP BY 1 ORDER BY 1",
+    )
+    .bind(&tag)
+    .fetch_all(&mut *connection)
+    .await
+    .unwrap();
+    let off_step: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM program_reach r JOIN programs p ON p.id = r.program_id
+         WHERE p.source_id LIKE $1 || '-%' AND r.percentile % $2 <> 0",
+    )
+    .bind(&tag)
+    .bind(mazimi_core::usefulness::REACH_STEP)
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    let two_sidos: Option<i16> = sqlx::query_scalar(&format!(
+        "SELECT {} FROM programs WHERE source_id = $1 || '-two'",
+        mazimi_core::usefulness::reach_sql("programs.id")
+    ))
+    .bind(&tag)
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    drop(connection);
+    sqlx::query("DELETE FROM programs WHERE source_id LIKE $1 || '-%'")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    assert_eq!(
+        ranked,
+        [
+            (quiet, 25, Some(0), Some(100)),
+            (small, 0, None, None),
+            (busy, 25, Some(0), Some(100)),
+        ]
+    );
+    assert_eq!(off_step, 0);
+    assert_eq!(two_sidos, None);
 }

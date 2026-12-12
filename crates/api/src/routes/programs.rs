@@ -852,6 +852,11 @@ pub(crate) fn list_filter(
     })
 }
 
+/// The join the usefulness orders read the stored reach through
+/// ([`BENEFIT_ORDER`], [`DEADLINE_ORDER`]); one row per programme at most.
+static REACH_JOIN: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| mazimi_core::usefulness::reach_join_sql("programs"));
+
 /// `sort=benefit_desc`: the larger support amount first (a corporate offer
 /// states none); rows of one amount by usefulness, then the earlier
 /// deadline.
@@ -860,7 +865,7 @@ static BENEFIT_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| 
         "(CASE WHEN program_type = 'corporate_benefit' THEN 0 ELSE COALESCE(benefit_amount_monthly, 0) + COALESCE(benefit_amount_semester, 0) END) DESC NULLS LAST, \
          {usefulness} DESC, \
          LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
-        usefulness = mazimi_core::usefulness::row_score_sql("programs")
+        usefulness = mazimi_core::usefulness::joined_score_sql("programs")
     )
 });
 
@@ -877,7 +882,7 @@ static DEADLINE_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(||
          LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
         deadline_date = mazimi_core::deadline_date_sql(""),
         today = mazimi_core::SEOUL_TODAY_SQL,
-        usefulness = mazimi_core::usefulness::row_score_sql("programs")
+        usefulness = mazimi_core::usefulness::joined_score_sql("programs")
     )
 });
 
@@ -913,6 +918,10 @@ pub async fn list_programs(
 
     // "relevance" is only meaningful when a FTS query is present; fall back to
     // deadline_asc otherwise to keep results deterministic.
+    let reach_join = match params.sort.as_deref() {
+        Some("benefit_desc" | "deadline") => REACH_JOIN.as_str(),
+        _ => "",
+    };
     let order_clause = match params.sort.as_deref() {
         Some("benefit_desc") => &*BENEFIT_ORDER,
         // Title matches first; the word index only breaks ties.
@@ -940,7 +949,7 @@ pub async fn list_programs(
     let items_sql = format!(
         "SELECT {list_columns}, {YOUTH_FIT_SQL} AS youth_fit, {category_columns}, \
                 count(*) OVER () AS total_rows \
-         FROM current_programs programs {where_clause} \
+         FROM current_programs programs {reach_join} {where_clause} \
          ORDER BY {demoted_last}{order_clause} \
          LIMIT ${limit_param} OFFSET ${offset_param}"
     );

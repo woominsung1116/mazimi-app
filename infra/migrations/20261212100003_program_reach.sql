@@ -3,7 +3,8 @@
 --
 -- 온통청년, 보조금24 and 복지로 publish a view count with every record. The
 -- worker ranks each current programme among the rows of its own source and
--- scope (nationwide or regional) and stores the percentile here; the
+-- scope (nationwide, or its one sido) and stores the percentile here in
+-- steps of 10, so the counts' daily drift rarely rewrites a row; the
 -- catalogue sorts and the recommendation ranking read it as one input of
 -- the usefulness order. Ordering only: nothing here hides a programme,
 -- decides eligibility or changes a card's status.

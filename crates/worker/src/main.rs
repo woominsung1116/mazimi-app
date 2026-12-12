@@ -594,7 +594,7 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    // Reach percentiles (migration 20261212000001): at start, spawned so
+    // Reach percentiles (migration 20261212100003): at start, spawned so
     // startup never waits on it, then hourly. Ordering only.
     let refresh_reach = |pool: sqlx::PgPool| async move {
         if let Some(run) = mazimi_worker::categories::refresh_reach_scheduled(&pool).await {

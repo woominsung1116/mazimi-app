@@ -177,9 +177,9 @@ pub fn verdict(
         return None;
     }
     let mut checks = structural::structural_checks(program, program_university_id, facts);
-    // A region the row is only shown by is no registered condition to
-    // report as met.
-    checks.retain(|c| !(c.exposure_only && c.status == RuleVerdict::Pass));
+    // A region the row is only shown by is no registered condition:
+    // neither met nor unmet is reported for it.
+    checks.retain(|c| !c.exposure_only);
     let overridden = |kind: CheckKind| {
         overall
             .overridden
@@ -226,7 +226,7 @@ pub fn verdict(
         }
         structural::structural_checks(program, program_university_id, &probe)
             .into_iter()
-            .find(|c| c.kind == kind)
+            .find(|c| c.kind == kind && !c.exposure_only)
             .map(|c| c.status)
     };
     let one = |asked: Asked| {
@@ -405,6 +405,75 @@ mod tests {
         assert_eq!(v.asked_value.as_deref(), Some("휴학"), "{v:?}");
         assert_eq!(v.asked_status, Some(RuleVerdict::Fail), "{v:?}");
         assert!(v.summary.contains("포함되지 않아요"), "{}", v.summary);
+    }
+
+    /// A notice whose region is where its homes are states no residence
+    /// condition: asked from another sido, the answer reports no region
+    /// condition as unmet (or met), for the saved region or the asked one.
+    #[test]
+    fn a_supply_location_is_never_reported_as_an_unmet_region_condition() {
+        for note in structural::EXPOSURE_SCOPE_NOTES {
+            let p = program(json!({
+                "regions": ["gyeongnam"], "region_districts": [],
+                "normalized_payload": {"scope_note": note}
+            }));
+            for (question, saved) in [
+                ("서울은 안 돼?", "seoul"),
+                ("서울 사는데 신청할 수 있어?", "seoul"),
+                ("경남은 돼?", "gyeongnam"),
+            ] {
+                let facts = StructuralProfile {
+                    region_code: Some(saved),
+                    ..Default::default()
+                };
+                let Some(v) = verdict(
+                    question,
+                    &[Topic::Eligibility],
+                    &p,
+                    None,
+                    &facts,
+                    &overall(),
+                ) else {
+                    continue;
+                };
+                if v.check != VerdictCheck::Region {
+                    continue;
+                }
+                assert!(!v.registered, "{note} {question}: {v:?}");
+                assert_eq!(v.status, RuleVerdict::Unknown, "{note} {question}: {v:?}");
+                assert_eq!(v.asked_status, None, "{note} {question}: {v:?}");
+                for claim in [
+                    "맞지 않아요",
+                    "대상 지역이 아니에요",
+                    "조건과 맞아요",
+                    "대상 지역이에요",
+                ] {
+                    assert!(
+                        !v.summary.contains(claim),
+                        "{note} {question}: {}",
+                        v.summary
+                    );
+                }
+            }
+        }
+        // The same notice with a residence region does report it.
+        let resident = program(json!({"regions": ["gyeongnam"], "region_districts": []}));
+        let v = verdict(
+            "서울은 안 돼?",
+            &[Topic::Eligibility],
+            &resident,
+            None,
+            &StructuralProfile {
+                region_code: Some("seoul"),
+                ..Default::default()
+            },
+            &overall(),
+        )
+        .unwrap();
+        assert_eq!(
+            (v.check, v.status),
+            (VerdictCheck::Region, RuleVerdict::Fail)
+        );
     }
 
     fn overall() -> Overall<'static> {
