@@ -25,6 +25,7 @@ async fn main() -> anyhow::Result<()> {
     // an unknown mode, a missing contact URL) stops the worker here instead
     // of silently turning the corporate jobs off.
     mazimi_worker::corporate_auto::Flags::from_env()?;
+    mazimi_worker::corporate_auto::evidence::log_way_back_setting();
 
     let pool = runtime::connect_worker_pool().await?;
     let scheduler_lease = runtime::SchedulerLease::acquire(&pool).await?;

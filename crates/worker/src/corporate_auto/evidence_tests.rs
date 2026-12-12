@@ -5463,6 +5463,14 @@ async fn an_inconclusive_reading_waits_out_grace_then_hides_and_stays_queued() {
         open_hold(&pool, &f).await.as_deref(),
         Some("evidence_failed")
     );
+    let published: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM corporate_offer_facts WHERE program_id = $1 AND status = 'published'",
+    )
+    .bind(f.program_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(published, 0, "a held offer's facts are hidden with it");
     assert_eq!(
         reextract_of(&pool, &f).await.as_deref(),
         Some("ambiguous"),

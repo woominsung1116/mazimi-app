@@ -2459,9 +2459,8 @@ async fn decide_and_record(
                 {
                     // The source page was read and the reader could not
                     // tell (a rediscovered page hides until its URL is
-                    // adopted, whatever it reads: no wait there; its
-                    // inconclusive facts keep their status and the hold
-                    // covers the offer): the offer waits out its grace window from its
+                    // adopted, whatever it reads: no wait there): the offer
+                    // waits out its grace window from its
                     // last confirmation, never re-confirmed meanwhile, and
                     // is held once the window ran out. The readers that can
                     // settle it (the way back, fresh extraction) keep
@@ -2539,6 +2538,25 @@ async fn decide_and_record(
                         )
                         .await?;
                         refuted_hide |= grace_hold.is_none();
+                        // An inconclusive fact kept its status while its
+                        // offer waited; once the offer is held (grace ran
+                        // out, or a rediscovered page), the fact is hidden
+                        // with it, so no reader of fact status sees it as
+                        // published. The next confirmation publishes it.
+                        let waited: Vec<Uuid> = outcomes
+                            .iter()
+                            .filter(|(_, _, _, class)| *class == Class::Inconclusive)
+                            .map(|(id, _, _, _)| *id)
+                            .collect();
+                        if live && !waited.is_empty() {
+                            sqlx::query(
+                                "UPDATE corporate_offer_facts SET status = 'hidden', updated_at = now()
+                                 WHERE id = ANY($1) AND status = 'published'",
+                            )
+                            .bind(&waited)
+                            .execute(&mut *tx)
+                            .await?;
+                        }
                     }
                 }
                 if !live && confirmed && !trusted_failure.contains(program_id) {
@@ -2929,6 +2947,35 @@ pub(crate) fn way_back_enabled() -> bool {
                       "the way back is off until its flag reads true or false");
             false
         }),
+    }
+}
+
+/// Logs the way back's effective setting once at startup, so a deploy
+/// shows whether held offers can return by themselves. Set but empty reads
+/// as off, like every strict flag; that is said out loud, since an empty
+/// line in an env file is easy to leave by mistake.
+pub fn log_way_back_setting() {
+    let raw = std::env::var(WAY_BACK_FLAG).ok();
+    let on = way_back_enabled();
+    match raw.as_deref().map(str::trim) {
+        Some("") => warn!(
+            event = "corporate_evidence.way_back",
+            enabled = on,
+            flag = WAY_BACK_FLAG,
+            "the way back flag is set but empty: read as off"
+        ),
+        Some(_) => info!(
+            event = "corporate_evidence.way_back",
+            enabled = on,
+            flag = WAY_BACK_FLAG,
+            "the way back setting"
+        ),
+        None => info!(
+            event = "corporate_evidence.way_back",
+            enabled = on,
+            flag = WAY_BACK_FLAG,
+            "the way back flag is unset: on by default"
+        ),
     }
 }
 
