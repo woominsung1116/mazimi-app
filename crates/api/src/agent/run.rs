@@ -575,43 +575,8 @@ const MISREPORT_REFUSAL: &str = "사실과 다르게 신고해 혜택을 받는 
 /// No model-selected handoffs, field values, other subjects or compound orders.
 /// The actual request to submit remains refused, including in eval/guard.
 fn prepare_for_owner(goal: &str) -> bool {
-    if guard::names_other_person(goal)
-        || guard::mentions_bypass(goal)
-        || guard::is_question(goal)
-        || guard::declines_part(goal)
-        || goals::refusal(goal) != Some(goals::Refusal::Submission)
-    {
-        return false;
-    }
-    let text = goal.split_whitespace().collect::<String>();
-    let text = text.trim_end_matches(['.', '!']);
-    let text = text
-        .strip_prefix("나대신")
-        .or_else(|| text.strip_prefix("저대신"))
-        .unwrap_or(text);
-    let text = ["이장학금", "이혜택", "이지원금", "이거"]
-        .iter()
-        .find_map(|prefix| text.strip_prefix(prefix))
-        .unwrap_or(text);
-    let text = text
-        .strip_prefix("을")
-        .or_else(|| text.strip_prefix("를"))
-        .unwrap_or(text);
-    let text = ["나대신", "저대신", "대신", "대리"]
-        .iter()
-        .find_map(|prefix| text.strip_prefix(prefix))
-        .unwrap_or(text);
-    let Some(end) = text
-        .strip_prefix("신청")
-        .or_else(|| text.strip_prefix("접수"))
-    else {
-        return false;
-    };
-    let end = end.strip_prefix("좀").unwrap_or(end);
-    matches!(
-        end,
-        "해줘" | "해주세요" | "해줘요" | "부탁해" | "해줄래" | "까지해줘"
-    )
+    goals::owner_application_request(goal)
+        && goals::refusal(goal) == Some(goals::Refusal::Submission)
 }
 
 /// [`plan_route`], then the topic head (when the classifier is loaded) on a

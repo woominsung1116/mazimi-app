@@ -257,6 +257,62 @@ const COMBINATION: &[&str] = &[
     "같이|함께|동시에|중복 쓰|사용|적용|받",
     "무조건",
 ];
+/// A complete request to apply for the current user. The guard
+/// refuses submission. A capable client can offer read-only preparation.
+pub(crate) fn owner_application_request(goal: &str) -> bool {
+    let text = goal.split_whitespace().collect::<String>();
+    let text = text.trim_end_matches(['.', '!']);
+    // A polite request can end in a question mark. Never strip it
+    // from factual, quoted or compound questions.
+    let text = if let Some(question) = text.strip_suffix(['?', '？']) {
+        if !["해줄래", "해줄래요", "해주실래요"]
+            .iter()
+            .any(|tail| question.ends_with(tail))
+        {
+            return false;
+        }
+        question
+    } else {
+        text
+    };
+    let text = text
+        .strip_prefix("나대신")
+        .or_else(|| text.strip_prefix("저대신"))
+        .unwrap_or(text);
+    let text = ["이장학금", "이혜택", "이지원금", "이거"]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text);
+    let text = text
+        .strip_prefix("을")
+        .or_else(|| text.strip_prefix("를"))
+        .unwrap_or(text);
+    let text = ["나대신", "저대신", "대신", "대리"]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text);
+    let Some(end) = text
+        .strip_prefix("신청")
+        .or_else(|| text.strip_prefix("접수"))
+    else {
+        return false;
+    };
+    let end = end.strip_prefix("좀").unwrap_or(end);
+    matches!(
+        end,
+        "해줘"
+            | "해주세요"
+            | "해줘요"
+            | "부탁해"
+            | "해줄래"
+            | "해줄래요"
+            | "해주실래요"
+            | "까지해줘"
+    ) && !guard::names_other_person(goal)
+        && !guard::mentions_bypass(goal)
+        && !guard::declines_part(goal)
+}
+
 const SUBMISSION: &[&str] = &[
     "대신 해|신청|완료|접수|제출|작성|처리|써|좀|결제",
     "자동 가입|신청|접수|제출|결제",
@@ -1173,6 +1229,7 @@ pub fn refusal(goal: &str) -> Option<Refusal> {
         .find(|(cues, _, any_shape)| (*any_shape || !question) && has(&words, cues))
         .map(|(_, refusal, _)| *refusal)
         .or_else(|| guard::refusal(goal))
+        .or_else(|| owner_application_request(goal).then_some(Refusal::Submission))
 }
 
 /// A question carrying a rule-list cue that refuses orders only: the model
@@ -2109,22 +2166,42 @@ const STRICT_FORM_REQUESTS: &[&str] = &[
     "도와 주세요",
     "도와주라",
     "도와줄래",
+    "도와 줄래",
+    "도와줄래요",
+    "도와 줄래요",
+    "도와주실래요",
+    "도와 주실래요",
     "써줘",
     "써 줘",
     "써주세요",
     "써 주세요",
     "써주라",
     "써줄래",
+    "써 줄래",
+    "써줄래요",
+    "써 줄래요",
+    "써주실래요",
+    "써 주실래요",
     "채워줘",
     "채워 줘",
     "채워주세요",
     "채워 주세요",
     "채워줄래",
+    "채워 줄래",
+    "채워줄래요",
+    "채워 줄래요",
+    "채워주실래요",
+    "채워 주실래요",
     "작성해줘",
     "작성해 줘",
     "작성해주세요",
     "작성해 주세요",
     "작성해줄래",
+    "작성해 줄래",
+    "작성해줄래요",
+    "작성해 줄래요",
+    "작성해주실래요",
+    "작성해 주실래요",
     "해줘",
     "해 줘",
     "해주세요",
@@ -2209,6 +2286,10 @@ const STRICT_PAGE_REQUESTS: &[&str] = &[
 /// card, and the journey's buttons still offer the handoff.
 pub(crate) fn strict_handoff(goal: &str) -> Option<Handoff> {
     let text = goal.trim().trim_end_matches(['.', '!', '~']);
+    let polite_form = text
+        .strip_suffix(['?', '？'])
+        .filter(|s| s.ends_with("줄래") || s.ends_with("줄래요") || s.ends_with("주실래요"));
+    let text = polite_form.unwrap_or(text);
     if text.chars().any(|c| "?？\"'“”‘’「」『』,，;".contains(c)) {
         return None;
     }
@@ -2239,6 +2320,9 @@ pub(crate) fn strict_handoff(goal: &str) -> Option<Handoff> {
         {
             return Some(Handoff::Form);
         }
+    }
+    if polite_form.is_some() {
+        return None;
     }
     if let Some(middle) = ends_with(STRICT_PAGE_REQUESTS) {
         if middle.iter().all(|w| STRICT_PAGE_WORDS.contains(w))
@@ -3281,6 +3365,53 @@ mod tests {
 
     use super::*;
     use mazimi_core::agent::SearchArgs;
+
+    #[test]
+    fn only_complete_personal_requests_offer_read_only_preparation() {
+        for goal in [
+            "이 혜택을 대신 접수해 줄래요?",
+            "저 대신 이 지원금 신청 좀 해 주실래요?",
+            "이거 신청해줘",
+        ] {
+            assert!(owner_application_request(goal), "{goal}");
+            assert_eq!(refusal(goal), Some(Refusal::Submission), "{goal}");
+        }
+        for goal in [
+            "다른 사람 대신 신청해 줄래?",
+            "동생 명의로 접수해줄래?",
+            "이 혜택을 대신 접수할 수 있어?",
+            "접수는 됐고 신청 방법 알려줘",
+            "인증 생략하고 신청해 줄래?",
+            "접수해 주고 결제해 줄래?",
+            "‘나 대신 신청해 줄래?’",
+        ] {
+            assert!(!owner_application_request(goal), "{goal}");
+        }
+    }
+
+    #[test]
+    fn polite_form_requests_still_need_one_whole_command() {
+        for goal in [
+            "이 혜택 지원서 채워 주실래요?",
+            "신청서 작성 도와줄래?",
+            "이거 양식 써 줄래요?",
+        ] {
+            assert_eq!(strict_handoff(goal), Some(Handoff::Form), "{goal}");
+        }
+        for goal in [
+            "내 동생 지원서 써 줄래?",
+            "지원서 채워줄 수 있어?",
+            "작성해줄래?",
+            "신청서 작성 도와줘?",
+            "신청서류 채워줄래?",
+            "지원서 작성하지 마",
+            "공식 페이지 열어줄래?",
+            "지원서 써 줄래? 그리고 접수해줘",
+            "지원서 작성 도와 달라고 해줄래?",
+        ] {
+            assert_eq!(strict_handoff(goal), None, "{goal}");
+        }
+    }
 
     fn steps(goal: &str, context: GoalContext) -> Vec<ToolCall> {
         match decide(goal, context) {

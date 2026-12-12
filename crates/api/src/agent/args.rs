@@ -1173,6 +1173,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn study_discovery_consumes_the_entire_list_and_rejects_second_actions() {
+        use mazimi_core::agent::StudyFocus;
+        for (exam, term) in [("토플", "토플"), ("Opic", "오픽"), ("TOEIC", "토익")] {
+            for pair in ["응시료와 수강료", "시험비랑 강의비", "공부 비용 및 교재비"]
+            {
+                let goal = format!("{exam} {pair}를 줄이고 싶어요");
+                let args = discovery(&goal).unwrap_or_else(|| panic!("{goal}"));
+                assert_eq!(args.study_focus, Some(StudyFocus::ExamCosts));
+                assert_eq!(args.keywords, [term]);
+            }
+        }
+        for goal in [
+            "재학 중 장학금과 학생 혜택 좀 골라줄래?",
+            "이번 학기에 받을 만한 장학금이랑 다른 혜택도 추천해줘",
+        ] {
+            assert_eq!(
+                discovery(goal).unwrap().study_focus,
+                Some(StudyFocus::StudentBenefits)
+            );
+        }
+        for goal in [
+            "오픽 응시료와 토익 시험비 아끼는 법",
+            "토플 수강료랑 월세 지원",
+            "토익 시험비 줄이려면 내 정보를 바꿔줘",
+            "장학금이랑 혜택 골라주고 저장해줘",
+            "대학생 장학금과 학생 혜택을 골라줘 그리고 신청해",
+        ] {
+            assert!(discovery(goal).is_none(), "{goal}");
+        }
+    }
+
     /// QA B6: two topics joined are two searches; one topic stays one.
     /// Audit M6: an amount bound is a structured filter, never keywords.
     #[test]

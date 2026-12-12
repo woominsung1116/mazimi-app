@@ -9,6 +9,7 @@ use api::{
 };
 use std::sync::{Arc, Mutex};
 
+mod application_gate;
 mod finance;
 
 struct Scripted {

@@ -229,8 +229,10 @@ fn expand_unchecked(mut plan: Plan, goal: &str, kind: GoalKind, journey: Journey
         }
     }
     gate_cards(&mut plan, goal, journey);
-    if let [ToolCall::SearchBenefits(_)] = plan.steps.as_slice() {
-        if goals::wants_eligibility(goal) {
+    if let [ToolCall::SearchBenefits(search)] = plan.steps.as_slice() {
+        // Discovery consumes the full request. "받을 만한" in a student
+        // recommendation is not a separate eligibility check per result.
+        if search.study_focus.is_none() && goals::wants_eligibility(goal) {
             plan.steps.push(ToolCall::CheckEligibility(ProgramArgs {
                 program: ProgramRef::Found,
             }));

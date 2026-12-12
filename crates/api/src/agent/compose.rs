@@ -976,7 +976,9 @@ pub fn compose_for(
     // Each search result is already a tappable card. Count the cards
     // actually sent, not the (potentially much larger) candidate pool.
     if let [search] = results {
-        if goal.contains("추천")
+        if (goal.contains("추천")
+            || (search.data["intent"]["study_focus"] == "student_benefits"
+                && goal.contains("골라")))
             && !goal.contains("추천서")
             && search.tool == ToolName::SearchBenefits
             && search.ok

@@ -17,6 +17,8 @@
 //!   write type. The **policy** ([`policy`]) only vetoes and resolves: card
 //!   bars, value bars, the target against the screen and the saved list,
 //!   the arguments from the existing extractors.
+//! - A complete form-helper command on a single programme is a typed
+//!   handoff like the form button. It cannot supply a value or submit.
 //! - **The lexical rules** (`cards.rs`) read writes only on the AI-off
 //!   fallback: the model not loaded (yet), its artefact rejected, the flag
 //!   off, or the kill switch `ASSISTANT_MODELS_ENABLED=false`.
@@ -408,6 +410,24 @@ fn read_uncached(goal: &str, context: GoalContext, head: Option<&dyn ActHead>) -
     }
     if let Some(button) = button_intent(goal, context) {
         return vec![button];
+    }
+    // Match the entire original goal, never a clause extracted from
+    // pasted text. Only the helper is requested. The route rechecks the
+    // template and requires a separate confirmation to open a draft.
+    if context.has_program
+        && context.handoffs
+        && context.selected == 0
+        && goals::strict_handoff(goal) == Some(Handoff::Form)
+        && !writes_barred(goal)
+        && !super::guard::declines_part(goal)
+    {
+        return vec![WriteIntent {
+            write: WriteType::Form,
+            act: Act::Request,
+            on: None,
+            step: None,
+            whole: true,
+        }];
     }
     let own = own_words(goal);
     let goal = own.as_str();

@@ -909,6 +909,9 @@ pub(crate) fn discovery(question: &str) -> Option<mazimi_core::agent::SearchArgs
                 | "추천부탁해"
                 | "추천받고싶어"
                 | "추천해줄래"
+                | "골라줘"
+                | "골라주세"
+                | "골라줄래"
                 | "알려줘"
                 | "알려주세"
                 | "보여줘"
@@ -955,9 +958,24 @@ pub(crate) fn discovery(question: &str) -> Option<mazimi_core::agent::SearchArgs
     if generic.contains("추천") && request(generic) {
         return Some(search);
     }
-    if let Some(term) = take(s, &["이번학기", "새학기", "학기"]) {
+    if let Some(term) = take(
+        s,
+        &[
+            "이번학기",
+            "새학기",
+            "학기",
+            "학교다니면서",
+            "재학중",
+            "대학생",
+            "재학생",
+            "학생",
+        ],
+    ) {
         let term = skip(term, &["에는", "에", "동안"]);
-        let term = skip(term, &["받을수있는", "신청가능한", "신청할수있는"]);
+        let term = skip(
+            term,
+            &["받을수있는", "받을만한", "신청가능한", "신청할수있는"],
+        );
         let more = take(
             term.strip_prefix("장학금")?,
             &["이나", "이랑", "하고", "또는", "과", "및", "도"],
@@ -972,7 +990,12 @@ pub(crate) fn discovery(question: &str) -> Option<mazimi_core::agent::SearchArgs
         let (keyword, tail) = [("토익", "toeic"), ("토플", "toefl"), ("오픽", "opic")]
             .into_iter()
             .find_map(|(name, alias)| take(s, &[name, alias]).map(|tail| (name, tail)))?;
-        let tail = skip(tail, &["을", "를", "시험을", "시험", "공부를", "공부"]);
+        // Keep the full noun in 시험비 and 공부비용.
+        let tail = if tail.starts_with("시험비") || tail.starts_with("공부비용") {
+            tail
+        } else {
+            skip(tail, &["을", "를", "시험을", "시험", "공부를", "공부"])
+        };
         let tail = skip(tail, &["제일", "가장", "최대한"]);
         if let Some(verb) = take(
             tail,
@@ -1002,23 +1025,42 @@ pub(crate) fn discovery(question: &str) -> Option<mazimi_core::agent::SearchArgs
                 return None;
             }
         } else {
-            let cost = take(
-                tail,
-                &[
-                    "응시료",
-                    "시험비",
-                    "수강료",
-                    "강의비",
-                    "교재비",
-                    "공부비용",
-                    "준비비용",
-                ],
-            )?;
+            // Only a complete list of cost nouns for this exam. A second
+            // topic, restriction or action must go through ordinary routing.
+            let costs = &[
+                "응시료",
+                "시험비",
+                "수강료",
+                "인강비",
+                "강의비",
+                "교재비",
+                "공부비용",
+                "준비비용",
+            ];
+            let mut cost = take(tail, costs)?;
+            while let Some(rest) = take(cost, &["이랑", "랑", "하고", "과", "와", "및", ","])
+            {
+                cost = take(rest, costs)?;
+            }
             let end = take(
-                skip(cost, &["을", "를", "좀"]),
+                skip(skip(cost, &["을", "를"]), &["좀"]),
                 &["지원", "아끼", "줄이", "줄일", "보조", "할인"],
             )?;
+            let advice = take(end, &["려면은", "려면"]).is_some_and(|advice| {
+                let advice = skip(advice, &["뭐부터", "무엇부터", "어떻게", "뭘", "무엇을"]);
+                matches!(
+                    advice,
+                    "" | "해"
+                        | "해야돼"
+                        | "해야해"
+                        | "하면돼"
+                        | "찾아봐야해"
+                        | "알아봐야돼"
+                        | "알아봐야해"
+                )
+            });
             if !request(end)
+                && !advice
                 && !matches!(
                     end,
                     "" | "는법"
