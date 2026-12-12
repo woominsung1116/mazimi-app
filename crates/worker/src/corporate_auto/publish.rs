@@ -2419,15 +2419,34 @@ async fn hold_curated_for_review(
     if let Err(reason) = replace_facts(tx, program_id, quotes).await? {
         anyhow::bail!("curated rebaseline failed: {reason}");
     }
-    let check_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO benefit_source_checks (candidate_id, check_kind, content_hash, error_summary, review_status)
-         VALUES ($1, 'changed', $2, $3, 'pending') RETURNING id",
+    // The same page already waiting for its person is one review, not a
+    // new one per read.
+    let waiting: Option<Uuid> = sqlx::query_scalar(
+        "SELECT c.id FROM program_source_holds h
+         JOIN benefit_source_checks c ON c.id = h.source_check_id
+         WHERE h.program_id = $1 AND h.candidate_id = $2 AND h.resolved_at IS NULL
+           AND h.hold_reason = 'curated_review' AND c.review_status = 'pending'
+           AND c.content_hash IS NOT DISTINCT FROM $3",
     )
+    .bind(program_id)
     .bind(candidate_id)
     .bind(page_hash)
-    .bind(CURATED_HELD)
-    .fetch_one(&mut **tx)
+    .fetch_optional(&mut **tx)
     .await?;
+    let check_id: Uuid = match waiting {
+        Some(check_id) => check_id,
+        None => {
+            sqlx::query_scalar(
+                "INSERT INTO benefit_source_checks (candidate_id, check_kind, content_hash, error_summary, review_status)
+                 VALUES ($1, 'changed', $2, $3, 'pending') RETURNING id",
+            )
+            .bind(candidate_id)
+            .bind(page_hash)
+            .bind(CURATED_HELD)
+            .fetch_one(&mut **tx)
+            .await?
+        }
+    };
     sqlx::query(
         "INSERT INTO program_source_holds (program_id, candidate_id, source_check_id, hold_reason,
                                            previous_is_active, previous_program_status)

@@ -2374,3 +2374,80 @@ async fn a_rejected_candidate_is_found_by_its_url_key() {
     );
     cleanup(&pool, &w).await;
 }
+
+/// Follow-up MEDIUM: a source held for what its page once failed
+/// (`evidence_failed`) that no reader may read any more (robots) is neither
+/// refused for its content nor named closed, so it had no exit. The
+/// evidence job names its hold `access_revoked` when it finds the source
+/// blocked; the search for another official source then takes over.
+#[tokio::test]
+async fn a_held_source_that_became_unreadable_is_named_closed_and_searched() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        20,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    held_by_evidence(&pool, &w, 20).await;
+    for days in [15.0, 7.0, 0.5] {
+        decide(
+            &pool,
+            w.closed_candidate,
+            "live",
+            "policy",
+            "robots_disallow",
+            days,
+        )
+        .await;
+    }
+    // Not refused for its content, not yet named closed: left alone.
+    assert!(round(&pool, &w, Mode::Live).await.outcomes.is_empty());
+    assert_eq!(state(&pool, &w).await.1, None);
+    let http = LoopbackHttp::new(UA);
+    evidence::run_with(
+        &pool,
+        VerifyMode::Live,
+        &http,
+        Some(vec![w.closed_candidate]),
+        Some(SPACING),
+    )
+    .await
+    .unwrap();
+    assert_eq!(state(&pool, &w).await.3, vec!["access_revoked".to_string()]);
+    let outcomes = round(&pool, &w, Mode::Live).await.outcomes;
+    assert!(
+        !outcomes.is_empty() && !outcomes.contains_key("retired"),
+        "{outcomes:?}"
+    );
+    assert_eq!(state(&pool, &w).await.1, None);
+    // A hold only its own flow lifts keeps its name.
+    sqlx::query("UPDATE program_source_holds SET hold_reason = 'curated_review' WHERE program_id = $1 AND resolved_at IS NULL")
+        .bind(w.program).execute(&pool).await.unwrap();
+    sqlx::query(
+        "UPDATE corporate_evidence_targets SET next_check_at = now() WHERE candidate_id = $1",
+    )
+    .bind(w.closed_candidate)
+    .execute(&pool)
+    .await
+    .unwrap();
+    evidence::run_with(
+        &pool,
+        VerifyMode::Live,
+        &http,
+        Some(vec![w.closed_candidate]),
+        Some(SPACING),
+    )
+    .await
+    .unwrap();
+    assert_eq!(state(&pool, &w).await.3, vec!["curated_review".to_string()]);
+    cleanup(&pool, &w).await;
+}

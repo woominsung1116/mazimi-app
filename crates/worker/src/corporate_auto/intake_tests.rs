@@ -1670,10 +1670,14 @@ fn a_robots_streak_counts_only_robots_failures() {
     for reason in ["no_membership_offer", "no_brand_offer", "issuer_unbound"] {
         assert_eq!(gate_of(reason), "reader_a", "{reason}");
     }
-    // A lane outcome follows its reason; an unnamed lane is still policy.
+    // A lane outcome is policy unless its reason is a failure to read.
     assert_eq!(gate_of("lane_robots_disallow"), "policy");
     assert_eq!(gate_of("lane_page_unreachable"), "transient");
     assert_eq!(gate_of("lane_snippet"), "policy");
+    // A script shell off the direct lane was never read; the template
+    // outcome of a page that was read stays a reader's.
+    assert_eq!(gate_of("lane_js_shell"), "policy");
+    assert_eq!(gate_of("js_shell"), "reader_a");
 }
 
 /// Rule 7: a free offer is shown with its term or not at all. A period
@@ -3067,5 +3071,25 @@ async fn a_curated_held_source_is_handed_to_a_person_not_refused() {
     .await
     .unwrap();
     assert_eq!((refused, passed), (0, 0));
+    // The same page read again is the same review, not a second one.
+    let pending = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM benefit_source_checks WHERE candidate_id = $1 AND review_status = 'pending'",
+        )
+        .bind(c)
+        .fetch_one(&pool)
+    };
+    let before = pending().await.unwrap();
+    let decisions = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM corporate_intake_decisions WHERE candidate_id = $1 AND outcome = $2",
+        )
+        .bind(c)
+        .bind(HELD_FOR_REVIEW)
+        .fetch_one(&pool)
+    };
+    pass(&pool, Mode::Seeded, &[c]).await;
+    assert_eq!(decisions().await.unwrap(), 2, "{:?}", last(&pool, c).await);
+    assert_eq!(pending().await.unwrap(), before);
     retire(&pool, &f).await;
 }

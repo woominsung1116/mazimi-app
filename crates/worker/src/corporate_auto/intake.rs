@@ -406,12 +406,14 @@ const READ_FAILURES: &[&str] = &[
 /// host). An outcome this list does not know is a failure to read, retried
 /// as one, never a decision about the page.
 pub fn gate_of(outcome: &str) -> &'static str {
-    // A page off the direct lane (`lane_<reason>`): by its reason where
-    // that is a known outcome, else a policy state, as every lane is.
+    // A page off the direct lane (`lane_<reason>`) was not read: a policy
+    // state (a script shell included, which only a renderer would read),
+    // unless its reason is a failure to read.
     if let Some(reason) = outcome.strip_prefix("lane_") {
-        return match gate_of(reason) {
-            "transient" if !READ_FAILURES.contains(&reason) => "policy",
-            gate => gate,
+        return if READ_FAILURES.contains(&reason) {
+            "transient"
+        } else {
+            "policy"
         };
     }
     match outcome {
