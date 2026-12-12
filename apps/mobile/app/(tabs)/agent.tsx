@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Text from '@/components/Text';
+import ReportAnswer from '@/components/ReportAnswer';
 import { EmptyState, ui } from '@/components/FigmaUI';
 import Tappable from '@/components/Tappable';
 import { fig } from '@/constants/theme';
@@ -444,6 +445,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
               onWeb={resting && entry.targetProgram && entry.targetProgram === result.program_id
                 ? () => void prepareForm(entry.targetProgram!,FORM_GOAL,'web') : undefined} />)}
             {entry.run?.message ? <ExternalInfoCards message={entry.run.message} /> : null}
+            {resting && entry.run?.message && !entry.local ? <ReportAnswer runId={entry.runId} /> : null}
           </View> : null}
           {entry.run?.confirmations.map(c => <ConfirmationCard key={c.id} confirmation={c} busy={busy === c.id} localFill={entry.local}
             onApprove={() => void decide(entry, c.id, true)} onReject={() => void decide(entry, c.id, false)}

@@ -88,7 +88,7 @@ test("screens that must speak on web do not call Alert.alert directly", () => {
   // document-vault keeps Alert.alert only inside native-only branches.
   const vault = read("app/document-vault.tsx");
   const titles = [...vault.matchAll(/Alert\.alert\(\s*"([^"]+)"/g)].map(m => m[1]);
-  const nativeOnly = new Set(["카메라 권한 필요", "사진 라이브러리 권한 필요", "서류 추가 방법"]);
+  const nativeOnly = new Set(["카메라 권한 필요", "서류 추가 방법"]);
   assert.deepEqual(titles.filter(t => !nativeOnly.has(t)), [], "Alert.alert outside native-only branches");
 });
 

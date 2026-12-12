@@ -321,13 +321,13 @@ export default function RootLayout() {
           <Stack.Protected guard={!needsConsent}>
             {/* 연타나 반복 진입으로 같은 화면이 여러 장 쌓이지 않게 한다 */}
             <Stack.Screen name="login" options={{ headerShown: false }} dangerouslySingular />
+            <Stack.Screen name="help" options={{ headerShown: false }} />
           </Stack.Protected>
 
           <Stack.Protected guard={!needsConsent && started}>
             <Stack.Screen name="notifications" options={{ headerShown: false }} dangerouslySingular />
             <Stack.Screen name="application/[id]" options={{ headerShown: false }} />
             <Stack.Screen name="applications" options={{ headerShown: false }} />
-            <Stack.Screen name="help" options={{ headerShown: false }} />
             <Stack.Screen name="benefit-assistant" options={{ headerShown: false }} dangerouslySingular />
             <Stack.Screen name="assistant" options={{ headerShown: false }} dangerouslySingular />
             <Stack.Screen name="assistant-search" options={{ headerShown: false }} dangerouslySingular />

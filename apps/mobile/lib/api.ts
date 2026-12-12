@@ -826,6 +826,8 @@ export const api = {
       body: JSON.stringify({ goal, ...(programId ? { program_id: programId } : {}), ...(programIds?.length ? { program_ids: programIds } : {}) }),
     }),
   getAgentRun: (id: string, signal?: AbortSignal): Promise<AgentRun> => request(`/api/v1/assistant/runs/${encodeURIComponent(id)}`, { signal }),
+  reportAgentAnswer: (id: string): Promise<{ reported: boolean }> =>
+    request(`/api/v1/assistant/runs/${encodeURIComponent(id)}/report`, { method: 'POST' }),
   cancelAgentRun: (id: string): Promise<{ run_id: string; status: string }> =>
     request(`/api/v1/assistant/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
   /** Sends only the hash shown on the card; the server re-validates before executing once. */

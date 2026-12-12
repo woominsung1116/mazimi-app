@@ -595,7 +595,7 @@ test('M1: the vault folder is kept out of iOS and Android backups (config plugin
   const app = JSON.parse(read('app.json')).expo;
   assert.ok(app.plugins.includes('./plugins/withVaultBackupExclusion'), 'plugin registered');
   const secureStore = app.plugins.find(p => Array.isArray(p) && p[0] === 'expo-secure-store');
-  assert.deepEqual(secureStore?.[1], { configureAndroidBackup: false }, 'the plugin owns the Android backup rules');
+  assert.deepEqual(secureStore?.[1], { configureAndroidBackup: false, faceIDPermission: false }, 'the plugin owns the Android backup rules');
   const plugin = require('../plugins/withVaultBackupExclusion.js');
   // Android backs up only what an <include> names, so the vault (domain "file") stays
   // out because nothing outside shared preferences is ever included. Every exclude

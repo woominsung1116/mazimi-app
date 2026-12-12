@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import Text from '@/components/Text';
+import ReportAnswer from '@/components/ReportAnswer';
 import { FigmaToggle, EmptyState, ScreenHeader, ui } from '@/components/FigmaUI';
 import { api } from '@/lib/api';
 import type { ProactiveSettings } from '@/lib/agentTypes';
@@ -56,7 +57,10 @@ function History({ userId }: { userId: string }) {
         <Text style={s.link}>{open === item.id ? '접기' : '보기'}</Text>
       </Pressable>
       {open === item.id && detail.data ? <View style={s.messages}>
-        {detail.data.messages.map(m => <Text key={m.id} style={m.role === 'user' ? s.mine : s.theirs}>{m.role === 'user' ? '나: ' : '비서: '}{m.content}</Text>)}
+        {detail.data.messages.map(m => <View key={m.id}>
+          <Text style={m.role === 'user' ? s.mine : s.theirs}>{m.role === 'user' ? '나: ' : '비서: '}{m.content}</Text>
+          {m.role === 'assistant' && m.run_id ? <ReportAnswer runId={m.run_id} /> : null}
+        </View>)}
       </View> : null}
       {confirming === item.id ? <View style={s.row}>
         <Text style={[s.note, { flex: 1 }]}>이 대화와 실행 기록을 지울까요?</Text>

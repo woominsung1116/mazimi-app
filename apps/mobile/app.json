@@ -26,6 +26,23 @@
       "usesAppleSignIn": true,
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
+      },
+      "privacyManifests": {
+        "NSPrivacyTracking": false,
+        "NSPrivacyAccessedAPITypes": [
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "CA92.1"
+            ]
+          },
+          {
+            "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryFileTimestamp",
+            "NSPrivacyAccessedAPITypeReasons": [
+              "C617.1"
+            ]
+          }
+        ]
       }
     },
     "android": {
@@ -33,7 +50,14 @@
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#34BB84"
       },
-      "package": "kr.mazimi.app"
+      "package": "kr.mazimi.app",
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO",
+        "android.permission.SYSTEM_ALERT_WINDOW"
+      ]
     },
     "web": {
       "bundler": "metro",
@@ -49,11 +73,21 @@
         }
       ],
       "expo-notifications",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "서류 보관함에 신청 서류나 접수증을 촬영해 저장할 때 카메라를 사용해요.",
+          "photosPermission": "서류 보관함에 추가할 신청 서류나 접수증 사진을 선택할 때 사용해요.",
+          "microphonePermission": false
+        }
+      ],
+      "./plugins/withDocumentPermissions",
       "expo-font",
       [
         "expo-secure-store",
         {
-          "configureAndroidBackup": false
+          "configureAndroidBackup": false,
+          "faceIDPermission": false
         }
       ],
       "./plugins/withVaultBackupExclusion",

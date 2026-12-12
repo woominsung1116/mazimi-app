@@ -937,11 +937,8 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
   }
 
   async function handleGallery() {
-    const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (status !== "granted") {
-      Alert.alert("사진 라이브러리 권한 필요", "사진 접근 권한을 허용해주세요.");
-      return;
-    }
+    // The system picker grants access to selected files only. Requesting
+    // library access here would block users who declined broad access.
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: "images",
       quality: 0.85,
@@ -950,7 +947,12 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
       allowsMultipleSelection: true,
       selectionLimit: MAX_PAGES,
       orderedSelection: true,
+      exif: false,
+    }).catch(() => {
+      notify("사진을 열 수 없어요", "사진을 다시 선택하거나 PDF 파일을 추가해 주세요.");
+      return null;
     });
+    if (!result) return;
     if (!result.canceled && result.assets.length > 0) {
       const asset = result.assets[0];
       const ext = asset.uri.split(".").pop() ?? "jpg";
