@@ -1,0 +1,2775 @@
+<!--*******************************************************
+				NENE HOME INDEX
+********************************************************-->
+	
+<!doctype html>
+<html lang="ko">
+	<head>
+		<meta charset="UTF-8">
+		<meta name="Generator" content="EditPlus®">
+		<meta name="Author" content="">
+		<meta name="Keywords" content="">
+		<meta name="Description" content="">
+		<meta name="format-detection" content="telephone=no" />
+		<meta name="viewport" content="initial-scale=1, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, target-densitydpi=medium-dpi" />
+		<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&family=Poppins:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+		<!--== CSS ================================-->
+		<link rel="stylesheet" href="/css/NENEHomePage.css?ver=6.9" type="text/css" media="screen" />
+		<link rel="stylesheet" href="/css/NENEHomePage_media.css?ver=7.8" type="text/css" media="screen" />
+		<link rel="stylesheet" href="/css/swiper.min.css?ver=1.8">
+		<link rel="stylesheet" href="/css/NENE_LSM.css?ver=2.5">
+		<link rel="stylesheet" href="/css/NENE_LSM_media.css?ver=1.6">
+		<!--== JS =================================-->
+		<script src="/js/comon.js" language="javascript"></script>
+		<script src="/js/common.js" language="javascript"></script>
+		<script src="/js/click_track.js?ver=1"></script>
+		<script type="text/javascript" src="/js/Form_Module.js?ver=2.4"></script>
+		<script type="text/javascript" src="https://code.jquery.com/jquery-1.11.3.min.js"></script>
+		<script type="text/javascript" src="/js/swiper.min.js?ver=1.7"></script>
+
+		<!--ios hybrid js -->
+		<script type="text/javascript" src="/js/ios-api.js?dt=241114"></script>
+
+		<title>네네치킨</title>
+
+		<meta name="description" content="네네치킨">
+		<meta property="og:locale" content="ko_KR" />
+		<meta property="og:type" content="website" />
+		<meta property="og:site_name" content="네네치킨" />
+		<meta property="og:title" content="네네치킨" />
+		<meta property="og:url" content="https://nenechicken.com/" />
+		<meta property="og:description" content="네네치킨에 오신것을 환영합니다.">
+
+		<link rel="canonical" href="http://www.nenechicken.com/">
+		<link rel="shortcut icon" type="image/x-icon" href="/images/favicon.ico">
+
+		<!-- Global site tag (gtag.js) - Google Analytics -->
+		<script async src="https://www.googletagmanager.com/gtag/js?id=UA-151969205-3"></script>
+		<script>
+			window.dataLayer = window.dataLayer || [];
+			function gtag(){dataLayer.push(arguments);}
+			gtag('js', new Date());
+			gtag('config', 'UA-151969205-3');
+		</script>
+
+		<!-- Google tag (gtag.js) -->
+		<script async src="https://www.googletagmanager.com/gtag/js?id=G-FTH0JGQNNZ"></script>
+		<script>
+		  window.dataLayer = window.dataLayer || [];
+		  function gtag(){dataLayer.push(arguments);}
+		  gtag('js', new Date());
+
+		  gtag('config', 'G-FTH0JGQNNZ');
+		</script>
+
+		<!-- Google Tag Manager -->
+		<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+		new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+		j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+		'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+		})(window,document,'script','dataLayer','GTM-W3W24XHZ');</script>
+		<!-- End Google Tag Manager -->
+
+		<!-- Pango Tagmanager -->
+		<!--
+		<script src="https://pango-gy.com/adfraud/pango-adfraud.js"></script>
+		<script>pangoAdFraud('KR-151969205-3');</script>
+		-->
+
+		<!-- naver 사이트 연관 채널 -->
+		<script type="application/ld+json">
+			{
+			  "@context": "http://schema.org/",
+			  "@type": "Organization",
+			  "name": "nenechicken",
+			  "url": "https://nenechicken.com",
+			  "sameAs": [
+				"https://www.instagram.com/nenechicken_official",
+				"https://www.facebook.com/nenechicken4479",
+				"https://www.youtube.com/channel/UCMEymWAglBpb7phxXGbmoHQ",
+				"https://play.google.com/store/apps/details?id=com.fuse_smart_nene",
+				"https://apps.apple.com/kr/app/id1541274219"
+			  ]  
+			}
+		</script>
+	</head>
+	<script type="text/javascript">
+		<!--
+			$(document).ready(function(){
+				window.onpageshow = function(event){
+					if(event.persisted || (window.performance && window.performance.navigation.type == 2)){  
+						//히스토리 백 이벤트
+						LOADINGOFF();
+					}
+				}
+
+				cart_cnt('C05963B2A6BB4C04BC45BCF571824588');
+
+				
+
+				//== 마케팅 활용 동의 체크박스 ===============
+				$("#p_marketingall").on("click", function() {
+					var isChecked = $(this).is(":checked");
+					$(".p_marketingchk").prop("checked", isChecked).change();
+					push_up_pop();
+				});
+				// 세부 체크박스 개별 클릭 시
+				$(".p_marketingchk").on("click", function() {
+					var checked = $(".p_marketingchk:checked").length;
+					if (checked > 0) {
+						$("#p_marketingall").prop("checked", true);
+					} else {
+						$("#p_marketingall").prop("checked", false);
+					}
+					push_up_pop();
+				});
+			});
+
+			//== 로그아웃 ===============
+			function LOGOUT(){
+				$.ajax({
+					type: "POST"
+					,url: "/process/logout.fuse"
+					,success : function(ret) {
+						location.href=ret;
+						return;
+					}, error : function() {
+						//alert("페이지 오류 입니다. 관리자에게 문의하세요.");
+					}
+				});
+			}
+
+			//== 모바일 로그아웃 ============
+			function MOLOGOUT(){
+				$.ajax({
+					type: "POST"
+					,url: "/process/logout.fuse"
+					,success : function(ret) {
+						location.href=ret;
+						return;
+					}, error : function() {
+						//alert("페이지 오류 입니다. 관리자에게 문의하세요.");
+					}
+				});
+			}
+
+			// 주문하기 - 포장/배달 선택 pop =============
+			function OrderType(){
+				$("body").addClass('fixed');
+				$("#OrderSpop_fiex").css('display','');
+				$(".OrderSpop").css('display','');
+			}
+
+			// 주문하기 - 포장/배달 선택 pop 닫기 =============
+			function OrderCOLSE(){
+				$("body").removeClass('fixed');
+				$("#OrderSpop_fiex").css('display','none');
+				$(".OrderSpop").css('display','none');
+			}
+
+			// 출석체크 pop 열기 =============
+			function AbcheckOPEN(t, MAINIDX, KINDID){
+				var USERID = "";
+				var PROMOTION_CODE = "";
+
+				$("#loadingBox").css("display", "");
+				PROMOTION_CODE = $("#PROMOTION_CODE"+MAINIDX).val();
+
+				// 임시 폼 만들기
+				var $tempForm = $('<form>').attr('name', 'CpnDownFrm');
+
+				// 필요한 데이터 예시 (key-value)
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'MAINIDX', value: MAINIDX}));
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'USERID', value: USERID}));
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'PROMOTION_CODE', value: PROMOTION_CODE}));
+
+				// body에 붙여야 serialize 가능
+				$('body').append($tempForm);
+
+				// serialize 후 ajax 전송
+				var formData = $tempForm.serialize();
+
+				$.ajax({
+					type: "POST",
+					url: "/process/Lsm_Abcheck.fuse",
+					data:formData ,
+					success : function(ret) {
+						if (ret.status == "Y"){
+							$("body").addClass('fixed');
+							$("#AbcheckPop_fiex").css('display','');
+							$(".AbcheckPop").addClass('on');
+
+							$("#consecutiveDays").text(ret.consecutiveDays + "일");
+							
+							var rewardText = "";
+							if (ret.rewardType == "discount"){
+								rewardText = ret.rewardValue.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "원 할인권";
+							}else if (ret.rewardType == "free"){
+								rewardText = ret.menuName + " 메뉴";
+							}
+
+							$("#rewardText").text(rewardText);
+							$("#user_days").text(ret.user_days + "일");
+							$("#consecutiveDays_end").text((ret.consecutiveDays - ret.user_days) + "일");
+
+							COUPON_LOAD();
+						}else if (ret.status == "C"){
+							$("body").addClass('fixed');
+							$("#AbcheckPop_fiex").css('display','');
+							$(".AbcheckPop").addClass('on');
+
+							$("#consecutiveDays").text(ret.consecutiveDays + "일");
+
+							$(".ab-modal-title").html("모든 <span id='consecutiveDays'>"+ret.consecutiveDays + "일" +"</span> 출석 완료!")
+							
+							var rewardText = "";
+							if (ret.rewardType == "discount"){
+								rewardText = ret.rewardValue.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "원 할인권";
+							}else if (ret.rewardType == "free"){
+								rewardText = ret.menuName + " 메뉴";
+
+							}
+							$(".ab-modal-title2").html("<span id='rewardText'>" + rewardText + "</span> 쿠폰이 발행되었습니다.")
+							$(".ab-modal-badge").css("display","none");
+							
+							COUPON_LOAD();
+						}else{
+							alert(ret.message);
+						}
+
+						//alert(returnMsg);
+						// 사용 후 임시 폼 제거
+						$tempForm.remove();
+						//alert(returnMsg);
+
+						$("#loadingBox").css("display", "none");
+					}, error : function() {
+						// 사용 후 임시 폼 제거
+						$tempForm.remove();
+
+						$("#loadingBox").css("display", "none");
+					}
+				});
+			}
+
+			// 출석체크 pop 열기 =============
+			function AbcheckOPEN_POP(t, MAINIDX, KINDID){
+				var USERID = "";
+				var PROMOTION_CODE = "";
+
+				$("#loadingBox").css("display", "");
+				PROMOTION_CODE = $("#PROMOTION_CODE"+MAINIDX).val();
+
+				// 임시 폼 만들기
+				var $tempForm = $('<form>').attr('name', 'CpnDownFrm');
+
+				// 필요한 데이터 예시 (key-value)
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'MAINIDX', value: MAINIDX}));
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'USERID', value: USERID}));
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'PROMOTION_CODE', value: PROMOTION_CODE}));
+
+				// body에 붙여야 serialize 가능
+				$('body').append($tempForm);
+
+				// serialize 후 ajax 전송
+				var formData = $tempForm.serialize();
+
+				$.ajax({
+					type: "POST",
+					url: "/process/Lsm_Abcheck.fuse",
+					data:formData ,
+					success : function(ret) {
+						if (ret.status == "Y"){
+							$("body").addClass('fixed');
+							$("#AbcheckPop_fiex").css('display','');
+							$(".AbcheckPop").addClass('on');
+
+							$("#consecutiveDays").text(ret.consecutiveDays + "일");
+							
+							var rewardText = "";
+							if (ret.rewardType == "discount"){
+								rewardText = ret.rewardValue.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "원 할인권";
+							}else if (ret.rewardType == "free"){
+								rewardText = ret.menuName + " 메뉴";
+							}
+
+							$("#rewardText").text(rewardText);
+							$("#user_days").text(ret.user_days + "일");
+							$("#consecutiveDays_end").text((ret.consecutiveDays - ret.user_days) + "일");
+
+							$.ajax({
+								type: "POST"
+								,dataType: "html"
+								,url: "/process/MycouponList.fuse?gubun=1&SELECT_CUSTCODE="
+								, success : function(ret) {
+									var strray = ret.split("||")
+									$(".CDownPOP").text("");
+									$(".CDownPOP").append(strray[0]);
+								}, error : function() {
+									alert("페이지 오류 입니다. 관리자에게 문의하세요.");
+								}
+							});
+						}else if (ret.status == "C"){
+							$("body").addClass('fixed');
+							$("#AbcheckPop_fiex").css('display','');
+							$(".AbcheckPop").addClass('on');
+
+							$("#consecutiveDays").text(ret.consecutiveDays + "일");
+
+							$(".ab-modal-title").html("모든 <span id='consecutiveDays'>"+ret.consecutiveDays + "일" +"</span> 출석 완료!")
+							
+							var rewardText = "";
+							if (ret.rewardType == "discount"){
+								rewardText = ret.rewardValue.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",") + "원 할인권";
+							}else if (ret.rewardType == "free"){
+								rewardText = ret.menuName + " 메뉴";
+
+							}
+							$(".ab-modal-title2").html("<span id='rewardText'>" + rewardText + "</span> 쿠폰이 발행되었습니다.")
+							$(".ab-modal-badge").css("display","none");
+							
+
+							$.ajax({
+								type: "POST"
+								,dataType: "html"
+								,url: "/process/MycouponList.fuse?gubun=1&SELECT_CUSTCODE="
+								, success : function(ret) {
+									var strray = ret.split("||")
+									$(".CDownPOP").text("");
+									$(".CDownPOP").append(strray[0]);
+								}, error : function() {
+									alert("페이지 오류 입니다. 관리자에게 문의하세요.");
+								}
+							});
+						}else{
+							alert(ret.message);
+						}
+
+						//alert(returnMsg);
+						// 사용 후 임시 폼 제거
+						$tempForm.remove();
+						//alert(returnMsg);
+
+						$("#loadingBox").css("display", "none");
+					}, error : function() {
+						// 사용 후 임시 폼 제거
+						$tempForm.remove();
+
+						$("#loadingBox").css("display", "none");
+					}
+				});
+			}
+
+			// 출석체크 pop 닫기 =============
+			function AbcheckCOLSE(){
+				$("body").removeClass('fixed');
+				$("#AbcheckPop_fiex").css('display','none');
+				$(".AbcheckPop").removeClass('on');
+			}
+
+			function DSelect(){
+				
+					location.href="/home_login.asp";
+				
+			}
+
+			function BaseAddr(ADRLIST_IDX){
+				$.ajax({
+					type: "POST"
+					,url: "/process/BaseAddr.fuse?ADRLIST_IDX="+ADRLIST_IDX
+					,success : function(ret) {
+						location.href="/home_order_Delivery.asp?ADRLIST_IDX="+ADRLIST_IDX
+						return;
+					}, error : function() {
+						//alert("페이지 오류 입니다. 관리자에게 문의하세요.");
+					}
+				});
+			}
+
+			function SUBCONTENT(){
+			
+				$(".Sub-add-content").slideToggle();
+				$(".leftAddbtn").toggleClass('on');
+			}
+			function QUSTIONALERT(){
+			
+				alert('지금은 1:1문의하기 사용이 불가하십니다.\n고객센터 전화 문의로 진행 부탁드립니다.');
+			
+			}
+
+			//== 마케팅 동의 팝업 열기 ==================
+			function MARKETINGPOP_OPEN(){
+				$("#Orderend_fiex").css('display','');
+				$("#OrderendPOP").css('display','');
+				 setTimeout(function(){
+					 $("body").addClass('fixed_o');
+				},100);
+			}
+
+			//== 마케팅 동의 팝업 닫기 ==================
+			function MARKETINGPOP_CLOSE(){
+				$("body").removeClass('fixed_o');
+				$("#Orderend_fiex").css('display','none');
+				$("#OrderendPOP").css('display','none');
+			}
+
+			//== 마케팅 동의 팝업 내용 ==================
+			function MARKETINGPOP(){
+				$("body").addClass('fixed_o');
+				$("#Popup_fiex_sub").css('display','');
+				$(".PopupBoxSub").css('display','');
+
+				$.ajax({
+					type: "POST"
+					,dlocationataType: "html"
+					,url: "/process/marketing_pop.fuse"
+					,success : function(ret) {
+						var strray = ret.split("||")
+						$(".PopupBoxSub").text("");
+						$(".PopupBoxSub").append(strray[0]);
+						$(".Popwrap").css('height','auto');
+					}, error : function() {
+						//alert("페이지 오류 입니다. 관리자에게 문의하세요.");
+					}
+				});
+			}
+			
+			//== 마케팅 동의 팝업 내용 닫기 ==================
+			function MARKETINGPOPCON_COLSE(){
+				$("body").removeClass('fixed');
+				$("body").removeClass('fixed_o');
+				$("#Popup_fiex_sub").css('display','none');
+				$(".PopupBoxSub").css('display','none');
+			}
+
+			//== 마케팅 동의 변경 ==================
+			function push_up_pop(){
+				//location.href="SIGN_STORESERCH_AJAX.asp";
+				var string = $("form[name=p_marketingFrm]").serialize();
+				$.ajax({
+					type: "POST",
+					url: "/process/marketing_update.fuse",
+					data:string ,
+					dataType: "TEXT",
+					timeout: 10000,
+					success: function(msg){
+						//$("#Orderend_fiex").css('display','none');
+						//$("#OrderendPOP").css('display','none');
+					} ,error: function(msg) {
+						//alert('인터넷 연결회선이 불안정합니다. 관리자에게 문의해 주세요.');
+
+					}
+				});
+			}
+
+			function WebMove(URL) {
+				if ($.iosapi && $.iosapi.fn_check_webview_agent && $.iosapi.fn_check_webview_agent()) {
+					// iOS WebView
+					var data = {
+						cmd: 'websafari',
+						options: URL
+					};
+					if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.callbackHandler) {
+						window.webkit.messageHandlers.callbackHandler.postMessage(data);
+					} else {
+						console.warn("iOS handler not available");
+					}
+				} else if (typeof android !== "undefined" && typeof android.MoveOrder === "function") {
+					// Android WebView
+					// 플래그가 안탐!!
+					android.MoveSite("ORDER|" + URL + "|javascript");
+				} else {
+					// WEB platform (일반 브라우저) → 팝업창으로 열기
+					var popupWidth = 800;
+					var popupHeight = 600;
+					var popupX = (window.screen.width / 2) - (popupWidth / 2);
+					var popupY = (window.screen.height / 2) - (popupHeight / 2);
+
+					var broswerInfo = navigator.userAgent;
+					if(broswerInfo.indexOf("inAppReNew")>-1){
+						android.MoveSite("ORDER|" + URL + "|javascript");
+					}else{
+						window.open(
+							URL, 
+							'_blank', 
+							`width=${popupWidth},height=${popupHeight},left=${popupX},top=${popupY},resizable=yes,scrollbars=yes`
+						);
+					}
+				}
+			}
+			
+
+			//==  LSM 팝업 열기 ==================
+			function LSMPOP(){
+				//LOADINGON();
+
+				$("body").addClass('fixed');
+				$("#Popup_fiex").css('display','');
+				$(".LSMPOP").css('display','');
+
+				$.ajax({
+					type: "POST"
+					,dataType: "html"
+					,url: "/LSM_shop_POP.asp?CUST_CODE="
+					, success : function(ret) {
+						var strray = ret.split("||")
+						$(".LSMPOP").text("");
+						$(".LSMPOP").append(strray[0]);
+
+						CpnTotal_Load();
+						LOADINGOFF();
+					}, error : function() {
+						alert("페이지 오류 입니다. 관리자에게 문의하세요.");
+					}
+				});
+			}
+			//==  LSM 팝업 닫기 ==================
+			function LSMPOPCOLSE(){
+				$("body").removeClass('fixed');
+				$("#Popup_fiex").css('display','none');
+				$(".LSMPOP").css('display','none');
+			}
+
+			function MAPDETAIL(cust_code){
+				//alert(cust_code);
+
+				$("body").addClass('fixed');
+				$("#Popup_fiex").css('display','');
+				$(".PopupBox").css('display','');
+				$("#LSMPOP_fiex").css('display','');
+
+				$.ajax({
+					type: "POST"
+					,dataType: "html"
+					,url: "/process/LSM_shopMap_pop.fuse?cust_code="+cust_code
+					, success : function(ret) {
+						var strray = ret.split("||")
+						$(".PopupBox").text("");
+						$(".PopupBox").append(strray[0]);
+						// sample3_execDaumPostcode();
+					}, error : function() {
+						//alert("페이지 오류 입니다. 관리자에게 문의하세요.");
+					}
+				});
+			}
+
+			function MAPPOPCOLSE(){
+				$("#LSMPOP_fiex").css('display','none');
+				$(".PopupBox").css('display','none');
+			}
+
+			//== 본사/매장 쿠폰 불러오기 ===================================
+			function COUPON_LOAD(){
+				//location.href="/process/mycoupon_load.fuse?gubun="+gubun
+				//return;
+				$("#loadingBox").css("display", "");
+
+				$.ajax({
+					type: "POST"
+					,dlocationataType: "html"
+					,url: "/process/LSM_shop_coupon_load.fuse?SELECT_CUSTCODE="
+					,success : function(ret) {
+						$("#coupon_view").text("");
+						$("#coupon_view").append(ret);
+
+						if (window.MoBannerSwiper) window.MoBannerSwiper.destroy(true, true);
+
+						//== 쿠폰 슬라이드  ===========
+						var MoBannerSwiper = new Swiper(".LSM_couponlist", {
+							slidesPerView:3,
+							spaceBetween :10,
+							breakpoints: { //반응형 조건 속성   
+							  2000:{ //2000 이상일 경우
+								slidesPerView:3.1,
+							  }, 1600:{ //1600 이상일 경우
+								slidesPerView:2.3,
+							  }, 768:{ //768 이상일 경우
+								slidesPerView:2,
+							  }, 361: { //361 이상일 경우
+								slidesPerView:1.3, 
+							  }, 280: { //280 이상일 경우
+								slidesPerView:1,
+							  }
+							}
+						});
+
+						$("#loadingBox").css("display", "none");
+
+					}, error : function() {
+						alert("페이지 오류 입니다. 관리자에게 문의하세요.");
+						$("#loadingBox").css("display", "none");
+					}
+				});
+			}
+
+			//쿠폰 다운로드
+			function COUPONDOWNLOAD(t, MAINIDX, KINDID){
+				var USERID = "";
+				var PMCODE = "";
+				var CUST_CODE = "";
+
+				$("#loadingBox").css("display", "");
+
+				//OCR 검증
+				if (KINDID == "review-ocr"){
+					PROMOTION_CODE = $("#PROMOTION_CODE"+MAINIDX).val();
+
+					var $tempForm = $('<form>')
+					  .attr({
+						name: 'RouletteFrm',
+						method: 'POST', // 필요하면 GET으로 바꿔도 됨
+						action: '/ROULETTE_LSM/ocr_upload.asp'
+					  });
+
+					$tempForm.append($('<input>').attr({ type: 'hidden', name: 'PCODE', value: PROMOTION_CODE }));
+					$tempForm.append($('<input>').attr({ type: 'hidden', name: 'CUST_CODE', value: CUST_CODE }));
+
+					$('body').append($tempForm);
+
+					$tempForm.trigger('submit'); // 또는 $tempForm[0].submit();
+					return;
+				}else if (KINDID == "roulette"){
+					PROMOTION_CODE = $("#PROMOTION_CODE"+MAINIDX).val();
+
+					var $tempForm = $('<form>')
+					  .attr({
+						name: 'RouletteFrm',
+						method: 'POST', // 필요하면 GET으로 바꿔도 됨
+						action: '/ROULETTE_LSM/Roulette.asp'
+					  });
+
+					$tempForm.append($('<input>').attr({ type: 'hidden', name: 'PCODE', value: PROMOTION_CODE }));
+					$tempForm.append($('<input>').attr({ type: 'hidden', name: 'CUST_CODE', value: CUST_CODE }));
+
+					$('body').append($tempForm);
+
+					$tempForm.trigger('submit'); // 또는 $tempForm[0].submit();
+					return;
+				}
+
+				if (KINDID == "프로모션코드"){
+					PMCODE = $("#pmcode"+MAINIDX).val();
+				}
+
+				// 임시 폼 만들기
+				var $tempForm = $('<form>').attr('name', 'CpnDownFrm');
+
+				// 필요한 데이터 예시 (key-value)
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'MAINIDX', value: MAINIDX}));
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'USERID', value: USERID}));
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'PMCODE', value: PMCODE}));
+
+				// body에 붙여야 serialize 가능
+				$('body').append($tempForm);
+
+				// serialize 후 ajax 전송
+				var formData = $tempForm.serialize();
+
+				$.ajax({
+					type: "POST",
+					url: "/process/mycoupon_input.fuse",
+					data:formData ,
+					success : function(ret) {
+						var ret_arr = ret.split("||")
+						var returncode = ret_arr[0];
+						var returnMsg = ret_arr[1];
+						var returnMsg2 = ret_arr[2];
+
+						if (returnMsg2 != ""){
+							returnMsg = returnMsg + "\n" + returnMsg2;
+						}
+
+						if (returncode == "0"){
+							if (KINDID == "프로모션코드"){
+								$('#pmDiv'+MAINIDX).css('display', 'none');
+							}
+							$(t).parents('.MCouponBox').addClass('none');
+							$('.MCouponBox.none .MCouponD .Dtitle').text('발급완료');
+						}else{
+							alert(returnMsg);
+						}
+
+						//alert(returnMsg);
+						// 사용 후 임시 폼 제거
+						$tempForm.remove();
+						//alert(returnMsg);
+
+						
+
+						$("#loadingBox").css("display", "none");
+					}, error : function() {
+						// 사용 후 임시 폼 제거
+						$tempForm.remove();
+
+						$("#loadingBox").css("display", "none");
+					}
+				});
+			}
+
+			//쿠폰 다운로드
+			function COUPONDOWNLOAD_POP(t, MAINIDX, KINDID){
+				var USERID = "";
+				var PMCODE = "";
+				var PROMOTION_CODE = "";
+				var CUST_CODE = "";
+
+				$("#loadingBox").css("display", "");
+
+				if (KINDID == "프로모션코드"){
+					PMCODE = $("#pmcode"+MAINIDX).val();
+				}
+
+				//OCR 검증
+				if (KINDID == "review-ocr"){
+					PROMOTION_CODE = $("#PROMOTION_CODE"+MAINIDX).val();
+
+					var $tempForm = $('<form>')
+					  .attr({
+						name: 'RouletteFrm',
+						method: 'POST', // 필요하면 GET으로 바꿔도 됨
+						action: '/ROULETTE_LSM/ocr_upload.asp'
+					  });
+
+					$tempForm.append($('<input>').attr({ type: 'hidden', name: 'PCODE', value: PROMOTION_CODE }));
+					$tempForm.append($('<input>').attr({ type: 'hidden', name: 'CUST_CODE', value: CUST_CODE }));
+
+					$('body').append($tempForm);
+
+					$tempForm.trigger('submit'); // 또는 $tempForm[0].submit();
+					return;
+				}else if (KINDID == "roulette"){
+					PROMOTION_CODE = $("#PROMOTION_CODE"+MAINIDX).val();
+
+					var $tempForm = $('<form>')
+					  .attr({
+						name: 'RouletteFrm',
+						method: 'POST', // 필요하면 GET으로 바꿔도 됨
+						action: '/ROULETTE_LSM/Roulette.asp'
+					  });
+
+					$tempForm.append($('<input>').attr({ type: 'hidden', name: 'PCODE', value: PROMOTION_CODE }));
+					$tempForm.append($('<input>').attr({ type: 'hidden', name: 'CUST_CODE', value: CUST_CODE }));
+
+					$('body').append($tempForm);
+
+					$tempForm.trigger('submit'); // 또는 $tempForm[0].submit();
+					return;
+				}
+
+				// 임시 폼 만들기
+				var $tempForm = $('<form>').attr('name', 'CpnDownFrm');
+
+				// 필요한 데이터 예시 (key-value)
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'MAINIDX', value: MAINIDX}));
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'USERID', value: USERID}));
+				$tempForm.append($('<input>').attr({type: 'hidden', name: 'PMCODE', value: PMCODE}));
+
+				// body에 붙여야 serialize 가능
+				$('body').append($tempForm);
+
+				// serialize 후 ajax 전송
+				var formData = $tempForm.serialize();
+
+				$.ajax({
+					type: "POST",
+					url: "/process/mycoupon_input.fuse",
+					data:formData ,
+					success : function(ret) {
+						var ret_arr = ret.split("||")
+						var returncode = ret_arr[0];
+						var returnMsg = ret_arr[1];
+						var returnMsg2 = ret_arr[2];
+
+						if (returnMsg2 != ""){
+							returnMsg = returnMsg + "\n" + returnMsg2;
+						}
+
+						if (returncode == "0"){
+							if (KINDID == "프로모션코드"){
+								$('#pmDiv'+MAINIDX).css('display', 'none');
+							}
+
+							P_POPOPEN(t);
+						}else{
+							alert(returnMsg);
+						}
+
+						//alert(returnMsg);
+						// 사용 후 임시 폼 제거
+						$tempForm.remove();
+						//alert(returnMsg);
+
+						$("#loadingBox").css("display", "none");
+					}, error : function() {
+						// 사용 후 임시 폼 제거
+						$tempForm.remove();
+
+						$("#loadingBox").css("display", "none");
+					}
+				});
+			}
+		-->
+	</script>
+	<script type="text/javascript" src="//dapi.kakao.com/v2/maps/sdk.js?appkey=b606fa204aa96731f91fa3f831eebff9"></script>
+
+	<body oncontextmenu="return false" ondragstart="return false" onselectstart="return false">
+
+		<!-- Google Tag Manager (noscript) -->
+		<noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-W3W24XHZ"
+		height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript>
+		<!-- End Google Tag Manager (noscript) -->
+
+		<!--== Header Box ============================-->
+		<div class="HeaderWrap">
+			<div class="HeaderBox">
+				<div class="HSubBox"> 
+					<div class="SubMenu">
+						<div class="SMList on" onclick="LOADINGON(); location.href='/index.asp'">홈</div>
+						<div class="SMList" onclick="window.open('/Brand_Startup.asp')">창업</div>
+						<div class="SMList" onclick="window.open('/Brand_index.asp')">브랜드소개</div>
+					</div>
+
+					
+						<div class="Deliverywrap" >
+							<div class="iconB">
+								<img src="/images/icon_location.svg" class="pcimg" style="width:20px;">
+								<img src="/images/NENE_Logo.svg"  class="moimg" style=";" onclick="LOADINGON(); location.href='/index.asp'">
+							</div>
+							<!--== index new 추가 ===========-->
+							<div class="DeliveryInfo" style="flex-direction: row; align-items: center;">
+								<span onclick="DSelect();" class="DinfoT Pc_T">어디로 배달해 드릴까요?</span><!--pc 타이틀-->
+								<span onclick="DSelect();" class="DinfoT Mo_T">고객님,<br>어디로 배달해 드릴까요?</span><!--mo 타이틀-->
+								<span class="mo_header_btn"onclick="LOADINGON(); location.href='/home_login.asp'">로그인</span>
+							</div>
+							<!--== 배송지 Select box ===========--->
+							<div class="DeliverySelect" style="display:none" id="DeliverySelect_div">
+
+							</div>
+						</div>
+					
+
+					<div class="SubMenu">
+						
+							<div class="SMList" onclick="LOADINGON(); location.href='/home_login.asp'">로그인</div>
+							<!--<div class="SMList" onclick="location.href='/home_join_type.asp'">회원가입</div>-->
+						
+						<!--<div class="SMList" onclick="location.href='/nene_Owner_login.asp'">점주님공간</div>-->
+					</div>
+					<!--== 모바일 헤더 카트 영역 ============-->
+					<div class="MenuaddBtn p_right_15">
+
+
+						
+							<div class="moCart" onclick="LOADINGON(); location.href='/home_cart.asp'" >
+								<span class="Mo_CartCount" id="mo_cart_count" style="display:none">0</span>
+								<img src="/images/icon_cart.svg">
+							</div>
+						
+						<!-- 원래 하단 고정메뉴 맨 오른쪽에 있던 전체메뉴(☰) 버튼을 이 자리로 이동함 (inc/home_footer_main.asp 참고) -->
+						<div class="HeaderMenuBtn ADDMENU" data-track-type="MENU" data-track-key="ADDMENU" data-track-name="메뉴 아이콘">
+							<img src="/images/icon/footer_Addmenu.svg">
+						</div>
+					</div>
+				</div>	
+			</div>
+			<div class="HMainBox">
+				<div class="MainLogo" onclick="LOADINGON(); location.href='/index.asp'"><img src="/images/NENE_Logo.svg" ></div>
+				<div class="MenuWrap">
+					<div class="MainMenu ">
+						<div class="MMList" onclick="OrderType();">주문</div><!-- onclick="location.href='/home_order.asp'"-->
+						<div class="MMList" onclick="LOADINGON(); location.href='/home_menu.asp'">메뉴</div>
+						<div class="MMList" onclick="LOADINGON(); location.href='/home_Ecoupon.asp'">쿠폰 사용하기</div>
+						<div class="MMList" onclick="LOADINGON(); location.href='/daou/home_GiftCoupon.asp'">선물하기</div>
+						<div class="MMList" onclick="LOADINGON(); location.href='/home_shop.asp'">매장안내</div>
+						<div class="MMList" onclick="LOADINGON(); location.href='/home_event.asp'">이벤트/공지</div>
+					</div>
+					<div class="MainIcon ">
+						<!--<div class="MIconBox"><img src="/images/icon_search.svg"></div>-->
+						
+							<div class="MIconBox" onclick="LOADINGON(); location.href='/home_login.asp'"><img src="/images/icon_user.svg"></div>	
+						
+							<div class="MIconBox" onclick="LOADINGON(); location.href='/home_cart.asp'">
+								<span class="CartCount" id="cart_count" style="display:none">0</span>
+								<img src="/images/icon_cart.svg">
+							</div>
+						
+					</div>	
+				</div>
+				<!--== 모바일 메뉴 박스 =====-->
+				<div class="MoMenu">
+					<!--<div class="MoList swiper-slide" onclick="OrderType();">주문</div>
+					<div class="MoList swiper-slide" onclick="location.href='/home_menu.asp'">메뉴</div>-->
+					<div class="MoList" onclick="LOADINGON(); location.href='/home_Ecoupon.asp'">쿠폰 사용하기</div>
+					<div class="MoList" onclick="LOADINGON(); location.href='/daou/home_GiftCoupon.asp'">선물하기</div>
+					<!--<div class="MoList swiper-slide" onclick="location.href='/home_shop.asp'">매장안내</div>-->
+					<div class="MoList" onclick="LOADINGON(); location.href='/home_event.asp'">이벤트/공지</div>
+				</div>
+			</div>	
+			<!--== index new 추가 ===========-->
+			<div class="MobenefitWrap">
+				<div class="BFlexbox">
+					<Div class="swiper m_0 Mo_benefitList" style="flex: 1;">
+						<div class="swiper-wrapper ">
+								
+									<!--매장선택 전-->
+									<div class="swiper-slide titlebox ">
+										<img src="/images/M_coupon_icon4.svg">
+										<span>우리 동네의 특별한 이벤트를 만나보세요!</span>
+									</div>
+									<div class="swiper-slide titlebox ">
+										<img src="/images/M_coupon_icon3.svg">
+										<span>CJ ONE포인트 <span class="Sale_T">2%</span> 적립</span>
+									</div>
+								
+								
+						</div>
+					</div>
+					<div>
+					<img src="./images/icon_subLeft.svg" style="width:20px">
+					</div>
+				</div>
+			</div>
+			<!--== 모바일 더보기 버튼 ===-->
+			<div class="AddMenuBak"></div>
+			<div class="AddMenu" style="">
+				<div class="Add-inner">
+					<div class="Add-con">
+						<div class="Add-header">
+							<div class="Add-logo">
+								<img src="/images/NENE_Logo_bw.svg" class="logoimg" onclick="location.href='/index.asp'">
+								<span class="AddmenuClose">
+									<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16px" height="16px">
+										<path fill-rule="evenodd"  fill="rgb(0, 0, 0)" d="M16.004,13.958 L14.094,15.869 L8.316,10.207 L2.635,16.005 L0.724,14.094 L6.386,8.316 L0.588,2.635 L2.499,0.724 L8.277,6.386 L13.958,0.588 L15.869,2.499 L10.207,8.277 L16.004,13.958 Z"/>
+									</svg>
+								</span>
+							</div>
+							<div class="Add-info">
+								
+									<div class="Title" onclick="LOADINGON(); location.href='/home_login.asp'">로그인</div>
+									<div class="Title" onclick="LOADINGON(); location.href='/home_join_type.asp'">회원가입</div>
+								
+							</div>
+							<!--== 더보기 메뉴 쿠폰 영역 추가====--->
+							
+						</div>
+					</div>
+					<div class="Add-flexBox">
+						<div class="Add-content">
+							<div class="addlist" onclick="OrderType();">주문</div>
+							<div class="addlist" onclick="LOADINGON(); location.href='/home_menu.asp'">메뉴</div>
+							<div class="addlist" onclick="LOADINGON(); location.href='/home_Ecoupon.asp'">쿠폰 사용하기</div>
+							<div class="addlist" onclick="LOADINGON(); location.href='/daou/home_GiftCoupon.asp'">선물하기</div>
+							<div class="addlist" onclick="LOADINGON(); location.href='/home_shop.asp'">매장안내</div>
+							<div class="addlist" onclick="LOADINGON(); location.href='/home_event.asp'">이벤트/공지</div>
+							<!--<div class="addlist" onclick="location.href='/nene_Owner_login.asp'">점주님공간</div>-->
+						</div>
+						
+							<div class="Add-content">
+								<div class="addlist" onclick="LOADINGON(); location.href='/Brand_story.asp'">브랜드 스토리</div>
+								<div class="addlist" onclick="LOADINGON(); location.href='/Brand_Startup.asp'">창업안내</div>
+								<div class="addlist" onclick="LOADINGON(); location.href='/Brand_news.asp'">뉴스미디어</div>
+								<div class="addlist" onclick="LOADINGON(); location.href='/home_qustion.asp'">1:1 문의</div>
+							</div>
+						
+						<div class="Add-infoBox">
+							<div class="AinfoBox">
+								<div class="Abox">
+									<div class="FcopyTitle">
+										COPYRIGHT 2024 BY <br><span class="color">NENECHICKCEN</span>.
+										<br>ALL RIGHTS RESERVED.
+									</div>
+									
+										<div class="LanguageTitle">
+											회사소개
+											<div class="LanguageBtn">
+												<span onclick="window.open('/Brand_Index.asp')">KOR</span>
+												<span class="line"></span>
+												<span onclick="window.open('/BrandEN_Index.asp')">ENG</span>
+											</div>
+										</div>
+									
+									<div class="FinfoBox p_top_0" >
+										<div class="FinfoCompany">
+											<div class="CtitleBox"><span class="Ctitle">상호명</span>(주)혜인식품</div>
+											<div class="CtitleBox"><span class="Ctitle">사업자등록번호</span>127-81-96998</div>
+											<div class="CtitleBox"><span class="Ctitle">대표자</span>현광식</div>
+										</div>
+									</div>
+								</div>
+								<div class="Abox">
+									<div class="FinfoBox">
+										<div class="Finfoicon">
+											<img src="/images/m_icon_footer_1.svg">
+										</div>
+										<div class="FinfoAdss">
+											서울특별시 도봉구 노해로 391 <Br>
+											네네빌딩 (우) 01415 
+										</div>
+									</div>
+									<div style="display:flex;flex-direction: column;">
+										<div class="FinfoCallBox">
+											<div class="Finfoicon">
+												<img src="/images/m_icon_footer_4.svg" >
+											</div>
+											<div class="FinfoCallCenter">
+												<!--<div class="CtitleBox">
+													<span class="Ctitle">전화주문</span>1599-4479
+												</div>-->
+												<div class="CtitleBox">
+													<span class="Ctitle">고객센터</span>02-930-6665 
+												</div>
+											</div>
+										</div>
+										
+									</div>
+									
+									<div class="FinfoCallBox" style="align-items: center;">
+										<div class="Finfoicon">
+											<img src="/images/m_icon_footer_5.svg">
+										</div>
+										<div class="FinfoEmail">
+											cs@nenechicken.com 
+										</div>
+									</div>
+									
+								</div>
+							</div>
+							<!--== 모바일에서 두줄로 나오기때문에 따로 배치 ==-->
+							<div class="MoFinfoCompany" style="line-height: 22px;">
+								<div class="CtitleBox">
+									<span class="Ctitle">통신판매업신고</span>
+									제2021-서울도봉-1660호
+									<span class="molink" onclick="WebMove('https://www.ftc.go.kr/bizCommPop.do?wrkr_no=1278196998')">사업자 정보확인<img src="/images/icon_subLeft.svg" style="width: 8px;margin-left: 2px;"></span>
+								</div>
+								<div class="CtitleBox">
+									<span class="Ctitle">호스팅서비스 사업자</span>(주)더블에스텍
+								</div>
+							</div>
+						</div>
+					</div>
+				</div>
+			</div>
+			<!--== 모바일 더보기 menu end ===-->
+		</div>
+
+		<!--== 마케팅 동의 팝업 ===================-->
+		<div id="Orderend_fiex" style="display:none"></div>
+		<div id="OrderendPOP" style="display:none">
+		  <div class="O_Popwrap">
+			 <!-- <div class="O_Pophead">
+			 				<span class="O_Close" style="cursor:pointer" onclick="MARKETINGPOP_CLOSE();">
+			 				   <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="20px" height="19px" viewBox="0 0 20 19">
+			 				   <path fill-rule="evenodd" fill="rgb(69, 69, 69)" d="M19.166,14.724 L13.871,9.451 L19.252,4.092 C19.912,3.434 19.920,2.376 19.271,1.729 L18.094,0.557 C17.444,-0.090 16.382,-0.081 15.722,0.576 L10.341,5.935 L5.046,0.661 C4.397,0.014 3.334,0.022 2.674,0.680 L1.478,1.871 C0.818,2.528 0.810,3.586 1.459,4.234 L6.754,9.507 L1.374,14.866 C0.714,15.523 0.706,16.581 1.355,17.229 L2.532,18.401 C3.182,19.048 4.244,19.039 4.904,18.382 L10.284,13.023 L15.579,18.297 C16.229,18.944 17.292,18.935 17.952,18.278 L19.147,17.087 C19.807,16.429 19.816,15.371 19.166,14.724 Z"></path>
+			 				   </svg>
+			 				</span>
+			 </div> -->
+			 <div class="O_Popbody" style="padding-top: 10px;">
+				<div class="popcon">
+				   <div class="oiconbox">
+					  <span><img src="/images/Oicon.svg"></span>
+				   </div>
+				   <div class="otitle">놓치는 혜택이 없도록 <br>알려드릴까요?</div>
+				 
+				   <!-- <div class="stitle"onclick="JAVASCRIPT:MARKETINGPOP();">
+				   						<span>마케팅 활용 동의(선택)</span>
+				   						<span><img src="/images/icon_right.svg"></span>
+				   </div> -->
+
+					<div class="AdBox">
+						<!-- <div class="InfoList" style="border-bottom: 1px solid #E8E8E8;">
+							<div class="PushBox" style="padding: 1rem 0;">
+								<div class="PContents">
+									<form name="marketingFrm" id="marketingFrm" method="post">
+										<p class="Ptitle">아래 내역에 모두 동의</p>
+										<input type="checkbox" id="btn6" name="all_YN" class="Pushcheck"value="Y"  onchange="">
+										<label for="btn6" class="Pushbtn"></label>
+									</form>
+								</div>
+							</div>
+						</div> -->
+
+						<form name="p_marketingFrm" id="p_marketingFrm" method="post">
+							<div class="InfoList" style="border-bottom: 1px solid #E8E8E8;">
+								<div class="PushBox" style="padding: 1rem 0;">
+									<div class="PContents">
+										<p class="Ptitle">마케팅 활용 동의(선택)<span class="marketingbtn" onclick="JAVASCRIPT:MARKETINGPOP();">내용</span></p>
+										<input type="checkbox" id="p_marketingall" name="marketing_YN" class="Pushcheck"value="Y" >
+										<label for="p_marketingall" class="Pushbtn"></label>
+									</div>
+								</div>
+							</div>
+
+							<div class="AdList">
+								<div class="PushBox" style="padding-top: 1.5rem;">
+									<div class="PContents">
+										<p class="Ptxt">앱 푸시</p>
+										<input type="checkbox" id="p_app" name="app_YN" class="Pushcheck p_marketingchk"value="Y" >
+										<label for="p_app" class="Pushbtn"></label>
+									</div>
+								</div>
+							</div>
+							<div class="AdList">
+								<div class="PushBox">
+									<div class="PContents">
+										<p class="Ptxt">알림톡</p>
+										<input type="checkbox" id="p_talk" name="talk_YN" class="Pushcheck p_marketingchk"value="Y" >
+										<label for="p_talk" class="Pushbtn"></label>
+									</div>
+								</div>
+							</div>
+							<div class="AdList">
+								<div class="PushBox">
+									<div class="PContents">
+										<p class="Ptxt">문자 메시지</p>
+										<input type="checkbox" id="p_sms" name="sms_YN" class="Pushcheck p_marketingchk"value="Y" >
+										<label for="p_sms" class="Pushbtn"></label>
+									</div>
+								</div>
+							</div>
+							<div class="AdList">
+								<div class="PushBox" style="padding-bottom:0;">
+									<div class="PContents">
+										<p class="Ptxt">이메일</p>
+										<input type="checkbox" id="p_email" name="email_YN" class="Pushcheck p_marketingchk"value="Y" >
+										<label for="p_email" class="Pushbtn"></label>
+									</div>
+								</div>
+							</div>
+						</form>
+					</div>
+
+					<div class="marketingBtn" onclick="MARKETINGPOP_CLOSE();">
+						닫기
+					</div>
+				</div>
+			 </div>
+		  </div>
+		</div>
+
+	
+		<form name="autoLoginFrm" id="autoLoginFrm" method="post" >
+			<input type="hidden" name="autologin" value="on">
+			<input type="hidden" name="userid" value="">
+			<input type="hidden" name="pass" value="">
+			<input type="hidden" name="part" value="inside">
+			<input type="hidden" name="user_tab" value=""><!--회원가입경로 구분-->
+			<input type="hidden" name="user_tabkey" value=""><!--회원가입경로 구분-->
+			<input type="hidden" name="mode" value="auto"><!--회원가입경로 구분-->			
+			<input type="hidden" name="DEVICE_ID" value="">
+		</form>
+
+		<script language="JavaScript">
+			function autoLoginSubmit(){
+				var formData = $("#autoLoginFrm").serialize();
+				var arrTemp = "";
+				var f = document.autoLoginFrm;
+	
+				$.ajax({
+					type : "POST",
+					url : "/process/login_ok.fuse",
+					data : formData,
+					dataType : "text",
+					error : function(){
+						//alert("인터넷 회선이 불안합니다. 다시 시도해 주세요.\n같은증상이 계속 반복될시 관리자에게 문의 바랍니다.");
+					},
+					success : function(arrData){
+						if (arrData != ""){
+							arrTemp = arrData.split("||")
+							
+							if (arrTemp[0] == "Y"){
+								location.href=arrTemp[1]+"?DEVICE_ID="+ f.DEVICE_ID.value;
+							}else if (arrTemp[0] == "I"){
+								location.href=arrTemp[1];
+							}else if (arrTemp[0] == "N"){
+								//alert(arrTemp[1]);
+								//return;
+							}
+						}
+					}
+				});
+			}
+
+			$( document ).ready(function() {
+				if ("" == "on" && "" == ""){
+					autoLoginSubmit();
+				}
+			});
+
+			window.onpageshow = function(event) {
+				if ( event.persisted || (window.performance && window.performance.navigation.type == 2)) {
+					cart_cnt('C05963B2A6BB4C04BC45BCF571824588');
+					cpn_cart_cnt('C05963B2A6BB4C04BC45BCF571824588');
+
+					if ("/index.asp" == "/home_Ecoupon.asp"){
+						location.reload();
+					}
+				}
+			}
+		</script>
+	
+<script type="text/javascript">
+	$(document).ready(function(){
+		//== 메인 슬라이드  ===========
+		var MainSwiper =  new Swiper('.MainBn',{
+			slidesPerView:1,
+			autoplay: {	         
+				delay: 3000, // 시간 설정          
+				disableOnInteraction: false, // false-스와이프 후 자동 재생
+			},
+			speed: 800, 
+			loop : true, 
+			navigation: {
+			  nextEl: '.Mnext',
+			  prevEl: '.Mprev',
+			},
+			autoHeight : true,
+			/*on: {
+				activeIndexChange: function () {
+					var Swidth = $(window).width();
+					var No = this.realIndex;
+					var PCBANNER = $("#ATTACHIMG_" + No).val();
+					var MOBANNER = $("#ATTACHIMG_M_"+ No).val();
+					if (Swidth < 768) {
+						$(".MainImg").eq(this.realIndex).attr('src','/images/banner/'+MOBANNER);
+					}else{
+						$(".MainImg").eq(this.realIndex).attr('src','/images/banner/'+PCBANNER);
+					};
+				}
+			},*/
+			pagination: { el: '.swiper-pagination', type: 'fraction',clickable : true },
+		}); 
+
+		//== 모바일 배너  ===========
+		var MoBannerSwiper = new Swiper(".Mo_SubBn", {
+			slidesPerView:'auto',
+			loop : true,
+			autoplay:{delay:5000},
+			speed :1000,
+		  });
+		
+		//== Best menu  ===========
+		var BestSwiper =  new Swiper('.BestBn',{
+			slidesPerView: 5,
+			navigation: {
+			  nextEl: '.Bnext',
+			  prevEl: '.Bprev',
+			},
+			breakpoints: { //반응형 조건 속성
+			  1280:{ //1280 이상일 경우
+				slidesPerView:5,
+			  }, 1000:{ //100 이상일 경우
+				slidesPerView:4,
+			  }, 360: { //360 이상일 경우
+				slidesPerView: 2.5,
+			  }, 280: { //280 이상일 경우
+				slidesPerView:2.5,
+			  }
+			}
+		});
+		
+		//== 모바일 혜택  ===========
+		var MoinfoSwiper =  new Swiper('.MO_Ninfo',{
+			slidesPerView: 1,
+			loop : true,
+			autoplay:{delay:5000},
+			speed :1000,
+		});
+
+		//== Nene Talk  ===========
+		var TalkSwiper =  new Swiper('.TalkWrap .swiper',{
+			slidesPerView: 5,
+			spaceBetween :15,
+			navigation: {
+			  nextEl: '.Tnext',
+			  prevEl: '.Tprev',
+			},	paginationClickable: true,
+			effect: 'material ',
+			slide: {
+				rotate: 0,
+				stretch: 100,
+				depth: 150,
+				modifier: 1.5,
+				slideShadows : false,
+				speed:300
+			},
+			breakpoints: { //반응형 조건 속성 
+			  1280:{ //1280 이상일 경우
+				slidesPerView:5,
+			  }, 1000:{ //100 이상일 경우
+				slidesPerView:4,
+			  }, 360: { //360 이상일 경우
+				slidesPerView: 2, 
+			  }, 280: { //280 이상일 경우
+				slidesPerView:2, 
+			  }
+			}
+
+		});
+
+		//== Benefit List  ===========
+		var benefitSwiper =  new Swiper('.benefitList ',{
+			slidesPerView:1,
+			loop : true,
+			autoplay:{delay:5000},
+			speed :1000,
+			navigation: {
+			  nextEl: '.bfitnext',
+			  prevEl: '.bfitprev',
+			},
+		});
+
+		MainImgSrc();
+		
+		$('.TalkList').on('mouseover', function(){
+			$(this).addClass('active');
+		});
+		
+		$('.TalkList').on('mouseout', function(){
+			$(this).removeClass('active');
+		});
+
+		TalkImgPreload();
+	});
+
+	//== SNS 영역(TalkBanner) 이미지: 처음엔 받지 않고(loading="lazy"), 그 영역 근처까지 스크롤하면 전부 한꺼번에 받는다 (2026-12-10 속도 개선)
+	//   슬라이드마다 보일 때 받으면 넘길 때 빈 칸이 잠깐 보이므로, 영역에 가까워지면 미리 다 받는다
+	function TalkImgPreload(){
+		var box = document.querySelector('.TalkListBox');
+		if (!box || !('IntersectionObserver' in window)) return;	//미지원 브라우저는 loading="lazy" 기본 동작(보일 때 받기)
+		var io = new IntersectionObserver(function(entries){
+			if (!entries[0].isIntersecting) return;
+			io.disconnect();
+			var imgs = box.querySelectorAll('img[loading="lazy"]');
+			for (var i = 0; i < imgs.length; i++){ imgs[i].loading = 'eager'; }
+		}, {rootMargin: '800px 0px'});
+		io.observe(box);
+	}
+
+	//== Main Banner =====
+	// PC/모바일 배너는 <picture>로 바꿔서 브라우저가 화면 폭(767px 이하=모바일)에 맞는 한 장만 받는다 (2026-12-10 속도 개선)
+	// 예전엔 두 장을 다 받고 여기서 display로 하나를 숨겼다 - 이제 할 일이 없어서 비워 둠 (호출하는 곳이 있어 함수는 유지)
+	function MainImgSrc(){
+	}
+	
+	//== resize Banner Swiper ===
+	 $(window).on('resize', function(){
+		MainImgSrc();
+	 });    
+
+	//== Sub Banner Swiper(사용안함) ===
+	function initSwiper(){
+		var Swidth = $(window).width();
+		if (Swidth < 1280) {
+			$(".SbanBox").addClass('swiper-slide');
+			  BannerSwiper = new Swiper(".SubBannerWrap .swiper", {
+				slidesPerView:'auto',
+				loop : true,
+				autoplay:{delay: 3000},
+				speed :1000,
+			  });
+		} else if (Swidth >= 1280) {
+			$(".SubBanner").css('transform','translate3d(-0px, 0px, 0px)');
+			$(".SbanBox").removeClass('swiper-slide');
+		}
+	}
+	
+	//== 로그아웃 ==========
+	function LOGOUT(){
+		$.ajax({
+			type: "POST"
+			,url: "/process/logout.fuse"
+			,success : function(ret) {
+				location.href=ret;
+				return;
+			}, error : function() {
+				alert("페이지 오류 입니다. 관리자에게 문의하세요.");
+			}
+		});
+	}
+
+	function pushToken(){
+		var ua = navigator.userAgent.toLowerCase();
+
+		//안드로이드
+		if(ua.indexOf("inapp") > -1) {
+			android.aosAppCheck("app|pushToken_return");
+		}else{
+			//아이폰
+			if( $.iosapi.fn_check_webview_agent() ) {
+				$.iosapi.fn_call_pushToken();
+			}else{
+				alert("모바일 앱에서 사용이 가능한 기능입니다.");
+				return;
+			}
+		}
+	}
+
+	function pushToken_return(token){
+		sessionStorage.claer();
+		sessionStorage.setItem('push_token', token);
+	}
+
+	//== 웹사이트 열기 ==============================
+	function OnSITE(GB, URL){
+		if( $.iosapi.fn_check_webview_agent() ) {
+			var data = {
+				cmd : 'websafari',
+				options : URL
+			}
+			webkit.messageHandlers.callbackHandler.postMessage(data); 
+		}else{
+			//alert("ANDROID");
+			android.MoveSite(GB+"|"+URL+"|javascript");
+		}
+	}
+
+	//== 쿠폰 팝업창  ===================================
+	function COUPONFLOATING(){
+		var USERID = "";
+
+		if (USERID == "guest"){
+			alert("회원가입 후 쿠폰 다운로드가 가능합니다.");
+			return;
+		}
+
+		$("body").addClass('fixed');
+		$("#Popup_fiex").css('display','');
+		$(".CDownPOP").css('display','');
+
+		$.ajax({
+			type: "POST"
+			,dataType: "html"
+			,url: "/process/MycouponList.fuse?gubun=1&SELECT_CUSTCODE="
+			, success : function(ret) {
+				var strray = ret.split("||")
+				$(".CDownPOP").text("");
+				$(".CDownPOP").append(strray[0]);
+			}, error : function() {
+				alert("페이지 오류 입니다. 관리자에게 문의하세요.");
+			}
+		});
+	}
+	//== 팝업 닫기  ===================================
+	function POPCOLSE(){
+		$("body").removeClass('fixed');
+		$("body").css('overflow','');
+		$("#Popup_fiex").css('display','none');
+		$(".PopupBox").css('display','none');	
+		$(".CDownPOP").css('display','none');	// coupon 다운로드 pop
+	}
+</script>
+	<!--== Main Contents Box ============================-->
+	
+
+	<div class="ContentsWrap">
+		<!--== Main 배너 ==-->
+		<div class="swiper MainBn">
+			<div class="swiper-wrapper Cpointer">
+				
+							<!--모바일 앱 2번째 배너 URL 사용안함-->
+							<div class="swiper-slide MainB0" data-track-type="BANNER" data-track-key="Homepage_banner_2026_Award_mo.png" data-track-name="Homepage_banner_2026_Award_mo.png" onclick="LOADINGON(); location.href='/NENE_Award_2026/Award_event_detail.fuse'">
+								<input type="hidden" id="IMGNO" value="0">
+								<input type="hidden" id="ATTACHIMG_0" value="Homepage_banner_2026_Award.png">
+								<input type="hidden" id="ATTACHIMG_M_0" value="Homepage_banner_2026_Award_mo.png">
+								
+								<picture>
+									<source media="(max-width: 767px)" srcset="/images/banner/Homepage_banner_2026_Award_mo.png?v=20260929_02">
+									<img class="MainImg" src="/images/banner/Homepage_banner_2026_Award.png" style="width:100%">
+								</picture>
+							</div>
+				
+							<!--모바일 앱 2번째 배너 URL 사용안함-->
+							<div class="swiper-slide MainB1" data-track-type="BANNER" data-track-key="Homepage_banner_Gift_mo_n.png" data-track-name="Homepage_banner_Gift_mo_n.png" onclick="LOADINGON(); location.href='/home_event_detail.asp?uid=550'">
+								<input type="hidden" id="IMGNO" value="1">
+								<input type="hidden" id="ATTACHIMG_1" value="Homepage_banner_Gift.png">
+								<input type="hidden" id="ATTACHIMG_M_1" value="Homepage_banner_Gift_mo_n.png">
+								
+								<picture>
+									<source media="(max-width: 767px)" srcset="/images/banner/Homepage_banner_Gift_mo_n.png?v=20260929_02">
+									<img class="MainImg" src="/images/banner/Homepage_banner_Gift.png" style="width:100%">
+								</picture>
+							</div>
+				
+							<!--모바일 앱 2번째 배너 URL 사용안함-->
+							<div class="swiper-slide MainB2" data-track-type="BANNER" data-track-key="Homepage_banner_VietnamHotNew_mo.png" data-track-name="Homepage_banner_VietnamHotNew_mo.png" onclick="LOADINGON(); location.href='/home_menu.asp'">
+								<input type="hidden" id="IMGNO" value="2">
+								<input type="hidden" id="ATTACHIMG_2" value="Homepage_banner_VietnamHotNew.png">
+								<input type="hidden" id="ATTACHIMG_M_2" value="Homepage_banner_VietnamHotNew_mo.png">
+								
+								<picture>
+									<source media="(max-width: 767px)" srcset="/images/banner/Homepage_banner_VietnamHotNew_mo.png?v=20260929_02">
+									<img class="MainImg" src="/images/banner/Homepage_banner_VietnamHotNew.png" style="width:100%">
+								</picture>
+							</div>
+				
+							<!--모바일 앱 2번째 배너 URL 사용안함-->
+							<div class="swiper-slide MainB3" data-track-type="BANNER" data-track-key="Homepage_banner_sidemenu_mo.png" data-track-name="Homepage_banner_sidemenu_mo.png" onclick="LOADINGON(); location.href='/home_menu.asp?SUBID=8'">
+								<input type="hidden" id="IMGNO" value="3">
+								<input type="hidden" id="ATTACHIMG_3" value="Homepage_banner_sidemenu.png">
+								<input type="hidden" id="ATTACHIMG_M_3" value="Homepage_banner_sidemenu_mo.png">
+								
+								<picture>
+									<source media="(max-width: 767px)" srcset="/images/banner/Homepage_banner_sidemenu_mo.png?v=20260929_02">
+									<img class="MainImg" src="/images/banner/Homepage_banner_sidemenu.png" style="width:100%">
+								</picture>
+							</div>
+				
+							<!--모바일 앱 2번째 배너 URL 사용안함-->
+							<div class="swiper-slide MainB4" data-track-type="BANNER" data-track-key="mo_Homepage_banner_Awards.png" data-track-name="mo_Homepage_banner_Awards.png" onclick="LOADINGON(); location.href='/'">
+								<input type="hidden" id="IMGNO" value="4">
+								<input type="hidden" id="ATTACHIMG_4" value="Homepage_banner_Awards.png">
+								<input type="hidden" id="ATTACHIMG_M_4" value="mo_Homepage_banner_Awards.png">
+								
+								<picture>
+									<source media="(max-width: 767px)" srcset="/images/banner/mo_Homepage_banner_Awards.png?v=20260929_02">
+									<img class="MainImg" src="/images/banner/Homepage_banner_Awards.png" style="width:100%">
+								</picture>
+							</div>
+				
+							<!--모바일 앱 2번째 배너 URL 사용안함-->
+							<div class="swiper-slide MainB5" data-track-type="BANNER" data-track-key="mo_Homepage_banner_CJ ONE.png" data-track-name="mo_Homepage_banner_CJ ONE.png" onclick="LOADINGON(); location.href='/home_event_detail.asp?uid=386'">
+								<input type="hidden" id="IMGNO" value="5">
+								<input type="hidden" id="ATTACHIMG_5" value="Homepage_banner_CJONE.png">
+								<input type="hidden" id="ATTACHIMG_M_5" value="mo_Homepage_banner_CJ ONE.png">
+								
+								<picture>
+									<source media="(max-width: 767px)" srcset="/images/banner/mo_Homepage_banner_CJ%20ONE.png?v=20260929_02">
+									<img class="MainImg" src="/images/banner/Homepage_banner_CJONE.png" style="width:100%">
+								</picture>
+							</div>
+				
+							<!--모바일 앱 2번째 배너 URL 사용안함-->
+							<div class="swiper-slide MainB6" data-track-type="BANNER" data-track-key="Mo_Homepage_brand_1.png" data-track-name="Mo_Homepage_brand_1.png" onclick="LOADINGON(); location.href='/'">
+								<input type="hidden" id="IMGNO" value="6">
+								<input type="hidden" id="ATTACHIMG_6" value="Homepage_brand.jpg">
+								<input type="hidden" id="ATTACHIMG_M_6" value="Mo_Homepage_brand_1.png">
+								
+								<picture>
+									<source media="(max-width: 767px)" srcset="/images/banner/Mo_Homepage_brand_1.png?v=20260929_02">
+									<img class="MainImg" src="/images/banner/Homepage_brand.jpg" style="width:100%">
+								</picture>
+							</div>
+				
+			</div> 
+			<div class="PC_widget">
+				<div class="swiper-navigation">
+					<div class="widget-prev Mprev"><img src="/images/icon_left.svg"></div>
+					<div class="widget-next Mnext"><img src="/images/icon_right.svg"></div>
+				</div>
+			</div>
+			<!---->
+			<div class="MO_widget">
+				<div class="pagination_container pagination">
+					<div>
+						<span class="swiper-pagination"></span>
+						<span class="swiper-pagination2"></span>
+					</div>
+					<span class="MoBnPlus" style="display:none">
+						<svg  xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16px" height="16px" viewBox='0 0 16 16'>
+							<path fill-rule="evenodd"  fill="rgb(44, 21, 8)"d="M15.232,6.731 L15.164,9.611 L9.405,9.474 L9.269,15.232 L6.390,15.164 L6.526,9.405 L0.768,9.269 L0.836,6.390 L6.595,6.526 L6.731,0.768 L9.610,0.836 L9.474,6.595 L15.232,6.731 Z"/>
+						</svg>
+					</span>
+				</div>
+			</div>
+		</div>
+		<div class="MainCon">
+			<!--== Banner =====================-->
+			<div class="SubBannerWrap">
+				<div class="SubBanner ">
+					<div class="SbanBox color1 Cpointer" onclick="location.href='/home_shop.asp';">
+						<span>가까운 네네치킨 매장을<br>찾아보세요</span>
+						<img src="./images/icon_sub1.png" class="Sbanimg">
+					</div>
+					<div class="SbanBox color2 Cpointer" onclick="location.href='/daou/home_GiftCoupon.asp';">
+						<span>모바일교환권/금액권으로 마음을<br>선물하세요</span>
+						<img src="./images/icon_sub2.png" class="Sbanimg">
+					</div>
+					<div class="SbanBox color3 Cpointer" onclick="location.href='/home_event.asp';">
+						<span>다양한 이벤트 재미를<br>경험해보세요!</span>
+						<img src="./images/icon_sub3.png" class="Sbanimg">
+					</div>
+				</div>
+			</div>
+			<!--== Process =====================-->
+			<div class="SubProcess">
+				<div class="ProcessBox">
+					<div class="ProcessList" data-track-type="QUICK" data-track-key="DELIVERY" data-track-name="배달" onclick="LOADINGON(); location.href='/home_order_Delivery.asp'">
+						<div class="PSiconBg"><img class="PSicon pc" src="./images/icon_delivery.svg"><img class="PSicon mo" src="./images/icon_delivery_dark.svg"></div>
+						<div class="PS_title">
+							<div class="tBox">
+								<div style="flex:1">
+									<span class="PStype">배달</span><span class="PSsuffix">주문</span>
+								</div>
+								<span class="ticon"><img src="./images/icon_subLeft.svg" style="width:20px"></span>
+							</div>
+						</div>
+						<div class="PS_Stitle">원하는 곳에서 받아 보세요</div>
+					</div>
+					<div class="ProcessList" data-track-type="QUICK" data-track-key="TAKEOUT" data-track-name="포장" onclick="LOADINGON(); location.href='/home_order_Takeout.asp'">
+						<div class="PSiconBg"><img class="PSicon pc" src="./images/icon_takeout.svg"><img class="PSicon mo" src="./images/icon_takeout_dark.svg"></div>
+						<div class="PS_title">
+							<div class="tBox">
+								<div style="flex:1">
+									<span class="PStype">포장</span><span class="PSsuffix">주문</span>
+								</div>
+								<span class="ticon"><img src="./images/icon_subLeft.svg" style="width:20px"></span>
+							</div>
+						</div>
+						<!--<div class="PS_Stitle">매장에서 받고<br>2000원 즉시 할인<span class="italic">!</span></div>-->
+					</div>
+					<div class="ProcessList quick" data-track-type="QUICK" data-track-key="QUICKORDER" data-track-name="퀵오더" onclick="LOADINGON(); location.href='/quickOrder/quickOrder_list.fuse'">
+						<div class="moquick">
+						<div class="PSiconBg"><img class="PSicon pc" src="./images/icon_quickorder.svg"><img class="PSicon mo" src="./images/icon_quickorder_dark.svg"></div>
+						<div class="PS_title">
+							<div class="tBox">
+								<div style="flex:1">
+									<span class="PStype">퀵</span>오더
+								</div>
+								<span class="ticon"><img src="./images/icon_subLeft.svg" style="width:20px"></span>
+							</div>
+						</div>
+						<div class="PS_Stitle">자주 주문하는 메뉴를 <br>빠르게 주문해요</div>
+						</div>
+					</div>
+					<!--<div class="ProcessList quick" onclick="location.href='/daou/home_GiftCoupon.asp?GIFTTAB=3'">
+						<div class="moquick">
+						<div><img width="50px" src="./images/icon_ticket.svg"></div>
+						<div class="PS_title">
+							<div class="tBox">
+								<div style="flex:1">
+									<span class="PStype">대량</span>구매
+								</div>
+								<span class="ticon"><img src="./images/icon_subLeft.svg" style="width:20px"></span>
+							</div>
+						</div>
+						<div class="PS_Stitle">모바일교환권 및 금액권 <br>대량 구매 가능!</div>
+						</div>
+					</div>-->
+					<!--== 모바일에서만 노출====-->
+					<div id="Mo_SubBannerWrap" class="ProcessList" >
+						<div class="swiper Mo_SubBn">	
+							<div class="Mo_SubBanner swiper-wrapper">
+								<div class="Mo_SbanBox color1 swiper-slide" onclick="LOADINGON(); location.href='/home_shop.asp';">
+									<span>가까운 네네치킨 매장을<br>찾아보세요</span>
+									<div class="imgBox"><img src="./images/icon_sub1.png" class="Sbanimg"></div>
+								</div>
+								<div class="Mo_SbanBox color2 swiper-slide" onclick="LOADINGON(); location.href='/daou/home_GiftCoupon.asp';">
+									<span>모바일교환권/금액권으로<br>마음을 선물하세요</span>
+									<div class="imgBox"><img src="./images/icon_sub2.png" class="Sbanimg"></div>
+								</div>
+								<div class="Mo_SbanBox color3 swiper-slide" onclick="LOADINGON(); location.href='/home_event.asp';">
+									<span>다양한 이벤트 재미를<br>경험해보세요!</span>
+									<div class="imgBox"><img src="./images/icon_sub3.png" class="Sbanimg"></div>
+								</div>
+							</div>
+						</div>
+					</div>
+					<!--== 모바일에서만 노출====-->
+				</div>
+			</div>
+		</div>
+		<!--== Best Menu  =====================-->
+		<div class="MainmenuWrap">
+			<div class="MainTitle">BEST</div>
+			<div class="MenuList swiper BestBn">
+				<div class="swiper-wrapper">
+					
+								<div class="MList swiper-slide" onclick="LOADINGON(); location.href='/home_menu_detail.asp?no=6144&subid=2&GUBUN=MENU'">
+									<div class="">
+										<div class="MenuImg"><img src="./images/goods/6144.webp"></div>
+										<div class="MenuInfo">
+											<div class="MTitle">베트남핫스파이스</div>
+											<!--<div class="SubTitle">(치즈스노윙+네네볶이+콜라1.25L)</div>-->
+											<div class="MSubTitle">바삭함은 살리고, 속까지 스며든 매운맛을 더한 </div>
+											<div class="MPriceBox">
+												<span class="MPrice">23,000</span>원
+											</div>
+										</div>
+									</div>
+								</div>
+					
+								<div class="MList swiper-slide" onclick="LOADINGON(); location.href='/home_menu_detail.asp?no=1001&subid=5&GUBUN=MENU'">
+									<div class="">
+										<div class="MenuImg"><img src="./images/goods/30001.jpg"></div>
+										<div class="MenuInfo">
+											<div class="MTitle">후라이드</div>
+											<!--<div class="SubTitle">(치즈스노윙+네네볶이+콜라1.25L)</div>-->
+											<div class="MSubTitle">겉은 바삭하고 속살은 부드러운 네네치킨 대표메뉴</div>
+											<div class="MPriceBox">
+												<span class="MPrice">20,000</span>원
+											</div>
+										</div>
+									</div>
+								</div>
+					
+								<div class="MList swiper-slide" onclick="LOADINGON(); location.href='/home_menu_detail.asp?no=1014&subid=2&GUBUN=MENU'">
+									<div class="">
+										<div class="MenuImg"><img src="./images/goods/30063.jpg"></div>
+										<div class="MenuInfo">
+											<div class="MTitle">오리엔탈파닭</div>
+											<!--<div class="SubTitle">(치즈스노윙+네네볶이+콜라1.25L)</div>-->
+											<div class="MSubTitle">새콤달콤 짭조름한 오리엔탈 소스에 신선한 파가 듬뿍</div>
+											<div class="MPriceBox">
+												<span class="MPrice">23,000</span>원
+											</div>
+										</div>
+									</div>
+								</div>
+					
+								<div class="MList swiper-slide" onclick="LOADINGON(); location.href='/home_menu_detail.asp?no=1011&subid=2&GUBUN=MENU'">
+									<div class="">
+										<div class="MenuImg"><img src="./images/goods/30038.jpg"></div>
+										<div class="MenuInfo">
+											<div class="MTitle">치즈스노윙</div>
+											<!--<div class="SubTitle">(치즈스노윙+네네볶이+콜라1.25L)</div>-->
+											<div class="MSubTitle">입 안에서 사르르 녹는 스노윙 치즈</div>
+											<div class="MPriceBox">
+												<span class="MPrice">23,000</span>원
+											</div>
+										</div>
+									</div>
+								</div>
+					
+								<div class="MList swiper-slide" onclick="LOADINGON(); location.href='/home_menu_detail.asp?no=1003&subid=4&GUBUN=MENU'">
+									<div class="">
+										<div class="MenuImg"><img src="./images/goods/30013.jpg"></div>
+										<div class="MenuInfo">
+											<div class="MTitle">양념치킨</div>
+											<!--<div class="SubTitle">(치즈스노윙+네네볶이+콜라1.25L)</div>-->
+											<div class="MSubTitle">매콤달콤한 맛의 네네치킨 대표 양념치킨</div>
+											<div class="MPriceBox">
+												<span class="MPrice">22,000</span>원
+											</div>
+										</div>
+									</div>
+								</div>
+					
+								<div class="MList swiper-slide" onclick="LOADINGON(); location.href='/home_menu_detail.asp?no=1016&subid=4&GUBUN=MENU'">
+									<div class="">
+										<div class="MenuImg"><img src="./images/goods/3813.jpg"></div>
+										<div class="MenuInfo">
+											<div class="MTitle">청양마요치킨</div>
+											<!--<div class="SubTitle">(치즈스노윙+네네볶이+콜라1.25L)</div>-->
+											<div class="MSubTitle">아삭한 양파와 매콤한 청양마요소스 맛의 대조화!</div>
+											<div class="MPriceBox">
+												<span class="MPrice">23,000</span>원
+											</div>
+										</div>
+									</div>
+								</div>
+					
+								<div class="MList swiper-slide" onclick="LOADINGON(); location.href='/home_menu_detail.asp?no=1002&subid=5&GUBUN=MENU'">
+									<div class="">
+										<div class="MenuImg"><img src="./images/goods/30002.jpg"></div>
+										<div class="MenuInfo">
+											<div class="MTitle">핫후라이드</div>
+											<!--<div class="SubTitle">(치즈스노윙+네네볶이+콜라1.25L)</div>-->
+											<div class="MSubTitle">겉은 바삭하고 속살은 부드러운 네네치킨 대표메뉴</div>
+											<div class="MPriceBox">
+												<span class="MPrice">21,000</span>원
+											</div>
+										</div>
+									</div>
+								</div>
+					
+								<div class="MList swiper-slide" onclick="LOADINGON(); location.href='/home_menu_detail.asp?no=1028&subid=2&GUBUN=MENU'">
+									<div class="">
+										<div class="MenuImg"><img src="./images/goods/6086.png"></div>
+										<div class="MenuInfo">
+											<div class="MTitle">스노윙MAXX</div>
+											<!--<div class="SubTitle">(치즈스노윙+네네볶이+콜라1.25L)</div>-->
+											<div class="MSubTitle">매콤달콤한 스노윙MAXX와 달콤향긋한 찍어바요딥핑소스의 완벽한 조화</div>
+											<div class="MPriceBox">
+												<span class="MPrice">23,000</span>원
+											</div>
+										</div>
+									</div>
+								</div>
+					
+								<div class="MList swiper-slide" onclick="LOADINGON(); location.href='/home_menu_detail.asp?no=1025&subid=5&GUBUN=MENU'">
+									<div class="">
+										<div class="MenuImg"><img src="./images/goods/30005.jpg"></div>
+										<div class="MenuInfo">
+											<div class="MTitle">닭다리(10개)</div>
+											<!--<div class="SubTitle">(치즈스노윙+네네볶이+콜라1.25L)</div>-->
+											<div class="MSubTitle">푸짐하고 쫄깃한 닭다리로 만든 후라이드 닭다리</div>
+											<div class="MPriceBox">
+												<span class="MPrice">23,000</span>원
+											</div>
+										</div>
+									</div>
+								</div>
+					
+								<div class="MList swiper-slide" onclick="LOADINGON(); location.href='/home_menu_detail.asp?no=1015&subid=4&GUBUN=MENU'">
+									<div class="">
+										<div class="MenuImg"><img src="./images/goods/30598.jpg"></div>
+										<div class="MenuInfo">
+											<div class="MTitle">크리미언치킨</div>
+											<!--<div class="SubTitle">(치즈스노윙+네네볶이+콜라1.25L)</div>-->
+											<div class="MSubTitle">입 안 가득 부드러운 크림과 고소하고 아삭한 양파의 만남</div>
+											<div class="MPriceBox">
+												<span class="MPrice">23,000</span>원
+											</div>
+										</div>
+									</div>
+								</div>
+					
+				</div>
+			</div>
+			<div class="swiper-navigation">
+				<div class="widget-prev Bprev"><img src="./images/icon_left.svg"></div>
+				<div class="widget-next Bnext"><img src="./images/icon_right.svg"></div>
+			</div>
+		</div>
+		<!--== User Info & Nene Talk =====================-->
+		<div class="NENEWrap">
+			<div class="UserinfoWrap">
+				<div class="UserWrap">
+					<!--== 로그인 전 ============================================================-->
+					
+						<div class="UInfoBox">
+							<div class="UInfo Ubox1">
+								<div class="UNoneBox">
+									네네치킨의 <br>
+									<span class="NTitle">맛있는 혜택</span>을<br>
+									만나보세요&nbsp<i>!</i>
+								</div>
+								<!--== 로그인 전 모바일 혜택 롤링===--->
+								<div class=" MO_ICon">
+									<div class="swiper MO_Ninfo">
+										<div class="swiper-wrapper">
+											<div class="USicon box1 swiper-slide">
+												<div class="ConBox">
+													<div class="Salebox">
+														<span class="SaleN">2</span>
+														<div class="SaleTitle">%</div>
+													</div>
+													<div class="ConTitle">CJ ONE 적립</div>
+												</div>
+											</div>
+											<!--
+											<div class="USicon box3 swiper-slide">
+												<div class="ConBox">
+													<div class="Pointbox m_bottom_10">
+														<svg xmlns="http://www.w3.org/2000/svg"xmlns:xlink="http://www.w3.org/1999/xlink"width="27px" height="19px">
+															<path fill-rule="evenodd"  opacity="0.8" fill="rgb(67, 39, 11)"d="M25.968,18.575 C25.946,18.627 25.911,18.674 25.877,18.721 C25.869,18.730 25.860,18.743 25.852,18.752 C25.813,18.795 25.774,18.834 25.727,18.864 C25.722,18.864 25.719,18.864 25.714,18.869 C25.672,18.895 25.624,18.917 25.572,18.933 C25.559,18.938 25.547,18.942 25.533,18.947 C25.478,18.964 25.425,18.972 25.365,18.972 L2.355,18.972 L2.338,18.972 C2.073,18.981 1.824,18.834 1.716,18.575 C1.055,16.990 0.723,15.306 0.723,13.575 C0.723,6.355 6.607,0.484 13.839,0.484 L13.840,0.484 C21.070,0.484 26.951,6.355 26.961,13.575 C26.961,15.306 26.624,16.990 25.968,18.575 ZM24.549,8.596 L22.701,9.659 C22.599,9.720 22.486,9.745 22.378,9.745 C22.154,9.745 21.938,9.629 21.817,9.422 C21.640,9.111 21.744,8.715 22.054,8.539 L23.930,7.462 C23.934,7.458 23.942,7.458 23.947,7.453 C23.062,6.006 21.876,4.761 20.473,3.809 C20.456,3.856 20.438,3.903 20.413,3.950 L19.334,5.814 C19.213,6.022 18.997,6.138 18.773,6.138 C18.660,6.138 18.552,6.112 18.449,6.052 C18.137,5.870 18.034,5.478 18.211,5.168 L19.290,3.304 C19.320,3.252 19.359,3.210 19.403,3.166 C17.910,2.365 16.228,1.879 14.441,1.788 C14.468,1.861 14.485,1.938 14.485,2.020 L14.485,4.174 C14.485,4.531 14.195,4.820 13.838,4.820 C13.480,4.820 13.190,4.531 13.190,4.174 L13.190,2.020 C13.190,1.940 13.209,1.862 13.234,1.788 C11.453,1.879 9.771,2.369 8.277,3.166 C8.321,3.205 8.360,3.252 8.390,3.304 L9.469,5.168 C9.646,5.480 9.541,5.875 9.231,6.052 C9.128,6.112 9.015,6.138 8.908,6.138 C8.684,6.138 8.468,6.022 8.346,5.814 L7.268,3.950 C7.241,3.903 7.221,3.856 7.207,3.809 C5.805,4.761 4.618,6.006 3.738,7.452 C3.742,7.455 3.750,7.455 3.755,7.460 L5.623,8.537 C5.935,8.719 6.037,9.111 5.860,9.420 C5.739,9.627 5.523,9.743 5.299,9.743 C5.186,9.743 5.078,9.718 4.976,9.658 L3.128,8.594 C2.442,10.051 2.055,11.670 2.024,13.376 L3.979,13.376 C4.337,13.376 4.627,13.665 4.627,14.022 C4.627,14.379 4.337,14.668 3.979,14.668 L2.071,14.668 C2.166,15.701 2.395,16.709 2.757,17.683 L24.920,17.685 C25.282,16.711 25.511,15.703 25.606,14.670 L23.698,14.670 C23.340,14.670 23.050,14.381 23.050,14.024 C23.050,13.667 23.340,13.378 23.698,13.378 L25.653,13.378 C25.622,11.671 25.230,10.051 24.549,8.596 ZM13.839,15.055 C12.691,15.055 11.759,14.125 11.764,12.984 C11.764,12.067 12.363,11.294 13.192,11.024 L13.192,7.776 C13.192,7.420 13.482,7.130 13.839,7.130 C14.197,7.130 14.487,7.420 14.487,7.776 L14.487,11.024 C15.311,11.300 15.914,12.067 15.914,12.984 C15.914,14.125 14.982,15.055 13.839,15.055 Z"/>
+														</svg>
+													</div>
+													<div class="PointTitle">차곡차곡 쌓이는</div>
+													<div class="PointTitle_1">마일리지</div>
+												</div>
+											</div>
+											-->
+										</div>
+									</div>
+								</div>
+								<!--== 로그인 전 모바일 혜택 롤링 end ===--->
+								<div class="OrderListBtn_l" onclick="LOADINGON(); location.href='/home_login.asp'">
+									로그인<span class="line">/</span>회원가입
+								</div>
+							</div>
+							<div class="UStoreBox Monone">
+								<div class="USBox">
+									<span class="SubTBox">어디로 배달해 드릴까요?</span>
+									<div class="StoreTBox" onclick="LOADINGON(); location.href='/home_order_Delivery.asp'">
+										<span class="StoreTitle">가맹점 선택</span>
+										<img src="./images/icon_down.svg" style="width:11px">
+									</div>
+									<div class="Storebenefit">
+										<div class="StoreBbox">
+											<div class="BenefitCon">
+												<img src="./images/icon_gift.svg" class="icon1">
+												<div>가맹점에서 진행하는 혜택을 만나보세요</div>
+											</div>
+										</div>
+									</div>
+								</div>
+								<div class="USiconBox ">
+									<div class="USicon box1">
+										<div class="ConBox">
+											<div class="Salebox">
+												<span class="SaleN">2</span>
+												<div class="SaleTitle">%</div>
+											</div>
+											<div class="ConTitle">CJ ONE 적립</div>
+										</div>
+									</div>
+									<!--
+									<div class="USicon box2">
+										<div class="ConBox">
+											<div class="Pointbox m_bottom_10">
+												<svg xmlns="http://www.w3.org/2000/svg"xmlns:xlink="http://www.w3.org/1999/xlink"width="27px" height="19px">
+													<path fill-rule="evenodd"  opacity="0.8" fill="rgb(67, 39, 11)"d="M25.968,18.575 C25.946,18.627 25.911,18.674 25.877,18.721 C25.869,18.730 25.860,18.743 25.852,18.752 C25.813,18.795 25.774,18.834 25.727,18.864 C25.722,18.864 25.719,18.864 25.714,18.869 C25.672,18.895 25.624,18.917 25.572,18.933 C25.559,18.938 25.547,18.942 25.533,18.947 C25.478,18.964 25.425,18.972 25.365,18.972 L2.355,18.972 L2.338,18.972 C2.073,18.981 1.824,18.834 1.716,18.575 C1.055,16.990 0.723,15.306 0.723,13.575 C0.723,6.355 6.607,0.484 13.839,0.484 L13.840,0.484 C21.070,0.484 26.951,6.355 26.961,13.575 C26.961,15.306 26.624,16.990 25.968,18.575 ZM24.549,8.596 L22.701,9.659 C22.599,9.720 22.486,9.745 22.378,9.745 C22.154,9.745 21.938,9.629 21.817,9.422 C21.640,9.111 21.744,8.715 22.054,8.539 L23.930,7.462 C23.934,7.458 23.942,7.458 23.947,7.453 C23.062,6.006 21.876,4.761 20.473,3.809 C20.456,3.856 20.438,3.903 20.413,3.950 L19.334,5.814 C19.213,6.022 18.997,6.138 18.773,6.138 C18.660,6.138 18.552,6.112 18.449,6.052 C18.137,5.870 18.034,5.478 18.211,5.168 L19.290,3.304 C19.320,3.252 19.359,3.210 19.403,3.166 C17.910,2.365 16.228,1.879 14.441,1.788 C14.468,1.861 14.485,1.938 14.485,2.020 L14.485,4.174 C14.485,4.531 14.195,4.820 13.838,4.820 C13.480,4.820 13.190,4.531 13.190,4.174 L13.190,2.020 C13.190,1.940 13.209,1.862 13.234,1.788 C11.453,1.879 9.771,2.369 8.277,3.166 C8.321,3.205 8.360,3.252 8.390,3.304 L9.469,5.168 C9.646,5.480 9.541,5.875 9.231,6.052 C9.128,6.112 9.015,6.138 8.908,6.138 C8.684,6.138 8.468,6.022 8.346,5.814 L7.268,3.950 C7.241,3.903 7.221,3.856 7.207,3.809 C5.805,4.761 4.618,6.006 3.738,7.452 C3.742,7.455 3.750,7.455 3.755,7.460 L5.623,8.537 C5.935,8.719 6.037,9.111 5.860,9.420 C5.739,9.627 5.523,9.743 5.299,9.743 C5.186,9.743 5.078,9.718 4.976,9.658 L3.128,8.594 C2.442,10.051 2.055,11.670 2.024,13.376 L3.979,13.376 C4.337,13.376 4.627,13.665 4.627,14.022 C4.627,14.379 4.337,14.668 3.979,14.668 L2.071,14.668 C2.166,15.701 2.395,16.709 2.757,17.683 L24.920,17.685 C25.282,16.711 25.511,15.703 25.606,14.670 L23.698,14.670 C23.340,14.670 23.050,14.381 23.050,14.024 C23.050,13.667 23.340,13.378 23.698,13.378 L25.653,13.378 C25.622,11.671 25.230,10.051 24.549,8.596 ZM13.839,15.055 C12.691,15.055 11.759,14.125 11.764,12.984 C11.764,12.067 12.363,11.294 13.192,11.024 L13.192,7.776 C13.192,7.420 13.482,7.130 13.839,7.130 C14.197,7.130 14.487,7.420 14.487,7.776 L14.487,11.024 C15.311,11.300 15.914,12.067 15.914,12.984 C15.914,14.125 14.982,15.055 13.839,15.055 Z"/>
+												</svg>
+											</div>
+											<div class="PointTitle">차곡차곡 쌓이는</div>
+											<div class="PointTitle_1">마일리지</div>
+										</div>
+									</div>
+									-->
+								</div>
+							</div>
+						</div>
+					
+				</div>
+			</div>
+			<!-- Nene Talk-->
+			<div class="TalkWrap ">
+				<div class="TalkTitle">
+					Nene’s SNS
+					<div class="SnsBox">
+						<span class="SnsList" onclick="window.open('https://www.instagram.com/nenechicken_official/')"><img src="./images/icon_instagram.svg"></span>
+						<span class="SnsList" onclick="window.open('https://www.youtube.com/channel/UCMEymWAglBpb7phxXGbmoHQ')"><img src="./images/icon_youtube.svg"></span>
+						<span class="SnsList" onclick="window.open('https://www.facebook.com/nenechicken4479')"><img src="./images/icon_facebook.svg"></span>
+						<span class="SnsList" onclick="window.open('https://x.com/yesneneofficial')"><img src="./images/icon_x.svg"></span>
+						<span class="SnsList" onclick="window.open('https://www.threads.net/@nenechicken_official')"><img src="./images/icon_Threads.svg"></span>
+						<span class="SnsList" onclick="window.open('https://www.tiktok.com/@nenechicken_official')"><img src="./images/icon_TikTok.svg"></span>
+					</div>
+				</div>
+				<div>
+				<div class="TalkListBox swiper">
+					<div class=" swiper-wrapper">
+						
+									<div class="TalkList swiper-slide Cpointer" onclick="window.open('https://www.instagram.com/reel/DgY7ewRTeJ8/?utm_source=ig_web_copy_link&cnvx=MzRlODBiNWFlZA==&avpt=MzRlODBiNWFlZA==', '_blank')">
+										<!--<div class="TImgbox"><img src="./images/"></div>
+											241203변경
+										-->
+										<div class="TImgbox"><img loading="lazy" src="./images/12월프로모션2026129_135331.png"></div>
+										<div class="TConbox">
+											<div class="TiconBox" style="display:none">
+												<span class="Ticon_L"></span>
+												<span class="Ticon_R"></span>
+												<span class="Ticon_U"></span>
+											</div>
+											<div class="LRbox" style="display:none">
+												<span>좋아요2918개</span>
+												<span class="Reply">댓글2718개</span>
+											</div>
+											<div class="Ttitle">12월, 네네치킨 앱에서 연말 혜택 3종 세트가 열립니다! 🍗🎁</div>
+											<div class="Ttag">
+												<span><p>
+   <span style="font-size: 12px;">#네네치킨 #12월이벤트 #네네어워드 #반마리증정 #룰렛이벤트</span>
+</p>
+</span>
+											</div>
+										</div>
+									</div>
+						
+									<div class="TalkList swiper-slide Cpointer" onclick="window.open('https://www.instagram.com/reel/DgKDTXTBEPY/?utm_source=ig_web_copy_link&knvt=MzRlODBiNWFlZA==&avpt=MzRlODBiNWFlZA==', '_blank')">
+										<!--<div class="TImgbox"><img src="./images/"></div>
+											241203변경
+										-->
+										<div class="TImgbox"><img loading="lazy" src="./images/내이모지야2026129_135148.png"></div>
+										<div class="TConbox">
+											<div class="TiconBox" style="display:none">
+												<span class="Ticon_L"></span>
+												<span class="Ticon_R"></span>
+												<span class="Ticon_U"></span>
+											</div>
+											<div class="LRbox" style="display:none">
+												<span>좋아요2918개</span>
+												<span class="Reply">댓글2718개</span>
+											</div>
+											<div class="Ttitle">Q. 나를 가장 잘 표현하는 이모지는?</div>
+											<div class="Ttag">
+												<span><p><span style="font-size: 12px;">#네네치킨 #오리엔탈파닭 #스노윙치킨 #쇼킹핫치킨</span></p>
+</span>
+											</div>
+										</div>
+									</div>
+						
+									<div class="TalkList swiper-slide Cpointer" onclick="window.open('https://www.instagram.com/reel/DgMoFtqSRZW/?utm_source=ig_web_copy_link&cnvx=MzRlODBiNWFlZA==&avpt=MzRlODBiNWFlZA==', '_blank')">
+										<!--<div class="TImgbox"><img src="./images/"></div>
+											241203변경
+										-->
+										<div class="TImgbox"><img loading="lazy" src="./images/네네가쏜다16탄모집2026129_133151.png"></div>
+										<div class="TConbox">
+											<div class="TiconBox" style="display:none">
+												<span class="Ticon_L"></span>
+												<span class="Ticon_R"></span>
+												<span class="Ticon_U"></span>
+											</div>
+											<div class="LRbox" style="display:none">
+												<span>좋아요2918개</span>
+												<span class="Reply">댓글2718개</span>
+											</div>
+											<div class="Ttitle">네네가쏜다 16탄 모집</div>
+											<div class="Ttag">
+												<span><p>
+   <span style="font-size: 12px;">#네네가쏜다 #16탄 #모집중</span>
+</p>
+</span>
+											</div>
+										</div>
+									</div>
+						
+									<div class="TalkList swiper-slide Cpointer" onclick="window.open('https://www.instagram.com/p/DgE2SxZj4gL/?utm_source=ig_web_copy_link&lqvp=MzRlODBiNWFlZA==&avpt=MzRlODBiNWFlZA==', '_blank')">
+										<!--<div class="TImgbox"><img src="./images/"></div>
+											241203변경
+										-->
+										<div class="TImgbox"><img loading="lazy" src="./images/네네가쏜다15탄후기_12026129_132930.png"></div>
+										<div class="TConbox">
+											<div class="TiconBox" style="display:none">
+												<span class="Ticon_L"></span>
+												<span class="Ticon_R"></span>
+												<span class="Ticon_U"></span>
+											</div>
+											<div class="LRbox" style="display:none">
+												<span>좋아요2918개</span>
+												<span class="Reply">댓글2718개</span>
+											</div>
+											<div class="Ttitle">네네가쏜다 15탄 후기</div>
+											<div class="Ttag">
+												<span><p>
+   <span style="font-size: 12px;">#네네가쏜다 #15탄 #현장스케치</span>
+</p>
+</span>
+											</div>
+										</div>
+									</div>
+						
+									<div class="TalkList swiper-slide Cpointer" onclick="window.open('https://www.instagram.com/reel/Dfy4Hg1hqP_/?utm_source=ig_web_copy_link&dmpr=MzRlODBiNWFlZA==&avpt=MzRlODBiNWFlZA==', '_blank')">
+										<!--<div class="TImgbox"><img src="./images/"></div>
+											241203변경
+										-->
+										<div class="TImgbox"><img loading="lazy" src="./images/마늘치킨_인스타2026129_132737.png"></div>
+										<div class="TConbox">
+											<div class="TiconBox" style="display:none">
+												<span class="Ticon_L"></span>
+												<span class="Ticon_R"></span>
+												<span class="Ticon_U"></span>
+											</div>
+											<div class="LRbox" style="display:none">
+												<span>좋아요2918개</span>
+												<span class="Reply">댓글2718개</span>
+											</div>
+											<div class="Ttitle">기운 없을 땐 네네마늘치킨 🧄🍗</div>
+											<div class="Ttag">
+												<span><p>#네네치킨 #마늘치킨 #네네마늘치킨&nbsp;</p>
+</span>
+											</div>
+										</div>
+									</div>
+						
+									<div class="TalkList swiper-slide Cpointer" onclick="window.open('https://www.instagram.com/p/DfOkwiGD6Ps/?utm_source=ig_web_copy_link&cplk=MzRlODBiNWFlZA==&srtk=MzRlODBiNWFlZA==', '_blank')">
+										<!--<div class="TImgbox"><img src="./images/"></div>
+											241203변경
+										-->
+										<div class="TImgbox"><img loading="lazy" src="./images/이벤트320261116_104420.png"></div>
+										<div class="TConbox">
+											<div class="TiconBox" style="display:none">
+												<span class="Ticon_L"></span>
+												<span class="Ticon_R"></span>
+												<span class="Ticon_U"></span>
+											</div>
+											<div class="LRbox" style="display:none">
+												<span>좋아요2918개</span>
+												<span class="Reply">댓글2718개</span>
+											</div>
+											<div class="Ttitle"> [11월 프로모션] 네네치킨 × 에어텔닷컴 추첨 이벤트 ✈️</div>
+											<div class="Ttag">
+												<span><p>#네네치킨 #에어텔닷컴 #여행이벤트 #해외여행응모이벤트</p>
+</span>
+											</div>
+										</div>
+									</div>
+						
+									<div class="TalkList swiper-slide Cpointer" onclick="window.open('https://www.instagram.com/p/DfOkgLLD7wz/?utm_source=ig_web_copy_link&obrf=MzRlODBiNWFlZA==&srtk=MzRlODBiNWFlZA==', '_blank')">
+										<!--<div class="TImgbox"><img src="./images/"></div>
+											241203변경
+										-->
+										<div class="TImgbox"><img loading="lazy" src="./images/이벤트120261116_104300.png"></div>
+										<div class="TConbox">
+											<div class="TiconBox" style="display:none">
+												<span class="Ticon_L"></span>
+												<span class="Ticon_R"></span>
+												<span class="Ticon_U"></span>
+											</div>
+											<div class="LRbox" style="display:none">
+												<span>좋아요2918개</span>
+												<span class="Reply">댓글2718개</span>
+											</div>
+											<div class="Ttitle"> [11월 프로모션] 매주 수/금요일 치킨 전 메뉴 7천원 할인!</div>
+											<div class="Ttag">
+												<span><p>#네네치킨 #11월 #치킨할인 #7000원할인</p>
+</span>
+											</div>
+										</div>
+									</div>
+						
+									<div class="TalkList swiper-slide Cpointer" onclick="window.open('https://www.instagram.com/p/DfOkbSMj2Oe/?utm_source=ig_web_copy_link&mdxt=MzRlODBiNWFlZA==&srtk=MzRlODBiNWFlZA==', '_blank')">
+										<!--<div class="TImgbox"><img src="./images/"></div>
+											241203변경
+										-->
+										<div class="TImgbox"><img loading="lazy" src="./images/이벤트220261116_104154.png"></div>
+										<div class="TConbox">
+											<div class="TiconBox" style="display:none">
+												<span class="Ticon_L"></span>
+												<span class="Ticon_R"></span>
+												<span class="Ticon_U"></span>
+											</div>
+											<div class="LRbox" style="display:none">
+												<span>좋아요2918개</span>
+												<span class="Reply">댓글2718개</span>
+											</div>
+											<div class="Ttitle"> [11월 프로모션] 3천원 / 5천원 할인 쿠폰이 더!</div>
+											<div class="Ttag">
+												<span><p>
+   <span style="color: #0c1014; font-family: -apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Roboto, Helvetica, Arial, sans-serif; font-size: 14px; background-color: #ffffff;">#네네치킨 #11월 #치킨할인</span>
+</p>
+</span>
+											</div>
+										</div>
+									</div>
+						
+									<div class="TalkList swiper-slide Cpointer" onclick="window.open('https://www.instagram.com/reel/Dfq8t28PlzR/?utm_source=ig_web_copy_link&mdxt=MzRlODBiNWFlZA==&srtk=MzRlODBiNWFlZA==', '_blank')">
+										<!--<div class="TImgbox"><img src="./images/"></div>
+											241203변경
+										-->
+										<div class="TImgbox"><img loading="lazy" src="./images/스트레스받을시해결절차20261116_101329.png"></div>
+										<div class="TConbox">
+											<div class="TiconBox" style="display:none">
+												<span class="Ticon_L"></span>
+												<span class="Ticon_R"></span>
+												<span class="Ticon_U"></span>
+											</div>
+											<div class="LRbox" style="display:none">
+												<span>좋아요2918개</span>
+												<span class="Reply">댓글2718개</span>
+											</div>
+											<div class="Ttitle">[공지] 스트레스 발생 시 해결 절차 안내</div>
+											<div class="Ttag">
+												<span>#네네치킨 #오리엔탈파닭 #스트레스해결법</span>
+											</div>
+										</div>
+									</div>
+						
+									<div class="TalkList swiper-slide Cpointer" onclick="window.open('https://www.instagram.com/reel/DfGdceNh604/?utm_source=ig_web_copy_link&obrf=MzRlODBiNWFlZA==&srtk=MzRlODBiNWFlZA==', '_blank')">
+										<!--<div class="TImgbox"><img src="./images/"></div>
+											241203변경
+										-->
+										<div class="TImgbox"><img loading="lazy" src="./images/Artboard1copy20261116_100044.png"></div>
+										<div class="TConbox">
+											<div class="TiconBox" style="display:none">
+												<span class="Ticon_L"></span>
+												<span class="Ticon_R"></span>
+												<span class="Ticon_U"></span>
+											</div>
+											<div class="LRbox" style="display:none">
+												<span>좋아요2918개</span>
+												<span class="Reply">댓글2718개</span>
+											</div>
+											<div class="Ttitle">네네가쏜다 15탄 모집</div>
+											<div class="Ttag">
+												<span><p>#네네가쏜다 #15탄 #11월모집중</p>
+</span>
+											</div>
+										</div>
+									</div>
+						
+					</div>
+				</div></div>
+				<div class="swiper-navigation">
+					<div class="widget-prev Tprev"><img src="./images/icon_left.svg"></div>
+					<div class="widget-next Tnext"><img src="./images/icon_right.svg"></div>
+				</div>
+			</div>
+		</div>
+		<!--== 창업문의하기 - 모바일에서만 노출====-->
+		
+			<div class="moBrand">
+				<div class="BBak"></div>
+				<div class="Brandtxt">
+					<div><img src="/images/weare_img_w.svg"></div>
+					<div class="Txt">
+						겉바속촉의 맛있는 네네치킨과<br>
+						함께하실 예비 점주님을 모십니다.
+					</div>
+					<div class="btnBox"onclick="window.open('/Brand_Startup.asp')">
+						<div class="TxtBtn">
+						창업문의하기<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10px" height="15px">
+								<path fill-rule="evenodd" fill="#fff" d="M9.230,7.750 L2.159,14.821 L0.744,13.407 L6.402,7.750 L0.744,2.093 L2.159,0.679 L7.816,6.336 L7.816,6.336 L9.230,7.750 Z"></path>
+							</svg>
+						</div>
+					</div>
+				</div>
+			</div>
+		
+	</div>
+<!--====== 메인페이지 - 쿠폰 플로팅 배너 =============-->	
+
+
+<!--== 쿠폰다운로드==-->
+<div class="CDownPOP" style="display:none">
+
+<!--====== FOOTER ============================-->	
+
+	</div>
+
+	<!--== Footer Box ============================-->
+		<div class="FooterWrap">
+			<div class="FooterBox">
+				<div class="FBox1">
+					<!--== 로고 ===-->		
+					<div class="FooterList">
+						<img src="/images/NENE_Logo_w.svg" class="Footerlogo" >
+						<div class="FcopyTitle">
+							COPYRIGHT 2024 BY <span class="color">NENECHICKEN</span>.
+							<Br>ALL RIGHTS RESERVED.
+						</div>
+						<div class="LanguageTitle">
+							<span class="tit">회사소개</span>
+							
+							<div class="LanguageBtn">
+								<span onclick="window.open('/Brand_Index.asp')">KOR</span>
+								<span class="line"></span>
+								<span onclick="window.open('/BrandEN_Index.asp')">ENG</span>
+							</div>
+							
+						</div>
+					</div>
+					<!--== 메뉴 === -->
+					<div class="FooterList">
+						 <div class="FooterMenuBox">
+							<div class="FMenuBox">
+								<span class="FMenu" onclick="LOADINGON(); location.href='/home_law.asp'">이용약관</span>
+								<span class="FMenu" onclick="LOADINGON(); location.href='/home_locationLaw.asp'">위치정보이용약관</span>
+								<!--<span class="FMenu font" onclick="location.href='/home_videoLaw.asp'">영상정보처리기기 운영관리 방침 </span> -->
+							</div>
+							<div class="FMenuBox">
+								<span class="FMenu" onclick="LOADINGON(); location.href='/home_privacy.asp'">개인정보처리방침</span>
+								<!--<span class="FMenu" onclick="location.href='/home_locationprivacy.asp'">개인위치정보처리방침 </span>-->
+								<span class="FMenu" onclick="LOADINGON(); location.href='/home_email.asp'">이메일무단수집거부</span>
+							 </div>
+						 </div>
+					</div>
+				</div>
+				<div class="FBox2">
+					<!--== 회사정보 === -->
+					<div class="FooterinfoBox">
+						<div class="FinfoBox">
+							<div class="Finfoicon">
+								<img src="/images/icon_footer_1.svg">
+							</div>
+							<div class="FinfoAdss">
+								서울특별시 도봉구 노해로 391 <Br>
+								네네빌딩 (우) 01415    
+								<div class="MapBtn">
+									<div class="Mbtn" onclick="location.href='/home_directions.asp'">
+										<span class="Mtitle">오시는길</span>
+										<img src="/images/icon_subLeft_w.svg" style="width:14px">
+									</div>
+								</div>
+							</div>
+						</div>
+						<div class="FinfoBox">
+							<div class="Finfoicon">
+								<img src="/images/icon_footer_3.svg">
+							</div>
+							<div class="FinfoCompany">
+								<div class="CtitleBox"><span class="Ctitle">상호명</span>(주)혜인식품</div>
+								<div class="CtitleBox"><span class="Ctitle">사업자등록번호</span>127-81-96998</div>
+								<div class="CtitleBox"><span class="Ctitle">대표자</span>현광식</div>
+								<div class="CtitleBox"><span class="Ctitle">통신판매업신고</span>제2021-서울도봉-1660호</div>
+								<div class="CtitleBox" onclick="WebMove('https://www.ftc.go.kr/bizCommPop.do?wrkr_no=1278196998')">
+									<span class="link">사업자 정보확인<img src="/images/icon_subLeft_w.svg" style="width: 10px;margin-left: 5px;"></span>
+								</div>
+								<div class="CtitleBox"><span class="Ctitle">호스팅서비스 사업자</span>(주)더블에스텍</div>
+							</div>
+						</div>
+					</div>
+					<div class="FooterinfoBox">
+						<div class="FinfoBox1">
+							<div class="FinfoCallBox">
+								<div class="Finfoicon">
+									<img src="/images/icon_footer_4.svg" style="width:17px">
+								</div>
+								<div class="FinfoCallCenter">
+									<div class="CtitleBox">
+										<span class="Ctitle">고객센터</span>02-930-6665 
+									</div>
+									<div class="CtitleBox">
+										<span class="Ctitle">업무시간</span>09 ~ 18시 
+										<span class="Ctitle">/ 점심시간</span>12 ~ 13시 
+									</div>
+								</div>
+							</div>
+							<div class="FinfoCallBox" style="align-items: center;">
+								<div class="Finfoicon">
+									<img src="/images/icon_footer_5.svg" style="width:17px">
+								</div>
+								<div class="FinfoEmail">
+									cs@nenechicken.com 
+								</div>
+							</div>
+							<!-- QUSTIONALERT();-->
+							<div class="FinfoCallBox">
+								<span class="FQustion" onclick="LOADINGON(); location.href='/home_qustion.asp'">1:1 문의</span>
+							</div>
+						</div>
+						<div class="FinfoBox" style="display:none">
+							<!-- <div class="FinfoOicon">
+								<img src="/images/icon_footer_2.svg">
+							</div> -->
+							<div class="FinfoTel2">
+								<span class="Ttitle">전화주문</span>
+								<span class="TelNumber">1599-4479</span>
+							</div>
+						</div>
+					</div>
+
+
+				</div>
+			</div>
+		</div>
+		
+		<!--== 모바일 하단 고정메뉴 =================-->
+		<!-- 전체메뉴(ADDMENU) 버튼은 상단 헤더 장바구니 옆으로 이동함 (inc/home_header_contents.asp .MenuaddBtn 참고).
+		     대신 이 자리에 가운데 강조 "주문하기" 버튼을 넣어서 4개 탭 + 중앙 버튼(총 5개) 구성으로 바꿈 -->
+		<div class="footer_menu">
+			<div class="menuWrap">
+				<div class="fmenu" data-track-type="FOOTER" data-track-key="MENU" data-track-name="메뉴" onclick="LOADINGON(); location.href='/home_menu.asp'">
+					<span class="f_icon">
+						<img src="/images/icon/footer_menu1.svg">
+					</span>
+					메뉴
+				</div>
+				<div class="fmenu" data-track-type="FOOTER" data-track-key="COUPON" data-track-name="쿠폰사용" onclick="LOADINGON(); location.href='/home_Ecoupon.asp'">
+					<span class="f_icon">
+						<img src="/images/icon/footer_menu5.svg">
+					</span>
+					쿠폰사용
+				</div>
+				<div class="fmenu fmenu-order" data-track-type="FOOTER" data-track-key="ORDER" data-track-name="주문" onclick="OrderType();">
+					<span class="f_icon_order">
+						<img src="/images/NENE_Logo_w.svg">
+						<em>주문</em>
+					</span>
+				</div>
+				<div class="fmenu" data-track-type="FOOTER" data-track-key="GIFT" data-track-name="선물하기" onclick="LOADINGON(); location.href='/daou/home_GiftCoupon.asp'">
+					<span class="f_icon">
+						<img src="/images/icon/footer_menu3_n.svg">
+					</span>
+					선물하기
+				</div>
+				<div class="fmenu" data-track-type="FOOTER" data-track-key="SHOP" data-track-name="매장" onclick="LOADINGON(); location.href='/home_shop.asp'">
+					<span class="f_icon">
+						<img src="/images/icon/footer_menu2.svg">
+					</span>
+					매장
+				</div>
+			</div>
+		</div>
+		<!--== 주문하기 (배달,포장)선택 팝업 =================-->
+		<div id="OrderSpop_fiex" style="display: none;"></div>
+		<div class="OrderSpop" style="display: none;">
+			<div class="SelectWrap">
+				<div class="OSColse" onclick="OrderCOLSE();">
+					<img src="/images/icon_popclose.svg">
+				</div>
+				<div class="titleBox">
+					<div class="mtxt">100% 국내산 닭고기 <br>맛있는 네네치킨</div>
+					<div class="stxt">배달/포장을 선택해주세요</div>
+				</div>
+				<div class="OrderType">
+					<div class="TypeBox" onclick="LOADINGON(); location.href='/home_order_Delivery.asp'">
+						<div class="imgBox"><img src="/images/icon_delivery.svg"></div>
+						<div class="flexT">
+							<div class="OT_title">
+								<div class="tBox" >
+									<div style="flex:1">
+										<span class="PStype">배달</span>주문
+									</div>
+									<span class="ticon"><img src="/images/icon_subLeft.svg" style="width:20px"></span>
+								</div>
+							</div>
+							<!--<div class="OT_Stitle">원하는 곳에서 받아 보세요</div>-->
+						</div>
+					</div>
+					<div class="TypeBox" onclick="LOADINGON(); location.href='/home_order_Takeout.asp'">	
+						<div class="imgBox"><img src="/images/icon_takeout.svg"></div>
+						<div class="flexT">
+							<div class="OT_title">
+								<div class="tBox" >
+									<div style="flex:1">
+										<span class="PStype">포장</span>주문
+									</div>
+									<span class="ticon"><img src="/images/icon_subLeft.svg" style="width:20px"></span>
+								</div>
+							</div>
+							<!--<div class="OT_Stitle">방문포장 <br>2,000원 할인!<span class="italic">!</span></div>-->
+						</div>
+					</div>
+				</div>
+			</div>
+		</div>
+
+		<!--== 출석체크 팝업 ==-->
+		<div id="AbcheckPop_fiex" style="display: none;"></div>
+		<div class="AbcheckPop ani-slidePOP">
+			<div class="ab-modal">
+				<span class="ab-modal-x" id="ab-modal-close" onclick="AbcheckCOLSE();">
+					<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="20px" height="19px" viewBox="0 0 20 19">
+					<path fill-rule="evenodd"  fill="rgb(69, 69, 69)"
+					 d="M19.166,14.724 L13.871,9.451 L19.252,4.092 C19.912,3.434 19.920,2.376 19.271,1.729 L18.094,0.557 C17.444,-0.090 16.382,-0.081 15.722,0.576 L10.341,5.935 L5.046,0.661 C4.397,0.014 3.334,0.022 2.674,0.680 L1.478,1.871 C0.818,2.528 0.810,3.586 1.459,4.234 L6.754,9.507 L1.374,14.866 C0.714,15.523 0.706,16.581 1.355,17.229 L2.532,18.401 C3.182,19.048 4.244,19.039 4.904,18.382 L10.284,13.023 L15.579,18.297 C16.229,18.944 17.292,18.935 17.952,18.278 L19.147,17.087 C19.807,16.429 19.816,15.371 19.166,14.724 Z"/>
+					</svg>
+				</span>
+				<div class="ab-modal-stamp">
+					<svg xmlns="http://www.w3.org/2000/svg" width="140" height="140" viewBox="0 0 160 160">
+						<circle cx="80" cy="80" r="75" fill="none" stroke="#ff5765" stroke-width="5"/>
+						<circle cx="80" cy="80" r="65" fill="none" stroke="#ff5765" stroke-width="2"/>
+						<text x="55" y="36" text-anchor="middle" font-size="13" fill="#ff5765" transform="rotate(-22,55,36)">★</text>
+						<text x="80" y="32" text-anchor="middle" font-size="13" fill="#ff5765">★</text>
+						<text x="105" y="36" text-anchor="middle" font-size="13" fill="#ff5765" transform="rotate(22,105,36)">★</text>
+						<line x1="22" y1="50" x2="138" y2="50" stroke="#ff5765" stroke-width="1.2"/>
+						<text x="80" y="87" text-anchor="middle" font-size="26" font-weight="900" fill="#ff5765" font-family="'Noto Sans KR', Arial, sans-serif" letter-spacing="2">출석완료</text>
+						<line x1="22" y1="110" x2="138" y2="110" stroke="#ff5765" stroke-width="1.2"/>
+						<text x="55" y="130" text-anchor="middle" font-size="13" fill="#ff5765" transform="rotate(22,55,130)">★</text>
+						<text x="80" y="137" text-anchor="middle" font-size="13" fill="#ff5765">★</text>
+						<text x="105" y="130" text-anchor="middle" font-size="13" fill="#ff5765" transform="rotate(-22,105,130)">★</text>
+					</svg>
+				</div>
+				<div class="ab-modal-text">
+					<div class="ab-modal-title"><span id="consecutiveDays">7일</span> 출석 시</div>
+					<div class="ab-modal-title2"><span id="rewardText">5000원 할인쿠폰</span> 증정!</div>
+				</div>
+				<div class="ab-modal-badge">
+					<div class="ab-modal-badge-item">
+						<div class="ab-modal-badge-num" id="user_days">6일</div>
+						<div class="ab-modal-badge-label">현재 출석 일수</div>
+					</div>
+					<div class="ab-modal-badge-item">
+						<div class="ab-modal-badge-num" style="color:#ff5765;" id="consecutiveDays_end">1일</div>
+						<div class="ab-modal-badge-label">혜택까지 남음</div>
+					</div>
+				</div>
+			</div>
+		</div>
+
+		<!--== 창업문의 floating=================-->
+		
+			<div class="floating">
+				<div class="floating_inner">
+					<span class="Ftlose" onclick="JAVESCRIPT:FLOATINGCLOSE();">
+						<img src="/images/icon_ftlose.svg">
+					</span>
+					<div class="Ftimg"><img src="/images/icon/floating_img.svg"></div>
+					<div class="Ftcon"  onclick="window.open('/Brand_Startup.asp')">창업문의</div>
+				</div>
+			</div>
+		
+		<!--== 최상단 버튼 ========================-->
+		<div id="btnTop" style="display: none;">
+			<img src="/images/icon_up.svg">
+		</div>
+		<!--== Popup Box ============================-->
+		<div id="Popup_fiex" style="display:none"></div>
+		<div class="PopupBox" style="display:none">
+		
+		</div>
+		<!--== Popup Sub Box ============================-->
+		<div id="Popup_fiex_sub" style="display:none"></div>
+		<div class="PopupBoxSub" style="display:none"></div>
+		<!--== LSMPOP Box ============================-->
+		<div class="LSMPOP" style="display:none"></div>
+		<!--== Loding Bar ============================-->
+		<div id="loadingBox" style="display:none">
+			<div class="loading">
+				<img src="/images/homeloading_new.gif">
+			</div>
+		</div>
+		<!--=========================================-->
+	 </body>
+</html>
+
+<script type="text/javascript">
+
+	$(document).ready(function(){
+		
+		console.log('203');
+
+		//== 모바일 Menu 열기 ============
+		$(".ADDMENU").click(function(){
+			$(".AddMenuBak").addClass("on");
+			$(".AddMenu").addClass("on");
+			$("body").addClass("fixed_m");
+
+		});
+
+		//== 모바일 Menu 닫기 ============
+		$(".AddmenuClose, .AddMenuBak").click(function(){
+			$(".AddMenu").removeClass("on");
+			$("body").removeClass("fixed_m");
+			$(".AddMenuBak").removeClass("on");
+			
+		});
+
+		//상단이동 버튼
+		$('#btnTop').click(function(){
+			$( 'html, body' ).animate( { scrollTop : 0 }, 400 );
+			return false;
+		});
+
+	});
+
+	//== resize Banner Swiper ===
+	 $(window).on('resize', function(){
+		$(".AddMenu").removeClass("on");
+		$("body").removeClass("fixed_m");
+		$(".AddMenuBak").removeClass("on");
+	 });    
+
+	//상단이동 버튼 노출
+	$( window ).scroll(function() {
+		var scrollTop = $(window).scrollTop();
+		if(scrollTop >= 100){
+			//alert('yes');
+			$('#btnTop').css('display','');
+			$("#CFloating").addClass('bottomC');
+		}else{
+			//alert('nono');
+			$('#btnTop').css('display','none');
+			$("#CFloating").removeClass('bottomC');
+		};	
+	});
+
+	function LOADINGON(){
+		$("#loadingBox").css('display','');
+		$("body").addClass('fixed');	
+	}
+
+	function LOADINGOFF(){
+		$("#loadingBox").css('display','none');
+		$("body").removeClass('fixed');
+	}
+	function FLOATINGCLOSE(){
+		$(".floating").hide();
+	}
+
+	// 모바일 푸터 사용안함 처리
+	function Footerdisplay(){	
+		var awidth = $(window).width();
+		if (awidth < 768){
+			$(".FooterWrap").addClass('Fdisplay');
+
+		}else{
+			$(".FooterWrap").removeClass('Fdisplay');
+		}
+	}	
+
+	// 모바일 상단 탭 사용안함 처리
+	function Motabdisplay(){	
+		var awidth = $(window).width();
+		if (awidth < 768){
+			$(".HMainBox").addClass('Tdisplay');
+
+		}else{
+			$(".HMainBox").removeClass('Tdisplay');
+		}
+	}
+	
+	function FOOTERMENU(TYPE){
+		//LOADINGON();
+		if (TYPE="GIFT")
+		{
+			location.href="/daou/home_GiftCoupon.asp"
+		}
+	}
+
+</script>
+
+<!--====== HOMEPAGE POP ============================-->	
+
+<script>
+	<!--
+		//== 페이지 로드 후 ==================
+		$(document).ready(function(){
+			var awidth = $(window).width();
+			var cookie = getCookie("webPopup");
+			if (cookie === "hidden") {
+				WEBPOPCLOSE();
+			}
+
+			//== 모바일 배너  ===========
+			var PopBannerSwiper = new Swiper(".PopBn", {
+				slidesPerView:1,
+				loop : true,
+			autoplay:{delay:5000},
+			speed :1000,
+				pagination: {
+					el: '.swiper-pagination',
+					type: 'bullets',
+				  },
+			});
+
+			IMGCHANGE();
+			
+			if (awidth < 768){
+				imgResize();
+			}
+		});
+
+		//== resize ===========================
+		 $(window).on('resize', function(){
+			IMGCHANGE();
+			var awidth = $(window).width();
+			$(".webPopup").css('height','');
+			$(".PopWrap").css('height','');
+			$(".imgContent").css('height','');
+			if (awidth < 768){
+				imgResize();
+			}
+		 }); 
+
+		//== resize ===========================
+		function IMGCHANGE(){
+			var awidth = $(window).width();
+			if (awidth < 768){
+				if ($('.webPopup').is(':visible') == false) {
+					//안보여
+					$("body").removeClass('fixed');
+				} else {
+					//보여	
+					$("body").addClass('fixed');
+				}
+				$(".PmoImg").css('display','');
+				$(".PpcImg").css('display','none');
+
+			}else{
+				//pc는 무조건 스크롤 풀기
+				$("body").removeClass('fixed');
+				$(".PmoImg").css('display','none');
+				$(".PpcImg").css('display','');
+
+			}
+		}
+
+
+		//== POP 닫기 ======================
+		function WEBPOPCLOSE(X){
+			$("#webPopup"+X).css('display','none');
+			$("body").removeClass('fixed');
+		}
+
+		// 쿠키 설정 함수
+		function setCookie(name, value, days) {
+
+			var expires = "";
+			if (days) {
+				var date = new Date();
+				date.setTime(date.getTime() + (days * 24 * 60 * 60 * 1000));
+				//date.setTime(date.getTime() + (days * 60 * 1000)); // 1분 
+				expires = "; expires=" + date.toUTCString();
+			}
+			document.cookie = name + "=" + (value || "") + expires + "; path=/";
+		}
+
+		// 쿠키 가져오기 함수
+		function getCookie(name) {
+			var nameEQ = name + "=";
+			var ca = document.cookie.split(';');
+			for (var i = 0; i < ca.length; i++) {
+				var c = ca[i];
+				while (c.charAt(0) == ' ') c = c.substring(1, c.length);
+				if (c.indexOf(nameEQ) == 0) return c.substring(nameEQ.length, c.length);
+			}
+			return null;
+		}
+
+		// 팝업 닫기 및 하루 열지 않기 기능
+		function TODAYCLOSE(X) {
+			setCookie("webPopup"+X , "hidden", 1); // 1일 동안 유효한 쿠키 설정
+			WEBPOPCLOSE(X);
+		}
+
+		function MARKETING(TYPE){
+			$("#marketing_YN").val(TYPE);
+
+			//location.href="SIGN_STORESERCH_AJAX.asp";
+			var string = $("form[name=marketingFrm]").serialize();
+			$.ajax({
+				type: "POST",
+				url: "/process/marketing_update.fuse",
+				data:string ,
+				dataType: "TEXT",
+				timeout: 10000,
+				success: function(msg){
+					$(".webPopup1").css('display','none');
+					$("body").removeClass('fixed');
+				} ,error: function(msg) {
+					alert('인터넷 연결회선이 불안정합니다. 관리자에게 문의해 주세요.');
+
+				}
+			});
+		}
+
+		
+	function imgResize(){
+		
+		var agent = navigator.userAgent.toLowerCase();
+		var windowSize = $( window ).height();
+		var	Fbtn = $(".popFbtn").innerHeight();
+		
+		//IOS일때 다르게 
+		if( agent.indexOf('iphone') > -1 || agent.indexOf('ipad') > -1  || agent.indexOf('ipod') > -1  ) {		
+			var	WSize = windowSize - 20  ;	
+		}else{
+			var	WSize = windowSize - Fbtn  ;
+		}
+	
+		$(".webPopup").css('height', '' + windowSize + "px");
+		$(".PopWrap").css('height','' + WSize  + "px");
+		$(".imgContent").css('height','' + WSize  + "px");
+	}
+	-->
+</script>
+<style>
+	.swiper{height: 100% !important;}
+	.swiper-pagination {padding: 10px;}
+	.swiper-pagination-bullet {width: 13px;height: 13px;background-color: #fff;opacity: 0.5;}
+	.swiper-pagination-bullet-active {opacity: 1;}
+	.popimgBox {width: 570px; height: 640px;background-size: 100% !important;background-repeat: no-repeat !important;}
+
+	.PmoImg{width: 100%;height: 100%;background-size: cover !important;background-position: center center !important;background-repeat: no-repeat;}
+
+	/*background-position: center  !important;*/
+</style>
+<!--=====================================
+	웹      - 로그인 후 팝업 미노출
+	모바일 웹 - 로그인 후 팝업 노출, 링크 연결 x
+	앱      - 로그인 후 팝업 노출, 링크 연결 x
+=====================================-->
+
+
+
+<!---->
+<!-- <div class="webPopup1 " style="display:none;">
+	<div class="PopWrap">
+		<div class="PopCon">
+			<div style="text-align:center;"><img src="/images/NENE_Logo.svg"></div>
+			<div class="Mpopcon">
+				<div style="display: flex;justify-content: center;">
+					<span class="Mtitle">마케팅 활용 동의(선택)</span>
+				</div>
+				<div class="Mconts">
+					[개인정보 보호법] 제 22조 4항(동의를 받는 방법)에 근거하여, ㈜혜인식품에서 제공하는 이벤트 및 서비스 안내 등 광고성 정보를 받으시려면 마케팅 및 광고 활용에 동의하여 주시기 바랍니다.<br><br>
+					1. 수집목적<br>
+					가. 회사 상품 및 서비스 추천, 프로모션 이벤트 정보 제공<br><br>
+					2. 수집항목<br>
+					이름, 이메일, 휴대폰전화번호<br><br>
+					3. 보유기간<br>
+					회원탈퇴 및 계약 종료 시, 목적 달성 후 즉시 파기<br><br>
+					※ 귀하는 마케팅 및 광고 활용에 동의하지 않을 권리가 있으며, 동의를 거부할 경우에는 회사 상품 및 서비스 추천, 프로모션 이벤트 정보 제공 서비스 이용에 제한될 수 있습니다.
+				</div>
+			</div>
+		</div>
+		<div class="popFbtn">
+			<form name="marketingFrm" id="marketingFrm" method="post">
+				<input type="hidden" id="marketing_YN" name="marketing_YN">
+			</form>
+
+			<div class="Fbox" onclick="JAVASCRIPT:MARKETING('N');"> 미동의</div>
+			<div class="Fbox" onclick="JAVASCRIPT:MARKETING('Y');" >동의</div>
+		</div>
+	</div>
+</div> -->

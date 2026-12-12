@@ -857,11 +857,7 @@ async fn select_sources_due(
     .fetch_all(pool)
     .await
     .context("failed to select intake sources")?;
-    let ids: Vec<Uuid> = sources
-        .iter()
-        .filter(|s| s.door_id.is_some())
-        .map(|s| s.candidate_id)
-        .collect();
+    let ids: Vec<Uuid> = sources.iter().map(|s| s.candidate_id).collect();
     if !ids.is_empty() {
         let scopes = super::doors::job::scopes_for(pool, &ids).await?;
         for source in sources.iter_mut() {

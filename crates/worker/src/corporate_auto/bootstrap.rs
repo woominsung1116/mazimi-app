@@ -105,6 +105,54 @@ pub enum Scope {
     /// audience gate is replaced by a discount cue in the fact's own
     /// sentence; every other guard of [`extract_offer`] still applies.
     Brand(BrandScope),
+    /// The points membership of one brand: what a purchase earns and how
+    /// points are spent ([`membership_line_facts`]), on a line that names
+    /// the brand. The audience gate is replaced by that binding; every
+    /// other guard of [`extract_offer`] still applies.
+    Membership(MembershipScope),
+}
+
+/// The brands a membership page is read for.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct MembershipScope {
+    /// The brands of the source's programme: display name and normalised
+    /// names ([`super::doors::registry::normalize`]). Data, never code.
+    pub brands: Vec<MembershipBrand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct MembershipBrand {
+    pub brand_id: uuid::Uuid,
+    pub name: String,
+    pub names: Vec<String>,
+}
+
+impl MembershipScope {
+    /// The one brand of the scope `text` names, by its longest name; `None`
+    /// when it names none or more than one.
+    fn named_in(&self, text: &str) -> Option<&MembershipBrand> {
+        let text = super::doors::registry::normalize(text);
+        let mut named = self.brands.iter().filter(|brand| {
+            brand
+                .names
+                .iter()
+                .any(|name| !name.is_empty() && text.contains(name.as_str()))
+        });
+        let first = named.next()?;
+        named.next().is_none().then_some(first)
+    }
+}
+
+/// The fact kinds of a points membership.
+pub const MEMBERSHIP_KINDS: &[&str] = &["accrual_percent", "point_use_unit", "point_use_min"];
+
+/// Whether `offer` is a points membership (its facts are of
+/// [`MEMBERSHIP_KINDS`]).
+pub fn is_membership(offer: &Offer) -> bool {
+    offer
+        .facts
+        .iter()
+        .any(|fact| MEMBERSHIP_KINDS.contains(&fact.kind))
 }
 
 /// The door's brand and the issuers a fact may name as its sponsor.
@@ -1289,10 +1337,92 @@ fn brand_line_facts(line: &Line) -> LineRead {
     read
 }
 
+/// A points cue a membership line must carry at all.
+static POINTS_CUE: LazyLock<Regex> = LazyLock::new(|| re(r"적립|단위로|보유\s*시"));
+/// The rate is what a purchase earns: `0.5% 적립`, `0.1%가 CJ ONE 포인트로
+/// 적립`, `0.1% (1,000원당 1P) 적립`. Nothing but the points' own name or a
+/// parenthesis may stand between the rate and the cue.
+static ACCRUAL_AFTER: LazyLock<Regex> = LazyLock::new(|| {
+    re(
+        r"^\s*(?:\([^)]{0,30}\)\s*)?(?:[가를이은는]\s*)?(?:[A-Za-z가-힣. ]{0,20}?포인트(?:로|가|를)?\s*)?적립",
+    )
+});
+/// `10P 단위로 사용`, `10포인트 단위로 현금처럼 사용`.
+static USE_UNIT_AFTER: LazyLock<Regex> =
+    LazyLock::new(|| re(r"^\s*단위로\s*(?:[가-힣]{1,6}\s*)?사용"));
+/// `1,000P 이상 보유 시`.
+static USE_MIN_AFTER: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*이상\s*보유"));
+/// A multiple of the usual rate (`최대 100배 적립`) is a promotion, never the rate.
+static MULTIPLE: LazyLock<Regex> = LazyLock::new(|| re(r"\d\s*배"));
+
+/// Membership scope's reader of one line that names exactly one brand of
+/// the scope: the rate a purchase earns (a percent bound to 적립, no upper
+/// bound, no multiple, no discount in its clause), the unit points are
+/// spent in and the balance spending needs, each outside link text.
+fn membership_line_facts(line: &Line, scope: &MembershipScope) -> LineRead {
+    let mut read = LineRead::default();
+    let text = line.text.as_str();
+    if !POINTS_CUE.is_match(text) || scope.named_in(&line.without_links()).is_none() {
+        return read;
+    }
+    for (start, end) in sentence_spans(text) {
+        let sentence = &text[start..end];
+        for (offset, clause) in super::values::clauses(sentence) {
+            if DISCOUNT_CUE.is_match(clause) || MULTIPLE.is_match(clause) {
+                continue;
+            }
+            let at = start + offset;
+            for (s, e, token) in super::values::value_spans(clause) {
+                if line.in_link(at + s) || UPPER_BOUND.is_match(&clause[..s]) {
+                    continue;
+                }
+                // The cue is read on in the sentence: a parenthesis between
+                // the rate and its cue ends the clause, not the statement.
+                let after = &sentence[offset + e..];
+                let number = token.trim_end_matches(|c: char| !c.is_ascii_digit());
+                let (kind, value, cue) = if token.ends_with('%') {
+                    let Some(cue) = ACCRUAL_AFTER.find(after) else {
+                        continue;
+                    };
+                    match number.parse::<f64>() {
+                        // A string keeps the rate as written (`0.1`).
+                        Ok(n) if n > 0.0 && n <= 30.0 => ("accrual_percent", json!(number), cue),
+                        _ => continue,
+                    }
+                } else if super::values::concept(&token).ends_with("point") {
+                    let (kind, cue) = if let Some(cue) = USE_UNIT_AFTER.find(after) {
+                        ("point_use_unit", cue)
+                    } else if let Some(cue) = USE_MIN_AFTER.find(after) {
+                        ("point_use_min", cue)
+                    } else {
+                        continue;
+                    };
+                    match number.parse::<u64>() {
+                        Ok(n) if (1..=1_000_000).contains(&n) => (kind, json!(n), cue),
+                        _ => continue,
+                    }
+                } else {
+                    continue;
+                };
+                read.facts.push(make_fact(
+                    &text[start..end],
+                    (at + e + cue.start() - start, at + e + cue.end() - start),
+                    kind,
+                    value,
+                    at + s - start,
+                    at + e - start,
+                ));
+            }
+        }
+    }
+    read
+}
+
 fn read_line(line: &Line, scope: &Scope) -> LineRead {
     match scope {
         Scope::Audience => line_facts(line),
         Scope::Brand(_) => brand_line_facts(line),
+        Scope::Membership(brands) => membership_line_facts(line, brands),
     }
 }
 
@@ -1461,6 +1591,7 @@ pub fn extract_offer_scoped(
         return Err(match scope {
             Scope::Audience => "no_student_youth_offer",
             Scope::Brand(_) => "no_brand_offer",
+            Scope::Membership(_) => "no_membership_offer",
         });
     }
     if stale_page(html, today) {
@@ -1607,9 +1738,37 @@ pub fn extract_offer_scoped(
     });
     let audience = audience_codes(&offer_lines.join(" "));
     let issuer = match scope {
-        Scope::Audience => None,
+        Scope::Audience | Scope::Membership(_) => None,
         Scope::Brand(brand) => offer_issuer(brand, &linked, &offer_at)?,
     };
+    let mut membership_brand = None;
+    if let Scope::Membership(brands) = scope {
+        // One membership is one brand's with one rate, one spending unit
+        // and one balance: lines for two brands, or two readings of one
+        // kind (a tier table), are several offers.
+        let named: BTreeSet<uuid::Uuid> = segments
+            .iter()
+            .filter(|line| !read_line(line, scope).facts.is_empty())
+            .filter_map(|line| brands.named_in(&line.without_links()))
+            .map(|brand| brand.brand_id)
+            .collect();
+        let per_kind = |kind: &str| {
+            facts
+                .iter()
+                .filter(|f| f.kind == kind)
+                .map(|f| f.value.to_string())
+                .collect::<BTreeSet<_>>()
+                .len()
+        };
+        if named.len() != 1 || MEMBERSHIP_KINDS.iter().any(|kind| per_kind(kind) > 1) {
+            return Err("multi_offer_page");
+        }
+        membership_brand = brands
+            .brands
+            .iter()
+            .find(|brand| named.contains(&brand.brand_id))
+            .map(|brand| brand.name.clone());
+    }
     if let Scope::Brand(brand) = scope {
         // Code review C-2 (3): one issuer, one value; two values are two
         // offers (a tier table "VIP 30% / 골드 20%" is not one).
@@ -1662,6 +1821,7 @@ pub fn extract_offer_scoped(
     let scope_brand = match scope {
         Scope::Audience => None,
         Scope::Brand(brand) => Some(brand.brand_name.clone()),
+        Scope::Membership(_) => membership_brand,
     };
     Ok(Offer {
         issuer,

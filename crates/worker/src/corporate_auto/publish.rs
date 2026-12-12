@@ -1120,11 +1120,61 @@ fn won_discount(quote: &str, amount: u64) -> Option<String> {
         })
 }
 
+/// `n` with thousands separators (`1,000`).
+fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, d) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(d);
+    }
+    out
+}
+
+/// A points membership's value as a title part and sentences: the rate a
+/// purchase earns, then how points are spent (the unit, and the balance
+/// spending needs when the page states one).
+fn membership_value(offer: &Offer) -> Result<(String, String), &'static str> {
+    let fact = |kind: &str| offer.facts.iter().find(|f| f.kind == kind);
+    let rate = fact("accrual_percent").and_then(|f| f.value.as_str());
+    let unit = fact("point_use_unit").and_then(|f| f.value.as_u64());
+    let min = fact("point_use_min").and_then(|f| f.value.as_u64());
+    let mut sentences = Vec::new();
+    if let Some(rate) = rate {
+        sentences.push(format!("포인트 {rate}% 적립 혜택을 받을 수 있습니다."));
+    }
+    match (min, unit) {
+        (Some(min), Some(unit)) => sentences.push(format!(
+            "포인트는 {}P 이상 보유 시 {}P 단위로 사용할 수 있습니다.",
+            thousands(min),
+            thousands(unit)
+        )),
+        (None, Some(unit)) => sentences.push(format!(
+            "포인트는 {}P 단위로 사용할 수 있습니다.",
+            thousands(unit)
+        )),
+        // A balance with no unit says when, not how: no template states it.
+        (Some(_), None) => return Err("template_value_missing"),
+        (None, None) => {}
+    }
+    let title = match (rate, unit) {
+        (Some(rate), _) => format!("포인트 {rate}% 적립"),
+        (None, Some(unit)) => format!("포인트 {}P 단위 사용", thousands(unit)),
+        (None, None) => return Err("template_value_missing"),
+    };
+    Ok((title, sentences.join(" ")))
+}
+
 /// The offer's value as a title part and a sentence, from its first fact
 /// by kind: a percentage, a free period, free use, a won discount. `Err`
 /// when no fact carries a value the template can state.
 fn korean_value(offer: &Offer) -> Result<(String, String), &'static str> {
     let fact = |kind: &str| offer.facts.iter().find(|f| f.kind == kind);
+    if super::bootstrap::is_membership(offer) {
+        return membership_value(offer);
+    }
     if let Some(n) = fact("discount_percent").and_then(|f| f.value.as_u64()) {
         return Ok((
             format!("{n}% 할인"),
@@ -1190,6 +1240,11 @@ pub fn offer_title_tail(offer: &Offer) -> Result<String, &'static str> {
     let Some(scope_brand) = offer.scope_brand.as_deref() else {
         return korean_title_tail(offer);
     };
+    // A membership's title is its template: the rate and the spending
+    // rule sit in different sentences of the page.
+    if super::bootstrap::is_membership(offer) {
+        return Ok(korean_value(offer)?.0);
+    }
     let fact = offer
         .facts
         .iter()

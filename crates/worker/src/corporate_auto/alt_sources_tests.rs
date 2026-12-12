@@ -140,7 +140,7 @@ fn a_sighted_page_is_read_first_then_the_front_page_then_the_closest_path() {
     let facts = stored_facts();
     let wanted = [Wanted {
         program_id: Uuid::nil(),
-        facts: &facts,
+        stand_in: StandIn::Quotes(&facts),
         closed_paths: vec!["/benefit/membership/youth.html".into()],
         rested: HashSet::new(),
         sighted: HashSet::from([url_key("https://b.example/old/match")]),
@@ -951,4 +951,172 @@ async fn the_new_tables_are_service_only() {
                 .unwrap();
         assert_eq!(policies, vec!["is_service_role()".to_string()], "{table}");
     }
+}
+
+/// A points membership a person registered: no stored quote, its page
+/// closed. An official page that states the brand's own rate becomes its
+/// source; intake reads it under membership scope, stores the page's
+/// sentences as the facts and shows the offer with the template text.
+#[tokio::test]
+async fn an_unread_membership_moves_to_a_page_that_states_it_and_intake_gives_it_facts() {
+    use crate::corporate_auto::{intake, publish};
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, open, open_base) = two_hosts(page("<p>준비 중입니다.</p>")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        false,
+        5,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    let brand: String = sqlx::query_scalar("SELECT name FROM brands WHERE id = $1")
+        .bind(w.brand)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let membership = |rate: &str| {
+        page(&format!(
+            "<section><h2>멤버십 포인트 안내</h2><p>{brand} 매장에서 결제 금액의 {rate}%가 포인트로 적립됩니다.</p>\
+             <p>{brand}에서 1,000P 이상 보유 시 10P 단위로 사용 가능합니다.</p></section>"
+        ))
+    };
+    open.html("/membership/student", membership("0.5"));
+
+    // Not a membership by its own row: no page is read for it.
+    let summary = round(&pool, &w, Mode::Live).await;
+    assert_eq!((only(&summary), summary.requests), ("no_alternate", 0));
+    sqlx::query("UPDATE programs SET benefit_category = 'membership', title = $2, summary = '결제 금액의 5%를 적립합니다.' WHERE id = $1")
+        .bind(w.program)
+        .bind(format!("{brand} 멤버십 포인트"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "alternate_sighted"
+    );
+    // The rate changed between the two reads: the day starts over.
+    sqlx::query("UPDATE corporate_alternate_pages SET matched_since = now() - interval '25 hours' WHERE program_id = $1 AND outcome = 'match'")
+        .bind(w.program).execute(&pool).await.unwrap();
+    open.html("/membership/student", membership("0.3"));
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "alternate_sighted"
+    );
+    sqlx::query("UPDATE corporate_alternate_pages SET matched_since = now() - interval '25 hours' WHERE program_id = $1 AND outcome = 'match'")
+        .bind(w.program).execute(&pool).await.unwrap();
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "switched");
+
+    let new_url = format!("{open_base}/membership/student");
+    let (new_candidate, read_scope): (Uuid, Option<String>) =
+        sqlx::query_as("SELECT id, read_scope FROM benefit_source_candidates WHERE url = $1")
+            .bind(&new_url)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(read_scope.as_deref(), Some("membership"));
+    // Still hidden, still a person's source, no fact yet.
+    assert_eq!(
+        state(&pool, &w).await,
+        (
+            false,
+            None,
+            vec![(new_candidate, "human".into())],
+            vec!["evidence_failed".into()]
+        )
+    );
+
+    // Intake: the same offer a day apart, then the publish gate.
+    let http = LoopbackHttp::new(UA);
+    let pass = || async {
+        sqlx::query(
+            "UPDATE corporate_intake_state SET next_attempt_at = now() WHERE candidate_id = $1",
+        )
+        .bind(new_candidate)
+        .execute(&pool)
+        .await
+        .unwrap();
+        intake::run_with(
+            &pool,
+            intake::Mode::Live,
+            false,
+            &http,
+            Some(vec![new_candidate]),
+            20,
+            Some(SPACING),
+            loopback,
+            publish::PAGE_ENDING_SCAN,
+        )
+        .await
+        .unwrap();
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT outcome, COALESCE(detail, '') FROM corporate_intake_decisions WHERE candidate_id = $1 ORDER BY decided_at DESC, id LIMIT 1",
+        )
+        .bind(new_candidate)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(pass().await.0, "awaiting_stability");
+    sqlx::query("UPDATE corporate_intake_offers SET first_seen_at = first_seen_at - interval '25 hours' WHERE candidate_id = $1")
+        .bind(new_candidate).execute(&pool).await.unwrap();
+    let decided = pass().await;
+    assert_eq!(decided.0, "published", "{decided:?}");
+    assert_eq!(
+        state(&pool, &w).await,
+        (
+            true,
+            None,
+            vec![(new_candidate, "evidence_auto".into())],
+            vec![]
+        )
+    );
+    let (title, shown): (String, String) =
+        sqlx::query_as("SELECT title, summary FROM programs WHERE id = $1")
+            .bind(w.program)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(title, format!("{brand} 포인트 0.3% 적립"));
+    // The person's summary said 5%; what is shown is what the page states.
+    assert!(shown.starts_with("포인트 0.3% 적립 혜택을 받을 수 있습니다. 포인트는 1,000P 이상 보유 시 10P 단위로 사용할 수 있습니다."), "{shown}");
+    assert!(!shown.contains("5%를"), "{shown}");
+    let quotes: Vec<String> = sqlx::query_scalar(
+        "SELECT quote FROM corporate_offer_facts WHERE program_id = $1 AND status <> 'retired' ORDER BY quote",
+    )
+    .bind(w.program)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        quotes
+            .iter()
+            .any(|q| q.contains("0.3%가 포인트로 적립됩니다")),
+        "{quotes:?}"
+    );
+    assert!(
+        quotes
+            .iter()
+            .any(|q| q.contains("10P 단위로 사용 가능합니다")),
+        "{quotes:?}"
+    );
+    // The evidence job keeps it under the same scope from now on.
+    evidence::run_with(
+        &pool,
+        VerifyMode::Live,
+        &http,
+        Some(vec![new_candidate]),
+        Some(SPACING),
+    )
+    .await
+    .unwrap();
+    assert!(state(&pool, &w).await.0);
+    cleanup(&pool, &w).await;
 }

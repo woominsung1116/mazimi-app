@@ -30,7 +30,7 @@ use uuid::Uuid;
 use super::registry::Registry;
 use super::rows::{self, TierReading};
 use super::{DoorFlags, Kind, HUB_TERMS_ALLOWED_SQL};
-use crate::corporate_auto::bootstrap::{self, BrandScope, Scope};
+use crate::corporate_auto::bootstrap::{self, BrandScope, MembershipBrand, MembershipScope, Scope};
 use crate::corporate_auto::http::PageHttp;
 use crate::corporate_auto::policy::{self, DomainSession, Fetched, LiveOptOuts, PageState};
 
@@ -879,16 +879,98 @@ pub async fn scopes_for(
     .bind(candidates)
     .fetch_all(pool)
     .await?;
+    let mut scopes = membership_scopes(pool, candidates).await?;
     if rows.is_empty() {
-        return Ok(Default::default());
+        return Ok(scopes);
     }
     let registry = Registry::load(pool).await?;
-    Ok(rows
+    // A door's own scope wins over its programme's category.
+    scopes.extend(
+        rows.into_iter()
+            .map(|(candidate, door, brand, name, dated)| {
+                let mut scope = BrandScope::new(brand, &name, door, &registry);
+                scope.dated = dated;
+                (candidate, Scope::Brand(scope))
+            }),
+    );
+    Ok(scopes)
+}
+
+/// [`Scope::Membership`] for each candidate marked as a points membership
+/// page (`benefit_source_candidates.read_scope = 'membership'`), with the
+/// brands of its live corporate programmes and every name the registry
+/// knows them by. The mark and the brands are rows: no brand is named in
+/// code.
+async fn membership_scopes(
+    pool: &PgPool,
+    candidates: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, Scope>> {
+    let rows: Vec<(Uuid, Uuid, String, Vec<String>)> = sqlx::query_as(&format!(
+        "SELECT DISTINCT m.candidate_id, b.id, b.name, {BRAND_NAMES_SQL}
+         FROM benefit_source_candidates c
+         JOIN program_source_monitors m ON m.candidate_id = c.id
+         JOIN programs p ON p.id = m.program_id
+         JOIN program_brands pb ON pb.program_id = p.id
+         JOIN brands b ON b.id = pb.brand_id
+         WHERE c.id = ANY($1) AND c.read_scope = 'membership'
+           AND m.verification_state <> 'retired'
+           AND p.program_type = 'corporate_benefit' AND p.retirement_reason IS NULL
+         ORDER BY m.candidate_id, b.id"
+    ))
+    .bind(candidates)
+    .fetch_all(pool)
+    .await?;
+    Ok(membership_scopes_from(rows))
+}
+
+/// Every name of brand `b`: its own and its discovery target's.
+const BRAND_NAMES_SQL: &str = "ARRAY[b.name] || COALESCE((SELECT array_agg(DISTINCT name)
+    FROM brand_discovery_targets t, LATERAL unnest(t.aliases || ARRAY[t.display_name]) name
+    WHERE t.brand_id = b.id AND t.is_active AND name IS NOT NULL), '{}')";
+
+/// [`Scope::Membership`] of each corporate programme in `programs`: the
+/// scope a page is read under before it becomes the programme's source.
+pub(crate) async fn membership_scopes_of_programs(
+    pool: &PgPool,
+    programs: &[Uuid],
+) -> Result<std::collections::HashMap<Uuid, Scope>> {
+    let rows: Vec<(Uuid, Uuid, String, Vec<String>)> = sqlx::query_as(&format!(
+        "SELECT pb.program_id, b.id, b.name, {BRAND_NAMES_SQL}
+         FROM program_brands pb JOIN brands b ON b.id = pb.brand_id
+         WHERE pb.program_id = ANY($1)
+         ORDER BY pb.program_id, b.id"
+    ))
+    .bind(programs)
+    .fetch_all(pool)
+    .await?;
+    Ok(membership_scopes_from(rows))
+}
+
+/// Rows of (key, brand id, brand name, names) as one scope per key.
+fn membership_scopes_from(
+    rows: Vec<(Uuid, Uuid, String, Vec<String>)>,
+) -> std::collections::HashMap<Uuid, Scope> {
+    let mut scopes: std::collections::HashMap<Uuid, MembershipScope> = Default::default();
+    for (candidate, brand_id, name, names) in rows {
+        let mut names: Vec<String> = names
+            .iter()
+            .map(|n| super::registry::normalize(n))
+            .filter(|n| n.chars().count() >= 2)
+            .collect();
+        names.sort();
+        names.dedup();
+        scopes
+            .entry(candidate)
+            .or_insert_with(|| MembershipScope { brands: Vec::new() })
+            .brands
+            .push(MembershipBrand {
+                brand_id,
+                name,
+                names,
+            });
+    }
+    scopes
         .into_iter()
-        .map(|(candidate, door, brand, name, dated)| {
-            let mut scope = BrandScope::new(brand, &name, door, &registry);
-            scope.dated = dated;
-            (candidate, Scope::Brand(scope))
-        })
-        .collect())
+        .map(|(candidate, scope)| (candidate, Scope::Membership(scope)))
+        .collect()
 }

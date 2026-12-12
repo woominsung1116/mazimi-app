@@ -51,6 +51,8 @@ pub mod weekly_audit;
 
 #[cfg(test)]
 mod compliance_replay_tests;
+#[cfg(test)]
+mod membership_tests;
 
 use anyhow::{bail, Result};
 

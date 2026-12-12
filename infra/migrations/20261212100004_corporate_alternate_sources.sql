@@ -113,3 +113,34 @@ ALTER TABLE programs ADD CONSTRAINT programs_retirement_reason_check CHECK (
         'source_invalid', 'manual', 'source_removed', 'source_unreadable'
     )
 );
+
+-- What a source page is read for. NULL: a student or youth offer, or a
+-- door's brand discount (the readers that existed). 'membership': what a
+-- purchase earns in points and how points are spent, on a line that names
+-- one of the programme's brands.
+ALTER TABLE benefit_source_candidates
+    ADD COLUMN IF NOT EXISTS read_scope TEXT
+        CHECK (read_scope IS NULL OR read_scope IN ('membership'));
+
+COMMENT ON COLUMN benefit_source_candidates.read_scope IS
+    'The reader of this page: NULL (student/youth offer or a door''s brand discount) or membership (points accrual and use).';
+
+-- The sources of points-membership programmes no reader has read yet: a
+-- person's review is all they rest on, and the student/youth reader can
+-- never read them. One rule over the rows, no brand named.
+UPDATE benefit_source_candidates c
+SET read_scope = 'membership', updated_at = now()
+WHERE c.read_scope IS NULL
+  AND EXISTS (
+      SELECT 1 FROM program_source_monitors m JOIN programs p ON p.id = m.program_id
+      WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
+        AND m.verification_mode = 'human'
+        AND p.program_type = 'corporate_benefit' AND p.retirement_reason IS NULL
+        AND p.benefit_category = 'membership')
+  AND NOT EXISTS (
+      SELECT 1 FROM program_source_monitors m JOIN programs p ON p.id = m.program_id
+      WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
+        AND (m.verification_mode <> 'human' OR p.program_type <> 'corporate_benefit'
+             OR p.benefit_category IS DISTINCT FROM 'membership'
+             OR EXISTS (SELECT 1 FROM corporate_offer_facts f
+                        WHERE f.program_id = p.id AND f.status <> 'retired')));

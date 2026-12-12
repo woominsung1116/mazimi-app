@@ -39,8 +39,18 @@
 //! ([`policy::rate_lane`]).
 //!
 //! A programme with no stored quote (a person's review was all it rested
-//! on) has nothing a page could confirm: a fact counts as confirmed only
-//! from an official page, so no page is read for it and only exit 2 applies.
+//! on) has nothing a page could confirm. If it is a points membership
+//! (`programs.benefit_category = 'membership'`), a page stands in when it
+//! states the membership of one of the programme's brands so that the whole
+//! intake check passes ([`reads_membership`]: the membership reader, the
+//! quote and ending gates, every condition of the section carried, the
+//! template against the page), the same offer on both reads. The page then
+//! becomes its source as a person's (`human`) monitor marked
+//! `read_scope = 'membership'`; intake reads it, stores the page's own
+//! sentences as the facts, rewrites the shown text from them and shows the
+//! offer through the publish gate. Any other programme without a quote
+//! names nothing a page could be matched to: no page is read for it and
+//! only exit 2 applies.
 //!
 //! `CORPORATE_ALT_SOURCES_MODE` (`off` | `shadow` | `live`, default off).
 //! Shadow reads and records (`corporate_alternate_searches`,
@@ -55,7 +65,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use super::bootstrap::{self, CandidateRow};
+use super::bootstrap::{self, CandidateRow, Scope};
 use super::evidence::{self, Ages, FactOutcome, PageEvidence};
 use super::http::PageHttp;
 use super::intake::{same_host_links, url_key};
@@ -207,6 +217,9 @@ struct Blocked {
     sources_closed: bool,
     /// Every live monitor is the evidence job's.
     evidence_owned: bool,
+    /// A points membership no reader has read: every live monitor is a
+    /// person's and it has no stored quote.
+    unread_membership: bool,
     rounds: i32,
     /// The URLs of its live sources.
     source_urls: Vec<String>,
@@ -259,10 +272,20 @@ impl HostRow {
     }
 }
 
+/// What a page must do to stand in for a programme's closed source.
+enum StandIn<'a> {
+    /// State every stored quote as stored ([`states_every_fact`]).
+    Quotes(&'a [Fact]),
+    /// State the membership of one of the programme's brands so that the
+    /// whole intake check passes ([`reads_membership`]): the programme has
+    /// no quote yet, so its facts will be this page's own sentences.
+    Membership(&'a Scope),
+}
+
 /// One programme a host is searched for.
 struct Wanted<'a> {
     program_id: Uuid,
-    facts: &'a [Fact],
+    stand_in: StandIn<'a>,
     /// Paths of its closed sources, for ranking.
     closed_paths: Vec<String>,
     /// URL keys read for it lately that did not match.
@@ -279,7 +302,11 @@ struct PageRead {
     url: String,
     via: &'static str,
     outcome: &'static str,
+    /// What matched (a membership's offer key: both reads must agree) or
+    /// why nothing did.
     detail: String,
+    /// The new source is read by intake under membership scope.
+    membership: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -349,21 +376,29 @@ pub(crate) async fn run_with(
     {
         facts.entry(fact.program_id).or_default().push(fact);
     }
-    // A page can stand in only for a programme the evidence job owns, whose
-    // sources are proven closed and whose every fact has a baseline.
+    // A page can stand in only for a programme whose sources are proven
+    // closed and that either the evidence job owns with a baseline for
+    // every fact, or is a points membership no reader has read yet.
+    let memberships: Vec<Uuid> = blocked
+        .iter()
+        .filter(|b| b.sources_closed && b.unread_membership)
+        .map(|b| b.program_id)
+        .collect();
+    let scopes = super::doors::job::membership_scopes_of_programs(pool, &memberships).await?;
     let searchable: Vec<&Blocked> = blocked
         .iter()
         .filter(|b| {
             b.sources_closed
-                && b.evidence_owned
-                && facts.get(&b.program_id).is_some_and(|facts| {
-                    facts.iter().all(|f| {
-                        matches!(
-                            evidence::window_baseline(f.window_signature.as_deref()),
-                            Ok(Some(_))
-                        )
-                    })
-                })
+                && (scopes.contains_key(&b.program_id)
+                    || b.evidence_owned
+                        && facts.get(&b.program_id).is_some_and(|facts| {
+                            facts.iter().all(|f| {
+                                matches!(
+                                    evidence::window_baseline(f.window_signature.as_deref()),
+                                    Ok(Some(_))
+                                )
+                            })
+                        }))
         })
         .collect();
     let mut reads: Vec<PageRead> = Vec::new();
@@ -385,7 +420,10 @@ pub(crate) async fn run_with(
                         memory.get(&row.program_id).cloned().unwrap_or_default();
                     Some(Wanted {
                         program_id: row.program_id,
-                        facts: facts.get(&row.program_id)?,
+                        stand_in: match scopes.get(&row.program_id) {
+                            Some(scope) => StandIn::Membership(scope),
+                            None => StandIn::Quotes(facts.get(&row.program_id)?),
+                        },
                         closed_paths: programme
                             .source_urls
                             .iter()
@@ -451,6 +489,13 @@ async fn select_blocked(pool: &PgPool, only: Option<Vec<Uuid>>) -> Result<Vec<Bl
                     WHERE m.program_id = p.id AND m.verification_state <> 'retired'
                       AND m.verification_mode <> 'evidence_auto'
                 ) AS evidence_owned,
+                (p.benefit_category = 'membership'
+                 AND NOT EXISTS (SELECT 1 FROM program_source_monitors m
+                                 WHERE m.program_id = p.id AND m.verification_state <> 'retired'
+                                   AND m.verification_mode <> 'human')
+                 AND NOT EXISTS (SELECT 1 FROM corporate_offer_facts f
+                                 WHERE f.program_id = p.id AND f.status <> 'retired')
+                ) AS unread_membership,
                 CASE WHEN s.blocked_since = (SELECT min(h.created_at) FROM program_source_holds h
                                              WHERE h.program_id = p.id AND h.resolved_at IS NULL
                                                AND h.hold_reason = 'access_revoked')
@@ -659,6 +704,7 @@ async fn search_host(
         }
     }
     let mut reads = Vec::new();
+    let today = super::health::kst_today();
     let mut fetches = 0u32;
     let mut tos = host.census_tos.as_deref().and_then(tos_from_str);
     while fetches < FETCHES_PER_HOST && session.stopped().is_none() {
@@ -735,7 +781,16 @@ async fn search_host(
         for reader in readers {
             // A front page that stated nothing is read again next round for
             // its links, so it is not written down as a page that failed.
-            let matched = direct && states_every_fact(&page, reader.facts);
+            let (matched, detail) = match (&reader.stand_in, direct) {
+                (_, false) => (false, format!("{}:{}", lane.0.as_str(), lane.1.as_str())),
+                (StandIn::Quotes(facts), true) => (states_every_fact(&page, facts), String::new()),
+                (StandIn::Membership(scope), true) => {
+                    match reads_membership(&html, &text, &read_url, scope, today) {
+                        Ok(key) => (true, format!("offer:{key}")),
+                        Err(why) => (false, why),
+                    }
+                }
+            };
             if depth == 0 && !matched && !reader.sighted.contains(&key) {
                 continue;
             }
@@ -749,11 +804,8 @@ async fn search_host(
                     (true, true) => "match",
                     (true, false) => "no_match",
                 },
-                detail: if direct {
-                    String::new()
-                } else {
-                    format!("{}:{}", lane.0.as_str(), lane.1.as_str())
-                },
+                detail,
+                membership: matches!(reader.stand_in, StandIn::Membership(_)),
             });
         }
         if direct && depth < MAX_LINK_DEPTH {
@@ -770,6 +822,62 @@ async fn search_host(
         }
     }
     (reads, session.requests())
+}
+
+/// The offer key of the membership `html` states for one brand of `scope`,
+/// or the first gate that refuses it: the whole pure chain of intake
+/// (reader A under the scope, the quote gate and the whole-page ending
+/// scan, then [`intake::check_offer`]: quote read-back, every condition of
+/// the offer's section carried, the template against the page). A page
+/// that passes here is one intake will read the same way once it is the
+/// programme's source.
+fn reads_membership(
+    html: &str,
+    text: &str,
+    url: &Url,
+    scope: &Scope,
+    today: chrono::NaiveDate,
+) -> std::result::Result<String, String> {
+    let offer = bootstrap::extract_offer_scoped(html, today, scope)
+        .map_err(|reason| format!("reader_a:{reason}"))?;
+    let page = PageEvidence::from_visible_text(text);
+    if !offer.facts.iter().all(|fact| page.contains(&fact.quote)) {
+        return Err("reader_a:quote_not_verbatim".into());
+    }
+    let brand = offer.scope_brand.clone().unwrap_or_default();
+    let decision = bootstrap::Decision {
+        candidate_ids: Vec::new(),
+        url: url.to_string(),
+        final_url: None,
+        domain: url.host_str().unwrap_or_default().to_string(),
+        brand: Some(brand.clone()),
+        brand_id: None,
+        domain_id: None,
+        outcome: "proposal".into(),
+        http_status: Some(200),
+        page_title: None,
+        offer: Some(offer),
+        visible_chars: Some(text.chars().count()),
+        page_hash: Some(page.hash()),
+        page_text: Some(text.to_string()),
+        page_html: Some(html.to_string()),
+        scope: scope.clone(),
+    };
+    let attempt = super::reextract::gate_offer(
+        decision,
+        serde_json::json!({}),
+        super::publish::PAGE_ENDING_SCAN,
+    );
+    let Some(decision) = attempt.decision.filter(|_| attempt.outcome == "proposal") else {
+        return Err(format!(
+            "{}:{}",
+            super::intake::gate_of(&attempt.outcome),
+            attempt.outcome
+        ));
+    };
+    super::intake::check_offer(&decision, &brand, &brand)
+        .map(|checked| checked.offer_key)
+        .map_err(|(gate, detail)| format!("{gate}:{detail}"))
 }
 
 /// A stored terms signal ([`TosSignal::as_str`]).
@@ -806,8 +914,12 @@ async fn settle(
              ON CONFLICT (program_id, url_key) DO UPDATE SET
                  url = EXCLUDED.url, via = EXCLUDED.via, outcome = EXCLUDED.outcome, detail = EXCLUDED.detail,
                  sightings = corporate_alternate_pages.sightings + 1, last_seen_at = now(),
-                 matched_since = CASE WHEN EXCLUDED.outcome = 'match'
-                                      THEN COALESCE(corporate_alternate_pages.matched_since, now()) END
+                 matched_since = CASE
+                     WHEN EXCLUDED.outcome <> 'match' THEN NULL
+                     -- The same thing must match both times.
+                     WHEN corporate_alternate_pages.detail IS NOT DISTINCT FROM EXCLUDED.detail
+                     THEN COALESCE(corporate_alternate_pages.matched_since, now())
+                     ELSE now() END
              RETURNING matched_since IS NOT NULL AND now() - matched_since >= make_interval(secs => $8)",
         )
         .bind(read.program_id)
@@ -1037,15 +1149,32 @@ async fn switch_source(
     sqlx::query(
         "INSERT INTO program_source_monitors
              (program_id, candidate_id, is_primary, verification_state, verified_at, review_due_at, verification_mode)
-         VALUES ($1, $2, true, 'review_due', now(), now(), 'evidence_auto')
+         VALUES ($1, $2, true, 'review_due', now(), now(), $3)
          ON CONFLICT (program_id, candidate_id) DO UPDATE SET
-             is_primary = true, verification_state = 'review_due', verification_mode = 'evidence_auto',
+             is_primary = true, verification_state = 'review_due', verification_mode = $3,
              review_due_at = now(), last_error = NULL, updated_at = now()",
     )
     .bind(program_id)
     .bind(candidate_id)
+    // A membership has no quote yet: its new source stays a person's
+    // until intake reads the page under membership scope, stores its
+    // sentences as the facts and hands it to the evidence job.
+    .bind(if page.membership { "human" } else { "evidence_auto" })
     .execute(&mut **tx)
     .await?;
+    if page.membership {
+        sqlx::query(
+            "UPDATE benefit_source_candidates SET read_scope = 'membership', updated_at = now() WHERE id = $1",
+        )
+        .bind(candidate_id)
+        .execute(&mut **tx)
+        .await?;
+        // Intake reads it at its next run.
+        sqlx::query("DELETE FROM corporate_intake_state WHERE candidate_id = $1")
+            .bind(candidate_id)
+            .execute(&mut **tx)
+            .await?;
+    }
     sqlx::query(
         "UPDATE program_source_holds
          SET resolved_at = now(), resolution = 'program_updated', resolution_note = $2
@@ -1080,26 +1209,28 @@ async fn switch_source(
             .execute(&mut **tx)
             .await?;
     }
-    sqlx::query(
-        "UPDATE corporate_offer_facts
-         SET window_signature = NULL, shadow_window_signature = NULL, anchors = '{}'::jsonb,
-             adopt_before = now() + make_interval(days => $2), last_outcome = NULL, updated_at = now()
-         WHERE program_id = $1 AND status <> 'retired'",
-    )
-    .bind(program_id)
-    .bind(super::intake::ADOPT_WITHIN_DAYS as i32)
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query(
-        "INSERT INTO corporate_evidence_targets (candidate_id) VALUES ($1)
-         ON CONFLICT (candidate_id) DO UPDATE SET
-             next_check_at = now(), consecutive_failures = 0, first_gone_at = NULL,
-             last_outcome = NULL, schedule_class = NULL, reextract_requested_at = NULL,
-             reextract_reason = NULL, updated_at = now()",
-    )
-    .bind(candidate_id)
-    .execute(&mut **tx)
-    .await?;
+    if !page.membership {
+        sqlx::query(
+            "UPDATE corporate_offer_facts
+             SET window_signature = NULL, shadow_window_signature = NULL, anchors = '{}'::jsonb,
+                 adopt_before = now() + make_interval(days => $2), last_outcome = NULL, updated_at = now()
+             WHERE program_id = $1 AND status <> 'retired'",
+        )
+        .bind(program_id)
+        .bind(super::intake::ADOPT_WITHIN_DAYS as i32)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO corporate_evidence_targets (candidate_id) VALUES ($1)
+             ON CONFLICT (candidate_id) DO UPDATE SET
+                 next_check_at = now(), consecutive_failures = 0, first_gone_at = NULL,
+                 last_outcome = NULL, schedule_class = NULL, reextract_requested_at = NULL,
+                 reextract_reason = NULL, updated_at = now()",
+        )
+        .bind(candidate_id)
+        .execute(&mut **tx)
+        .await?;
+    }
     crate::source_monitoring::refresh_program_health(tx, candidate_id).await?;
     for (old, ..) in &closed {
         close_source_events(tx, *old, &note).await?;
