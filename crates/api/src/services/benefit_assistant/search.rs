@@ -273,6 +273,102 @@ pub(crate) fn provider_matches(types: &[&str], item: &RecommendationItem) -> boo
             && item.categories.provider_categories.iter().any(|c| c == "corporate"))
 }
 
+// 교통비 shares the broad 생활 field with culture and care. Require
+// evidence of fares before presenting a card for a fare-only request.
+// Preserve multi-topic searches and never infer personal eligibility.
+fn fare_only(intent: &SearchIntent) -> bool {
+    let fare = |w: &str| {
+        matches!(
+            w,
+            "교통비" | "대중교통비" | "교통요금" | "대중교통요금" | "통학비" | "버스비"
+        )
+    };
+    intent.study_focus.is_none()
+        && intent.keywords.iter().any(|w| fare(w))
+        && intent.keywords.iter().all(|w| {
+            fare(w)
+                || matches!(
+                    w.as_str(),
+                    "청년"
+                        | "학생"
+                        | "대학생"
+                        | "대중교통"
+                        | "교통"
+                        | "할인"
+                        | "환급"
+                        | "지원"
+                        | "혜택"
+                )
+        })
+}
+
+fn fare_evidence(title: &str, summary: Option<&str>) -> bool {
+    let compact = |s: &str| s.split_whitespace().collect::<String>().to_lowercase();
+    let text = compact(title);
+    let detail = compact(summary.unwrap_or_default());
+    if [
+        "교통비제외",
+        "교통비미지원",
+        "교통비는제외",
+        "교통비지원없",
+        "교통비지원불가",
+        "교통비를제외",
+        "교통비지원종료",
+    ]
+    .iter()
+    .any(|s| text.contains(s) || detail.contains(s))
+    {
+        return false;
+    }
+    if [
+        "교통비",
+        "교통요금",
+        "버스비",
+        "교통카드",
+        "교통패스",
+        "통학비",
+        "버스요금",
+        "지하철요금",
+        "기후동행",
+        "k-패스",
+        "k패스",
+        "모두의카드",
+        "대중교통할인",
+    ]
+    .iter()
+    .any(|w| text.contains(w))
+    {
+        return true;
+    }
+    [
+        "교통비",
+        "교통요금",
+        "대중교통이용금액",
+        "대중교통요금",
+        "버스요금",
+        "지하철요금",
+    ]
+    .iter()
+    .any(|word| {
+        detail.match_indices(word).any(|(index, _)| {
+            let suffix = &detail[index + word.len()..];
+            let suffix = suffix.strip_prefix(['을', '를']).unwrap_or(suffix);
+            [
+                "지원",
+                "지급",
+                "환급",
+                "할인",
+                "보조",
+                "바우처",
+                "절감",
+                "감면",
+            ]
+            .iter()
+            .any(|verb| suffix.starts_with(verb))
+        })
+    })
+}
+
 /// How `item` meets `fields` (see [`TopicMatch`]); `None` = off topic.
 pub(crate) fn topic_match(
     fields: &[&str],
@@ -760,6 +856,7 @@ fn filter_candidates(
     response.region_basis = unsaved_region;
     let intent = &response.intent;
     let soft = covered_keywords(intent);
+    let require_fare = fare_only(intent);
     // Free-text words rank; they never filter as an AND (QA B3: a typo or a
     // leftover ending emptied searches another word answered). A named field
     // is the topic: its rows stay, ranked by the words, and words no row
@@ -839,6 +936,9 @@ fn filter_candidates(
         }
         // A row whose own title says it is closed is no candidate.
         if closed_title(&item.title) {
+            continue;
+        }
+        if require_fare && !fare_evidence(&item.title, summary) {
             continue;
         }
         let matched_keywords = intent::matched_keywords(intent, &item.title, summary);
@@ -1185,6 +1285,28 @@ mod tests {
             .iter()
             .map(|r| r.item.title.as_str())
             .collect()
+    }
+
+    #[test]
+    fn transit_costs_need_more_than_an_overlapping_category() {
+        assert!(!fare_evidence("활동비 지원 (교통비 제외)", None));
+        let query = crate::agent::args::search("교통비 지원 혜택 추천해줘", true);
+        assert!(fare_only(&intent::from_parts(&query)), "{query:?}");
+        let rows = search_rows(
+            query,
+            vec![
+                titled("서울청년 문화패스", Some("living")),
+                titled("공동생활가정 보호", Some("living")),
+                titled("대학생 교통비 환급", Some("living")),
+            ],
+        );
+        assert_eq!(titles(&rows), ["대학생 교통비 환급"]);
+        assert!(fare_evidence(
+            "청년 이동 지원",
+            Some("대중교통 요금을 환급해 드립니다")
+        ));
+        assert!(!fare_evidence("장애인 보조기기 구입", Some("교통비 제외")));
+        assert!(!fare_only(&intent::parse("교통비랑 월세 지원 찾아줘")));
     }
 
     #[test]
