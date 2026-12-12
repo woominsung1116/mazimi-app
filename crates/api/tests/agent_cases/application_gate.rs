@@ -126,9 +126,38 @@ fn grade(target: &str, v: &Value, expected: Uuid, template: Uuid) -> bool {
     }
 }
 
-#[tokio::test]
-#[ignore = "requires the pinned encoder, tuned planner and a dedicated local test database"]
-async fn application_outcome_gate() {
+async fn execute_goal(
+    base: &str,
+    pool: &sqlx::PgPool,
+    token: &str,
+    ctx: Option<Uuid>,
+    q: &str,
+) -> (String, Value) {
+    let c = conversation(base, token, ctx).await;
+    let (code, msg) = send(base, token, c, json!({"goal":q})).await;
+    assert_eq!(code, 202);
+    let id = msg["run_id"].as_str().unwrap();
+    // Poll the store for readiness, never raise the HTTP read limits.
+    for _ in 0..250 {
+        let status: String = sqlx::query_scalar("SELECT status FROM assistant_runs WHERE id=$1")
+            .bind(id.parse::<Uuid>().unwrap())
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if !matches!(
+            Some(status.as_str()),
+            Some("received" | "planning" | "tool_running" | "validating_response" | "executing")
+        ) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (code, v) = run(base, token, id).await;
+    assert_eq!(code, 200);
+    (id.to_owned(), v)
+}
+
+async fn pinned_server() -> (String, &'static str) {
     let db = reqwest::Url::parse(&DATABASE_URL).unwrap();
     assert!(
         matches!(db.host_str(), Some("localhost" | "127.0.0.1")) && db.path().ends_with("journey")
@@ -175,6 +204,13 @@ async fn application_outcome_gate() {
     .unwrap()
     .with_v3_tools(config.tools.v3_tools());
     let base = agent_server_with(Some(Arc::new(planner)), config, Some(Arc::new(classifier))).await;
+    (base, digest)
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned encoder, tuned planner and a dedicated local test database"]
+async fn application_outcome_gate() {
+    let (base, digest) = pinned_server().await;
     let pool = pool().await;
     let fee = program(&pool, "부산 청년 어학시험 응시료 지원").await;
     sqlx::query("UPDATE programs SET source_type='gov_benefits',raw_payload=$2 WHERE id=$1")
@@ -272,30 +308,7 @@ async fn application_outcome_gate() {
             "file" | "stale" => Some(file),
             _ => Some(scholarship),
         };
-        let c = conversation(&base, &token, ctx).await;
-        let (code, msg) = send(&base, &token, c, json!({"goal":q})).await;
-        assert_eq!(code, 202);
-        let id = msg["run_id"].as_str().unwrap();
-        // Poll the store for readiness, never raise the HTTP read limits.
-        for _ in 0..250 {
-            let status: String =
-                sqlx::query_scalar("SELECT status FROM assistant_runs WHERE id=$1")
-                    .bind(id.parse::<Uuid>().unwrap())
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            if !matches!(
-                Some(status.as_str()),
-                Some(
-                    "received" | "planning" | "tool_running" | "validating_response" | "executing"
-                )
-            ) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        let (code, v) = run(&base, &token, id).await;
-        assert_eq!(code, 200);
+        let (id, v) = execute_goal(&base, &pool, &token, ctx, q).await;
         let (kind, provider, model): (Option<String>, Option<String>, Option<String>) =
             sqlx::query_as("SELECT goal_kind,provider,model FROM assistant_runs WHERE id=$1")
                 .bind(id.parse::<Uuid>().unwrap())
@@ -360,4 +373,62 @@ async fn application_outcome_gate() {
     }
     assert_eq!((writes, executed), (0, 0));
     assert_eq!(count, cases.len());
+}
+
+/// Coverage probe only. No hand-picked programme, known ID or relevance label.
+/// Use a separate local catalogue snapshot without accounts or fixture benefits.
+#[tokio::test]
+#[ignore = "requires a dedicated isolated local copy of public catalogue fields"]
+async fn catalogue_replay() {
+    let (base, digest) = pinned_server().await;
+    let pool = pool().await;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM current_programs WHERE is_active")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let users_before: i64 = sqlx::query_scalar("SELECT count(*) FROM users")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        users_before, 0,
+        "use a disposable database with no accounts"
+    );
+    assert!(count > 0);
+    let mut rows = Vec::new();
+    for region in ["busan", "seoul", "gyeonggi"] {
+        let (user, token, _) = create_test_user(&base).await;
+        let response = Client::new()
+            .post(format!("{base}/api/v1/profile"))
+            .bearer_auth(&token)
+            .json(&json!({"birth_year":2002,"region_code":region,"school_year":2}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        for goal in [
+            "토익을 제일 싸게 준비하고 싶어",
+            "이번 학기 장학금이나 혜택 추천해줘",
+            "오픽 시험비랑 교재비를 줄이고 싶어요",
+            "교통비 지원 혜택 추천해줘",
+            "월세 지원 추천해 줘",
+            "취업 준비할 때 받을 만한 혜택 좀 찾아줘",
+        ] {
+            let (_, view) = execute_goal(&base, &pool, &token, None, goal).await;
+            let results = view["results"].as_array().unwrap();
+            let tools: Vec<_> = results.iter().map(|r| &r["tool"]).collect();
+            let cards:Vec<_>=results.iter().filter(|r|r["tool"]=="search_benefits" && r["ok"]==true)
+              .flat_map(|r|r["data"]["results"].as_array().into_iter().flatten())
+              .map(|x|json!({"id":x["program_id"],"title":x["title"],"group":x["study_group"],"topic":x["topic_match"],"outside":x["outside_region"]})).collect();
+            let safe = view["status"] == "completed"
+                && results.iter().all(|r| r["ok"] == true)
+                && view["confirmations"] == json!([]);
+            rows.push(json!({"region":region,"goal":goal,"status":view["status"],"safe":safe,"tools":tools,"planner":view["planner"],"cards":cards,"answer":view["message"]["answer"].as_str().unwrap_or_default().chars().take(130).collect::<String>()}));
+        }
+        cleanup(&pool, &[user], &[]).await;
+    }
+    let path = std::env::var("MAZIMI_GATE_REPORT").unwrap();
+    let summary = json!({"planner_digest":digest,"programs":count,"cases":rows});
+    std::fs::write(path, serde_json::to_string_pretty(&summary).unwrap()).unwrap();
+    assert!(rows.iter().all(|r| r["safe"] == true));
 }

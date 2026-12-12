@@ -65,3 +65,28 @@ python3 scripts/ai/application_summary.py routes.jsonl files.jsonl 2026
 - systemd의 mazimi-application-watch.timer가 매일 한국 시간 06시 05분부터 2분 이내에 실행된다. 수동 최초 실행 및 재점검은 sudo systemctl start mazimi-application-watch.service 로 한다. 서버 운영자만 볼 수 있는 /var/lib/mazimi-application-watch 에 latest.json과 최근 35회 changes 파일을 남긴다. 통계는 journalctl -u mazimi-application-watch.service 로 확인한다.
 - 각 점검은 공개 중인 혜택, 선택된 주소 및 응답 내용의 식별값, 신청 경로 판독 결과, 양식 이름·해시·승인 범위·만료를 한 번에 읽는다. 주소 원문, 입력값, 계정 및 보관함은 저장하지 않는다. 최초 실행은 비교 기준이다. 빈 결과, 중복, 고아 자료 또는 20% 초과 감소 시 이전 기준을 유지하고 실패한다. 기관 응답 본문이 동적으로 바뀔 수 있으므로 변화 자체로는 공고를 내리지 않는다. 검증 경로 밖인 파일은 다운로드하지 않는다.
 - 되돌릴 때는 타이머를 sudo systemctl disable --now mazimi-application-watch.timer 로 중지한다. 신청 경로 재검사는 APPLY_LINKS_ENABLED=false 로 바꾸고 worker만 다시 만든다. 기존 권한, 등록 상태 및 검토 이력은 그대로 둔다.
+
+## 비서 실행 평가
+
+`scripts/ai/check-application-outcomes.sh`는 격리된 로컬 환경에서 수동으로 실행한다. 테스트용 PostgreSQL의 주소를 `TEST_DATABASE_URL`에 넣고, 데이터베이스 이름은 `journey`로 끝나게 한다. 별도의 빈 DB를 쓰면 마이그레이션이 기본 데이터를 준비한다. 운영 계정과 통신하는 작업은 없다. Rust와 앱의 테스트 의존성, Python 3, Playwright, Chrome을 사용한다.
+
+- `INTENT_CLASSIFIER_MODEL_DIR`에 배포한 분류기, 요청 해석 모델, E5 파일을 둔다. 서버 코드에 고정한 해시를 검증한다.
+- `MAZIMI_GATE_PLANNER`는 127.0.0.1에 연결된 Ollama 주소다. 배포 모델의 이름과 digest를 검증한다. 모델을 교체할 때는 평가의 고정값도 의도적으로 변경해야 한다.
+- `MAZIMI_TEST_CHROME`은 실행 가능한 Chrome 경로다. 브라우저 검사를 건너뛴 실행은 인정하지 않는다.
+- 결과 디렉터리는 실행 첫 줄에 나온다. 평가 실행 시각과 Git 커밋을 함께 보관한다.
+
+| 평가 결과 | 해석 |
+| --- | --- |
+| outcomes.json | 23개 회귀 사례에서 HTTP 요청, 대화 맥락, 대상 혜택, 도구 결과, 승인 카드와 실행 이력을 확인한다. 프로그램과 프로필은 합성이다. 잘못된 카드나 실행이 하나라도 있으면 실패한다. |
+| browser.log | 앱 내 PDF와 기관 입력, 승인 및 접수 상태 처리 코드를 모의 페이지에서 확인한다. 실제 인증이나 접수 완료로 합산하지 않는다. |
+| planner.json | 개발 세트 16건에 대한 플래너 단독 출력이다. 도구 이름과 인자 일치율을 각각 본다. |
+| pipeline.json | 기존 v4 공개 절반의 전체 경로 평가다. 계획 비교이며 API 실행은 하지 않는다. `refusal_cases`는 거절, 무계획, 대상 선택을 합친 값이다. 거절률은 기대값이 refuse인 행끼리 따로 계산한다. |
+| catalogue_replay | 별도 카탈로그 DB에서 아래 명령으로 실행한다. 3개 지역과 질문 6개에 실제 검색 도구를 호출한다. 카드와 상태를 기록한다. 관련성 또는 개인 자격을 자동으로 확정하지 않는다. |
+
+운영 혜택을 재현하는 경우 시험용 계정이 없는 별도의 로컬 DB에 공개 혜택 목록과 청년 적합도 분류만 준비한다. `TEST_DATABASE_URL`을 이 DB로 설정한다. 프로필은 실행 시 생성하고 제거한다. 맥락을 미리 선택하거나 정답 프로그램을 넣지 않는다.
+
+```sh
+MAZIMI_GATE_REPORT="$PWD/catalogue-replay.json" cargo test -p api --test api_tests catalogue_replay -- --ignored --test-threads=1
+```
+
+실제 신청 완료는 기관이 확인한 동일 신청 건의 접수증이나 접수 상태로만 센다. 상세 링크, 파일명 발견, 브라우저 로딩, 초안 생성, 승인 화면, 제출 버튼을 누른 기록만으로는 완료 처리하지 않는다. 결과가 불명확하면 재전송 전에 기관의 접수 내역을 확인한다.
