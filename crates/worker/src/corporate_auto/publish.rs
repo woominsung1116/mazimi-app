@@ -2133,6 +2133,7 @@ pub async fn publish(
         Ok(summary) => Some(summary),
         Err(reason) => return Ok(Published::Refused(format!("display:{reason}"))),
     };
+    clear_unstated_display(&mut shown, page_text);
     shown.benefit_amount_monthly = None;
     shown.benefit_amount_semester = None;
     shown.benefit_amount_once = None;
@@ -2211,6 +2212,39 @@ pub async fn publish(
     }
 }
 
+/// A republished offer shows what its page states and nothing else. The
+/// free-text display fields a person or an earlier session wrote (how to
+/// apply, documents, screening, steps) stay only while
+/// the page states each verbatim; one it does not state is cleared, not
+/// shown and not a reason to keep the whole offer hidden. Tags are our own
+/// labels, never the page's text: a republish shows none. The offer's
+/// restricting clauses are shown word for word in its summary
+/// ([`compose_display`]). Fields that decide who the offer is for (regions,
+/// school scope, the eligibility condition, age, dates) are not cleared:
+/// they must still match the page or the publish refuses
+/// ([`verify_verbatim_fields`]).
+fn clear_unstated_display(shown: &mut PublicProgramme, page_text: &str) {
+    let page = PageEvidence::from_visible_text(page_text);
+    let stated = |text: &str| text.trim().is_empty() || page.contains(text);
+    for field in [
+        &mut shown.application_method,
+        &mut shown.submission_documents,
+        &mut shown.screening_method,
+    ] {
+        if field.as_deref().is_some_and(|text| !stated(text)) {
+            *field = None;
+        }
+    }
+    if let Some(steps) = &shown.application_steps {
+        let mut texts = Vec::new();
+        json_strings(steps, &mut texts);
+        if !texts.iter().all(|text| stated(text)) {
+            shown.application_steps = None;
+        }
+    }
+    shown.tags = None;
+}
+
 /// Replaces the facts and restores the programme. The inner `Err` is a
 /// restore that did not happen; the caller rolls everything back.
 async fn write_and_restore(
@@ -2231,6 +2265,9 @@ async fn write_and_restore(
                     || jsonb_build_object('display', 'verbatim', 'display_evidence', $4::text)
                     || CASE WHEN $5::text IS NULL THEN '{}'::jsonb
                             ELSE jsonb_build_object('conditions', $5::text) END,
+                -- clear_unstated_display: what the page does not state is not shown.
+                tags = COALESCE($6, '[]'::jsonb), application_method = $7,
+                submission_documents = $8, screening_method = $9, application_steps = $10,
                 updated_at = now()
          WHERE id = $1 AND normalized_payload->>'display' IS DISTINCT FROM 'curated'",
     )
@@ -2239,6 +2276,11 @@ async fn write_and_restore(
     .bind(&shown.summary)
     .bind(evidence)
     .bind(&shown.benefit_conditions)
+    .bind(&shown.tags)
+    .bind(&shown.application_method)
+    .bind(&shown.submission_documents)
+    .bind(&shown.screening_method)
+    .bind(&shown.application_steps)
     .execute(&mut **tx)
     .await?
     .rows_affected();

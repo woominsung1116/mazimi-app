@@ -1853,6 +1853,51 @@ pub fn fact_exit(resolution: &Resolution) -> Exit {
     }
 }
 
+/// The class of one fact's reading ([`reverify::Class`]): what it says
+/// about the offer, which decides whether the offer waits out its grace
+/// window or is hidden at once. Exhaustive over [`Resolution`] and
+/// [`FactOutcome`]. Only a definite reading refutes: the page says the
+/// offer ended, is not on, excludes its audience, or states another value
+/// (a value window or field that differs, a changed value read where the
+/// quote was: `value_read`, [`resilience::shadow_update`]). A quote gone
+/// with no value read in its place, a section that moved with its values
+/// and dates as before, or a baseline of another reader is inconclusive
+/// ([`resilience::INCONCLUSIVE_REASONS`]).
+pub fn fact_class(resolution: &Resolution, value_read: bool) -> Class {
+    match resolution {
+        Resolution::Exact(FactOutcome::Confirmed { .. })
+        | Resolution::Fuzzy { .. }
+        | Resolution::Relocated { .. } => Class::Confirmed,
+        // Our adoption window closed: nothing was decided about the offer.
+        Resolution::Exact(FactOutcome::AdoptionExpired) => Class::Blocked,
+        Resolution::Exact(FactOutcome::QuoteMissing) if value_read => Class::Refuted,
+        Resolution::Exact(FactOutcome::QuoteMissing) => Class::Inconclusive,
+        Resolution::Exact(FactOutcome::FieldMismatch(_) | FactOutcome::WindowChanged)
+        | Resolution::Proposed(_) => Class::Refuted,
+        Resolution::Ambiguous(reason)
+            if resilience::INCONCLUSIVE_REASONS.contains(&reason.as_str()) =>
+        {
+            Class::Inconclusive
+        }
+        Resolution::Ambiguous(_) => Class::Refuted,
+    }
+}
+
+/// The class of a programme from its facts' classes: the most definite
+/// reading decides (refuted over inconclusive over an expired adoption).
+fn program_class(classes: impl IntoIterator<Item = Class>) -> Class {
+    let rank = |class: &Class| match class {
+        Class::Confirmed => 0,
+        Class::Transient | Class::Blocked => 1,
+        Class::Inconclusive => 2,
+        Class::Refuted => 3,
+    };
+    classes
+        .into_iter()
+        .max_by_key(rank)
+        .unwrap_or(Class::Confirmed)
+}
+
 /// Every candidate-level outcome this job writes ([`fetch_target`],
 /// [`decide_and_record`]), for [`source_exit`]'s completeness test.
 pub const SOURCE_OUTCOMES: &[&str] = &[
@@ -2121,7 +2166,8 @@ async fn decide_and_record(
             let facts = load_facts(&mut tx, target.candidate_id).await?;
             let (digest, assessed) = assess_all(html, page, final_url, &facts, live).await?;
             let moved = *via != "direct";
-            let mut by_program: BTreeMap<Uuid, Vec<(Uuid, &'static str, bool)>> = BTreeMap::new();
+            let mut by_program: BTreeMap<Uuid, Vec<(Uuid, &'static str, bool, Class)>> =
+                BTreeMap::new();
             // hide_only: programmes with a fact hidden for an allowlisted
             // reason.
             let mut hide_now: std::collections::BTreeSet<Uuid> = Default::default();
@@ -2132,6 +2178,7 @@ async fn decide_and_record(
             for (fact, item) in facts.iter().zip(&assessed) {
                 let label = item.resolution.label();
                 let confirms = item.resolution.confirms();
+                let class = item.class;
                 let mut detail = match &item.resolution {
                     Resolution::Exact(FactOutcome::FieldMismatch(d)) => Value::from(d.as_str()),
                     Resolution::Ambiguous(reason) => Value::from(reason.as_str()),
@@ -2178,10 +2225,12 @@ async fn decide_and_record(
                 }
                 if live {
                     // An expired adoption decides nothing: the fact keeps its
-                    // status (never published on its account).
+                    // status (never published on its account). An
+                    // inconclusive reading neither: the programme waits out
+                    // its grace window or is held as a whole.
                     let status = if confirms {
                         Some("published")
-                    } else if label == "adoption_expired" {
+                    } else if label == "adoption_expired" || class == Class::Inconclusive {
                         None
                     } else {
                         Some("hidden")
@@ -2262,15 +2311,14 @@ async fn decide_and_record(
                 by_program
                     .entry(fact.program_id)
                     .or_default()
-                    .push((fact.id, label, confirms));
-                fact_details
-                    .entry(fact.program_id)
-                    .or_default()
-                    .push(json!({"fact_id": fact.id, "outcome": label, "detail": detail}));
+                    .push((fact.id, label, confirms, class));
+                fact_details.entry(fact.program_id).or_default().push(
+                    json!({"fact_id": fact.id, "outcome": label, "class": class.as_str(), "detail": detail}),
+                );
             }
 
             // A moved page is adopted only through two agreeing fetches.
-            let all_confirm = by_program.values().flatten().all(|(_, _, c)| *c);
+            let all_confirm = by_program.values().flatten().all(|(_, _, c, _)| *c);
             let mut url_state: Option<&'static str> = None;
             if moved {
                 if all_confirm && !by_program.is_empty() {
@@ -2342,13 +2390,17 @@ async fn decide_and_record(
             // A refutation hid an offer: the grace incident has nothing
             // left to wait for.
             let mut refuted_hide = false;
+            // What the offers hidden because their grace ran out were
+            // waiting on, for the source's grace incident.
+            let mut expired: Option<(&'static str, Class)> = None;
             for (program_id, outcomes) in &by_program {
-                let program_confirms = outcomes.iter().all(|(_, _, c)| *c);
+                let program_confirms = outcomes.iter().all(|(_, _, c, _)| *c);
+                let read_class = program_class(outcomes.iter().map(|(_, _, _, k)| *k));
                 // The worst fact decides; among confirmations the most
                 // notable path is reported.
                 let mut label = outcomes
                     .iter()
-                    .map(|(_, l, _)| *l)
+                    .map(|(_, l, _, _)| *l)
                     .max_by_key(|l| label_severity(l))
                     .unwrap_or("confirmed");
                 let mut confirmed = program_confirms;
@@ -2365,7 +2417,7 @@ async fn decide_and_record(
                         Origin::Source => true,
                         Origin::Rediscovered => adopted,
                         Origin::Fallback => {
-                            adopted && outcomes.iter().all(|(_, l, _)| *l == "confirmed")
+                            adopted && outcomes.iter().all(|(_, l, _, _)| *l == "confirmed")
                         }
                     };
                 }
@@ -2386,24 +2438,57 @@ async fn decide_and_record(
                             grace_hold = Some(hold);
                             if active {
                                 hidden_after_grace += 1;
+                                expired = Some(("robots_disallowed", Class::Blocked));
+                            }
+                        }
+                    }
+                } else if *origin == Origin::Source
+                    && !program_confirms
+                    && read_class == Class::Inconclusive
+                {
+                    // The source page was read and the reader could not
+                    // tell: the offer waits out its grace window from its
+                    // last confirmation, never re-confirmed meanwhile, and
+                    // is held once the window ran out. The readers that can
+                    // settle it (the way back, fresh extraction) keep
+                    // reading it either way.
+                    let (confirmed_at, active) = shown_since(&mut tx, *program_id).await?;
+                    match reverify::wait(Class::Inconclusive, active, confirmed_at, now) {
+                        reverify::Wait::Shown(end) => {
+                            waiting = true;
+                            health.in_grace += 1;
+                            grace_end = Some(grace_end.map_or(end, |e| e.min(end)));
+                        }
+                        reverify::Wait::Hide(hold) => {
+                            grace_hold = Some(hold);
+                            if active {
+                                hidden_after_grace += 1;
+                                expired = Some((label, Class::Inconclusive));
                             }
                         }
                     }
                 }
                 every_program_confirmed &= confirmed;
-                health.count(if confirmed {
+                let class = if confirmed {
                     Class::Confirmed
                 } else if *origin == Origin::Fallback {
                     Class::Blocked
-                } else {
+                } else if program_confirms {
+                    // Every fact confirmed on a moved page whose URL is not
+                    // adopted yet: the label decides, as before.
                     reverify::class_of(label)
-                });
+                } else {
+                    read_class
+                };
+                health.count(class);
                 let mut details = json!({
                     "facts": fact_details.remove(program_id).unwrap_or_default(),
                     "page_hash": hash,
                     "page_digest": digest,
                     "via": via,
                     "url": final_url,
+                    "class": class.as_str(),
+                    "in_grace": waiting,
                 });
                 // Telemetry: the page reads otherwise than when a fact of
                 // this offer was last confirmed. Never a reason to hide.
@@ -2537,14 +2622,8 @@ async fn decide_and_record(
                 moved && *origin == Origin::Rediscovered && url_state != Some("url_adopted");
             health.hidden_after_grace += hidden_after_grace;
             if live && hidden_after_grace > 0 {
-                open_grace_incident(
-                    &mut tx,
-                    target,
-                    "robots_disallowed",
-                    Class::Blocked,
-                    hidden_after_grace,
-                )
-                .await?;
+                let (outcome, class) = expired.unwrap_or(("robots_disallowed", Class::Blocked));
+                open_grace_incident(&mut tx, target, outcome, class, hidden_after_grace).await?;
             }
             settle_events = grace_end.is_none();
             if live && candidate_outcome == "confirmed" {
@@ -2817,16 +2896,35 @@ pub enum FreshOutcome {
 /// The agreeing reads must span at least this long.
 pub const FRESH_STABLE_HOURS: i64 = 24;
 
-/// The way back from a hold in the evidence pass ([`assess`]): off unless
-/// set (release review 2026-10-28). Off, a held fact stays held until fresh
-/// extraction calls [`rebaseline_from_fresh`].
+/// The way back from a hold in the evidence pass ([`assess`]). Off since the
+/// release review of 2026-10-28 (it read added text with the ending reader
+/// alone); on by default since it re-baselines only a section whose text is
+/// the text judged at the last confirmation ([`fresh_anchors`]). Set to
+/// `false` to stop it; a held fact then waits for fresh extraction.
 pub(crate) const WAY_BACK_FLAG: &str = "CORPORATE_EVIDENCE_WAY_BACK_ENABLED";
+
+/// [`WAY_BACK_FLAG`]: on unless set to an off word. A value that is neither
+/// an on nor an off word turns it off (fail closed) and says so.
+pub(crate) fn way_back_enabled() -> bool {
+    match std::env::var(WAY_BACK_FLAG) {
+        Err(_) => true,
+        Ok(raw) => super::parse_strict_flag(WAY_BACK_FLAG, &raw)
+            .map(|on| on || raw.trim().is_empty())
+            .unwrap_or_else(|error| {
+                warn!(event = "corporate_evidence.config_invalid", error = %error,
+                      "the way back is off until its flag reads true or false");
+                false
+            }),
+    }
+}
 
 /// Whether `fresh` re-derives the stored `fact`, and its anchors on that
 /// page. Pure. The page must state the fact as stored: the quote verbatim,
 /// its value window equal to the stored baseline, its own dates and
-/// structured data current, and no ending in the text added to its
-/// section since the last confirmation ([`resilience::new_text_reason`]).
+/// structured data current, and no sentence of its section added or
+/// reworded since the last confirmation
+/// ([`resilience::section_text_unchanged`]): a section that moved by markup
+/// alone is re-baselined, a section with new text goes to fresh extraction.
 pub fn fresh_anchors(
     fact: &StoredFact<'_>,
     fresh: &FreshExtraction<'_>,
@@ -2852,18 +2950,14 @@ pub fn fresh_anchors(
         ..fact.clone()
     };
     match resilience::resolve(&view, &first_sight) {
-        // Text added since the last confirmation is read for an ending;
-        // the text judged then is not read again.
-        Resolution::Exact(FactOutcome::Confirmed { .. })
-            if resilience::new_text_reason(&view, fact).is_some() =>
-        {
-            Err("not_current")
+        Resolution::Exact(FactOutcome::Confirmed { .. }) => {
+            resilience::section_text_unchanged(&view, fact)?;
+            Ok(Anchors {
+                fingerprint: resilience::capture(&view, fact.quote),
+                pending_section: None,
+                ..fact.anchors.clone()
+            })
         }
-        Resolution::Exact(FactOutcome::Confirmed { .. }) => Ok(Anchors {
-            fingerprint: resilience::capture(&view, fact.quote),
-            pending_section: None,
-            ..fact.anchors.clone()
-        }),
         Resolution::Exact(FactOutcome::WindowChanged | FactOutcome::FieldMismatch(_)) => {
             Err("value_differs")
         }
@@ -2983,6 +3077,8 @@ pub async fn rebaseline_from_fresh(
 /// One fact resolved against one page, with what to store.
 struct Assessed {
     resolution: Resolution,
+    /// What the reading says about the offer ([`fact_class`]).
+    class: Class,
     /// Refreshed locators after a confirmation.
     anchors: Option<Anchors>,
     /// Shadow metric: the value change the matcher reads on a changed page.
@@ -3008,7 +3104,7 @@ async fn assess_all(
         url.to_string(),
         facts.to_vec(),
     );
-    let way_back = super::flag(WAY_BACK_FLAG);
+    let way_back = way_back_enabled();
     tokio::task::spawn_blocking(move || {
         let view = PageView::at(&html, &page, super::health::kst_now()).with_url(&url);
         let assessed = facts
@@ -3116,7 +3212,7 @@ fn assess(
                 html,
                 url,
                 quote: &fact.quote,
-                readers_agree: resilience::extractors_agree(&fact.quote),
+                readers_agree: resilience::readers_agree_on_page(view, &fact.quote),
                 first_read_at: since,
                 last_read_at: now,
             };
@@ -3136,6 +3232,17 @@ fn assess(
                     });
                 }
             }
+        }
+    }
+    // A section still held for a change: what its added sentences say
+    // against the offer makes the hold definite (an ending, an exclusion:
+    // refuted, hidden at once); otherwise it stays inconclusive and waits
+    // out its grace window ([`fact_class`]).
+    if resolution == Resolution::Ambiguous(resilience::SECTION_CHANGED.into()) {
+        if let Some(reason) =
+            resilience::added_text_reason(view, &as_stored(fact, baseline, open, &stored))
+        {
+            resolution = Resolution::Ambiguous(reason.into());
         }
     }
     // New locators; the quote history grows only where the quote is really
@@ -3197,6 +3304,7 @@ fn assess(
         .as_ref()
         .is_some_and(|f| f.page != view.page_digest());
     Assessed {
+        class: fact_class(&resolution, shadow_update.is_some()),
         resolution,
         anchors,
         shadow_update,
@@ -3845,7 +3953,7 @@ async fn run_scheduled_once(pool: &PgPool) {
             info!(event = "corporate_evidence.run", mode = flags.verify_mode.as_str(), targets = summary.targets,
                   applied = summary.applied, requests = summary.requests, decisions = ?summary.decisions,
                   confirmed = health.confirmed, refuted = health.refuted, transient = health.transient,
-                  blocked = health.blocked, in_grace = health.in_grace,
+                  blocked = health.blocked, inconclusive = health.inconclusive, in_grace = health.in_grace,
                   hidden_after_grace = health.hidden_after_grace,
                   multi_offer_held = health.multi_offer_held,
                   volatile_held = health.volatile_held,
@@ -3905,6 +4013,7 @@ pub(crate) async fn report_health(pool: &PgPool, health: &RunHealth) -> Result<(
                     details: json!({
                         "confirmed": health.confirmed, "refuted": health.refuted,
                         "transient": health.transient, "blocked": health.blocked,
+                        "inconclusive": health.inconclusive,
                         "in_grace": health.in_grace, "hidden_after_grace": health.hidden_after_grace,
                         "multi_offer_held": health.multi_offer_held,
                         "volatile_held": health.volatile_held,

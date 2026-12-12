@@ -583,14 +583,7 @@ pub(crate) async fn run_with(
                     "domain_paused",
                     &format!("the domain is paused until {until}"),
                 );
-                let outcome = match settle(pool, mode, source, verdict, &mut summary).await {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        warn!(event = "corporate_intake.record_failed", candidate_id = %source.candidate_id,
-                              error = %crate::error_safety::persisted_error(&error), "intake decision could not be saved");
-                        "record_failed".to_string()
-                    }
-                };
+                let outcome = settle_or_back_off(pool, mode, source, verdict, &mut summary).await;
                 *summary.outcomes.entry(outcome).or_default() += 1;
             }
             continue;
@@ -645,14 +638,7 @@ pub(crate) async fn run_with(
                     .await
                 }
             };
-            let outcome = match settle(pool, mode, source, verdict, &mut summary).await {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    warn!(event = "corporate_intake.record_failed", candidate_id = %source.candidate_id,
-                          error = %crate::error_safety::persisted_error(&error), "intake decision could not be saved");
-                    "record_failed".to_string()
-                }
-            };
+            let outcome = settle_or_back_off(pool, mode, source, verdict, &mut summary).await;
             *summary.outcomes.entry(outcome).or_default() += 1;
         }
         summary.requests += session.requests();
@@ -909,6 +895,82 @@ fn retry_after(gate: &str, failures: i32) -> Duration {
     } else {
         REFRESH_AFTER
     }
+}
+
+/// The outcome recorded when a decision could not be saved.
+pub(crate) const RECORD_FAILED: &str = "record_failed";
+
+/// [`settle`], and when it fails, a decision that still moves the source
+/// on. Without it the source keeps its old `next_attempt_at`, stays first
+/// in line ([`select_sources`] orders by it) and fails the same way every
+/// run: the queue stalls silently and its domain is read every hour
+/// (production 2026-11-21..12-12: five held sources whose republish broke
+/// on the published-URL index). The failure is recorded as a transient
+/// decision with the transient backoff, so it is retried, counted by the
+/// health row and alerted on there ([`super::health`]).
+async fn settle_or_back_off(
+    pool: &PgPool,
+    mode: Mode,
+    source: &Source,
+    verdict: Verdict,
+    summary: &mut IntakeSummary,
+) -> String {
+    let error = match settle(pool, mode, source, verdict, summary).await {
+        Ok(outcome) => return outcome,
+        Err(error) => error,
+    };
+    warn!(event = "corporate_intake.record_failed", candidate_id = %source.candidate_id,
+          error = %crate::error_safety::persisted_error(&error), "intake decision could not be saved; backing off");
+    if let Err(error) = back_off(pool, mode, source).await {
+        warn!(event = "corporate_intake.back_off_failed", candidate_id = %source.candidate_id,
+              error = %crate::error_safety::persisted_error(&error), "intake back-off could not be saved");
+    }
+    RECORD_FAILED.to_string()
+}
+
+async fn back_off(pool: &PgPool, mode: Mode, source: &Source) -> Result<()> {
+    let failures = failure_streak(
+        source.last_outcome.as_deref(),
+        RECORD_FAILED,
+        source.consecutive_failures,
+        true,
+    );
+    let next = retry_after("transient", failures);
+    let detail = "the decision could not be saved; retried with backoff";
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO corporate_intake_state (candidate_id, attempts, consecutive_failures, next_attempt_at,
+                                             last_attempt_at, last_outcome, last_detail, updated_at)
+         VALUES ($1, 1, $2, now() + make_interval(secs => $3), now(), $4, $5, now())
+         ON CONFLICT (candidate_id) DO UPDATE SET
+             attempts = corporate_intake_state.attempts + 1,
+             consecutive_failures = EXCLUDED.consecutive_failures,
+             next_attempt_at = EXCLUDED.next_attempt_at, last_attempt_at = now(),
+             last_outcome = EXCLUDED.last_outcome, last_detail = EXCLUDED.last_detail, updated_at = now()",
+    )
+    .bind(source.candidate_id)
+    .bind(failures.min(100))
+    .bind(next.num_seconds() as f64)
+    .bind(RECORD_FAILED)
+    .bind(detail)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO corporate_intake_decisions (mode, candidate_id, outcome, gate, detail)
+         VALUES ($1, $2, $3, 'transient', $4)",
+    )
+    .bind(if mode.publishes(source) {
+        "live"
+    } else {
+        "shadow"
+    })
+    .bind(source.candidate_id)
+    .bind(RECORD_FAILED)
+    .bind(detail)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Steps 5–7 and the audit row, in one transaction. Returns the outcome.
@@ -1197,6 +1259,21 @@ async fn observe_and_publish(
     };
     match result {
         Ok(program_id) => {
+            // One published offer per URL: a republish of this source (a
+            // held source read again) replaces the offer this source
+            // published before, which would otherwise break the
+            // published-URL index and stall the source at the head of the
+            // queue. Another source's offer on the same URL is never touched:
+            // that conflict fails, backs off and alerts ([`settle_or_back_off`]).
+            sqlx::query(
+                "UPDATE corporate_intake_offers SET status = 'superseded', decided_at = now()
+                 WHERE status = 'published' AND id <> $1 AND candidate_id = $2 AND url_key = $3",
+            )
+            .bind(offer_id)
+            .bind(source.candidate_id)
+            .bind(url_key(&checked.page_url))
+            .execute(&mut *savepoint)
+            .await?;
             sqlx::query(
                 "UPDATE corporate_intake_offers SET status = 'published', program_id = $2, decided_at = now()
                  WHERE id = $1",

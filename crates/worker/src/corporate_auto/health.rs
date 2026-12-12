@@ -35,6 +35,61 @@ const REDESIGN_OUTCOMES: &[&str] = &[
     "ambiguous",
 ];
 
+/// A held source due for intake this long without an attempt is stalled:
+/// intake runs hourly, so a due source is read within hours.
+pub const REREAD_STALL_HOURS: i32 = 24;
+
+/// The queue that brings held corporate offers back, measured so it cannot
+/// stall unseen (design: no person watches an admin queue). Every held
+/// corporate offer must be on one automatic path: the evidence job's
+/// schedule (`corporate_evidence_targets`) or intake's (`corporate_intake_state`,
+/// human and held sources). Counts:
+/// - `held`: corporate programmes with an open hold;
+/// - `pending` / `oldest_pending_hours`: held sources queued for fresh
+///   reading (`reextract_requested_at`) and the age of the oldest request;
+/// - `stalled`: held sources due for intake for more than
+///   [`REREAD_STALL_HOURS`] without an attempt;
+/// - `record_failed_24h`: intake decisions that could not be saved;
+/// - `no_path`: held programmes on neither schedule.
+///
+/// `stalled + record_failed_24h + no_path > 0` raises `reread_stalled`.
+pub async fn reread_queue(pool: &PgPool) -> Result<Value> {
+    let (held, pending, oldest, stalled, record_failed, no_path): (i64, i64, Option<f64>, i64, i64, i64) =
+        sqlx::query_as(
+            "WITH held AS (
+                 SELECT DISTINCT h.program_id, h.candidate_id
+                 FROM program_source_holds h JOIN programs p ON p.id = h.program_id
+                 WHERE h.resolved_at IS NULL AND p.program_type = 'corporate_benefit'
+                   AND p.retirement_reason IS NULL
+             )
+             SELECT
+               (SELECT count(DISTINCT program_id) FROM held),
+               (SELECT count(*) FROM corporate_evidence_targets t
+                WHERE t.reextract_requested_at IS NOT NULL
+                  AND t.candidate_id IN (SELECT candidate_id FROM held)),
+               (SELECT (extract(epoch FROM now() - min(t.reextract_requested_at)) / 3600)::float8
+                FROM corporate_evidence_targets t
+                WHERE t.reextract_requested_at IS NOT NULL
+                  AND t.candidate_id IN (SELECT candidate_id FROM held)),
+               (SELECT count(*) FROM corporate_intake_state s
+                WHERE s.candidate_id IN (SELECT candidate_id FROM held)
+                  AND s.next_attempt_at < now() - make_interval(hours => $1)),
+               (SELECT count(*) FROM corporate_intake_decisions d
+                WHERE d.outcome = $2 AND d.decided_at > now() - interval '24 hours'),
+               (SELECT count(DISTINCT program_id) FROM held
+                WHERE NOT EXISTS (SELECT 1 FROM corporate_evidence_targets t WHERE t.candidate_id = held.candidate_id)
+                  AND NOT EXISTS (SELECT 1 FROM corporate_intake_state s WHERE s.candidate_id = held.candidate_id))",
+        )
+        .bind(REREAD_STALL_HOURS)
+        .bind(super::intake::RECORD_FAILED)
+        .fetch_one(pool)
+        .await?;
+    Ok(json!({
+        "held": held, "pending": pending, "oldest_pending_hours": oldest,
+        "stalled": stalled, "record_failed_24h": record_failed, "no_path": no_path,
+    }))
+}
+
 /// The current moment in KST.
 pub fn kst_now() -> chrono::NaiveDateTime {
     Utc::now()
@@ -387,6 +442,7 @@ pub async fn collect(pool: &PgPool) -> Result<Value> {
             "section_changed_same_text": section_changed_same_text,
         },
         "reader_backlog": reader_backlog.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
+        "reread_queue": reread_queue(pool).await?,
         "open_source_events": open_source_events,
         "weekly_audit": weekly_audit,
         "doors": doors,
@@ -427,6 +483,8 @@ pub struct Alerts {
     pub human_corporate_overdue_shown: Option<i64>,
     /// Section-changed holds on an unchanged visible text today (RC4).
     pub section_changed_same_text: Option<i64>,
+    /// Held offers whose way back is stalled or missing ([`reread_queue`]).
+    pub reread_stalled: Option<i64>,
 }
 
 /// Threshold evaluation. Pure; `previous` is yesterday's metrics.
@@ -481,6 +539,11 @@ pub fn evaluate(today: &Value, previous: Option<&Value>, census_enabled: bool) -
         positive(&today["monitors"]["human_corporate_overdue_shown"]);
     alerts.section_changed_same_text =
         positive(&today["resilience_24h"]["section_changed_same_text"]);
+    let queue = &today["reread_queue"];
+    alerts.reread_stalled = positive(&json!(["stalled", "record_failed_24h", "no_path"]
+        .iter()
+        .map(|key| queue[*key].as_i64().unwrap_or(0))
+        .sum::<i64>()));
     let redesigned: Vec<String> = today["resilience_24h"]["redesign_suspected"]
         .as_array()
         .into_iter()
@@ -584,6 +647,7 @@ pub async fn run_daily(pool: &PgPool, census_enabled: bool) -> Result<Alerts> {
         "doors_lost_over_7d": alerts.doors_lost_over_7d,
         "human_corporate_overdue_shown": alerts.human_corporate_overdue_shown,
         "section_changed_same_text": alerts.section_changed_same_text,
+        "reread_stalled": alerts.reread_stalled,
     });
     sqlx::query(
         "INSERT INTO corporate_pipeline_daily (day, metrics) VALUES ($1, $2)
@@ -724,6 +788,15 @@ pub async fn run_daily(pool: &PgPool, census_enabled: bool) -> Result<Alerts> {
         Severity::Warning,
         "Corporate offers were held as section changed while their visible text did not change",
         json!({"holds": alerts.section_changed_same_text}),
+    )
+    .await?;
+    raise(
+        pool,
+        "reread_stalled",
+        alerts.reread_stalled.is_some(),
+        Severity::Warning,
+        "Held corporate offers have no running way back: a re-read is stalled, failed to save, or on no schedule",
+        today["reread_queue"].clone(),
     )
     .await?;
     Ok(alerts)
@@ -932,5 +1005,27 @@ mod tests {
         let alerts = evaluate(&today, None, false);
         assert_eq!(alerts.human_corporate_overdue_shown, Some(3));
         assert_eq!(alerts.section_changed_same_text, Some(2));
+    }
+
+    #[test]
+    fn a_stalled_or_missing_way_back_alerts_and_a_moving_queue_does_not() {
+        let mut today = json!({"reread_queue": {"held": 30, "pending": 20,
+            "oldest_pending_hours": 900.0, "stalled": 0, "record_failed_24h": 0, "no_path": 0}});
+        assert_eq!(
+            evaluate(&today, None, false).reread_stalled,
+            None,
+            "a long queue that moves is no alert"
+        );
+        for key in ["stalled", "record_failed_24h", "no_path"] {
+            let mut stalled = today.clone();
+            stalled["reread_queue"][key] = json!(2);
+            assert_eq!(
+                evaluate(&stalled, None, false).reread_stalled,
+                Some(2),
+                "{key}"
+            );
+        }
+        today["reread_queue"] = json!({"stalled": 5, "record_failed_24h": 3, "no_path": 1});
+        assert_eq!(evaluate(&today, None, false).reread_stalled, Some(9));
     }
 }

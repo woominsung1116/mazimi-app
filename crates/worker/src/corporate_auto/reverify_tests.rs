@@ -31,7 +31,8 @@ fn every_outcome_label_has_one_class() {
     ] {
         assert_eq!(class_of(label), Class::Refuted, "{label}");
     }
-    assert!(Class::Transient.waits() && Class::Blocked.waits());
+    assert!(Class::Transient.waits() && Class::Blocked.waits() && Class::Inconclusive.waits());
+    assert_eq!(grace_hold(Class::Inconclusive), "evidence_failed");
     assert!(!Class::Confirmed.waits() && !Class::Refuted.waits());
 }
 
@@ -139,18 +140,25 @@ fn the_1104_drop_rows_classify_as_measured() {
             "policy_blocked",
             true,
         ),
-        ("GitKraken: section changed", "ambiguous", false),
-        ("Sketch: section changed", "ambiguous", false),
-        ("Unity: /kr/ page without the quote", "quote_missing", false),
+        // Inconclusive since 2026-12-12: the reader could not tell.
+        ("GitKraken: section changed", "section_changed", true),
+        ("Sketch: section changed", "section_changed", true),
+        ("Unity: /kr/ page without the quote", "quote_missing", true),
         ("GitHub Student Pack", "window_changed", false),
         ("할리스", "window_changed", false),
-        ("Notion", "quote_missing", false),
-        ("SKT 라이트 59", "quote_missing", false),
+        ("Notion", "quote_missing", true),
+        ("SKT 라이트 59", "quote_missing", true),
     ];
+    use crate::corporate_auto::evidence::{fact_class, FactOutcome};
+    use crate::corporate_auto::resilience::{Resolution, SECTION_CHANGED};
     let now = Utc::now();
     let confirmed_yesterday = Some(now - Duration::hours(24));
     for (row, outcome, shown) in rows {
-        let class = class_of(outcome);
+        let class = match outcome {
+            "section_changed" => fact_class(&Resolution::Ambiguous(SECTION_CHANGED.into()), false),
+            "quote_missing" => fact_class(&Resolution::Exact(FactOutcome::QuoteMissing), false),
+            label => class_of(label),
+        };
         assert_eq!(
             class.waits() && in_grace(confirmed_yesterday, now),
             shown,
@@ -158,4 +166,49 @@ fn the_1104_drop_rows_classify_as_measured() {
             class.as_str()
         );
     }
+}
+
+/// Only a definite reading refutes: a quote gone with a changed value read
+/// in its place, a value window or field that differs, an ending, a date,
+/// an exclusion. A quote gone with nothing read in its place, a moved
+/// section, or another reader's baseline is inconclusive and waits.
+#[test]
+fn a_reading_refutes_only_when_it_is_definite() {
+    use crate::corporate_auto::evidence::{fact_class, FactOutcome};
+    use crate::corporate_auto::resilience::{self as r, Resolution};
+    let ambiguous = |reason: &str| Resolution::Ambiguous(reason.into());
+    for reason in [r::SECTION_CHANGED, r::BASELINE_UNREADABLE] {
+        assert_eq!(
+            fact_class(&ambiguous(reason), false),
+            Class::Inconclusive,
+            "{reason}"
+        );
+    }
+    for reason in [
+        r::SECTION_ENDED,
+        r::SECTION_EXCLUDED,
+        r::SECTION_DATE_OTHER,
+        r::PAGE_SAYS_ENDED,
+    ] {
+        assert_eq!(
+            fact_class(&ambiguous(reason), false),
+            Class::Refuted,
+            "{reason}"
+        );
+    }
+    let missing = Resolution::Exact(FactOutcome::QuoteMissing);
+    assert_eq!(fact_class(&missing, false), Class::Inconclusive);
+    assert_eq!(
+        fact_class(&missing, true),
+        Class::Refuted,
+        "a changed value was read"
+    );
+    assert_eq!(
+        fact_class(&Resolution::Exact(FactOutcome::WindowChanged), false),
+        Class::Refuted
+    );
+    assert_eq!(
+        fact_class(&Resolution::Exact(FactOutcome::AdoptionExpired), false),
+        Class::Blocked
+    );
 }

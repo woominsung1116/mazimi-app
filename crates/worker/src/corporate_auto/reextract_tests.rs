@@ -1379,7 +1379,7 @@ async fn a_source_tied_to_another_programme_in_any_mode_is_not_published() {
 /// R3: every public field of the programme must be stated by the page
 /// before it is shown again; a field we cannot verify refuses.
 #[tokio::test]
-async fn every_public_field_must_be_verified_before_publishing() {
+async fn every_public_field_must_be_verified_or_cleared_before_publishing() {
     let Some(pool) = db().await else {
         eprintln!("TEST_DATABASE_URL unset; skipping");
         return;
@@ -1391,11 +1391,11 @@ async fn every_public_field_must_be_verified_before_publishing() {
     let method = with("<p>매장에서 학생증을 보여 주세요.</p>");
     // (page, setup on the programme, expected publish outcome or reason)
     let cases: Vec<(String, &str, &str)> = vec![
-        (offer_page(10, false), "UPDATE programs SET application_method = '앱에서 학생 인증 후 사용' WHERE id = $1", "unverified_field:application_method"),
+        (offer_page(10, false), "UPDATE programs SET application_method = '앱에서 학생 인증 후 사용' WHERE id = $1", "cleared"),
         (method.clone(), "UPDATE programs SET application_method = '매장에서 학생증을 보여 주세요.' WHERE id = $1", "restored"),
-        (offer_page(10, false), "UPDATE programs SET submission_documents = '재학증명서' WHERE id = $1", "unverified_field:submission_documents"),
-        (offer_page(10, false), "UPDATE programs SET screening_method = '서류 심사' WHERE id = $1", "unverified_field:screening_method"),
-        (offer_page(10, false), "UPDATE programs SET application_steps = '[\"앱 설치\"]'::jsonb WHERE id = $1", "unverified_field:application_steps"),
+        (offer_page(10, false), "UPDATE programs SET submission_documents = '재학증명서' WHERE id = $1", "cleared"),
+        (offer_page(10, false), "UPDATE programs SET screening_method = '서류 심사' WHERE id = $1", "cleared"),
+        (offer_page(10, false), "UPDATE programs SET application_steps = '[\"앱 설치\"]'::jsonb WHERE id = $1", "cleared"),
         // Review 12-09 round 3 H2: an automatic row's conditions are ours,
         // from its evidence; a stored one the page does not back is dropped.
         (offer_page(10, false), "UPDATE programs SET normalized_payload = '{\"conditions\":\"1인 1회\"}'::jsonb WHERE id = $1", "restored"),
@@ -1412,7 +1412,7 @@ async fn every_public_field_must_be_verified_before_publishing() {
         (offer_page(10, false), "UPDATE programs SET region_districts = ARRAY['26110'] WHERE id = $1", "unverified_field:region_districts"),
         (offer_page(10, false), "UPDATE programs SET region_scope = '{\"sido\":\"busan\"}'::jsonb WHERE id = $1", "unverified_field:region_scope"),
         (offer_page(10, false), "UPDATE programs SET school_scope = '[\"부산대학교\"]'::jsonb WHERE id = $1", "unverified_field:school_scope"),
-        (offer_page(10, false), "UPDATE programs SET tags = '[\"학생\"]'::jsonb WHERE id = $1", "unverified_field:tags"),
+        (offer_page(10, false), "UPDATE programs SET tags = '[\"학생\"]'::jsonb WHERE id = $1", "cleared"),
         (offer_page(10, false), "UPDATE programs SET summary = '대학원생 10% 할인' WHERE id = $1", "restored"),
         (offer_page(10, false), "UPDATE programs SET official_url = 'https://other.example/benefit' WHERE id = $1", "unverified_field:official_url"),
     ];
@@ -1427,7 +1427,22 @@ async fn every_public_field_must_be_verified_before_publishing() {
         let s = pass_scan(&pool, &[&f], VerifyMode::Live, Some(test_scan)).await;
         let p = &proposals(&pool, &f).await;
         assert_eq!(p.len(), 1, "{setup}: {:?}", s.outcomes);
-        let got = if p[0].gates["publish"]["outcome"] == "restored" {
+        // A display field the page does not state is cleared, not a
+        // reason to keep the offer hidden.
+        let cleared: String = sqlx::query_scalar(
+            "SELECT COALESCE(application_method,'') || COALESCE(submission_documents,'')
+                    || COALESCE(screening_method,'') || COALESCE(application_steps::text,'')
+                    || COALESCE(normalized_payload->>'conditions','') || COALESCE(tags::text,'[]')
+             FROM programs WHERE id = $1",
+        )
+        .bind(f.program_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let got = if p[0].gates["publish"]["outcome"] == "restored" && expected == "cleared" {
+            assert_eq!(cleared, "[]", "{setup}: only what the page states is shown");
+            "cleared".to_string()
+        } else if p[0].gates["publish"]["outcome"] == "restored" {
             "restored".to_string()
         } else {
             p[0].gates["publish"]["reason"]
@@ -1436,7 +1451,7 @@ async fn every_public_field_must_be_verified_before_publishing() {
                 .to_string()
         };
         assert_eq!(got, expected, "{setup}");
-        if expected == "restored" {
+        if expected == "restored" || expected == "cleared" {
             assert_eq!(s.published, 1, "{setup}");
             assert!(shown(&pool, &f).await.0, "{setup}");
             if setup.contains("conditions") {

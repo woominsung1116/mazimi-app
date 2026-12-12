@@ -22,6 +22,16 @@ fn nike_page(percent: &str, renewal: &str, neighbour: &str) -> String {
     ))
 }
 
+/// [`nike_page`] with its last two paragraphs swapped: the same text, the
+/// offer's section moved ([`resilience::SECTION_CHANGED`] with every
+/// sentence one judged before), as a template change rearranges it.
+fn nike_page_moved(percent: &str, renewal: &str, neighbour: &str) -> String {
+    page(&format!(
+        "<h2>학생 할인</h2><p>학생 인증 후 {percent}% 할인 혜택을 제공해 드립니다.</p>\
+         <p>대상 상품 최대 {neighbour}개월</p><p>{renewal}일마다 인증 갱신 시, 할인 쿠폰이 <b>재발급</b>됩니다.</p>"
+    ))
+}
+
 /// One canonical text for quotes and pages: NFKC, whitespace and NBSP
 /// collapsed, zero-width marks dropped, quotes and dashes unified, Latin
 /// letters case-folded. Punctuation and compatibility digits stay as
@@ -3399,7 +3409,7 @@ fn fresh_extraction_rebaselines_only_the_same_fact() {
         adoption_open: false,
         anchors: &anchors,
     };
-    let held = before.replace("</main>", "<p>신학기 혜택 안내를 확인하세요</p></main>");
+    let held = nike_page_moved("10", "30", "12");
     let on = |html: &str, anchors: &Anchors| {
         resilience::resolve(
             &resilience::PageView::new(html, &visible_text(html)),
@@ -3460,8 +3470,9 @@ async fn rebaseline_from_fresh_returns_a_held_offer_through_the_next_pass() {
     pass(&pool, &f, VerifyMode::Live).await;
     assert_eq!(last_outcome(&pool, &f).await, ("confirmed".into(), true));
 
-    let held = nike_page("10", "30", "12")
-        .replace("</main>", "<p>신학기 혜택 안내를 확인하세요</p></main>");
+    // Past its grace window, a moved section holds the offer.
+    age_confirmation(&pool, &f, 73).await;
+    let held = nike_page_moved("10", "30", "12");
     site.page.lock().unwrap().1 = held.clone();
     pass(&pool, &f, VerifyMode::Live).await;
     assert_eq!(last_outcome(&pool, &f).await, ("ambiguous".into(), true));
@@ -3501,17 +3512,15 @@ async fn rebaseline_from_fresh_returns_a_held_offer_through_the_next_pass() {
     cleanup(&pool, &f).await;
 }
 
-/// Re-baselining reads only the text added since the last confirmation:
-/// text judged then (an old FAQ line) never blocks the way back, a new
-/// ending does. A fact confirmed before section sentences were kept has no
-/// record of what was judged, so its whole section is read the first time.
+/// Re-baselining takes a section only when its every sentence is one
+/// judged at the last confirmation: moved, it re-baselines; with any
+/// sentence added (an ending, a pause, or harmless news alike) it is
+/// refused and left to intake's full re-reading. A fact confirmed before
+/// section sentences were kept has no record to compare with.
 #[test]
-fn rebaselining_reads_only_text_added_since_the_last_confirmation() {
+fn rebaselining_takes_only_a_section_whose_text_was_judged_before() {
     let quote = "학생 인증 후 10% 할인 혜택을 제공해 드립니다.";
-    let before = nike_page("10", "30", "12").replace(
-        "</main>",
-        "<p>졸업생은 학생 할인 신청이 불가합니다.</p></main>",
-    );
+    let before = nike_page("10", "30", "12");
     let page = resilience::PageView::new(&before, &visible_text(&before));
     let window = PageEvidence::from_html(&before)
         .window_signature(quote)
@@ -3527,14 +3536,20 @@ fn rebaselining_reads_only_text_added_since_the_last_confirmation() {
         adoption_open: false,
         anchors: &anchors,
     };
-    let added = |line: &str| before.replace("</main>", &format!("<p>{line}</p></main>"));
-    let news = added("신학기 혜택 안내를 확인하세요");
-    assert!(fresh_anchors(&stored, &fresh(&news, quote, 25, true)).is_ok());
-    let ended = added("본 혜택은 종료되었습니다.");
-    assert_eq!(
-        fresh_anchors(&stored, &fresh(&ended, quote, 25, true)).err(),
-        Some("not_current")
-    );
+    let moved = nike_page_moved("10", "30", "12");
+    assert!(fresh_anchors(&stored, &fresh(&moved, quote, 25, true)).is_ok());
+    for line in [
+        "신학기 혜택 안내를 확인하세요",
+        "본 혜택은 종료되었습니다.",
+        "신입생은 대상에서 빠집니다",
+    ] {
+        let added = moved.replace("</main>", &format!("<p>{line}</p></main>"));
+        assert_eq!(
+            fresh_anchors(&stored, &fresh(&added, quote, 25, true)).err(),
+            Some("text_added"),
+            "{line}"
+        );
+    }
     let legacy = Anchors::default();
     assert_eq!(
         fresh_anchors(
@@ -3542,22 +3557,21 @@ fn rebaselining_reads_only_text_added_since_the_last_confirmation() {
                 anchors: &legacy,
                 ..stored.clone()
             },
-            &fresh(&news, quote, 25, true)
+            &fresh(&moved, quote, 25, true)
         )
         .err(),
-        Some("not_current"),
-        "no record of the judged text: the old FAQ line is read and holds it"
+        Some("no_record")
     );
 }
 
-/// The way back from a hold is off unless `CORPORATE_EVIDENCE_WAY_BACK_ENABLED`
-/// is set (release review 2026-10-28: it re-baselined pause, refusal and
-/// exclusion banners). Off, a held fact stays held, as in production before
-/// it; on, a pass that holds a fact for a changed section records the new
-/// section and, once it has stood a day and the second reader agrees,
-/// re-baselines the fact on it. A new ending in that section keeps it held.
+/// The way back from a hold is on unless `CORPORATE_EVIDENCE_WAY_BACK_ENABLED`
+/// is `false`. On, a pass that holds a fact for a moved section records the
+/// new section and, once it has stood a day and the second reader agrees,
+/// re-baselines the fact on it: the offer returns by itself. Off, it stays
+/// held. A section with a sentence added (here an ending) is never
+/// re-baselined: intake re-reads it whole.
 #[tokio::test]
-async fn a_held_offer_returns_by_itself_only_while_the_way_back_is_on() {
+async fn a_held_offer_returns_by_itself_unless_the_way_back_is_off() {
     let Some(pool) = db().await else {
         eprintln!("TEST_DATABASE_URL unset; skipping");
         return;
@@ -3575,37 +3589,36 @@ async fn a_held_offer_returns_by_itself_only_while_the_way_back_is_on() {
         .unwrap()
         .rows_affected()
     };
-    for (way_back, line, returns) in [
-        (false, "신학기 혜택 안내를 확인하세요", false),
-        (true, "신학기 혜택 안내를 확인하세요", true),
-        (true, "본 혜택은 종료되었습니다.", false),
+    let moved = nike_page_moved("10", "30", "12");
+    let ended = moved.replace("</main>", "<p>본 혜택은 종료되었습니다.</p></main>");
+    for (flag, after, returns) in [
+        (Some("false"), moved.clone(), false),
+        (None, moved.clone(), true),
+        (Some("bogus"), moved.clone(), false),
+        (None, ended, false),
     ] {
-        if way_back {
-            std::env::set_var(super::WAY_BACK_FLAG, "1");
-        } else {
-            std::env::remove_var(super::WAY_BACK_FLAG);
+        match flag {
+            Some(value) => std::env::set_var(super::WAY_BACK_FLAG, value),
+            None => std::env::remove_var(super::WAY_BACK_FLAG),
         }
+        let on = flag.is_none();
         let site = site_with(nike_page("10", "30", "12"));
         let url = serve(site.clone()).await;
         let f = fixture(&pool, &url).await;
         pass(&pool, &f, VerifyMode::Live).await;
         assert_eq!(last_outcome(&pool, &f).await, ("confirmed".into(), true));
-        site.page.lock().unwrap().1 =
-            nike_page("10", "30", "12").replace("</main>", &format!("<p>{line}</p></main>"));
+        age_confirmation(&pool, &f, 73).await;
+        site.page.lock().unwrap().1 = after.clone();
         pass(&pool, &f, VerifyMode::Live).await;
-        assert!(!state(&pool, &f).await.0, "{line}: held");
+        assert!(!state(&pool, &f).await.0, "{flag:?}: held past grace");
         // A day later, the same section still there.
         let recorded = backdate(pool.clone(), f.program_id).await > 0;
         assert_eq!(
-            recorded, way_back,
-            "{line}: the new section is recorded only with the way back on"
+            recorded, on,
+            "{flag:?}: the new section is recorded only with the way back on"
         );
         pass(&pool, &f, VerifyMode::Live).await;
-        assert_eq!(
-            state(&pool, &f).await.0,
-            returns,
-            "way back {way_back}: {line}"
-        );
+        assert_eq!(state(&pool, &f).await.0, returns, "{flag:?}");
         cleanup(&pool, &f).await;
     }
     std::env::remove_var(super::WAY_BACK_FLAG);
@@ -5393,6 +5406,135 @@ async fn a_refutation_hides_at_once_inside_grace() {
     pass(&pool, &f, VerifyMode::Live).await;
     assert_eq!(last_outcome(&pool, &f).await, ("redirected".into(), true));
     assert!(!state(&pool, &f).await.0);
+    cleanup(&pool, &f).await;
+}
+
+/// Inconclusive: the offer's section moved (same text, other order), so
+/// the reader cannot tell. Inside its grace window the offer stays shown,
+/// never re-confirmed (its confirmation time does not move); past the
+/// window it is hidden with a reversible hold and stays queued: checked
+/// daily and requested for intake's re-reading. The way back is off here
+/// so nothing settles it.
+#[tokio::test]
+async fn an_inconclusive_reading_waits_out_grace_then_hides_and_stays_queued() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    std::env::set_var(super::WAY_BACK_FLAG, "false");
+    let site = site_with(nike_page("10", "30", "12"));
+    let f = fixture(&pool, &serve(site.clone()).await).await;
+    pass(&pool, &f, VerifyMode::Live).await;
+    assert!(state(&pool, &f).await.0);
+    age_confirmation(&pool, &f, 24).await;
+
+    site.page.lock().unwrap().1 = nike_page_moved("10", "30", "12");
+    pass(&pool, &f, VerifyMode::Live).await;
+    assert_eq!(last_outcome(&pool, &f).await, ("ambiguous".into(), false));
+    assert!(
+        state(&pool, &f).await.0,
+        "inside grace the offer stays shown"
+    );
+    let details = last_details(&pool, &f).await;
+    assert_eq!(
+        (details["class"].as_str(), details["in_grace"].as_bool()),
+        (Some("inconclusive"), Some(true))
+    );
+    let confirmed_hours: f64 = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM now() - evidence_verified_at)/3600)::float8
+         FROM program_source_monitors WHERE program_id=$1",
+    )
+    .bind(f.program_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        confirmed_hours > 23.0,
+        "not re-confirmed: {confirmed_hours} h"
+    );
+    assert_eq!(reextract_of(&pool, &f).await.as_deref(), Some("ambiguous"));
+
+    age_confirmation(&pool, &f, 73).await;
+    pass(&pool, &f, VerifyMode::Live).await;
+    assert_eq!(last_outcome(&pool, &f).await, ("ambiguous".into(), true));
+    assert!(!state(&pool, &f).await.0, "grace ran out: hidden");
+    assert_eq!(
+        open_hold(&pool, &f).await.as_deref(),
+        Some("evidence_failed")
+    );
+    assert_eq!(
+        reextract_of(&pool, &f).await.as_deref(),
+        Some("ambiguous"),
+        "still queued for re-reading"
+    );
+    let next = hours_to_next_check(&pool, &f).await;
+    assert!(next <= 25.0, "still checked daily: {next} h");
+
+    // The page reads as confirmed again: the hold lifts by itself.
+    site.page.lock().unwrap().1 = nike_page("10", "30", "12");
+    pass(&pool, &f, VerifyMode::Live).await;
+    assert_eq!(last_outcome(&pool, &f).await.0, "confirmed");
+    assert!(state(&pool, &f).await.0, "restored");
+    std::env::remove_var(super::WAY_BACK_FLAG);
+    cleanup(&pool, &f).await;
+}
+
+/// An ending added to the offer's section is definite, not inconclusive:
+/// the offer is hidden at once, inside its grace window.
+#[tokio::test]
+async fn an_ended_offer_hides_at_once() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let site = site_with(nike_page("10", "30", "12"));
+    let f = fixture(&pool, &serve(site.clone()).await).await;
+    pass(&pool, &f, VerifyMode::Live).await;
+    assert!(state(&pool, &f).await.0);
+    site.page.lock().unwrap().1 =
+        nike_page("10", "30", "12").replace("</main>", "<p>본 혜택은 종료되었습니다.</p></main>");
+    pass(&pool, &f, VerifyMode::Live).await;
+    assert_eq!(last_outcome(&pool, &f).await, ("ambiguous".into(), true));
+    assert!(!state(&pool, &f).await.0, "hidden inside grace");
+    assert_eq!(
+        last_details(&pool, &f).await["class"].as_str(),
+        Some("refuted")
+    );
+    cleanup(&pool, &f).await;
+}
+
+/// A row held as access revoked (robots or a bot wall once stood in front
+/// of the page) whose page now confirms is restored by the evidence pass
+/// alone: the hold is resolved as confirmed unchanged, with its audit row.
+#[tokio::test]
+async fn a_held_access_revoked_offer_whose_page_confirms_returns_by_itself() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let site = site_with(nike_page("10", "30", "12"));
+    let f = fixture(&pool, &serve(site.clone()).await).await;
+    sqlx::query("UPDATE program_source_holds SET hold_reason='access_revoked' WHERE program_id=$1")
+        .bind(f.program_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!state(&pool, &f).await.0);
+    pass(&pool, &f, VerifyMode::Live).await;
+    assert_eq!(last_outcome(&pool, &f).await, ("confirmed".into(), true));
+    let (active, _, monitor, holds, _, _) = state(&pool, &f).await;
+    assert_eq!((active, monitor.as_str(), holds), (true, "current", 0));
+    let resolution: Option<String> = sqlx::query_scalar(
+        "SELECT resolution FROM program_source_holds WHERE program_id=$1 AND hold_reason='access_revoked'",
+    )
+    .bind(f.program_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(resolution.as_deref(), Some("confirmed_unchanged"));
     cleanup(&pool, &f).await;
 }
 

@@ -2553,6 +2553,111 @@ async fn f4_a_held_fact_of_every_class_reaches_its_exit_and_stays_shown() {
     retire(&pool, &f).await;
 }
 
+/// Production 2026-11-21..12-12: a held source whose own earlier offer is
+/// still recorded as published on the same URL broke the published-URL
+/// index at republish, every hour, with nothing recorded: the source kept
+/// its due time and stalled the head of the queue. The republish now
+/// replaces its own earlier offer; a decision that still cannot be saved
+/// backs off and is recorded.
+#[tokio::test]
+async fn a_held_source_republishes_over_its_own_published_offer() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let site = Site::default();
+    site.route("/robots.txt", 200, robots_allowing());
+    site.route("/held", 200, &offer_page(ABLETON));
+    let base = serve(site.clone()).await;
+    let f = domain(&pool).await;
+    let url = format!("{base}/held");
+    let (c, p) = held_source(&pool, &f, &url, "quote_missing", None).await;
+    sqlx::query(
+        "INSERT INTO corporate_intake_offers (candidate_id, kind, offer_key, url_key, page_url, offer, display, status, program_id, decided_at)
+         VALUES ($1, 'new_offer', repeat('a', 64), $2, $3, '{}'::jsonb, '{}'::jsonb, 'published', $4, now() - interval '30 days')",
+    )
+    .bind(c)
+    .bind(super::url_key(&url))
+    .bind(&url)
+    .bind(p)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pass(&pool, Mode::Seeded, &[c]).await;
+    backdate(&pool, c).await;
+    pass(&pool, Mode::Seeded, &[c]).await;
+    assert_eq!(
+        last(&pool, c).await.0,
+        "published",
+        "{:?}",
+        last(&pool, c).await
+    );
+    assert!(active(&pool, p).await, "restored");
+    let statuses: Vec<String> = sqlx::query_scalar(
+        "SELECT status FROM corporate_intake_offers WHERE candidate_id = $1 ORDER BY first_seen_at",
+    )
+    .bind(c)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(statuses, ["superseded", "published"]);
+    retire(&pool, &f).await;
+}
+
+/// A decision that cannot be saved (here another source's offer already
+/// published on the same URL) is recorded as a transient failure with
+/// backoff: the source leaves the head of the queue and is counted.
+#[tokio::test]
+async fn a_decision_that_cannot_be_saved_backs_off_instead_of_stalling() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let site = Site::default();
+    site.route("/robots.txt", 200, robots_allowing());
+    site.route("/held", 200, &offer_page(ABLETON));
+    let base = serve(site.clone()).await;
+    let f = domain(&pool).await;
+    let url = format!("{base}/held");
+    let (c, p) = held_source(&pool, &f, &url, "quote_missing", None).await;
+    let (other, _) = held_source(&pool, &f, &format!("{url}?other"), "quote_missing", None).await;
+    sqlx::query(
+        "INSERT INTO corporate_intake_offers (candidate_id, kind, offer_key, url_key, page_url, offer, display, status, decided_at)
+         VALUES ($1, 'new_offer', repeat('b', 64), $2, $3, '{}'::jsonb, '{}'::jsonb, 'published', now())",
+    )
+    .bind(other)
+    .bind(super::url_key(&url))
+    .bind(&url)
+    .execute(&pool)
+    .await
+    .unwrap();
+    pass(&pool, Mode::Seeded, &[c]).await;
+    backdate(&pool, c).await;
+    pass(&pool, Mode::Seeded, &[c]).await;
+    assert_eq!(last(&pool, c).await.0, super::RECORD_FAILED);
+    assert!(!active(&pool, p).await, "not published");
+    let (failures, hours): (i32, f64) = sqlx::query_as(
+        "SELECT consecutive_failures, (extract(epoch FROM next_attempt_at - now())/3600)::float8
+         FROM corporate_intake_state WHERE candidate_id = $1",
+    )
+    .bind(c)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(failures, 1);
+    assert!(hours > 5.0, "backed off, not first in line: {hours} h");
+    let metric = crate::corporate_auto::health::reread_queue(&pool)
+        .await
+        .unwrap();
+    assert!(
+        metric["record_failed_24h"].as_i64().unwrap() >= 1,
+        "{metric}"
+    );
+    retire(&pool, &f).await;
+}
+
 /// Must refuse: a held source whose page now says the offer ended is read
 /// and refused by the chain; it stays hidden. A source the evidence job
 /// did not queue (its request withdrawn) is not read at all.

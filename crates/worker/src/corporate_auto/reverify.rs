@@ -15,10 +15,20 @@
 //!   5xx, 429, a timeout, a response we cannot decode;
 //! - **blocked**: we may not read the page: robots disallows it, a bot wall
 //!   or login stands in front of it, or the census does not rate it direct
-//!   HTML.
+//!   HTML;
+//! - **inconclusive**: we read the page and our reader cannot tell: the
+//!   quote is no longer there verbatim with no changed value read in its
+//!   place, the offer's section reads otherwise than at the last
+//!   confirmation with its values, dates and endings unchanged, or the
+//!   stored baseline belongs to another reader version. Nothing on the page
+//!   says the offer ended or changed (that is refuted).
 //!
-//! Transient and blocked say nothing about the offer, so neither hides it
-//! while its last confirmation is younger than [`GRACE`]. Retries follow a
+//! Transient, blocked and inconclusive say nothing definite about the
+//! offer, so none hides it while its last confirmation is younger than
+//! [`GRACE`]. An inconclusive offer is never shown as confirmed: its
+//! confirmation time and review deadline do not move, and the readers that
+//! can settle it (the way back on a section that stood a day, fresh
+//! extraction) keep reading it while it waits and once it is hidden. Retries follow a
 //! backoff with a per-source jitter ([`retry_delay`]) so a provider outage
 //! is retried across runs, not hammered in one. Once the grace window has
 //! passed with no confirmation, the offer is hidden with a reversible hold
@@ -75,6 +85,7 @@ pub enum Class {
     Refuted,
     Transient,
     Blocked,
+    Inconclusive,
 }
 
 impl Class {
@@ -84,13 +95,14 @@ impl Class {
             Self::Refuted => "refuted",
             Self::Transient => "transient",
             Self::Blocked => "blocked",
+            Self::Inconclusive => "inconclusive",
         }
     }
 
     /// Whether the offer may stay shown, within its grace window, although
     /// nothing confirmed it.
     pub fn waits(self) -> bool {
-        matches!(self, Self::Transient | Self::Blocked)
+        matches!(self, Self::Transient | Self::Blocked | Self::Inconclusive)
     }
 }
 
@@ -118,6 +130,7 @@ pub fn class_of(outcome: &str) -> Class {
 pub fn grace_hold(class: Class) -> &'static str {
     match class {
         Class::Blocked => "access_revoked",
+        Class::Inconclusive => "evidence_failed",
         _ => "source_unreachable",
     }
 }
@@ -168,7 +181,8 @@ pub fn retry_delay(outcome: &str, failures: i32, hidden: bool, candidate_id: Uui
         Class::Transient if outcome == "rate_limited" => (24i64 << n).min(24 * 4),
         Class::Transient if hidden => (24i64 << n).min(24 * 7),
         Class::Transient => (3i64 << n).min(24),
-        Class::Confirmed | Class::Refuted => 24,
+        // The page was read: the readers that settle it run daily.
+        Class::Confirmed | Class::Refuted | Class::Inconclusive => 24,
     };
     Duration::hours(hours + jitter_hours(candidate_id, failures, hours / 4))
 }
@@ -188,7 +202,10 @@ pub struct RunHealth {
     pub refuted: usize,
     pub transient: usize,
     pub blocked: usize,
-    /// Unconfirmed (transient or blocked) and still shown inside grace.
+    /// Read, and the reader could not tell ([`Class::Inconclusive`]).
+    pub inconclusive: usize,
+    /// Unconfirmed (transient, blocked or inconclusive) and still shown
+    /// inside grace.
     pub in_grace: usize,
     /// Hidden by this run because grace ran out.
     pub hidden_after_grace: usize,
@@ -207,11 +224,12 @@ impl RunHealth {
             Class::Refuted => self.refuted += 1,
             Class::Transient => self.transient += 1,
             Class::Blocked => self.blocked += 1,
+            Class::Inconclusive => self.inconclusive += 1,
         }
     }
 
     pub fn checks(&self) -> usize {
-        self.confirmed + self.refuted + self.transient + self.blocked
+        self.confirmed + self.refuted + self.transient + self.blocked + self.inconclusive
     }
 
     /// Share of checks we could not read (transient or blocked).

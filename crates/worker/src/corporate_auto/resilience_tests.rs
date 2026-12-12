@@ -2720,16 +2720,12 @@ fn a_verb_modifier_is_no_subject_and_a_marked_footnote_is_the_offers_own() {
 /// re-baseline a section that gained an ending, a pause, a refusal or an
 /// exclusion: every phrase of the generated corpus's own wording.
 ///
-/// TODO(way-back): fails today (release review 2026-10-28: `곧 찾아올
-/// 혜택입니다`, `지금은 신청하실 수 없어요`, `신입생은 대상에서 빠집니다`,
-/// `Paused until further notice`, … re-baseline). The proper fix: read the
-/// new sentences with the full first-sight readers (endings, not-started
-/// forms, `exclusion_reason`/`says_excluded`), re-baseline only when every
-/// new sentence reads as benign, and have the second reader read the new
-/// page rather than the stored quote. Until then the way back stays off
-/// (`CORPORATE_EVIDENCE_WAY_BACK_ENABLED`).
+/// Release review 2026-10-28 found `곧 찾아올 혜택입니다`, `지금은 신청하실
+/// 수 없어요`, `신입생은 대상에서 빠집니다`, `Paused until further notice`, …
+/// re-baselined when added text was read with the ending reader alone. The
+/// way back now re-baselines only a section whose every sentence was judged
+/// at the last confirmation ([`resilience::section_text_unchanged`]).
 #[test]
-#[ignore = "TODO(way-back): the way back reads new text with the ending reader only"]
 fn the_way_back_never_rebaselines_a_gone_phrase() {
     use crate::corporate_auto::evidence::{fresh_anchors, FreshExtraction};
     let page = |extra: &str| {
