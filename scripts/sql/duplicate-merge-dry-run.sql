@@ -1,5 +1,5 @@
 -- Read-only dry run of the 온통청년 ↔ 보조금24 duplicate merge
--- (migration 20261212100002, worker `settle_service_pair`).
+-- (migration 20261209960002, worker `settle_service_pair`).
 --
 -- One SELECT, nothing written. It lists the pairs the next youth_center /
 -- gov_benefits runs would group, the row that would stay, the row that would

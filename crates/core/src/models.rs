@@ -83,7 +83,7 @@ pub struct UserProfile {
     #[sqlx(default)]
     #[serde(default)]
     pub pay_apps: Option<Vec<String>>,
-    /// 성별 ([`GENDERS`], migration 20261212100001). `None` = not answered;
+    /// 성별 ([`GENDERS`], migration 20261209960001). `None` = not answered;
     /// decides only rules with a `gender` condition. No client asks it yet.
     #[sqlx(default)]
     #[serde(default)]

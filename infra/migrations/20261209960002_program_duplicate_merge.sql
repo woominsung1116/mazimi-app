@@ -220,7 +220,7 @@ END
 $fn$;
 
 COMMENT ON FUNCTION merge_program_user_data(uuid, uuid) IS
-    'Moves every per-user row of a duplicate programme to the kept one (migration 20261212100002). Idempotent; a removed collision row is archived by the statement that removes it.';
+    'Moves every per-user row of a duplicate programme to the kept one (migration 20261209960002). Idempotent; a removed collision row is archived by the statement that removes it.';
 
 -- The row a retired duplicate finally points to: `duplicate_of` followed
 -- while the row it names is itself a retired duplicate (at most 5 hops).

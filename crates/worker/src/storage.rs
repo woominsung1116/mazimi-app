@@ -1153,7 +1153,7 @@ mod tests {
         // review. `merge_program_user_data` removes a user's row only where
         // the same user has one on the kept programme, archived whole in
         // program_merge_archive by the deleting statement: the reviewed
-        // exception to "user data is never deleted" (migration 20261212100002).
+        // exception to "user data is never deleted" (migration 20261209960002).
         const REVIEWED_FUNCTIONS: &[&str] = &["merge_program_user_data"];
         let mut migrations: Vec<_> = std::fs::read_dir(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../infra/migrations"),
