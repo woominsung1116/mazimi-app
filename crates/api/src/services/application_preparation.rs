@@ -39,6 +39,8 @@ pub struct Plan {
     /// Proposed next step only. No permission to send data or submit.
     pub form_route: FormRoute,
     pub assistance: application_assistance::Assistance,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachment_hints: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser_step: Option<BrowserStep>,
     pub schedule_note: Option<&'static str>,
@@ -226,9 +228,10 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
     let documents = super::required_documents::load(&mut *connection, &p)
         .await
         .map_err(crate::errors::internal_error)?;
-    let (resources, identity) = super::application_resources::load_with_identity(connection, &p)
-        .await
-        .map_err(crate::errors::internal_error)?;
+    let (resources, identity, mut attachment_hints) =
+        super::application_resources::load_with_identity(connection, &p)
+            .await
+            .map_err(crate::errors::internal_error)?;
     super::program_content::apply_guide(&mut p);
     let policy = application_policy::with_resources(&p, resources);
     // The same policy as if no verification had expired: the revision hashes
@@ -358,8 +361,19 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
             record = None;
         }
     }
+    let assistance = application_assistance::derive(&p, &policy, record);
+    if assistance.record.is_none()
+        || matches!(
+            assistance.mode,
+            "automatic" | "redeem" | "referral" | "restricted" | "unavailable"
+        )
+        || !policy.resources.templates.is_empty()
+    {
+        attachment_hints.clear();
+    }
     Ok(Plan {
-        assistance: application_assistance::derive(&p, &policy, record),
+        assistance,
+        attachment_hints,
         form_route: form_route(&policy, page_guidance, selected_channel.as_deref(), false),
         browser_step: browser_step(id, &revision, &policy, page_guidance),
         page_guidance,

@@ -108,11 +108,71 @@ pub async fn load(connection: &mut PgConnection, p: &Program) -> Result<Resource
     Ok(resources)
 }
 
+/// A short filename to find in the user's own official welfare notice. Never
+/// serialize an unverified URL, id, bytes, or grant a file or web capability.
+fn attachment_hints(rows: &[Resource], p: &Program, now: DateTime<Utc>) -> Vec<String> {
+    use chrono::Datelike;
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static NAME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^[가-힣a-z0-9_ .·,()【】\[\]~-]{1,96}\.(pdf|hwpx?)$").unwrap()
+    });
+    static EXCLUDE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("안내|지침|계획|공고|예시|예제|견본|작성법|매뉴얼|서식작성|홍보|유의사항|가이드|조례|규칙|법률|대리|시설|기관용|동의서|위임|확약|추천서|증명서|확인서|서약|진단서|개인정보|각서|정산|신고서|계약서|미리보기|구형|[0-9]{6}").unwrap()
+    });
+    static YEAR: LazyLock<Regex> = LazyLock::new(|| Regex::new("20[0-9]{2}").unwrap());
+    if !matches!(p.source_type.as_str(), "national_welfare" | "local_welfare")
+        || !p.is_currently_available(now)
+    {
+        return Vec::new();
+    }
+    let year = (now + Duration::hours(9)).year().to_string();
+    let fp = fingerprint(p);
+    let mut names = Vec::new();
+    for r in rows {
+        if r.program_id != p.id
+            || r.program_fingerprint != fp
+            || r.kind != "template"
+            || r.status != "candidate"
+            || r.reviewed_by.is_some()
+            || r.discovery_depth != 0
+            || r.source_url != r.url
+            || ![
+                "https://www.bokjiro.go.kr/ssis-tbu/CmmFileUtil/siteQnaInfoDownload.do?",
+                "https://bokjiro.go.kr/ssis-tbu/CmmFileUtil/getDownload.do?",
+            ]
+            .iter()
+            .any(|s| r.url.starts_with(s))
+        {
+            continue;
+        }
+        let name = r.label.trim();
+        let compact = name.replace(' ', "");
+        if !NAME.is_match(name)
+            || name.contains("..")
+            || EXCLUDE.is_match(&compact)
+            || YEAR.find_iter(name).any(|m| m.as_str() != year)
+            || !["신청서", "지원서", "신청양식", "신청원서"]
+                .iter()
+                .any(|w| compact.contains(w))
+        {
+            continue;
+        }
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+        if names.len() == 3 {
+            break;
+        }
+    }
+    names
+}
+
 /// What users see now, and the identity the checklist revision is built on.
 pub async fn load_with_identity(
     connection: &mut PgConnection,
     p: &Program,
-) -> Result<(Resources, Resources), sqlx::Error> {
+) -> Result<(Resources, Resources, Vec<String>), sqlx::Error> {
     let rows = repository::list_on(connection, p.id).await?;
     let rows = vouched(connection, p, rows).await?;
     let now = Utc::now();
@@ -120,7 +180,11 @@ pub async fn load_with_identity(
     // Only what users see follows the resolver: a re-selected link must
     // not reset saved checklist progress, so the identity keeps `Pending`.
     live.link = super::application_destination::load(connection, p.id).await?;
-    Ok((live, identity_at(&rows, p, now)))
+    Ok((
+        live,
+        identity_at(&rows, p, now),
+        attachment_hints(&rows, p, now),
+    ))
 }
 
 /// Pure publication rule at `now`. `rows` come from one program.
@@ -507,6 +571,39 @@ mod tests {
             last_failure_code: None,
             revision: 1,
         }
+    }
+
+    #[test]
+    fn unverified_files_are_find_by_name_only_and_bound_to_a_round() {
+        let now: DateTime<Utc> = "2026-10-08T00:00:00Z".parse().unwrap();
+        let mut p = program(now);
+        p.source_type = "local_welfare".into();
+        let mut f = row(&p, "template", now);
+        f.status = "candidate".into();
+        f.reviewed_by = None;
+        f.url = "https://www.bokjiro.go.kr/ssis-tbu/CmmFileUtil/siteQnaInfoDownload.do?x=1".into();
+        f.source_url = f.url.clone();
+        f.label = "2026 자립 신청서.hwpx".into();
+        assert_eq!(
+            attachment_hints(&[f.clone(), f.clone()], &p, now),
+            [f.label.clone()]
+        );
+        assert!(select_at(std::slice::from_ref(&f), &p, now)
+            .templates
+            .is_empty());
+        for label in [
+            "2025 자립 신청서.pdf",
+            "보호자 대리 신청서.hwp",
+            "신청서 예시.pdf",
+            "신청서.pdf.exe",
+            "https://test.invalid/신청서.pdf",
+        ] {
+            f.label = label.into();
+            assert!(attachment_hints(std::slice::from_ref(&f), &p, now).is_empty());
+        }
+        f.label = "신청서.pdf".into();
+        f.program_fingerprint = "stale".into();
+        assert!(attachment_hints(&[f], &p, now).is_empty());
     }
 
     #[test]
