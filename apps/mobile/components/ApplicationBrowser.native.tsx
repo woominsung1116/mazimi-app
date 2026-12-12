@@ -1,17 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Modal, Pressable, StyleSheet, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import WebView from 'react-native-webview';
 import Text from './Text';
+import * as Clipboard from 'expo-clipboard';
+import type { GuidedRow } from '../lib/formFill/fields';
 import { fig } from '@/constants/theme';
 import { locateApplication, pageOrigin, readStage, stages, type WebStage } from '@/lib/applicationWeb';
 import { countOutboundClick, openApplyUrl } from '@/lib/openExternalUrl';
 
-type Props = {url: string; login?: string; programId: string; source?: 'assistant' | 'apply_assistant'; onClose: () => void};
+type Props = {url: string; login?: string; programId: string; source?: 'assistant' | 'apply_assistant'; onClose: () => void;
+  loadRows?: () => Promise<GuidedRow[]>; onReceipt?: () => void};
 
 /** Only mounted after approval or the user's explicit selection of a refreshed agency URL.
  * No deep link, client session, login cookies or model-provided address. */
-export default function ApplicationBrowser({url, login, programId, source = 'assistant', onClose}: Props) {
+export default function ApplicationBrowser({url, login, programId, source = 'assistant', onClose, loadRows, onReceipt}: Props) {
   const origin = pageOrigin(url);
   const web = useRef<WebView>(null);
   const counted = useRef(false);
@@ -23,6 +26,14 @@ export default function ApplicationBrowser({url, login, programId, source = 'ass
   const [stage, setStage] = useState<WebStage>('looking');
   const [manual, setManual] = useState(!!login);
   const safeArea = useSafeAreaInsets();
+  const [tools, setTools] = useState<'closed'|'draft'|'review'>('closed');
+  const [rows, setRows] = useState<GuidedRow[] | null>(null);
+  const [copied, setCopied] = useState('');
+  function toggleDraft() {
+    if (tools === 'draft') { setTools('closed'); return; }
+    setTools('draft');
+    if (!rows && loadRows) void loadRows().then(r => setRows(r.filter(x => !x.sensitive && x.value))).catch(() => setRows([]));
+  }
   const outbound = {source, linkKind:'apply', programId} as const;
   useEffect(() => {
     if (stage !== 'looking' || manual) return;
@@ -53,6 +64,25 @@ export default function ApplicationBrowser({url, login, programId, source = 'ass
         {!manual && stage !== 'outside' && <Pressable accessibilityRole="button" onPress={takeOver} style={s.action}>
           <Text style={s.button}>이 화면에서 직접 이어받기</Text>
         </Pressable>}
+        {manual && !atLogin && stage !== 'outside' && loadRows ? <>
+          <View style={s.controls}>
+            <Pressable accessibilityRole="button" onPress={toggleDraft} style={s.small}><Text style={s.link}>{tools === 'draft' ? '작성 도우미 닫기' : '작성 도우미'}</Text></Pressable>
+            <Pressable accessibilityRole="button" onPress={() => setTools(tools === 'review' ? 'closed' : 'review')} style={s.small}><Text style={s.link}>{tools === 'review' ? '검토 닫기' : '제출 전 확인'}</Text></Pressable>
+          </View>
+          {tools === 'draft' && <ScrollView style={{maxHeight:156}} keyboardShouldPersistTaps="handled">
+            <Text style={s.hint}>{!rows ? '내 정보를 확인하고 있어요.' : '필요한 항목만 눌러 복사한 뒤 아래 신청서에 붙여 넣으세요.'}</Text>
+            {rows?.map(row => <Pressable key={row.kind} accessibilityRole="button" accessibilityLabel={row.label+' 복사'} style={s.row}
+              onPress={() => { if (row.value && !row.sensitive) void Clipboard.setStringAsync(row.value).then(() => setCopied(row.kind)).catch(() => setCopied('failed')); }}>
+              <Text style={s.link}>{row.label}</Text><Text style={[s.hint,{flex:1}]}>{row.value}</Text>
+              <Text style={s.link}>{copied === row.kind ? '복사됨' : '복사'}</Text>
+            </Pressable>)}
+            {copied === 'failed' && <Text style={s.hint}>복사하지 못했어요. 직접 입력해 주세요.</Text>}
+          </ScrollView>}
+          {tools === 'review' && <View>
+            <Text style={s.hint}>공고와 모집 회차, 대상·순위, 주소와 첨부 서류를 확인해 주세요. 기관 화면에서 직접 제출한 뒤 접수번호를 확인하세요.</Text>
+            {onReceipt && <Pressable accessibilityRole="button" style={s.small} onPress={onReceipt}><Text style={s.link}>기관 화면을 닫고 받은 접수증 보관하기</Text></Pressable>}
+          </View>}
+        </> : null}
         <Pressable accessibilityRole="button" onPress={() => openApplyUrl(url,outbound,{onSuccess:onClose})} style={s.fallback}>
           <Text style={s.link}>기본 브라우저에서 처음부터 열기</Text>
         </Pressable>
@@ -101,5 +131,9 @@ const s = StyleSheet.create({
   note: {...T.body16,color:C.black},
   action: {marginTop:12,borderRadius:12,padding:13,backgroundColor:C.deepGreen,alignItems:'center'},
   button: {...T.bold16,color:C.white},
-  fallback: {paddingVertical:14,alignItems:'center'},
+  controls: {flexDirection:'row',gap:10,marginTop:8},
+  small: {padding:12,borderRadius:12,backgroundColor:C.white,alignItems:'center',marginVertical:4},
+  row: {flexDirection:'row',alignItems:'center',gap:12,paddingVertical:12},
+  hint: {...T.body13,color:C.black},
+  fallback: {paddingVertical:12,alignItems:'center'},
 });

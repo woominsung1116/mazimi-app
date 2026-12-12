@@ -109,7 +109,7 @@ function BenefitRowCard({ row, detailed }: { row: BenefitRow; detailed: boolean 
   </Tappable>;
 }
 
-export function ResultCard({ result }: { result: AgentToolResult }) {
+export function ResultCard({ result, onWeb }: { result: AgentToolResult; onWeb?: () => void }) {
   const router = useRouter();
   // Hooks before any return (re-review L2). The vault is matched on this
   // device only; nothing of it is sent.
@@ -127,9 +127,11 @@ export function ResultCard({ result }: { result: AgentToolResult }) {
   const title = typeof result.data.title === 'string' ? result.data.title : null;
   if (result.status === 'skipped' || result.status === 'awaiting_confirmation') return null;
   const empty = result.tool === 'search_benefits' && rows.length === 0;
-  const guided = result.tool === 'open_form_fill' && forms.length === 0 && !!guidedRoute(result.program_id);
-  const prepare = !!result.program_id && (result.tool === 'get_preparation' || !!verdict);
-  const rest = !!title || !!verdict || vault.length > 0 || empty || checklist.length > 0 || !!live || issueLinks.length > 0 || passages.length > 0 || forms.length > 0 || guided || prepare;
+  const noFile = result.tool === 'open_form_fill' && forms.length === 0 && !!guidedRoute(result.program_id);
+  const guided = noFile && (result.data.form_route == null || result.data.form_route === 'guided');
+  const web = noFile && result.data.form_route === 'web' && onWeb;
+  const prepare = !!result.program_id && (result.tool === 'get_preparation' || !!verdict || (noFile && !guided && !web));
+  const rest = !!title || !!verdict || vault.length > 0 || empty || checklist.length > 0 || !!live || issueLinks.length > 0 || passages.length > 0 || forms.length > 0 || guided || web || prepare;
   return <>
     {rows.length ? <View style={s.benefits}>{rows.map(row => <BenefitRowCard key={row.programId} row={row} detailed={result.tool !== 'search_benefits'} />)}</View> : null}
     {rest ? <View style={s.card}>
@@ -164,13 +166,19 @@ export function ResultCard({ result }: { result: AgentToolResult }) {
       <Text style={s.outlineText}>공고문 열기</Text>
     </Pressable> : null}
     {passages.map(p => <View key={p.id} style={s.quoteBlock}><Text style={s.quote}>“{p.text}”</Text></View>)}
-    {forms.map(f => <Pressable key={f.resourceId} accessibilityRole="button" style={s.outline}
-      onPress={() => router.push(`/form-fill?programId=${result.program_id}&resourceId=${f.resourceId}`)}>
-      <Text style={s.outlineText}>‘{f.label}’ 작성 도우미 열기</Text>
-    </Pressable>)}
+    {forms.map(f => {
+      const route = actionRoute({ type:'open_form_fill', label:f.label, payload:{program_id:result.program_id, resource_id:f.resourceId} });
+      return route ? <Pressable key={f.resourceId} accessibilityRole="button" style={s.outline}
+        onPress={() => router.push(route as never)}>
+        <Text style={s.outlineText}>‘{f.label}’ 서류 작성 도우미 열기</Text>
+      </Pressable> : null;
+    })}
+    {web ? <Pressable accessibilityRole="button" style={s.outline} onPress={web}>
+      <Text style={s.outlineText}>웹 신청서 확인하기</Text>
+    </Pressable> : null}
     {guided ? <Pressable accessibilityRole="button" style={s.outline}
       onPress={() => router.push(guidedRoute(result.program_id) as never)}>
-      <Text style={s.outlineText}>복사용 안내와 공식 양식 보기</Text>
+      <Text style={s.outlineText}>서류 작성 도우미에서 옮겨 적을 내용 보기</Text>
     </Pressable> : null}
     {prepare ? <Pressable accessibilityRole="button" style={s.outline}
       onPress={() => { const route = actionRoute({ type: 'prepare_application', label: '', payload: { program_id: result.program_id } }); if (route) router.push(route as never); }}>

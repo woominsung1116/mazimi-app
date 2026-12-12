@@ -329,7 +329,8 @@ function loadAgent(file = "agent") {
   const source = ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const module = { exports: {} };
   new Function("require", "module", "exports", source)(name => {
-    if (name === "./applicationWeb" && file === "agent") return loadAgent("applicationWeb");
+    if (name === "./formFill/routing" && file === "agent") return loadAgent("formFill/routing");
+    if ((name === "./applicationWeb" && file === "agent") || (name === "../applicationWeb" && file === "formFill/routing")) return loadAgent("applicationWeb");
     throw new Error(`Unmocked dependency ${name}`);
   }, module, module.exports);
   return module.exports;
@@ -418,7 +419,7 @@ test("agent actions route only to fixed app screens with valid ids, never URLs",
   const { actionRoute, goalChips, newIdempotencyKey } = loadAgent();
   assert.equal(actionRoute({ type: "open_program", label: "", payload: { program_id: PROGRAM } }), `/programs/${PROGRAM}`);
   assert.equal(actionRoute({ type: "prepare_application", label: "", payload: { program_id: PROGRAM } }), `/application/${PROGRAM}`);
-  assert.equal(actionRoute({ type: "open_form_fill", label: "", payload: { program_id: PROGRAM, resource_id: RESOURCE } }), `/form-fill?programId=${PROGRAM}&resourceId=${RESOURCE}`);
+  assert.equal(actionRoute({ type: "open_form_fill", label: "", payload: { program_id: PROGRAM, resource_id: RESOURCE } }), `/form-fill?programId=${PROGRAM}&resourceId=${RESOURCE}&from=assistant`);
   assert.equal(actionRoute({ type: "open_program", label: "", payload: { program_id: "https://evil.example" } }), null);
   assert.equal(actionRoute({ type: "open_url", label: "", payload: { url: "https://evil.example" } }), null);
   const chips = goalChips([

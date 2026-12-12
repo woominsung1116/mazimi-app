@@ -9,10 +9,13 @@ import Tappable from '@/components/Tappable';
 import { fig } from '@/constants/theme';
 import { AssistantAnswer, ConfirmationCard, ExternalInfoCards, ResultCard, RunTimeline } from '@/components/AgentCards';
 import AgentJourney from '@/components/AgentJourney';
-import { api } from '@/lib/api';
+import { api, type ApplicationPreparation } from '@/lib/api';
+import { formIntent, sameFormPlan, selectFormTool, webTarget, type FormIntent } from '@/lib/formFill/routing';
+import { prepareBlank, loadRemembered } from '@/lib/formFill/device';
+import { templateSource } from '@/lib/formFill/pdf';
 import { streamAgentRun } from '@/lib/agentStream';
 import type { AgentConfirmation, AgentRun } from '@/lib/agentTypes';
-import { approvalBody, draftRoute, goalChips, pendingCards, initialTimeline, isResting, journeyGoal, journeyOf, newIdempotencyKey, pollBudgetMs, pollDelaysMs, officialHandoffUrl, pollUntilResting, reduceTimeline, routeAfterApproval, STILL_RUNNING_MESSAGE, timelineFromRun, type Timeline } from '@/lib/agent';
+import { approvalBody, asksForForm, formChoices, type BenefitRow, draftRoute, goalChips, pendingCards, initialTimeline, isResting, journeyGoal, journeyOf, newIdempotencyKey, pollBudgetMs, pollDelaysMs, officialHandoffUrl, pollUntilResting, reduceTimeline, routeAfterApproval, STILL_RUNNING_MESSAGE, timelineFromRun, type Timeline } from '@/lib/agent';
 import { useAuthStore } from '@/store/auth';
 import { calendarEventOf, calendarNotice } from '@/lib/calendarEvent';
 import { addEventOnThisDevice } from '@/lib/deviceCalendar';
@@ -24,7 +27,7 @@ import ApplicationBrowser from '@/components/ApplicationBrowser';
 import { loginAfterRefresh, pageOrigin, type BrowserStep } from '@/lib/applicationWeb';
 import { invalidateAfterApproval } from '@/lib/writeEffects';
 import { decideLocal, dispatchMessage, FORM_GOAL, handChatValues, heldContext, holdDictation, localRun, localValues, openFormContext, parseLocal, takeHeldDictation, LOCAL_PREFIX, type FormContext, type LocalFill } from '@/lib/formFill/chatFill';
-import { parseTemplate } from '@/lib/formFill/fields';
+import { guidedRows, parseTemplate } from '@/lib/formFill/fields';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -89,6 +92,9 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   const [notice, setNotice] = useState('');
   const [browser, setBrowser] = useState<{ url: string; programId: string; login?: string } | null>(null);
   // 누른 추천
+  const [chooseForm, setChooseForm] = useState<BenefitRow[]>([]);
+  const [formRequest, setFormRequest] = useState(FORM_GOAL);
+  const [options, setOptions] = useState<{id:string; plan:ApplicationPreparation; choice:boolean; host:string} | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   useEffect(() => {
@@ -204,10 +210,79 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [programForm.data]);
 
+  // The model may identify the benefit. Only a fresh, authenticated
+  // preparation plan selects the tool. The request never contains field values.
+  async function prepareForm(id:string, text:string, intent:FormIntent, previous?:ApplicationPreparation) {
+    if (busy || browser || opening.current || !sameUser() || !UUID.test(id)) return;
+    if (pendingCards(entries.map(e => e.run))) { setNotice('먼저 위의 승인 카드를 확인해 주세요.'); return; }
+    opening.current = true;
+    setBusy('form'); setOptions(null); setChooseForm([]); setNotice('신청 방법과 공식 양식을 확인하고 있어요.');
+    try {
+      const plan = await api.getPreparation(id);
+      if (!sameUser()) return;
+      const route = selectFormTool(plan, intent);
+      setGoal('');
+      if ((previous && !sameFormPlan(previous,plan)) || route === 'review' || route === 'unavailable') {
+        setNotice('접수 방식이나 신청 기간을 다시 확인해 주세요.');
+        router.push(`/apply-assistant?programId=${id}`);
+        return;
+      }
+      if (route === 'choice' || route === 'web') {
+        if (route === 'choice' || !previous) {
+          const target = webTarget(plan);
+          if (!target) throw new Error();
+          setOptions({id,plan,choice:route === 'choice',host:new URL(target.url).hostname});
+          setNotice(plan.title);
+          return;
+        }
+        const target = webTarget(plan);
+        if (!target) throw new Error();
+        setNotice('');
+        if (Platform.OS === 'web') openApplyUrl(target.url, {source:'assistant',linkKind:'apply',programId:id});
+        else setBrowser({...target,programId:id});
+        return;
+      }
+      const files = plan.policy.resources?.templates ?? [];
+      if (route === 'file' && Platform.OS !== 'web' && files.length === 1) {
+        const file = files[0];
+        // Request only one verified blank after the user picked this benefit.
+        // An HWP can be drafted only on a PDF derived from the same official bytes.
+        void (async () => {
+          const raw = file.file_format === 'pdf' ? null : await api.getFormTemplate(id,file.id);
+          const template = raw ? parseTemplate(raw,file.content_hash ?? '',file.file_format) : null;
+          const source = templateSource(file,template,api.formPdfUrl(id,file.id));
+          if (source && sameUser()) prepareBlank(id,file,source);
+        })().catch(() => {}); // the helper retries after approval
+      }
+      setNotice('');
+      await sendToServer(FORM_GOAL,id,[],text);
+    } catch {
+      if (sameUser()) setNotice('신청처를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    } finally { opening.current = false; if (sameUser()) setBusy(null); }
+  }
+
   /** `chip`: a goal the server wrote (a chip or a journey turn), never a dictation. */
   async function send(text: string, pickedProgram?: string, pickedIds?: string[], chip = false) {
     const trimmed = text.trim();
     if (!trimmed || busy) return;
+    setChooseForm([]); setOptions(null);
+    if (asksForForm(trimmed) && (!chip || trimmed === FORM_GOAL)) {
+      if (pendingCards(entries.map(e => e.run))) {
+        setNotice('먼저 위의 승인 카드를 확인해 주세요.');
+        return;
+      }
+      const target = pickedProgram ?? programId;
+      if (target) {
+        await prepareForm(target,trimmed,formIntent(trimmed) ?? 'auto');
+        return;
+      }
+      const choices = formChoices(entries[entries.length - 1]?.run);
+      setGoal('');
+      setNotice(choices.length ? '어떤 혜택의 서류를 작성할까요?' : '혜택을 먼저 고른 뒤 서류 작성 도우미를 열어 주세요.');
+      setFormRequest(trimmed);
+      setChooseForm(choices);
+      return;
+    }
     await dispatchMessage(trimmed, formContext(), chip, {
       local: fill => addLocal(trimmed, fill),
       server: () => sendToServer(trimmed, pickedProgram, pickedIds),
@@ -215,7 +290,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
     });
   }
 
-  async function sendToServer(trimmed: string, pickedProgram?: string, pickedIds?: string[]) {
+  async function sendToServer(trimmed: string, pickedProgram?: string, pickedIds?: string[], displayGoal = trimmed) {
     setBusy('send'); setError('');
     try {
       const conversation = conversationId ?? (await api.createAgentConversation(programId)).id;
@@ -227,7 +302,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         // `고른 혜택` route prefers the selection (code review M2).
         pickedIds?.length ? undefined : pickedProgram ?? programId, pickedIds ?? selected);
       setGoal('');
-      setEntries(list => [...list, { runId: started.run_id, targetProgram: pickedIds?.length ? undefined : pickedProgram ?? programId, goal: trimmed, timeline: initialTimeline, run: null }]);
+      setEntries(list => [...list, { runId: started.run_id, targetProgram: pickedIds?.length ? undefined : pickedProgram ?? programId, goal: displayGoal, timeline: initialTimeline, run: null }]);
       void follow(started.run_id);
     } catch (e) {
       setError(e instanceof Error ? e.message : '요청을 보내지 못했어요.');
@@ -345,7 +420,9 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
           {entry.error ? <Text accessibilityRole="alert" style={s.error}>{entry.error}</Text> : null}
           {answered ? <View style={s.reply}>
             <AssistantAnswer message={entry.run?.message ?? null} />
-            {entry.run?.results.map(result => <ResultCard key={`${entry.runId}:${result.seq}`} result={result} />)}
+            {entry.run?.results.map(result => <ResultCard key={`${entry.runId}:${result.seq}`} result={result}
+              onWeb={resting && entry.targetProgram && entry.targetProgram === result.program_id
+                ? () => void prepareForm(entry.targetProgram!,FORM_GOAL,'web') : undefined} />)}
             {entry.run?.message ? <ExternalInfoCards message={entry.run.message} /> : null}
           </View> : null}
           {entry.run?.confirmations.map(c => <ConfirmationCard key={c.id} confirmation={c} busy={busy === c.id} localFill={entry.local}
@@ -363,6 +440,20 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         </View>;
       })}
       {notice ? <Text accessibilityLiveRegion="polite" style={s.notice}>{notice}</Text> : null}
+      {options ? <View style={s.chips}>
+        {options.choice ? <Tappable accessibilityRole="button" disabled={!!busy} style={s.chip}
+          onPress={() => void prepareForm(options.id,FORM_GOAL,'file',options.plan)}>
+          <Text style={s.followText}>공식 양식 파일로 작성하기</Text>
+        </Tappable> : null}
+        <Tappable accessibilityRole="button" disabled={!!busy} style={s.chip}
+          onPress={() => void prepareForm(options.id,FORM_GOAL,'web',options.plan)}>
+          <Text style={s.followText}>웹 신청서 열기 · {options.host}</Text>
+        </Tappable>
+      </View> : null}
+      {chooseForm.map(row => <Tappable key={row.programId} accessibilityRole="button" disabled={!!busy}
+        style={s.chip} onPress={() => void prepareForm(row.programId,formRequest,formIntent(formRequest) ?? 'auto')}>
+        <Text style={s.followText}>{row.title} · 서류 작성 도우미</Text>
+      </Tappable>)}
       {error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}
     </ScrollView>
     {showAsks ? <View style={s.asks}>
@@ -378,7 +469,15 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
       <Tappable accessibilityRole="button" accessibilityLabel="보내기" disabled={!canSend} onPress={() => void send(goal)}
         style={[s.send, canSend ? null : s.sendOff]} feedback="opacity"><Text style={s.sendText}>{busy === 'send' ? '…' : '보내기'}</Text></Tappable>
     </View>
-    {browser ? <ApplicationBrowser {...browser} onClose={() => {
+    {browser ? <ApplicationBrowser {...browser} loadRows={async () => {
+      if (!sameUser()) return [];
+      const [profile, remembered] = await Promise.all([api.getProfile().then(r => r.profile).catch(() => null),loadRemembered(userId)]);
+      return sameUser() ? guidedRows({profile,remembered,today:new Date()}) : [];
+    }} onReceipt={() => {
+      if (!sameUser()) return;
+      setBrowser(null);
+      router.push('/document-vault?receipt=1');
+    }} onClose={() => {
       setBrowser(null);
       setNotice('기관 화면을 닫았어요. 신청을 마쳤다면 접수 결과를 확인한 후 기록해 주세요.');
     }} /> : null}

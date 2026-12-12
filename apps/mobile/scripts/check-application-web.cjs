@@ -79,3 +79,103 @@ test('human handover in the same document, without reading inputs or triggering 
     }
   } finally {await browser.close();}
 });
+
+const {webSession}=require('../lib/formFill/webSession.ts');
+const intake={origin:'https://test.invalid',program:'housing-test',round:'fixture-a',session:'fixture-session'};
+const draft={rank:'1',district:'모의지역',residence:'테스트 거주지'};
+const identity={name:'테스트',birthDate:'2000-01-01',phone:'000-0000-0000'};
+function mockAgency() {
+  const review={...intake,...draft,version:'v1',expires:Date.now()+60000};
+  let submits=0, auth=false, requests=0, received=false;
+  return {
+    canAutofill:true,canSubmit:true,current:async()=>intake,
+    requestIdentity:async()=>{requests++},authenticated:async()=>auth,
+    approvePhone:()=>{auth=true},prepare:async()=>{},readReview:async()=>({...review}),
+    submit:async()=>{submits++;received=true},
+    receipt:async()=>received?{...intake,version:'v1',reference:'TEST-123'}:null,
+    counts:()=>({submits,requests}),review,
+  };
+}
+async function staged(p) {
+  const flow=webSession(p,intake,'attempt-1');
+  await flow.requestIdentity(identity,false);
+  assert.deepEqual(p.counts(),{submits:0,requests:0});
+  await flow.requestIdentity(identity,true);
+  assert.equal(await flow.resume(),false);
+  await assert.rejects(()=>flow.draft(draft));
+  p.approvePhone();
+  assert.equal(await flow.resume(),true);
+  const reviewed=await flow.draft(draft);
+  assert.deepEqual(p.counts(),{submits:0,requests:1});
+  return {flow,reviewed};
+}
+test('identity and submission are distinct, single-use actions bound to the reviewed application',async()=>{
+  for(const patch of [{rank:'2'},{district:'다른 지역'},{round:'b'},{version:'v2'},{session:'other'},{expires:0}]){
+    const p=mockAgency(), {flow,reviewed}=await staged(p);
+    await assert.rejects(()=>flow.confirm({...reviewed},true));
+    await assert.rejects(()=>flow.confirm(reviewed,false));
+    Object.assign(p.review,patch);
+    await assert.rejects(()=>flow.confirm(reviewed,true));
+    assert.equal(flow.stage(),'changed');assert.equal(p.counts().submits,0);
+  }
+  const p=mockAgency(),{flow,reviewed}=await staged(p);
+  const [result,duplicate]=await Promise.allSettled([flow.confirm(reviewed,true),flow.confirm(reviewed,true)]);
+  assert.equal(result.value.reference,'TEST-123');assert.equal(duplicate.status,'rejected');
+  assert.equal(p.counts().submits,1);assert.equal(flow.stage(),'received');
+});
+test('lost response only permits checking the same receipt, never an automatic retry',async()=>{
+  const p=mockAgency(), original=p.submit;
+  p.submit=async()=>{await original();throw Error('lost response')};
+  const {flow,reviewed}=await staged(p);
+  assert.equal(await flow.confirm(reviewed,true),null);
+  const read=p.receipt;p.receipt=async()=>({...await read(),round:'wrong'});
+  assert.equal(await flow.receipt(),null);assert.equal(flow.stage(),'unknown');
+  await assert.rejects(()=>flow.confirm(reviewed,true));
+  p.receipt=read;assert.equal((await flow.receipt()).reference,'TEST-123');assert.equal(p.counts().submits,1);
+});
+test('no ordinary web channel can request identity and a cancelled session cannot resume',async()=>{
+  const p=mockAgency();p.canSubmit=false;
+  await assert.rejects(()=>webSession(p,intake,'a').requestIdentity(identity,true));
+  assert.equal(p.counts().requests,0);
+  p.canSubmit=true;
+  const {flow,reviewed}=await staged(p);flow.cancel();
+  await assert.rejects(()=>flow.confirm(reviewed,true));assert.equal(p.counts().submits,0);
+});
+test('isolated agency page progresses through user identity, review and a matching receipt',
+ {skip:!process.env.MAZIMI_TEST_CHROME},async()=>{
+  const b=await require('playwright').chromium.launch({executablePath:process.env.MAZIMI_TEST_CHROME,headless:true});
+  try {
+    const page=await b.newPage({viewport:{width:400,height:640},locale:'ko-KR',serviceWorkers:'block'});
+    const target=intake.origin+'/training';
+    // No real site, credentials, cookies, request destination or submission.
+    await page.route('**/*',r=>r.request().url()===target?r.fulfill({contentType:'text/html; charset=utf-8',body:`
+      <style>body{font:16px sans-serif;padding:22px;line-height:1.6;color:#143934}input,button{box-sizing:border-box;display:block;width:100%;padding:12px;margin:4px 0 12px;border:1px solid #91c1ba;border-radius:9px}button{color:white;background:#126e60}small{color:#865215}</style>
+      <small>검증용 가상 기관 · 실제 접수 불가</small><h2>청년 주거 지원 모의 신청</h2>
+      <section id="auth"><button id="ask">모의 인증 요청</button><button id="phone" disabled>사용자가 휴대폰에서 승인</button></section>
+      <section id="fields" hidden><label>신청 지역<input id="district"></label><label>신청 순위<input id="rank"></label><label>거주 정보<input id="residence"></label>
+      <button id="finish">입력 내용 확인 후 제출 승인</button></section><p id="receipt"></p>
+      <script>ask.onclick=()=>phone.disabled=false;phone.onclick=()=>{auth.hidden=true;fields.hidden=false};
+      finish.onclick=()=>{fields.hidden=true;receipt.innerText="모의 접수증 TEST-123"};</script>`}):r.abort());
+    await page.goto(target);
+    const p=mockAgency(),snap=async name=>{
+      if(process.env.MAZIMI_MOCK_OUTPUT) await page.screenshot({path:path.join(process.env.MAZIMI_MOCK_OUTPUT,name+'.png')});
+    };
+    p.requestIdentity=async()=>page.click('#ask');
+    p.authenticated=async()=>page.isVisible('#fields');
+    p.prepare=async values=>{for (const key of ['district','rank','residence']) await page.fill('#'+key,values[key])};
+    p.readReview=async()=>({...p.review,...await page.evaluate(()=>({district:district.value,rank:rank.value,residence:residence.value}))});
+    p.submit=async expected=>{
+      assert.deepEqual(await p.readReview(),expected);assert.equal(page.url(),target);
+      await page.click('#finish');
+    };
+    p.receipt=async()=>{const ref=(await page.textContent('#receipt')).match(/TEST-\d+/);return ref?{...intake,version:'v1',reference:ref[0]}:null};
+    const flow=webSession(p,intake,'browser-test');
+    await flow.requestIdentity(identity,true);await snap('모의신청-인증');
+    assert.equal(await flow.resume(),false);
+    await page.click('#phone');assert.equal(await flow.resume(),true);
+    const review=await flow.draft(draft);await snap('모의신청-검토');
+    assert.equal(await page.textContent('#receipt'),'');
+    assert.equal((await flow.confirm(review,true)).reference,'TEST-123');await snap('모의신청-접수증');
+    assert.equal(page.url(),target);
+  } finally {await b.close()}
+});

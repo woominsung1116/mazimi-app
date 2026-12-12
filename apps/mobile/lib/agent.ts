@@ -2,6 +2,7 @@
 import type {
   AgentConfirmation, AgentEvent, AgentRun, AgentToolResult, RunStatus, StepStatus, SuggestedAction, ToolName,
 } from './agentTypes';
+import { formIntent } from './formFill/routing';
 import { browserStep, type BrowserStep } from './applicationWeb';
 import type { ReadinessTask } from './documentReadiness';
 
@@ -199,7 +200,7 @@ export function actionRoute(action: SuggestedAction): string | null {
     case 'open_form_fill': {
       const resource = action.payload.resource_id;
       return validProgram && typeof resource === 'string' && UUID.test(resource)
-        ? `/form-fill?programId=${program}&resourceId=${resource}` : null;
+        ? `/form-fill?programId=${program}&resourceId=${resource}&from=assistant` : null;
     }
     case 'edit_profile': return '/profile-edit';
     default: return null;
@@ -337,7 +338,7 @@ export function approvedForms(confirmation: AgentConfirmation): FormLink[] {
 /** The form helper with the device-built draft. Only after an approved card. */
 export function draftRoute(programId: string | null | undefined, resourceId: string): string | null {
   return programId && UUID.test(programId) && UUID.test(resourceId)
-    ? `/form-fill?programId=${programId}&resourceId=${resourceId}&draft=1` : null;
+    ? `/form-fill?programId=${programId}&resourceId=${resourceId}&draft=1&from=assistant` : null;
 }
 
 /** Where an approval takes the user at once: the form helper when the
@@ -358,7 +359,21 @@ export function officialHandoffUrl(confirmation: AgentConfirmation): string | nu
 
 /** The guided copy sheet + official page, when no template can be filled. */
 export function guidedRoute(programId: string | undefined): string | null {
-  return programId && UUID.test(programId) ? `/form-fill?programId=${programId}` : null;
+  return programId && UUID.test(programId) ? `/form-fill?programId=${programId}&from=assistant` : null;
+}
+
+// Only a complete command can become the fixed form goal. Dictation,
+// document questions, signatures and submissions follow the normal guards.
+export function asksForForm(text: string): boolean {
+  return formIntent(text) !== null;
+}
+
+// A free-form request following a recommendation needs the user's pick.
+// Do not reuse an older search after a later empty result or failed run.
+export function formChoices(run?: AgentRun | null): BenefitRow[] {
+  if (run?.status !== 'completed') return [];
+  const search = [...run.results].reverse().find(r => r.tool === 'search_benefits');
+  return search?.ok && search.status === 'ok' ? benefitRows(search) : [];
 }
 
 /** Cards still open across every run of a conversation: one active run
@@ -371,6 +386,7 @@ export interface Journey {
   login?: BrowserStep;
   canPrepare?: boolean;
   hasTemplate?: boolean;
+  formRoute?: string;
   officialHandoff?: boolean;
   scheduleNote?: string;
   programId: string;
@@ -395,6 +411,7 @@ export function journeyOf(run: AgentRun | null): Journey | null {
       && {login:step}),
     ...(typeof anchor.data.schedule_note === 'string' && {scheduleNote:anchor.data.schedule_note}),
     ...(typeof anchor.data.can_prepare === 'boolean' && {canPrepare:anchor.data.can_prepare}),
+    ...(typeof anchor.data.form_route === 'string' && {formRoute:anchor.data.form_route}),
     ...(typeof anchor.data.has_template === 'boolean' && {hasTemplate:anchor.data.has_template}),
     ...(typeof anchor.data.official_handoff === 'boolean' && {officialHandoff:anchor.data.official_handoff}),
     verdict: check ? verdictOf(check) : null,

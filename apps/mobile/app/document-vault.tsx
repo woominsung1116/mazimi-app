@@ -778,6 +778,7 @@ interface AddDocModalProps {
   onEdit: (id: string, patch: VaultEntryPatch) => Promise<void>;
   /** 서류 발급하기: a new entry of this type, dated today with the type's suggested 유효기간. */
   preset?: DocumentType | null;
+  receipt?: boolean;
 }
 
 /** A picked file, or the PDF the sheet built from several scanned pages. */
@@ -793,7 +794,7 @@ type PickedFile = {
   extension: string;
 };
 
-function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null }: AddDocModalProps) {
+function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, receipt = false }: AddDocModalProps) {
   const { user } = useAuthStore();
   const hasHealthInsuranceConsent = useConsentStore((s) => s.hasHealthInsuranceConsent());
   const agreeHealthInsurance = useConsentStore((s) => s.agreeHealthInsurance);
@@ -801,7 +802,7 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null }
   // edited entry, or from a blank 등본 dated today, without a frame of old values.
   const initialType = editing?.type ?? preset ?? "resident_register";
   const [selectedType, setSelectedType] = useState<DocumentType>(initialType);
-  const [name, setName] = useState<string>(editing?.name ?? DOC_TYPE_CONFIG[initialType].label);
+  const [name, setName] = useState<string>(editing?.name ?? (receipt ? "신청 접수증" : DOC_TYPE_CONFIG[initialType].label));
   const [issuedDate, setIssuedDate] = useState<string>(() => editing ? vaultDateOf(editing.issuedAt) : todayVaultDate());
   const [expiresDate, setExpiresDate] = useState<string>(() => editing ? vaultDateOf(editing.expiresAt) : "");
   const [showDateError, setShowDateError] = useState(false);
@@ -1574,14 +1575,15 @@ export default function DocumentVaultScreen({ embedded = false }: { embedded?: b
  const router=useRouter();const {user}=useAuthStore();const client=useQueryClient();
  const [documents,setDocuments]=useState<StoredDocument[]>([]);const [isLoading,setIsLoading]=useState(true);const [showAddModal,setShowAddModal]=useState(false);const [editing,setEditing]=useState<StoredDocument|null>(null);
  // Each opening remounts the sheet (key) so it starts from the entry it edits.
- const [sheetKey,setSheetKey]=useState(0);const [preset,setPreset]=useState<DocumentType|null>(null);const openSheet=(doc:StoredDocument|null,type:DocumentType|null=null)=>{setEditing(doc);setPreset(doc?null:type);setSheetKey(k=>k+1);setShowAddModal(true)};const [category,setCategory]=useState("");const [error,setError]=useState("");
+ const [sheetKey,setSheetKey]=useState(0);const [preset,setPreset]=useState<DocumentType|null>(null);const [isReceipt,setIsReceipt]=useState(false);const openSheet=(doc:StoredDocument|null,type:DocumentType|null=null,receipt=false)=>{setIsReceipt(receipt);setEditing(doc);setPreset(doc?null:type);setSheetKey(k=>k+1);setShowAddModal(true)};const [category,setCategory]=useState("");const [error,setError]=useState("");
  // Entries whose file is not on this device (the list came back from another device's backup).
  const [missing,setMissing]=useState<Set<string>>(new Set());
  // 34060:4256 header search: filters the saved documents by name on this device.
  const [showSearch,setShowSearch]=useState(false);const [search,setSearch]=useState("");const confirm=useConfirmDialog();
  useEffect(()=>{setDocuments([]);setMissing(new Set());setIsLoading(true);if(!user?.id)setIsLoading(false)},[user?.id]);
  // 서류 발급하기 from a benefit's document list (/document-vault?issue=<type>): the add sheet for that type, once.
- const {issue}=useLocalSearchParams<{issue?:string}>();
+ const {issue,receipt}=useLocalSearchParams<{issue?:string;receipt?:string}>();
+ useEffect(()=>{if(receipt!=="1"||issue||!user?.id)return;router.setParams({receipt:undefined});openSheet(null,"other",true)},[receipt,issue,user?.id]);
  useEffect(()=>{const type=issueParam(issue);if(!type||!user?.id)return;router.setParams({issue:undefined});openSheet(null,type)},[issue,user?.id]);
  // Shows a list that was just read or written, if the same account is still signed in, and
  // re-plans the 유효기간 reminders from it.
@@ -1612,7 +1614,7 @@ export default function DocumentVaultScreen({ embedded = false }: { embedded?: b
  {!isLoading&&!filtered.length&&key?<Text style={[ui.muted,{textAlign:"center",paddingVertical:24}]}>검색어에 맞는 서류가 없어요</Text>:null}
  {!isLoading&&!filtered.length&&!key&&(category?<Text style={[ui.muted,{textAlign:"center",paddingVertical:24}]}>이 분류에 보관한 서류가 없어요</Text>:<EmptyVault onAdd={()=>member.run("add",()=>requireLogin(router,"서류를 보관하려면 로그인해 주세요."))}/>)}
  {/* F6.2: my own checklist entries (names and status only; files stay on this device) */}
- {documentItems===true&&<View style={[vault.card,{paddingHorizontal:0,backgroundColor:fig.color.white}]}><View style={{paddingHorizontal:16,gap:4}}><Text style={vault.name}>준비할 서류 체크리스트</Text></View><MyDocumentItems programId={null} inset={16} onGuest={()=>requireLogin(router,"서류를 직접 추가하려면 로그인해 주세요.")}/></View>}</ScrollView><AddDocModal key={sheetKey} visible={showAddModal} editing={editing} preset={preset} onClose={()=>{setShowAddModal(false);setEditing(null)}} onAdd={handleAdd} onEdit={handleEdit}/>{confirm.dialog}{member.toastElement}</View>
+ {documentItems===true&&<View style={[vault.card,{paddingHorizontal:0,backgroundColor:fig.color.white}]}><View style={{paddingHorizontal:16,gap:4}}><Text style={vault.name}>준비할 서류 체크리스트</Text></View><MyDocumentItems programId={null} inset={16} onGuest={()=>requireLogin(router,"서류를 직접 추가하려면 로그인해 주세요.")}/></View>}</ScrollView><AddDocModal key={sheetKey} visible={showAddModal} editing={editing} preset={preset} receipt={isReceipt} onClose={()=>{setShowAddModal(false);setEditing(null)}} onAdd={handleAdd} onEdit={handleEdit}/>{confirm.dialog}{member.toastElement}</View>
 }
 
 // 34059:3469: count row 34059:3470, card 34060:4193, button 34060:4202, notice 34060:4205.

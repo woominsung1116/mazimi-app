@@ -13,6 +13,9 @@ import * as Sharing from 'expo-sharing';
 import { Asset } from 'expo-asset';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { base64ToBytes, bytesToBase64, MAX_TEMPLATE_BYTES, TemplateIntegrityError, verifyTemplateBytes, type TemplateSource } from './pdf';
+import { blankBuffer, blankScope } from './blank';
+import type { ApplicationResource } from '../api';
+import { verifiedFile } from './routing';
 import { sanitizeRemembered, type Remembered } from './fields';
 import { cleanDocumentName } from '../documentName';
 
@@ -71,6 +74,22 @@ export async function downloadVerifiedTemplate(resource: TemplateSource): Promis
   } finally {
     await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
   }
+}
+
+const blank = blankBuffer();
+export function prepareBlank(programId: string, resource: ApplicationResource, source: TemplateSource) {
+  if (Platform.OS === 'web' || !verifiedFile(resource) || !isSafeTemplateUrl(source.url)
+      || !/^[a-f0-9]{64}$/i.test(source.content_hash ?? '')
+      || (source.byte_size !== null && (source.byte_size <= 0 || source.byte_size > MAX_TEMPLATE_BYTES))) return;
+  blank.prepare(blankScope(programId,resource.id,resource.content_hash),source,Date.parse(resource.valid_until),
+    () => downloadVerifiedTemplate(source));
+}
+export async function takeBlank(programId: string, resource: ApplicationResource, source: TemplateSource) {
+  const bytes = await blank.take(blankScope(programId,resource.id,resource.content_hash),source);
+  if (bytes) await verifyTemplateBytes(bytes, source, sha256Hex);
+  const data = bytes ?? await downloadVerifiedTemplate(source);
+  if (!(Date.parse(resource.valid_until) > Date.now())) throw new TemplateIntegrityError('hash_mismatch');
+  return data;
 }
 
 let fontCache: Uint8Array | null = null;

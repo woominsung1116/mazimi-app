@@ -5,7 +5,7 @@ import { openExternal } from '@/lib/openExternalUrl';
 import { useRouter } from 'expo-router';
 import Text from './Text';
 import { eligibilityLabels } from '@/lib/assistantTypes';
-import { guidedRoute, JOURNEY_GOALS, type Journey } from '@/lib/agent';
+import { JOURNEY_GOALS, type Journey } from '@/lib/agent';
 import { documentReadiness, readinessLabels, readinessNote, readinessSummary, type ReadinessRow } from '@/lib/documentReadiness';
 import { useVaultDocuments } from '@/lib/vault';
 
@@ -31,7 +31,10 @@ export default function AgentJourney({ journey, busy, onGoal, onLogin }: {
   const rows = documentReadiness(journey.tasks, vault);
   const summary = readinessSummary(rows);
   const held = journey.pendingCards > 0;
-  const route = guidedRoute(journey.programId);
+  const formLabel = journey.formRoute === 'choice' ? '파일 또는 웹에서 작성하기'
+    : journey.formRoute === 'web' ? '기관 사이트에서 신청서 작성하기'
+    : journey.formRoute === 'review' ? '변경된 접수 방식 확인하기'
+    : journey.hasTemplate ? '양식에 초안 작성하기' : '신청서에 옮겨 적을 내용 준비';
   const missing = rows.filter(row => row.status === 'missing' || row.status === 'stale');
   const step = (n: number, title: string, body: React.ReactNode) => <View style={s.step} accessibilityLabel={`${n}단계 ${title}`}>
     <Text style={s.index}>{n}</Text>
@@ -50,8 +53,8 @@ export default function AgentJourney({ journey, busy, onGoal, onLogin }: {
       {rows.map(row => <DocumentRow key={row.taskId} row={row} />)}
       <Pressable accessibilityRole="button" onPress={() => router.push('/document-vault')} style={s.link}><LinkLabel style={s.linkText}>서류 보관함 열기</LinkLabel></Pressable>
     </View> : <Text style={s.note}>공고에 정리된 제출 서류가 없어요. 공식 공고를 확인해 주세요.</Text>)}
-    {step(3, '서식 작성', <View style={{ gap: 6 }}>
-      <Pressable accessibilityRole="button" disabled={busy || held} onPress={() => journey.hasTemplate ? onGoal(JOURNEY_GOALS.form) : route && router.push(route)} style={[s.outline, (busy || held) && s.disabled]}><Text style={s.outlineText}>{journey.hasTemplate ? '서식 작성 시작' : '신청서에 옮겨 적을 내용 준비'}</Text></Pressable>
+    {step(3, '서류 작성 도우미', <View style={{ gap: 6 }}>
+      <Pressable accessibilityRole="button" disabled={busy || held} onPress={() => onGoal(JOURNEY_GOALS.form)} style={[s.outline, (busy || held) && s.disabled]}><Text style={s.outlineText}>{formLabel}</Text></Pressable>
     </View>)}
     {step(4, '공식 신청', <View style={{ gap: 6 }}>
       <Text style={s.note}>제출은 공식 신청처에서 직접 해요.</Text>

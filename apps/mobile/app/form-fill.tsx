@@ -24,7 +24,7 @@ import { applyChatValues, buildDraft, draftNote, type DraftSummary } from '@/lib
 import { chatValuesFor, openFormContext, setOpenForm } from '@/lib/formFill/chatFill';
 import { vaultFilesSupported } from '@/lib/vault';
 import { saveFilledForm, VaultSaveError } from '@/lib/vaultSave';
-import { addRecord, clearFormFillCache, downloadVerifiedTemplate, forgetRemembered, loadFormFont, loadRecords, loadRemembered, saveRemembered, shareFilledPdf, type FillRecord } from '@/lib/formFill/device';
+import { addRecord, clearFormFillCache, takeBlank, forgetRemembered, loadFormFont, loadRecords, loadRemembered, saveRemembered, shareFilledPdf, type FillRecord } from '@/lib/formFill/device';
 
 type Phase =
   | { kind: 'loading'; message: string }
@@ -43,7 +43,7 @@ export default function FormFill() {
   // `draft=1` is set by an approved agent card and only adds the draft
   // banner: suggestions are built on every open, as before. `resourceId` is absent
   // when the programme has no fillable form (guided copy sheet only).
-  const params = useLocalSearchParams<{ programId: string; resourceId?: string; draft?: string }>();
+  const params = useLocalSearchParams<{ programId: string; resourceId?: string; draft?: string; from?: string }>();
   // Ids go into API paths and in-app links: UUIDs only (security review L4).
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const programId = typeof params.programId === 'string' && UUID.test(params.programId) ? params.programId : '';
@@ -145,7 +145,7 @@ export default function FormFill() {
       let serverTemplate: FormTemplate | null;
       let bytes: Uint8Array;
       if (fresh.file_format === 'pdf') {
-        const [raw, official] = await Promise.all([serverRaw, downloadVerifiedTemplate(fresh)]);
+        const [raw, official] = await Promise.all([serverRaw, takeBlank(programId, fresh, fresh)]);
         serverTemplate = parse(raw); bytes = official;
       } else {
         // HWP/HWPX: only the PDF Mazimi converted from this exact official file, and only with boxes for it.
@@ -153,7 +153,7 @@ export default function FormFill() {
         const source = templateSource(fresh, serverTemplate, api.formPdfUrl(programId, resourceId));
         if (!live()) return;
         if (!source) { guided(byFormat.mode === 'guided' ? byFormat.reason : '아직 입력 칸 위치가 준비되지 않은 양식이에요.'); return; }
-        bytes = await downloadVerifiedTemplate(source);
+        bytes = await takeBlank(programId, fresh, source);
       }
       const analysis = await analyzePdf(bytes, serverTemplate?.derived ? serverTemplate.content_hash : fresh.content_hash ?? '');
       if (!live()) return;
@@ -325,6 +325,12 @@ export default function FormFill() {
   }
 
   const title = '서류 작성 도우미';
+  // Pop the existing conversation. No document, field, signature or status
+  // is transferred. A direct link cannot nominate a return URL.
+  const backToAssistant = params.from === 'assistant' && router.canGoBack() ?
+    <Pressable accessibilityRole="button" disabled={busy} style={ui.outlineButton} onPress={() => router.back()}>
+      <Text style={ui.outlineButtonText}>비서로 돌아가 신청 이어가기</Text>
+    </Pressable> : null;
   const renderer = <PdfRenderer job={job} width={pageWidth} onPages={onPages} onError={onRenderError} />;
 
   if (phase.kind === 'loading' || phase.kind === 'error') return <View style={ui.screen}>{renderer}<ScreenHeader title={title} back />
@@ -335,6 +341,7 @@ export default function FormFill() {
   if (phase.kind === 'guided') return <View style={ui.screen}>{renderer}<ScreenHeader title={title} back />
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 + insets.bottom }}>
       <Header program={program} resource={resource} derived={false} />
+      {backToAssistant}
       <GuidedSheet reason={phase.reason} rows={phase.rows} busy={busy} onOpenOriginal={() => void openOriginal()} openLabel={resource ? undefined : '공식 신청 페이지 열기'} />
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     </ScrollView>
@@ -355,6 +362,7 @@ export default function FormFill() {
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
       <Pressable accessibilityRole="button" disabled={busy} onPress={() => { dropVaultBytes(); setVaultOffer('none'); setError(''); setPhase({ kind: 'fill' }); setAcknowledged(false); if (templateBytes.current && !pages && !rendererDown) render(templateBytes.current); }} style={ui.outlineButton}><Text style={ui.outlineButtonText}>다시 수정해서 만들기</Text></Pressable>
       <Text style={ui.sectionTitle}>다음 단계</Text>
+      {backToAssistant}
       <Pressable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${programId}`)} style={ui.primaryButton}><Text style={ui.primaryButtonText}>공식 신청 페이지로 가기</Text></Pressable>
       <Pressable accessibilityRole="button" onPress={() => router.push((agentStatus.data?.enabled ? `/agent?programId=${programId}&goal=applied` : `/application/${programId}`) as never)} style={ui.outlineButton}><Text style={ui.outlineButtonText}>신청을 마쳤어요 · 기록하기</Text></Pressable>
       {!!phase.records.length && <View style={styles.card}><Text style={styles.cardTitle}>이 기기의 작성 기록</Text>

@@ -156,15 +156,25 @@ test('journey goals are fixed keys, never free text from a link', () => {
 
 test('an approved form card opens the draft in-app; anything else does not', () => {
   const card = (over = {}) => ({ id: 'c', tool: 'open_form_fill', program_id: P, title: 't', action: 'a', before: 'b', after: 'c', reversible: true, payload_hash: 'f'.repeat(64), expires_at: '2026-10-16T04:00:00Z', status: 'executed', result: { forms: [{ resource_id: RID, label: '신청서' }] }, ...over });
-  assert.equal(A.routeAfterApproval(card()), `/form-fill?programId=${P}&resourceId=${RID}&draft=1`);
+  assert.equal(A.routeAfterApproval(card()), `/form-fill?programId=${P}&resourceId=${RID}&draft=1&from=assistant`);
   assert.equal(A.routeAfterApproval(card({ status: 'pending' })), null, 'not before approval');
   assert.equal(A.routeAfterApproval(card({ tool: 'set_alert' })), null);
   assert.equal(A.routeAfterApproval(card({ result: { forms: [{ resource_id: 'https://evil.example/x', label: 'x' }] } })), null);
   assert.equal(A.routeAfterApproval(card({ result: { forms: [{ resource_id: RID }, { resource_id: P }] } })), null, 'two forms: the card lists them');
   assert.equal(A.approvedForms(card({ result: { forms: [{ resource_id: RID }, { resource_id: P }] } })).length, 2);
   assert.equal(A.draftRoute('not-a-uuid', RID), null);
-  assert.equal(A.guidedRoute(P), `/form-fill?programId=${P}`);
+  assert.equal(A.guidedRoute(P), `/form-fill?programId=${P}&from=assistant`);
   assert.equal(A.guidedRoute('../x'), null);
+});
+
+test('only a plain writing command can offer a form from the latest recommendation', () => {
+  for (const s of ['서류 써줘','이 혜택 신청서 작성해줘','서류 작성 도우미 열어주세요','양식 채워줘']) assert.ok(A.asksForForm(s),s);
+  for (const s of ['서류 뭐 필요해?', '서류에 이름은 홍길동으로 써줘','계좌 1234 신청서 써줘','대신 서명해줘','신청서 작성하고 제출해줘','작성하지마']) assert.ok(!A.asksForForm(s),s);
+  const hit={tool:'search_benefits',ok:true,status:'ok',data:{results:[{program_id:P,title:'장학금'},{program_id:'bad',title:'bad'}]}};
+  const pick=(results,status='completed')=>A.formChoices({status,results}).map(x=>x.programId);
+  assert.deepEqual(pick([hit]),[P]);
+  assert.deepEqual(pick([hit,{...hit,data:{results:[]}}]),[]);
+  assert.deepEqual(pick([hit],'failed'),[]);
 });
 
 test('journeyOf folds a prepare run into steps and holds while a card is pending', () => {
@@ -237,4 +247,52 @@ test('the draft prefills the saved birth date and writes a said date in the form
   assert.equal(plain(chat.state.d), '2026-10-20');
   assert.equal(chat.state.r.value, null);
   assert.equal(chat.state.h.value, null);
+});
+
+const {selectFormTool,webTarget,sameFormPlan,formIntent} = require('../lib/formFill/routing.ts');
+const {blankBuffer,blankScope} = require('../lib/formFill/blank.ts');
+const fullForm = {
+  form_route:'choice',revision:'v1',progress_reset:false,page_guidance:true,selected_channel:null,
+  policy:{can_prepare:true,can_submit:false,workflow:{channels:[{id:'online'},{id:'visit'}],no_application_required:false},
+    destination:{url:'https://agency.example.go.kr/apply?id=1',origin:'https://agency.example.go.kr',kind:'application',evidence:'link_resolver'},
+    resources:{templates:[{id:'t',url:'https://agency.example.go.kr/file.pdf',valid_until:'2999-01-01',kind:'template',access:'direct',content_hash:'a'.repeat(64)}]}}
+};
+test('channel requests, mixed application, disabled and changed evidence fail closed', () => {
+  const p=fullForm;
+  assert.equal(formIntent('웹에서 신청서 작성해줘'),'web');
+  assert.equal(formIntent('PDF로 양식 채워줘'),'file');
+  assert.equal(formIntent('신청서를 온라인으로 작성해 주세요'),'web');
+  assert.equal(formIntent('지원서 파일로 채워줘'),'file');
+  assert.equal(formIntent('웹에서 작성해줘'),null);
+  assert.equal(formIntent('이 혜택 서류 작성 좀 도와줘'),'auto');
+  assert.equal(formIntent('웹에서 신청서 작성하고 제출해줘'),null);
+  for (const [intent,want] of [['file','file'],['web','web'],['auto','choice']]) assert.equal(selectFormTool(p,intent),want);
+  for (const route of ['guided','unavailable','file','web','review']) assert.equal(selectFormTool({...p,form_route:route},'auto'),route);
+  for(const [intent,route] of [['web','file'],['file','web'],['file','guided'],['web','guided']])
+    assert.equal(selectFormTool({...p,form_route:route},intent),'review');
+  for(const patch of [{page_guidance:false},{selected_channel:'visit'},{progress_reset:true},{form_route:'unavailable'},
+    {policy:{...p.policy,can_submit:true}},{policy:{...p.policy,can_prepare:false}},
+    {policy:{...p.policy,destination:{...p.policy.destination,kind:'information'}}},
+    {policy:{...p.policy,destination:{...p.policy.destination,url:'https://rogue.invalid'}}}])
+    assert.equal(webTarget({...p,...patch}),null);
+  for (const patch of [{access:'login_required'},{kind:'notice'},{valid_until:'2001-01-01'},{content_hash:'x'},{url:'http://agency.example.go.kr/f'}])
+    assert.equal(selectFormTool({...p,policy:{...p.policy,resources:{templates:[{...p.policy.resources.templates[0],...patch}]}}},'auto'),'review');
+  assert.equal(sameFormPlan(p,{...p,revision:'v2'}),false);
+  assert.equal(sameFormPlan(p,{...p,policy:{...p.policy,destination:{...p.policy.destination,url:p.policy.destination.url+'2'}}}),false);
+});
+
+test('one blank per explicit pick, single consumption, no stale or changed source',async()=>{
+  const b=blankBuffer(), file={url:'https://example.go.kr/f',byte_size:1,content_hash:'b'.repeat(64)};
+  const scope=blankScope('p','r','sha'), expiry=Date.now()+1e4;
+  let downloads=0;
+  const load=async()=>{downloads++;return new Uint8Array([42])};
+  b.prepare(scope,file,Date.now()-1,load);assert.equal(downloads,0);
+  b.prepare(scope,file,expiry,load);b.prepare(scope,file,expiry,load);
+  assert.equal((await b.take(scope,file))[0],42);assert.equal(downloads,1);
+  assert.equal(await b.take(scope,file),null);
+  for(const change of [{content_hash:'changed'},{url:'https://example.go.kr/g'},{byte_size:2}]){
+    b.prepare(scope,file,expiry,load);assert.equal(await b.take(scope,{...file,...change}),null);
+  }
+  b.prepare(scope,file,expiry,load);assert.equal(await b.take(blankScope('p','r','new'),file),null);
+  b.prepare(scope,file,expiry,async()=>{throw Error()});assert.equal(await b.take(scope,file),null);
 });

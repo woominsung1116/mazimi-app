@@ -89,7 +89,8 @@ test('no suggested 유효기간: issuance sets only 발급일 today; readiness f
 test('import tagging: the sheet starts from the type the user came for, dated today, and saves through the one vault path', () => {
   const screen = read('app/document-vault.tsx');
   assert.match(screen, /const initialType = editing\?\.type \?\? preset \?\? "resident_register";/, 'a 서류 발급하기 sheet starts on its type');
-  assert.match(screen, /useState<string>\(editing\?\.name \?\? DOC_TYPE_CONFIG\[initialType\]\.label\)/, 'named after its type');
+  assert.match(screen, /useState<string>\(editing\?\.name \?\? \(receipt \? "신청 접수증" : DOC_TYPE_CONFIG\[initialType\]\.label\)\)/, 'the receipt shortcut names a new receipt, ordinary imports use their type');
+  assert.match(screen, /if\(receipt!=="1"\|\|issue\|\|!user\?\.id\)return;router\.setParams\(\{receipt:undefined\}\);openSheet\(null,"other",true\)/);
   assert.match(screen, /const type=issueParam\(issue\);if\(!type\|\|!user\?\.id\)return;router\.setParams\(\{issue:undefined\}\);openSheet\(null,type\)/, 'the route param opens the sheet once, for a signed-in member');
   assert.match(screen, /setPreset\(doc\?null:type\)/, 'an edit never takes a preset');
   assert.match(screen, /onPress=\{\(\) => \{ onIssue\(\); void openExternal\(target\.url, \{ source: 'vault', linkKind: 'issuer' \}\)/, 'the link opens the allowlisted page in the system browser');
