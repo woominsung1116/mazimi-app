@@ -757,9 +757,11 @@ pub fn unreadable_reason(
 }
 
 /// The hold for a corporate offer that only a person's review kept shown
-/// (`human` monitors only) once its timer ran out: unreadable to our reader
-/// per its census verdict (`access_revoked`, the real reason, no incident:
-/// nothing for anyone to act on), or readable and not yet derived by intake
+/// (`human` monitors only) once its timer ran out: closed to our reader by
+/// the rule every job shares
+/// ([`crate::corporate_auto::policy::source_closed_sql`]: `access_revoked`,
+/// the real reason, no incident: nothing for anyone to act on), or readable
+/// (or never looked at by the census) and not yet derived by intake
 /// (`verification_overdue`, an incident). `None` for every other source.
 async fn manual_corporate_hold(
     tx: &mut Transaction<'_, Postgres>,
@@ -777,13 +779,15 @@ async fn manual_corporate_hold(
     if !only_manual_corporate {
         return Ok(None);
     }
-    let verdict: Option<String> = sqlx::query_scalar(&format!(
-        "SELECT entry.reason FROM ({verdicts}) entry WHERE entry.candidate_id = $2",
+    // Closed by the one rule every job reads; the verdict words the why.
+    let (closed, verdict): (bool, Option<String>) = sqlx::query_as(&format!(
+        "SELECT {closed}, (SELECT entry.reason FROM ({verdicts}) entry WHERE entry.candidate_id = $2)",
+        closed = crate::corporate_auto::policy::source_closed_sql("$2", "$1"),
         verdicts = crate::corporate_auto::policy::census_verdicts_sql("$1"),
     ))
     .bind(crate::corporate_auto::evidence::CENSUS_MAX_AGE_DAYS as i32)
     .bind(candidate_id)
-    .fetch_optional(&mut **tx)
+    .fetch_one(&mut **tx)
     .await?;
     let reason = verdict.as_deref().and_then(|text| {
         crate::corporate_auto::policy::LaneReason::ALL
@@ -791,12 +795,18 @@ async fn manual_corporate_hold(
             .find(|reason| reason.as_str() == text)
             .copied()
     });
-    Ok(Some(match reason.and_then(unreadable_reason) {
-        Some(why) => ("access_revoked", why),
-        None => (
+    Ok(Some(if closed {
+        (
+            "access_revoked",
+            reason
+                .and_then(unreadable_reason)
+                .unwrap_or("no census of the window rated this page readable by our agent"),
+        )
+    } else {
+        (
             "verification_overdue",
             "no automatic reading of this page has derived the offer yet",
-        ),
+        )
     }))
 }
 
@@ -841,7 +851,7 @@ pub async fn relabel_unreadable_manual_holds(pool: &PgPool) -> Result<u64> {
             continue;
         };
         sqlx::query(
-            "UPDATE program_source_holds SET hold_reason = 'access_revoked'
+            "UPDATE program_source_holds SET hold_reason = 'access_revoked', blocked_at = now()
              WHERE candidate_id = $1 AND resolved_at IS NULL AND hold_reason <> 'access_revoked'
                AND hold_reason <> ALL($2)",
         )

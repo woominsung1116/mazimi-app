@@ -125,6 +125,22 @@ pub fn class_of(outcome: &str) -> Class {
     }
 }
 
+/// Consecutive unconfirmed checks ending in a wall after which the wall
+/// counts as standing (weekly checks once the offer is hidden).
+pub const WALL_PROVEN_AFTER: i32 = 3;
+
+/// Whether a source-level outcome proves the source closed to our reader,
+/// not merely unanswered once: robots or our own policy says so, or a wall
+/// has stood for [`WALL_PROVEN_AFTER`] checks in a row. One 403 or
+/// challenge proves nothing. `failures` counts this check.
+pub fn proven_closed(outcome: &str, failures: i32) -> bool {
+    match outcome {
+        "robots_disallowed" | "policy_blocked" | "domain_withdrawn" => true,
+        "blocked" => failures >= WALL_PROVEN_AFTER,
+        _ => false,
+    }
+}
+
 /// The hold an offer gets when its grace window ran out unconfirmed. Both
 /// are released by the next confirmation.
 pub fn grace_hold(class: Class) -> &'static str {

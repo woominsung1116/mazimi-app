@@ -2388,6 +2388,7 @@ async fn decide_and_record(
                         program_id,
                         "evidence_failed",
                         "no_evidence",
+                        false,
                     )
                     .await?;
                 }
@@ -2538,6 +2539,9 @@ async fn decide_and_record(
                             *program_id,
                             grace_hold.unwrap_or("evidence_failed"),
                             label,
+                            // Read on a fallback page because the source
+                            // itself is closed to us.
+                            *origin == Origin::Fallback,
                         )
                         .await?;
                         refuted_hide |= grace_hold.is_none();
@@ -2780,14 +2784,22 @@ async fn decide_and_record(
                         *program_id,
                         "not_found",
                         outcome,
+                        false,
                     )
                     .await?;
                 } else if applies {
                     if retire {
                         retire_program(&mut tx, target.candidate_id, *program_id).await?;
                     } else if let Some(reason) = hold {
-                        hide_program(&mut tx, target.candidate_id, *program_id, reason, outcome)
-                            .await?;
+                        hide_program(
+                            &mut tx,
+                            target.candidate_id,
+                            *program_id,
+                            reason,
+                            outcome,
+                            reverify::proven_closed(outcome, failures),
+                        )
+                        .await?;
                         if class.waits() && *active {
                             hidden_after_grace += 1;
                         }
@@ -3907,17 +3919,23 @@ async fn restore_confirmed(tx: &mut Transaction<'_, Postgres>, candidate_id: Uui
 /// Live: hides one programme with a reversible hold. No operator event is
 /// raised; the daily digest lists it instead.
 ///
-/// A source now closed to us (`access_revoked`) says so on the hold it
-/// already has, whatever hid the offer first: a hold named for what the
-/// page once failed would wait on a page no reader may read again, with no
-/// exit. Named closed, the search for another official source takes over
-/// ([`super::alt_sources`]). A hold only its own flow lifts keeps its name.
+/// A source closed to us (`access_revoked`) says so on the hold it already
+/// has, whatever hid the offer first: a hold named for what the page once
+/// failed would wait on a page no reader may read again, with no exit.
+/// Named closed (and since when, `blocked_at`), the search for another
+/// official source takes over ([`super::alt_sources`]). The hold is renamed
+/// only for a closure that is proven: `proven_closed` (the caller's
+/// outcome, [`reverify::proven_closed`], or a fallback page read because
+/// the source is closed) or the census rule every job shares
+/// ([`policy::source_closed_sql`]). One refused request renames nothing. A
+/// hold only its own flow lifts keeps its name.
 async fn hide_program(
     tx: &mut Transaction<'_, Postgres>,
     candidate_id: Uuid,
     program_id: Uuid,
     reason: &str,
     outcome: &str,
+    proven_closed: bool,
 ) -> Result<()> {
     let check_id = source_check(
         tx,
@@ -3927,20 +3945,25 @@ async fn hide_program(
         &format!("evidence: {outcome}"),
     )
     .await?;
-    sqlx::query(
+    sqlx::query(&format!(
         "INSERT INTO program_source_holds (program_id, candidate_id, source_check_id, hold_reason, previous_is_active, previous_program_status)
          SELECT p.id, $2, $3, $4, p.is_active, p.program_status FROM programs p WHERE p.id = $1
          ON CONFLICT (program_id, candidate_id) WHERE resolved_at IS NULL DO UPDATE
-         SET hold_reason = 'access_revoked', source_check_id = EXCLUDED.source_check_id
+         SET hold_reason = 'access_revoked', source_check_id = EXCLUDED.source_check_id,
+             blocked_at = now()
          WHERE EXCLUDED.hold_reason = 'access_revoked'
            AND program_source_holds.hold_reason <> 'access_revoked'
-           AND program_source_holds.hold_reason <> ALL($5)",
-    )
+           AND program_source_holds.hold_reason <> ALL($5)
+           AND ($6 OR {closed})",
+        closed = policy::source_closed_sql("$2", "$7"),
+    ))
     .bind(program_id)
     .bind(candidate_id)
     .bind(check_id)
     .bind(reason)
     .bind(reverify::ONLY_OWN_FLOW_LIFTS)
+    .bind(proven_closed)
+    .bind(CENSUS_MAX_AGE_DAYS as i32)
     .execute(&mut **tx)
     .await?;
     let state = match reason {

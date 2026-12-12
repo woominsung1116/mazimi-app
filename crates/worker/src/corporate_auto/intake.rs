@@ -409,6 +409,10 @@ pub fn gate_of(outcome: &str) -> &'static str {
     // A page off the direct lane (`lane_<reason>`) was not read: a policy
     // state (a script shell included, which only a renderer would read),
     // unless its reason is a failure to read.
+    // Known gap, recorded and not closed here: a held source intake rates
+    // `lane_js_shell` while the census has not looked at it in its window
+    // is neither refused (policy) nor closed
+    // ([`policy::source_closed_sql`]), so it waits for the next census.
     if let Some(reason) = outcome.strip_prefix("lane_") {
         return if READ_FAILURES.contains(&reason) {
             "transient"

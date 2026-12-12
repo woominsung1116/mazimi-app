@@ -2227,6 +2227,9 @@ fn the_health_row_says_when_the_job_is_stalled() {
         stalled(&block(json!({"not_proven_closed_overdue": 4}))),
         Some(4)
     );
+    // No census: no source is ever proven closed, searched or named closed.
+    assert_eq!(stalled(&block(json!({"census_enabled": false}))), Some(1));
+    assert_eq!(stalled(&block(json!({"census_enabled": true}))), None);
     assert_eq!(stalled(&block(json!({"adopted_overdue": 1}))), Some(1));
     // Off: recorded, never an alert.
     assert_eq!(
@@ -2512,9 +2515,136 @@ async fn a_human_source_found_gone_is_named_closed_then_searched_and_retired() {
             vec!["access_revoked".into()]
         )
     );
+    // Closed from the day it was named closed, not from the older hold:
+    // three searches alone retire nothing.
+    for _ in 0..MIN_ROUNDS + 1 {
+        assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    }
+    sqlx::query("UPDATE program_source_holds SET blocked_at = now() - interval '31 days' WHERE program_id = $1 AND resolved_at IS NULL")
+        .bind(w.program).execute(&pool).await.unwrap();
     for expected in ["no_alternate", "no_alternate", "retired"] {
         assert_eq!(only(&round(&pool, &w, Mode::Live).await), expected);
     }
     assert_eq!(state(&pool, &w).await.1, Some(RETIREMENT_REASON.into()));
+    let note = hold_note(&pool, &w).await;
+    let since = (Utc::now() - Duration::days(31))
+        .format("%Y-%m-%d")
+        .to_string();
+    assert!(note.contains(&since), "{note}");
+    cleanup(&pool, &w).await;
+}
+
+/// Review of the relabel (MEDIUM): one refused request (a 403 or a
+/// challenge) proves nothing about the source. An `evidence_failed` hold
+/// keeps its name, and with it its own exit, until the closure is proven:
+/// here a wall that stood for [`reverify::WALL_PROVEN_AFTER`] checks in a
+/// row. The hold then says since when (`blocked_at`).
+#[tokio::test]
+async fn one_wall_reply_does_not_name_a_held_source_closed() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let closed = Site::default();
+    closed.robots("User-agent: *\nAllow: /\n");
+    closed.routes.lock().unwrap().insert(
+        "/benefit/student".into(),
+        (403, "text/html; charset=utf-8", "Forbidden".into()),
+    );
+    let closed_base = closed.serve().await;
+    let (_unused, _unused_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    // The census still rates the page direct HTML.
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        20,
+        Some(("direct", "direct_html")),
+    )
+    .await;
+    held_by_evidence(&pool, &w, 20).await;
+    let http = LoopbackHttp::new(UA);
+    let check = || async {
+        sqlx::query(
+            "UPDATE corporate_evidence_targets SET next_check_at = now() WHERE candidate_id = $1",
+        )
+        .bind(w.closed_candidate)
+        .execute(&pool)
+        .await
+        .unwrap();
+        evidence::run_with(
+            &pool,
+            VerifyMode::Live,
+            &http,
+            Some(vec![w.closed_candidate]),
+            Some(SPACING),
+        )
+        .await
+        .unwrap();
+        sqlx::query_as::<_, (String, Option<DateTime<Utc>>, String, i32)>(
+            "SELECT h.hold_reason, h.blocked_at, t.last_outcome, t.consecutive_failures
+             FROM program_source_holds h JOIN corporate_evidence_targets t ON t.candidate_id = h.candidate_id
+             WHERE h.program_id = $1 AND h.resolved_at IS NULL",
+        )
+        .bind(w.program)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    for failures in 1..reverify::WALL_PROVEN_AFTER {
+        assert_eq!(
+            check().await,
+            ("evidence_failed".into(), None, "blocked".into(), failures)
+        );
+    }
+    let (reason, blocked_at, outcome, _) = check().await;
+    assert_eq!(
+        (reason.as_str(), outcome.as_str()),
+        ("access_revoked", "blocked")
+    );
+    assert!(blocked_at.is_some_and(|at| Utc::now() - at < Duration::minutes(5)));
+    cleanup(&pool, &w).await;
+}
+
+/// One closure rule everywhere: a person-reviewed source the census looked
+/// at all window long without ever reaching a verdict (robots unreachable
+/// every time) is closed, as the search already held; one the census has
+/// not looked at is not, since no one has said so.
+#[tokio::test]
+async fn a_source_the_census_never_reached_a_verdict_on_is_named_closed() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    let relabel = || crate::source_monitoring::relabel_unreadable_manual_holds(&pool);
+    // Never looked at: the overdue hold keeps its name.
+    let w = world(&pool, &closed_base, &open_base, false, 31, None).await;
+    sqlx::query("UPDATE program_source_holds SET hold_reason = 'verification_overdue' WHERE program_id = $1 AND resolved_at IS NULL")
+        .bind(w.program).execute(&pool).await.unwrap();
+    relabel().await.unwrap();
+    assert_eq!(
+        state(&pool, &w).await.3,
+        vec!["verification_overdue".to_string()]
+    );
+    cleanup(&pool, &w).await;
+    // Looked at, robots unreachable: no verdict, closed.
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        false,
+        31,
+        Some(("impossible", "robots_unavailable")),
+    )
+    .await;
+    sqlx::query("UPDATE program_source_holds SET hold_reason = 'verification_overdue' WHERE program_id = $1 AND resolved_at IS NULL")
+        .bind(w.program).execute(&pool).await.unwrap();
+    assert!(relabel().await.unwrap() >= 1);
+    assert_eq!(state(&pool, &w).await.3, vec!["access_revoked".to_string()]);
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
     cleanup(&pool, &w).await;
 }

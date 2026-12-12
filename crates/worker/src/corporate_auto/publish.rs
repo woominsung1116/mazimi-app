@@ -2420,13 +2420,13 @@ async fn hold_curated_for_review(
         anyhow::bail!("curated rebaseline failed: {reason}");
     }
     // The same page already waiting for its person is one review, not a
-    // new one per read.
+    // new one per read. A read with no page hash is never known the same.
     let waiting: Option<Uuid> = sqlx::query_scalar(
         "SELECT c.id FROM program_source_holds h
          JOIN benefit_source_checks c ON c.id = h.source_check_id
          WHERE h.program_id = $1 AND h.candidate_id = $2 AND h.resolved_at IS NULL
            AND h.hold_reason = 'curated_review' AND c.review_status = 'pending'
-           AND c.content_hash IS NOT DISTINCT FROM $3",
+           AND c.content_hash = $3",
     )
     .bind(program_id)
     .bind(candidate_id)

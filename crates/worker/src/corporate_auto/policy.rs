@@ -732,6 +732,32 @@ pub const MAX_SAME_HOST_HOPS: usize = 3;
 /// the evidence job never waits a census cycle for a redirecting URL.
 pub const CENSUS_DIRECT_SQL: &str = "(entry.lane = 'direct' AND entry.probed)";
 
+/// Whether the source `candidate` (an SQL expression for a candidate id)
+/// is closed to our reader, the one rule every job reads: its domain is
+/// one our own policy withdrew (the census never rates it again), or its
+/// census verdict of the last `days` (a bind parameter) is other than
+/// direct, or the census looked at it in that window and never reached a
+/// verdict (our pause after a wall, robots unreachable, every time). A
+/// source the census has not looked at in the window is not closed: no
+/// one has said so.
+pub fn source_closed_sql(candidate: &str, days: &str) -> String {
+    format!(
+        "(NOT EXISTS (SELECT 1 FROM benefit_source_candidates closed_candidate
+                      JOIN benefit_source_domains d ON d.id = closed_candidate.domain_id
+                      WHERE closed_candidate.id = {candidate} AND {eligible})
+          OR COALESCE(
+              (SELECT NOT {direct} FROM ({verdicts}) entry WHERE entry.candidate_id = {candidate}),
+              EXISTS (SELECT 1 FROM corporate_census_entries entry
+                      JOIN corporate_census_runs run ON run.id = entry.run_id
+                      WHERE entry.candidate_id = {candidate}
+                        AND entry.subject_kind = 'monitor' AND run.status = 'completed'
+                        AND run.finished_at > now() - make_interval(days => {days}))))",
+        eligible = ELIGIBLE_DOMAIN_SQL,
+        direct = CENSUS_DIRECT_SQL,
+        verdicts = census_verdicts_sql(days),
+    )
+}
+
 /// Each monitored URL's census verdict, as rows aliased `entry` (one per
 /// candidate): its latest monitor row in a completed run at most `days`
 /// (a bind parameter) old whose reason is a verdict

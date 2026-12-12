@@ -184,6 +184,10 @@ impl Outcome {
     }
 }
 
+/// Since when an open `access_revoked` hold aliased `h` says its source is
+/// closed: the day an older hold was renamed, else the day it was placed.
+const BLOCKED_SINCE_SQL: &str = "COALESCE(h.blocked_at, h.created_at)";
+
 /// Whether a programme closed since `blocked_since`, searched `rounds`
 /// times with every source proven closed, is retired at `now`. Pure.
 pub fn retire_due(blocked_since: DateTime<Utc>, rounds: i32, now: DateTime<Utc>) -> bool {
@@ -744,28 +748,19 @@ async fn settle_unrestorable(
 /// owns (the door job is its evidence), one under a publisher opt-out (its
 /// own flow), one whose source domain serves an authorised partner feed
 /// (the feed is its source), and one already retired.
+///
+/// A source is closed by the one rule of [`policy::source_closed_sql`], and
+/// closed since [`BLOCKED_SINCE_SQL`].
 async fn select_blocked(pool: &PgPool, only: Option<Vec<Uuid>>) -> Result<Vec<Blocked>> {
     sqlx::query_as::<_, Blocked>(&format!(
         "SELECT p.id AS program_id,
-                (SELECT min(h.created_at) FROM program_source_holds h
+                (SELECT min({since}) FROM program_source_holds h
                  WHERE h.program_id = p.id AND h.resolved_at IS NULL
                    AND h.hold_reason = 'access_revoked') AS blocked_since,
                 NOT EXISTS (
                     SELECT 1 FROM program_source_monitors m
                     WHERE m.program_id = p.id AND m.verification_state <> 'retired'
-                      -- A domain our own policy withdrew is never rated by
-                      -- the census again: its sources are closed for good.
-                      AND EXISTS (SELECT 1 FROM benefit_source_candidates c
-                                  JOIN benefit_source_domains d ON d.id = c.domain_id
-                                  WHERE c.id = m.candidate_id AND {eligible})
-                      AND NOT COALESCE(
-                          (SELECT NOT {direct} FROM ({verdicts}) entry
-                           WHERE entry.candidate_id = m.candidate_id),
-                          EXISTS (SELECT 1 FROM corporate_census_entries entry
-                                  JOIN corporate_census_runs run ON run.id = entry.run_id
-                                  WHERE entry.candidate_id = m.candidate_id
-                                    AND entry.subject_kind = 'monitor' AND run.status = 'completed'
-                                    AND run.finished_at > now() - make_interval(days => $2)))
+                      AND NOT {closed}
                 ) AS sources_closed,
                 NOT EXISTS (
                     SELECT 1 FROM program_source_monitors m
@@ -779,7 +774,7 @@ async fn select_blocked(pool: &PgPool, only: Option<Vec<Uuid>>) -> Result<Vec<Bl
                  AND NOT EXISTS (SELECT 1 FROM corporate_offer_facts f
                                  WHERE f.program_id = p.id AND f.status <> 'retired')
                 ) AS unread_membership,
-                CASE WHEN s.blocked_since = (SELECT min(h.created_at) FROM program_source_holds h
+                CASE WHEN s.blocked_since = (SELECT min({since}) FROM program_source_holds h
                                              WHERE h.program_id = p.id AND h.resolved_at IS NULL
                                                AND h.hold_reason = 'access_revoked')
                      THEN s.rounds ELSE 0 END AS rounds,
@@ -810,9 +805,8 @@ async fn select_blocked(pool: &PgPool, only: Option<Vec<Uuid>>) -> Result<Vec<Bl
            AND ($4::uuid[] IS NULL OR p.id = ANY($4))
          ORDER BY s.next_round_at NULLS FIRST, p.id
          LIMIT $1",
-        verdicts = policy::census_verdicts_sql("$2"),
-        direct = policy::CENSUS_DIRECT_SQL,
-        eligible = policy::ELIGIBLE_DOMAIN_SQL,
+        closed = policy::source_closed_sql("m.candidate_id", "$2"),
+        since = BLOCKED_SINCE_SQL,
     ))
     .bind(PROGRAMMES_PER_RUN)
     .bind(evidence::CENSUS_MAX_AGE_DAYS as i32)
@@ -1769,9 +1763,9 @@ pub async fn health_block(pool: &PgPool) -> Result<serde_json::Value> {
         i64,
         i64,
         i64,
-    ) = sqlx::query_as(
+    ) = sqlx::query_as(&format!(
         "WITH blocked AS (
-             SELECT p.id, min(h.created_at) AS since
+             SELECT p.id, min({since}) AS since
              FROM programs p
              JOIN program_source_holds h ON h.program_id = p.id AND h.resolved_at IS NULL
                                         AND h.hold_reason = 'access_revoked'
@@ -1801,7 +1795,8 @@ pub async fn health_block(pool: &PgPool) -> Result<serde_json::Value> {
                 (SELECT count(*) FROM adopted),
                 (SELECT count(*) FROM adopted
                  WHERE settled_at <= now() - make_interval(secs => $3))",
-    )
+        since = BLOCKED_SINCE_SQL,
+    ))
     .bind(reverify::ONLY_OWN_FLOW_LIFTS)
     .bind((RETIRE_AFTER * 2).num_seconds() as f64)
     .bind((RETIRE_AFTER + EXIT_OVERDUE).num_seconds() as f64)
@@ -1811,6 +1806,9 @@ pub async fn health_block(pool: &PgPool) -> Result<serde_json::Value> {
         "configured_mode": configured.map_or("invalid", Mode::as_str),
         "effective_mode": effective.map_or("invalid", Mode::as_str),
         "intake_live": intake::live_enabled(),
+        // No census, no verdict: nothing is proven closed, searched or
+        // named closed ([`policy::source_closed_sql`]).
+        "census_enabled": super::flag("CORPORATE_CENSUS_ENABLED"),
         "states": states.into_iter().collect::<BTreeMap<_, _>>(),
         "outcomes_7d": outcomes.into_iter().collect::<BTreeMap<_, _>>(),
         "blocked": blocked,
@@ -1829,7 +1827,8 @@ pub async fn health_block(pool: &PgPool) -> Result<serde_json::Value> {
 ///   [`EXIT_OVERDUE`]: it should have been moved or retired;
 /// - live was lowered to shadow while a search would move or retire;
 /// - a round has been due for more than [`ROUND_LAG_ALERT_HOURS`];
-/// - `not_proven_closed_overdue` and `adopted_overdue` programmes.
+/// - `not_proven_closed_overdue` and `adopted_overdue` programmes;
+/// - the census is off: no source is ever proven closed.
 pub fn stalled(block: &serde_json::Value) -> Option<i64> {
     let configured = block["configured_mode"].as_str().unwrap_or("off");
     if configured == "off" {
@@ -1853,7 +1852,8 @@ pub fn stalled(block: &serde_json::Value) -> Option<i64> {
                 .is_some_and(|hours| hours > ROUND_LAG_ALERT_HOURS),
         )
         + count("not_proven_closed_overdue")
-        + count("adopted_overdue");
+        + count("adopted_overdue")
+        + i64::from(block["census_enabled"].as_bool() == Some(false));
     (total > 0).then_some(total)
 }
 
