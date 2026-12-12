@@ -1647,6 +1647,33 @@ fn a_robots_streak_counts_only_robots_failures() {
     for reason in ["robots_redirect_off_host", "robots_redirect_loop"] {
         assert_eq!(gate_of(reason), "policy", "{reason}");
     }
+    // Every policy outcome is named (re-review MEDIUM-B); one this list
+    // does not know is a failure to read, never a decision about the page.
+    for reason in [
+        "robots_disallow",
+        "robots_forbidden",
+        "robots_html",
+        "bot_wall",
+        "domain_stopped_bot_wall",
+        "domain_paused",
+        "redirect_off_host",
+        "opted_out",
+        "tos_generic_gray_off",
+        "prior_review_terms_restrict",
+        "third_party_content",
+        ROBOTS_SILENT,
+    ] {
+        assert_eq!(gate_of(reason), "policy", "{reason}");
+    }
+    assert_eq!(gate_of("an_outcome_added_later"), "transient");
+    // What the page states is a reader's refusal, whatever the scope.
+    for reason in ["no_membership_offer", "no_brand_offer", "issuer_unbound"] {
+        assert_eq!(gate_of(reason), "reader_a", "{reason}");
+    }
+    // A lane outcome follows its reason; an unnamed lane is still policy.
+    assert_eq!(gate_of("lane_robots_disallow"), "policy");
+    assert_eq!(gate_of("lane_page_unreachable"), "transient");
+    assert_eq!(gate_of("lane_snippet"), "policy");
 }
 
 /// Rule 7: a free offer is shown with its term or not at all. A period
@@ -2990,4 +3017,55 @@ fn the_reader_capability_backlog_is_measured_on_saved_pages() {
         verdicts, expected,
         "the backlog moved: a page that now passes must be checked right before it leaves the list"
     );
+}
+
+/// Re-review HIGH-A: a curated row's publish takes the page's evidence and
+/// leaves the text for a person. That is kept and recorded as what it is
+/// (`held_for_review`), not rolled back and recorded as a refusal, which
+/// the exit rule of held programmes would count towards a retirement.
+#[tokio::test]
+async fn a_curated_held_source_is_handed_to_a_person_not_refused() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let site = Site::default();
+    site.route("/robots.txt", 200, robots_allowing());
+    site.route("/held", 200, &offer_page(ABLETON));
+    let base = serve(site.clone()).await;
+    let f = domain(&pool).await;
+    let url = format!("{base}/held");
+    let (c, p) = held_source(&pool, &f, &url, "quote_missing", None).await;
+    sqlx::query("UPDATE programs SET normalized_payload = COALESCE(normalized_payload, '{}'::jsonb) || jsonb_build_object('display', 'curated') WHERE id = $1")
+        .bind(p).execute(&pool).await.unwrap();
+    pass(&pool, Mode::Seeded, &[c]).await;
+    backdate(&pool, c).await;
+    pass(&pool, Mode::Seeded, &[c]).await;
+    assert_eq!(
+        last(&pool, c).await,
+        (HELD_FOR_REVIEW.to_string(), "publish".to_string())
+    );
+    assert!(!active(&pool, p).await);
+    let holds: Vec<String> = sqlx::query_scalar(
+        "SELECT hold_reason FROM program_source_holds WHERE program_id = $1 AND resolved_at IS NULL ORDER BY 1",
+    )
+    .bind(p)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(holds, ["curated_review"]);
+    // Neither a refusal nor a pass, by the lists the exit rule reads.
+    let (refused, passed): (i64, i64) = sqlx::query_as(&format!(
+        "SELECT count(*) FILTER (WHERE {}), count(*) FILTER (WHERE {})
+         FROM corporate_intake_decisions d WHERE d.candidate_id = $1 AND d.outcome = $2",
+        REFUSED_DECISION_SQL, PASSED_DECISION_SQL
+    ))
+    .bind(c)
+    .bind(HELD_FOR_REVIEW)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((refused, passed), (0, 0));
+    retire(&pool, &f).await;
 }

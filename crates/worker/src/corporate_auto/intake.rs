@@ -384,10 +384,47 @@ pub fn check_offer(decision: &Decision, brand: &str, brand_key: &str) -> Result<
     })
 }
 
-/// The gate a non-proposal outcome of steps 1–2 belongs to.
+/// Outcomes that are a failure to read (network, server, budget, a closed
+/// visit window): retried with backoff, never a decision about the page.
+const READ_FAILURES: &[&str] = &[
+    "page_unreachable",
+    "rate_limited",
+    "request_budget",
+    "robots_unavailable",
+    "domain_stopped_rate_limited",
+    "unexpected_reply",
+    "redirect_loop",
+    "page_gone",
+    "unsupported_content",
+    "visit_window",
+    "not_attempted",
+];
+
+/// The gate a non-proposal outcome of steps 1–2 belongs to. Every policy
+/// outcome is named: what we may not read (the precheck, an opt-out, the
+/// terms, robots, a wall, a paused or stopped domain, a redirect off the
+/// host). An outcome this list does not know is a failure to read, retried
+/// as one, never a decision about the page.
 pub fn gate_of(outcome: &str) -> &'static str {
+    // A page off the direct lane (`lane_<reason>`): by its reason where
+    // that is a known outcome, else a policy state, as every lane is.
+    if let Some(reason) = outcome.strip_prefix("lane_") {
+        return match gate_of(reason) {
+            "transient" if !READ_FAILURES.contains(&reason) => "policy",
+            gate => gate,
+        };
+    }
     match outcome {
         "no_student_youth_offer"
+        | "no_brand_offer"
+        | "no_membership_offer"
+        | "conflicting_issuers"
+        | "issuer_unbound"
+        | "article_undated"
+        | "article_too_old"
+        | "article_without_end"
+        | "article_end_implausible"
+        | "period_without_year"
         | "offer_ended"
         | "multi_offer_page"
         | "conflicting_ages"
@@ -400,31 +437,56 @@ pub fn gate_of(outcome: &str) -> &'static str {
         | "js_shell" => "reader_a",
         "quote_not_verbatim" | "extractors_disagree" => "reader_b",
         "offer_ended_scan" => "ending_scan",
-        "page_unreachable"
-        | "rate_limited"
-        | "request_budget"
-        | "robots_unavailable"
-        | "domain_stopped_rate_limited"
-        | "unexpected_reply"
-        | "redirect_loop"
-        | "page_gone"
-        | "unsupported_content"
-        | "visit_window"
-        | "not_attempted" => "transient",
-        _ => "policy",
+        failure if READ_FAILURES.contains(&failure) => "transient",
+        "campus_out_of_scope"
+        | "domain_not_verified"
+        | "domain_compliance_rejected"
+        | "prior_review_terms_restrict"
+        | "invalid_url"
+        | "not_https"
+        | "archive_or_aggregator"
+        | "off_brand_domain"
+        | "third_party_content"
+        | "opted_out"
+        | "opt_out"
+        | "tos_specific_collection"
+        | "tos_generic_gray_off"
+        | "generic_automated"
+        | "specific_collection"
+        | "login_only"
+        | "partner_feed"
+        | "robots_disallow"
+        | "robots_forbidden"
+        | "robots_challenge"
+        | "robots_html"
+        | "robots_not_text"
+        | "robots_bot_wall"
+        | "robots_missing_gray_off"
+        | "robots_allowed_unprobed"
+        | "robots_redirect_off_host"
+        | "robots_redirect_loop"
+        | ROBOTS_SILENT
+        | "bot_wall"
+        | "page_bot_wall"
+        | "domain_stopped_bot_wall"
+        | "domain_stopped"
+        | "domain_paused"
+        | "redirect_off_host" => "policy",
+        _ => "transient",
     }
 }
 
-/// A decision row aliased `d` that refused its page: for what the page
-/// states (a reader, the ending scan, the dedup gate, the display check, a
-/// publish the page failed) or for what we may read (a policy refusal).
-/// Only a live decision
-/// counts: a shadow run refuses nothing it would have published. The one
-/// list the exit rule of held programmes reads
+/// A decision row aliased `d` that refused its page for what the page
+/// states: a reader, the ending scan, the dedup gate, the display check, a
+/// publish the page failed. Only a live decision counts: a shadow run
+/// refuses nothing it would have published. A page we may not read (the
+/// `policy` gate: robots, a wall, the terms) is no refusal of its content:
+/// such a source is closed, and a closed source has its own exit (the
+/// search of [`super::alt_sources`] and its longer wait). The one list the
+/// exit rule of held programmes reads
 /// ([`super::alt_sources::select_unrestorable`]).
-pub const REFUSED_DECISION_SQL: &str =
-    "(d.mode = 'live' AND NOT (d.outcome = 'domain_paused') AND (
-    d.gate IN ('reader_a', 'reader_b', 'ending_scan', 'dedup', 'display', 'policy')
+pub const REFUSED_DECISION_SQL: &str = "(d.mode = 'live' AND (
+    d.gate IN ('reader_a', 'reader_b', 'ending_scan', 'dedup', 'display')
     OR (d.gate = 'publish' AND d.outcome IN ('post_check_failed', 'publish_refused'))))";
 
 /// A decision row aliased `d` that is neither a refusal nor a step
@@ -435,9 +497,34 @@ pub const WAITING_DECISION_SQL: &str =
 
 /// A decision row aliased `d` whose page passed every gate: published,
 /// waiting a day for its second sighting, or what a shadow run would
-/// publish.
+/// publish. A curated row handed to a person ([`HELD_FOR_REVIEW`]) is
+/// neither passed nor refused: it waits for that person.
 pub const PASSED_DECISION_SQL: &str = "(d.gate IN ('publish', 'stability')
-    AND d.outcome NOT IN ('post_check_failed', 'publish_refused'))";
+    AND d.outcome NOT IN ('post_check_failed', 'publish_refused', 'held_for_review'))";
+
+/// The outcome of a publish that took the page's evidence for a curated
+/// row and left its text for a person to approve
+/// ([`Published::HeldForReview`]).
+pub const HELD_FOR_REVIEW: &str = "held_for_review";
+
+/// What the publish of one source did.
+enum Written {
+    /// The programme is published (shown, or hidden for the evidence job).
+    Published(Uuid),
+    /// A curated row: its evidence is stored and it waits, hidden under a
+    /// `curated_review` hold, for a person. Committed, never rolled back.
+    HeldForReview(Uuid),
+    Refused(String),
+}
+
+impl From<std::result::Result<Uuid, String>> for Written {
+    fn from(result: std::result::Result<Uuid, String>) -> Self {
+        match result {
+            Ok(program_id) => Self::Published(program_id),
+            Err(reason) => Self::Refused(reason),
+        }
+    }
+}
 
 /// Whether intake publishes: its switch is live and so is the evidence
 /// job. A seeded run publishes its reviewed seeds only, so it is not live
@@ -1338,12 +1425,27 @@ async fn observe_and_publish(
     };
     let mut savepoint = tx.begin().await?;
     let result = match kind {
-        "new_offer" => create_programme(&mut savepoint, source, checked).await?,
+        "new_offer" => create_programme(&mut savepoint, source, checked)
+            .await?
+            .into(),
         "human_source" => adopt_human_source(&mut savepoint, source, checked, page).await?,
         _ => republish(&mut savepoint, source, checked, page).await?,
     };
     match result {
-        Ok(program_id) => {
+        Written::HeldForReview(program_id) => {
+            // The hold and the evidence are what a person reviews: kept.
+            savepoint.commit().await?;
+            Ok(Step {
+                gate: "publish",
+                outcome: HELD_FOR_REVIEW.into(),
+                detail: publish::CURATED_HELD.into(),
+                offer_id: Some(offer_id),
+                program_id: Some(program_id),
+                next: REFRESH_AFTER,
+                published: false,
+            })
+        }
+        Written::Published(program_id) => {
             // One published offer per programme: a republish of this
             // source (a held source read again) replaces the offer this
             // source published before for the same programme, at any URL,
@@ -1383,7 +1485,7 @@ async fn observe_and_publish(
                 published: true,
             })
         }
-        Err(reason) => {
+        Written::Refused(reason) => {
             savepoint.rollback().await?;
             let mut step = Step::refused("publish", "publish_refused", Some(offer_id));
             step.detail = reason;
@@ -1639,14 +1741,14 @@ async fn create_programme(
 
 /// A human source: its monitors move to `evidence_auto` and the fresh offer
 /// goes through the fresh-extraction publish (every public field against the
-/// page, side tables, facts replaced, restore). Anything short of a restore
-/// is rolled back by the caller and the source stays with its person.
+/// page, side tables, facts replaced, restore). A refusal is rolled back by
+/// the caller and the source stays with its person.
 async fn adopt_human_source(
     tx: &mut Transaction<'_, Postgres>,
     source: &Source,
     checked: &Checked,
     page: (Option<&str>, Option<&str>, Option<&str>),
-) -> Result<std::result::Result<Uuid, String>> {
+) -> Result<Written> {
     sqlx::query(
         "UPDATE program_source_monitors SET verification_mode = 'evidence_auto', updated_at = now()
          WHERE candidate_id = $1 AND verification_state <> 'retired' AND verification_mode = 'human'",
@@ -1659,14 +1761,14 @@ async fn adopt_human_source(
 
 /// The fresh-extraction publish of a source's one programme
 /// ([`publish::publish`]): every public field against the page, the facts
-/// replaced, and a restore. Anything short of a restore is an `Err`, which
-/// the caller rolls back.
+/// replaced, and a restore. A refusal is rolled back by the caller; a
+/// curated row held for a person's review is kept.
 async fn republish(
     tx: &mut Transaction<'_, Postgres>,
     source: &Source,
     checked: &Checked,
     (page_hash, page_text, page_html): (Option<&str>, Option<&str>, Option<&str>),
-) -> Result<std::result::Result<Uuid, String>> {
+) -> Result<Written> {
     sqlx::query("INSERT INTO corporate_evidence_targets (candidate_id) VALUES ($1) ON CONFLICT (candidate_id) DO NOTHING")
         .bind(source.candidate_id)
         .execute(&mut **tx)
@@ -1684,13 +1786,16 @@ async fn republish(
     .await?;
     inner.commit().await?;
     Ok(match published {
-        Published::Restored { program_id, .. } => Ok(program_id),
-        other => Err(other.to_json()["reason"]
-            .as_str()
-            .unwrap_or("refused")
-            .chars()
-            .take(300)
-            .collect()),
+        Published::Restored { program_id, .. } => Written::Published(program_id),
+        Published::HeldForReview { program_id, .. } => Written::HeldForReview(program_id),
+        other => Written::Refused(
+            other.to_json()["reason"]
+                .as_str()
+                .unwrap_or("refused")
+                .chars()
+                .take(300)
+                .collect(),
+        ),
     })
 }
 

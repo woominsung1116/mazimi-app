@@ -144,6 +144,7 @@ fn a_sighted_page_is_read_first_then_the_front_page_then_the_closest_path() {
         closed_paths: vec!["/benefit/membership/youth.html".into()],
         rested: HashSet::new(),
         sighted: HashSet::from([url_key("https://b.example/old/match")]),
+        never: HashSet::new(),
     }];
     let rank_of = |url: &str, depth| rank(&Url::parse(url).unwrap(), depth, &wanted);
     let sighted = rank_of("https://b.example/old/match", 2);
@@ -1680,6 +1681,27 @@ async fn a_held_programme_intake_keeps_refusing_is_retired_and_a_wait_is_no_refu
             days,
         )
         .await;
+        // A page we may not read is closed, not refused for what it states
+        // (re-review MEDIUM-B): robots never retires through this rule.
+        decide(
+            &pool,
+            w.closed_candidate,
+            "live",
+            "policy",
+            "robots_disallow",
+            days,
+        )
+        .await;
+        // A curated row handed to a person is neither refused nor passed.
+        decide(
+            &pool,
+            w.closed_candidate,
+            "live",
+            "publish",
+            "held_for_review",
+            days,
+        )
+        .await;
     }
     assert!(run(Mode::Live).await.is_empty());
 
@@ -2233,4 +2255,122 @@ fn the_health_row_says_when_the_job_is_stalled() {
         crate::corporate_auto::health::evaluate(&json!({}), None, false).alt_sources_stalled,
         None
     );
+}
+
+/// Re-review HIGH-A: a curated row waits for a person's approval. Whatever
+/// its decisions say, the exit rule leaves it alone.
+#[tokio::test]
+async fn a_curated_programme_waiting_for_a_person_is_never_retired() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(&pool, &closed_base, &open_base, true, 20, None).await;
+    held_by_evidence(&pool, &w, 20).await;
+    sqlx::query("UPDATE programs SET normalized_payload = COALESCE(normalized_payload, '{}'::jsonb) || jsonb_build_object('display', 'curated') WHERE id = $1")
+        .bind(w.program).execute(&pool).await.unwrap();
+    // What the old publish step recorded for a curated row, on three days.
+    for days in [15.0, 7.0, 0.5] {
+        decide(
+            &pool,
+            w.closed_candidate,
+            "live",
+            "publish",
+            "publish_refused",
+            days,
+        )
+        .await;
+    }
+    assert!(round(&pool, &w, Mode::Live).await.outcomes.is_empty());
+    assert_eq!(state(&pool, &w).await.1, None);
+    // The same decisions on a row our own template wrote do retire it.
+    sqlx::query(
+        "UPDATE programs SET normalized_payload = normalized_payload - 'display' WHERE id = $1",
+    )
+    .bind(w.program)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        round(&pool, &w, Mode::Live).await.outcomes,
+        BTreeMap::from([("retired", 1)])
+    );
+    cleanup(&pool, &w).await;
+}
+
+/// Re-review LOW-B: a programme with one closed source and one source
+/// under another hold is judged by the source that is not closed.
+#[tokio::test]
+async fn a_closed_source_beside_a_refused_one_does_not_block_the_exit() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(&pool, &closed_base, &open_base, true, 20, None).await;
+    // A second source on the open host, held by the evidence job.
+    let second = Uuid::new_v4();
+    sqlx::query("INSERT INTO benefit_source_candidates (id, domain_id, url, canonical_url, discovered_via, status, candidate_kind) VALUES ($1, $2, $3, $3, 'manual', 'approved', 'detail')")
+        .bind(second).bind(w.open_domain).bind(format!("{open_base}/second")).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO program_source_monitors (program_id, candidate_id, verification_state, verified_at, review_due_at, verification_mode) VALUES ($1, $2, 'review_due', now(), now(), 'evidence_auto')")
+        .bind(w.program).bind(second).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO program_source_holds (program_id, candidate_id, hold_reason, previous_is_active, previous_program_status, created_at) VALUES ($1, $2, 'evidence_failed', false, 'review_required', now() - interval '20 days')")
+        .bind(w.program).bind(second).execute(&pool).await.unwrap();
+    for days in [15.0, 7.0, 0.5] {
+        decide(&pool, second, "live", "reader_a", "offer_ended", days).await;
+    }
+    assert_eq!(
+        round(&pool, &w, Mode::Live).await.outcomes,
+        BTreeMap::from([("retired", 1)])
+    );
+    let note = hold_note(&pool, &w).await;
+    assert!(note.contains("/second on 3 days"), "{note}");
+    cleanup(&pool, &w).await;
+}
+
+/// Re-review LOW-C: a rejected candidate stored under another spelling of
+/// the page's URL (a trailing slash) is the page's candidate too.
+#[tokio::test]
+async fn a_rejected_candidate_is_found_by_its_url_key() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        5,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    let student = format!("{open_base}/membership/student");
+    sqlx::query("INSERT INTO benefit_source_candidates (domain_id, url, canonical_url, discovered_via, status, candidate_kind) VALUES ($1, $2, $2, 'manual', 'rejected', 'detail')")
+        .bind(w.open_domain).bind(format!("{student}/")).execute(&pool).await.unwrap();
+    let read = PageRead {
+        program_id: w.program,
+        domain_id: w.open_domain,
+        url: student,
+        via: "link",
+        outcome: "match",
+        detail: String::new(),
+        membership: false,
+    };
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(
+        switch_source(&mut tx, w.program, &read).await.unwrap(),
+        Err("page_rejected")
+    );
+    tx.commit().await.unwrap();
+    assert_eq!(
+        state(&pool, &w).await.2,
+        vec![(w.closed_candidate, "evidence_auto".into())]
+    );
+    cleanup(&pool, &w).await;
 }

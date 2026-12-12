@@ -318,6 +318,8 @@ struct Wanted<'a> {
     rested: HashSet<String>,
     /// URL keys that matched and wait for their second read.
     sighted: HashSet<String>,
+    /// URL keys never read for it ([`HostRow::never`]).
+    never: HashSet<String>,
 }
 
 /// What one page read found for one programme.
@@ -473,6 +475,7 @@ pub(crate) async fn run_with(
                             .collect(),
                         rested,
                         sighted,
+                        never: row.never.iter().map(|u| url_key(u)).collect(),
                     })
                 })
                 .collect();
@@ -554,8 +557,11 @@ impl Unrestorable {
 ///   and no reader passed that page since. A membership's page is intake's
 ///   to read, so this counts only while intake publishes.
 ///
-/// Left alone: a programme a door owns and one under a hold only its own
-/// flow lifts. `executor` is the pool, or the transaction that retires one
+/// A source of the programme that is itself closed (an open
+/// `access_revoked` hold) decides nothing: the other sources do, so a
+/// programme with one closed source and one refused source still has an
+/// exit. Left alone: a programme a door owns, one under a hold only its own
+/// flow lifts, and a curated row (it waits for a person). `executor` is the pool, or the transaction that retires one
 /// programme and asks again under its lock.
 async fn select_unrestorable<'e, E>(
     executor: E,
@@ -575,6 +581,7 @@ where
                     WHEN NOT EXISTS (
                         SELECT 1 FROM program_source_monitors m
                         WHERE m.program_id = held.program_id AND m.verification_state <> 'retired'
+                          AND NOT {closed}
                           AND NOT (
                               COALESCE((SELECT count(DISTINCT d.decided_at::date) >= $1
                                                AND min(d.decided_at) <= now() - make_interval(secs => $2)
@@ -590,6 +597,7 @@ where
                      AND NOT EXISTS (
                         SELECT 1 FROM program_source_monitors m
                         WHERE m.program_id = held.program_id AND m.verification_state <> 'retired'
+                          AND NOT {closed}
                           AND NOT EXISTS (SELECT 1 FROM corporate_evidence_targets t
                                           WHERE t.candidate_id = m.candidate_id
                                             AND t.reextract_reason = ANY($4)))
@@ -612,6 +620,8 @@ where
                LEFT JOIN corporate_alternate_searches s ON s.program_id = p.id
                WHERE p.program_type = 'corporate_benefit' AND p.retirement_reason IS NULL
                  AND NOT p.is_active
+                 -- A curated row waits for a person, whatever its decisions say.
+                 AND p.normalized_payload->>'display' IS DISTINCT FROM 'curated'
                  AND EXISTS (SELECT 1 FROM program_source_holds h
                              WHERE h.program_id = p.id AND h.resolved_at IS NULL)
                  AND NOT EXISTS (SELECT 1 FROM program_source_holds o
@@ -637,7 +647,7 @@ where
                FROM program_source_monitors m
                JOIN benefit_source_candidates c ON c.id = m.candidate_id
                WHERE m.program_id = held.program_id AND m.verification_state <> 'retired'
-               ORDER BY m.is_primary DESC, c.id LIMIT 1
+               ORDER BY {closed}, m.is_primary DESC, c.id LIMIT 1
            ) src ON true
            LEFT JOIN LATERAL (
                SELECT count(DISTINCT d.decided_at::date) AS days,
@@ -651,6 +661,13 @@ where
         refused = intake::REFUSED_DECISION_SQL,
         waiting = intake::WAITING_DECISION_SQL,
         passed = intake::PASSED_DECISION_SQL,
+        // A source of the programme (monitor `m`) under an open
+        // `access_revoked` hold: closed, so it decides nothing here.
+        closed = "EXISTS (SELECT 1 FROM program_source_holds closed_hold
+                          WHERE closed_hold.program_id = held.program_id
+                            AND closed_hold.candidate_id = m.candidate_id
+                            AND closed_hold.resolved_at IS NULL
+                            AND closed_hold.hold_reason = 'access_revoked')",
     ))
     .bind(MIN_ROUNDS as i64)
     .bind(REFUSED_FOR.num_seconds() as f64)
@@ -948,8 +965,7 @@ async fn search_host(
     }
     let optouts = LiveOptOuts(pool);
     let gray = host.gray_robots_missing;
-    let never: HashSet<String> = host.never.iter().map(|u| url_key(u)).collect();
-    let mut seen: HashSet<String> = never.clone();
+    let mut seen: HashSet<String> = HashSet::new();
     let mut queue: Vec<Queued> = Vec::new();
     let mut origins: Vec<Url> = Vec::new();
     for raw in
@@ -1007,7 +1023,7 @@ async fn search_host(
         // links), otherwise whoever has not seen it fail to match lately.
         let readers: Vec<&Wanted<'_>> = wanted
             .iter()
-            .filter(|w| depth == 0 || !w.rested.contains(&key))
+            .filter(|w| !w.never.contains(&key) && (depth == 0 || !w.rested.contains(&key)))
             .collect();
         if readers.is_empty() || check(&host.row(url.as_str())).is_err() {
             continue;
@@ -1034,7 +1050,13 @@ async fn search_host(
         };
         let text = evidence::visible_text(&html);
         let read_url = resolved.url.clone();
-        if never.contains(&url_key(read_url.as_str())) {
+        // A redirect may land on a page some of them never read.
+        let read_key = url_key(read_url.as_str());
+        let readers: Vec<&Wanted<'_>> = readers
+            .into_iter()
+            .filter(|w| !w.never.contains(&read_key))
+            .collect();
+        if readers.is_empty() {
             continue;
         }
         let signal = match tos {
@@ -1396,13 +1418,34 @@ async fn switch_source(
     let Some((parent, _, was_active, was_status)) = closed.first().cloned() else {
         return Ok(Err("programme_changed"));
     };
-    let existing: Option<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT id, status, program_id FROM benefit_source_candidates
-         WHERE canonical_url = $1 FOR UPDATE",
+    // The page's candidate by the key every reader compares URLs by
+    // ([`url_key`]: host case, `www.`, a trailing slash), so a rejected or
+    // owned candidate stored under another spelling is found too.
+    let key = url_key(&canonical);
+    let mut known: Vec<(Uuid, String, Option<Uuid>, String, String)> = sqlx::query_as(
+        "SELECT id, status, program_id, url, canonical_url FROM benefit_source_candidates
+         WHERE domain_id = $1 OR canonical_url = $2
+         ORDER BY (canonical_url = $2) DESC, id
+         FOR UPDATE",
     )
+    .bind(page.domain_id)
     .bind(&canonical)
-    .fetch_optional(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
+    known.retain(|(_, _, _, url, stored)| {
+        *stored == canonical || url_key(url) == key || url_key(stored) == key
+    });
+    // A rejection or another programme's claim on any spelling stands.
+    let existing = known
+        .iter()
+        .find(|(_, status, ..)| status == "rejected")
+        .or_else(|| {
+            known
+                .iter()
+                .find(|(_, _, owner, ..)| owner.is_some_and(|owner| owner != program_id))
+        })
+        .or(known.first())
+        .map(|(id, status, owner, ..)| (*id, status.clone(), *owner));
     let candidate_id = match existing {
         // A person's rejection stands: this job never approves the page again.
         Some((_, status, _)) if status == "rejected" => return Ok(Err("page_rejected")),

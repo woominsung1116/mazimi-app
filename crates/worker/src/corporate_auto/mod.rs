@@ -183,6 +183,7 @@ impl Flags {
             }
         };
         hide_reasons_from_env()?;
+        alt_sources::parse_mode(&std::env::var(alt_sources::MODE_FLAG).unwrap_or_default())?;
         let publish_enabled = strict_flag("CORPORATE_AUTO_PUBLISH_ENABLED")?;
         let weekly_audit_enabled = strict_flag(weekly_audit::ENABLED_FLAG)?;
         let contact_url = std::env::var("CORPORATE_BOT_CONTACT_URL")
