@@ -5508,42 +5508,165 @@ async fn a_sentence_added_to_the_section_hides_at_once() {
     cleanup(&pool, &f).await;
 }
 
-/// Review 12-12 (Medium): a quote gone with no trace of what it stated
-/// (`10%` now `20%`, no proposal read) is a changed value, not an
-/// inconclusive reading. With every value still on the page (the sentence
-/// reworded around `10%`) the quote's own reading is inconclusive; the
-/// reworded sentence is still new text in the section of the offer's
-/// other fact, so the offer hides at once either way.
+/// Keeps only the offer's first fact (the statement), so the programme
+/// is decided by that one reading.
+async fn single_fact(pool: &PgPool, f: &Fixture) {
+    sqlx::query(
+        "DELETE FROM corporate_offer_facts WHERE program_id = $1
+           AND id <> (SELECT id FROM corporate_offer_facts WHERE program_id = $1 AND quote LIKE '학생 인증 후%' LIMIT 1)",
+    )
+    .bind(f.program_id)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Re-review 12-12 (High 1): a quote that is really gone is definite,
+/// whatever values remain on the page: a changed audience with the same
+/// `10%`, or a pause written around it, hides at once. A quote still
+/// verbatim on the page is the only quote-missing reading that waits.
 #[tokio::test]
-async fn a_quote_gone_with_its_value_is_definite_and_with_its_value_is_not() {
+async fn a_quote_really_gone_hides_at_once_whatever_values_remain() {
     let Some(pool) = db().await else {
         eprintln!("TEST_DATABASE_URL unset; skipping");
         return;
     };
     let _guard = DB_LOCK.lock().await;
-    for (now, quote_class) in [("20", "refuted"), ("10", "inconclusive")] {
+    for now in [
+        "신입생 인증 후 10% 할인 혜택을 제공해 드립니다.",
+        "학생 10% 할인 혜택은 재고 소진으로 잠시 쉬어갑니다.",
+    ] {
         let site = site_with(nike_page("10", "30", "12"));
         let f = fixture(&pool, &serve(site.clone()).await).await;
+        single_fact(&pool, &f).await;
         pass(&pool, &f, VerifyMode::Live).await;
-        assert!(state(&pool, &f).await.0);
-        site.page.lock().unwrap().1 = nike_page("10", "30", "12").replace(
-            "학생 인증 후 10% 할인 혜택을 제공해 드립니다.",
-            &format!("학생 인증을 하시면 {now}% 할인 혜택과 추가 쿠폰을 받으실 수 있어요."),
-        );
+        assert!(state(&pool, &f).await.0, "{now}: confirmed first");
+        site.page.lock().unwrap().1 = nike_page("10", "30", "12")
+            .replace("학생 인증 후 10% 할인 혜택을 제공해 드립니다.", now);
         pass(&pool, &f, VerifyMode::Live).await;
         let details = last_details(&pool, &f).await;
-        let missing = details["facts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|fact| fact["outcome"] == "quote_missing")
-            .cloned()
-            .unwrap_or_default();
-        assert_eq!(missing["class"].as_str(), Some(quote_class), "{details}");
-        assert_eq!(details["class"].as_str(), Some("refuted"), "{details}");
-        assert!(!state(&pool, &f).await.0, "hidden at once");
+        assert_eq!(
+            details["class"].as_str(),
+            Some("refuted"),
+            "{now}: {details}"
+        );
+        assert!(!state(&pool, &f).await.0, "{now}: hidden at once");
         cleanup(&pool, &f).await;
     }
+}
+
+/// Re-review 12-12 (Medium 1): a fact whose baseline another reader
+/// version wrote, read on new bytes, still has its section compared with
+/// the sentences judged at its last confirmation: a sentence added hides
+/// at once; a section that only moved waits out grace.
+#[tokio::test]
+async fn another_readers_baseline_still_compares_the_section_text() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    for (after, class) in [
+        (
+            nike_page("10", "30", "12")
+                .replace("</main>", "<p>신학기 혜택 안내를 확인하세요</p></main>"),
+            "refuted",
+        ),
+        (nike_page_moved("10", "30", "12"), "inconclusive"),
+    ] {
+        let site = site_with(nike_page("10", "30", "12"));
+        let f = fixture(&pool, &serve(site.clone()).await).await;
+        single_fact(&pool, &f).await;
+        pass(&pool, &f, VerifyMode::Live).await;
+        assert!(state(&pool, &f).await.0);
+        sqlx::query(
+            "UPDATE corporate_offer_facts SET window_signature = 'w0:' || COALESCE(window_signature, '')
+             WHERE program_id = $1",
+        )
+        .bind(f.program_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        site.page.lock().unwrap().1 = after;
+        pass(&pool, &f, VerifyMode::Live).await;
+        let details = last_details(&pool, &f).await;
+        assert_eq!(details["class"].as_str(), Some(class), "{details}");
+        assert_eq!(!state(&pool, &f).await.0, class == "refuted");
+        cleanup(&pool, &f).await;
+    }
+}
+
+/// Re-review 12-12 (High 2): sentences are kept unordered, so two tiers
+/// trading headings (`골드` 15% and `실버` 5%) read the same sentences. The
+/// holder now stands under another heading than the one it was judged
+/// in: the way back refuses it and the change is definite.
+#[test]
+fn a_tier_swap_is_never_re_baselined() {
+    let quote = "등급 할인 15%를 적용해 드립니다.";
+    let tiers = |gold: &str, silver: &str| {
+        page(&format!(
+            "<h2>멤버십 혜택</h2><h3>골드</h3><p>등급 할인 {gold}%를 적용해 드립니다.</p>\
+             <h3>실버</h3><p>등급 할인 {silver}%를 적용해 드립니다.</p>"
+        ))
+    };
+    let before = tiers("15", "5");
+    let pv = resilience::PageView::new(&before, &visible_text(&before));
+    let window = PageEvidence::from_html(&before)
+        .window_signature(quote)
+        .unwrap();
+    let anchors = Anchors {
+        fingerprint: resilience::capture(&pv, quote),
+        ..Anchors::default()
+    };
+    let stored = StoredFact {
+        quote,
+        baseline: Some(&window),
+        ages: no_ages(),
+        adoption_open: false,
+        anchors: &anchors,
+    };
+    let swapped = tiers("5", "15");
+    let view = resilience::PageView::new(&swapped, &visible_text(&swapped));
+    assert!(!resilience::resolve(&view, &stored).confirms());
+    assert_eq!(
+        resilience::section_text_unchanged(&view, &stored),
+        Err("text_added")
+    );
+    assert_eq!(
+        resilience::section_change_reason(&view, &stored),
+        Some(resilience::SECTION_TEXT_ADDED)
+    );
+    assert!(fresh_anchors(&stored, &fresh(&swapped, quote, 25, true)).is_err());
+}
+
+/// Re-review 12-12 (Low 1): a sentence taken out of the section (a
+/// condition, a period) is a change, never a move.
+#[test]
+fn a_sentence_taken_out_of_the_section_is_a_change() {
+    let quote = "학생 인증 후 10% 할인 혜택을 제공해 드립니다.";
+    let with_note = nike_page("10", "30", "12")
+        .replace("</main>", "<p>재학생만 신청할 수 있습니다.</p></main>");
+    let pv = resilience::PageView::new(&with_note, &visible_text(&with_note));
+    let anchors = Anchors {
+        fingerprint: resilience::capture(&pv, quote),
+        ..Anchors::default()
+    };
+    let stored = StoredFact {
+        quote,
+        baseline: None,
+        ages: no_ages(),
+        adoption_open: false,
+        anchors: &anchors,
+    };
+    let same = resilience::PageView::new(&with_note, &visible_text(&with_note));
+    assert_eq!(resilience::section_text_unchanged(&same, &stored), Ok(()));
+    let without = nike_page("10", "30", "12");
+    let view = resilience::PageView::new(&without, &visible_text(&without));
+    assert_eq!(
+        resilience::section_text_unchanged(&view, &stored),
+        Err("text_added")
+    );
+    assert!(resilience::section_change_reason(&view, &stored).is_some());
 }
 
 /// Review 12-12 (High): a fact confirmed before section sentences were
@@ -6888,23 +7011,31 @@ fn a_byte_identical_page_is_never_failed_by_a_reader_upgrade() {
     );
 }
 
-/// On changed bytes a baseline of another reader is neither confirmed nor
-/// refuted as changed: it is held for fresh extraction (never auto-adopt
-/// the new window: that would confirm whatever the page says now).
+/// On changed bytes a baseline of another reader is never confirmed
+/// (never auto-adopt the new window: that would confirm whatever the page
+/// says now). Bytes changed with the text as judged: held as unreadable,
+/// waiting for re-reading. A sentence added: definite (re-review 12-12).
 #[test]
 fn another_readers_baseline_on_a_changed_page_is_held_for_rereading() {
     let html = saved_real_page("247e7e73.html");
     let quote = "커피빈 카드 최초 등록시 무료음료 쿠폰 (3만원 이상 충전 시에만 지급)";
     let (anchors, _) = first_confirmation(&html, quote);
-    let changed = html.replacen("</body>", "<!-- --><p>추가 안내</p></body>", 1);
-    let again = assess_on(
-        &changed,
-        &fact_row(quote, anchors, Some("w0:5만원".to_string()), false),
-    );
-    assert_eq!(
-        again.resolution,
-        Resolution::Ambiguous(resilience::BASELINE_UNREADABLE.into())
-    );
+    for (changed, reason) in [
+        (
+            html.replacen("</body>", "<!-- --></body>", 1),
+            resilience::BASELINE_UNREADABLE,
+        ),
+        (
+            html.replacen("</body>", "<!-- --><p>추가 안내</p></body>", 1),
+            resilience::SECTION_TEXT_ADDED,
+        ),
+    ] {
+        let again = assess_on(
+            &changed,
+            &fact_row(quote, anchors.clone(), Some("w0:5만원".to_string()), false),
+        );
+        assert_eq!(again.resolution, Resolution::Ambiguous(reason.into()));
+    }
 }
 
 /// The current reader's own baseline behaves as before: unchanged values

@@ -2749,6 +2749,43 @@ async fn only_a_source_intake_would_read_counts_as_stalled() {
     retire(&pool, &f).await;
 }
 
+/// Re-review 12-12 (Medium 3): a queued held source read again and again
+/// and refused every time is cycling; the queue metric counts it.
+#[tokio::test]
+async fn a_held_source_refused_every_time_counts_as_cycling() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let site = Site::default();
+    let base = serve(site.clone()).await;
+    let f = domain(&pool).await;
+    let (c, _) = held_source(&pool, &f, &format!("{base}/held"), "quote_missing", None).await;
+    let before = crate::corporate_auto::health::reread_queue(&pool)
+        .await
+        .unwrap()["cycling"]
+        .as_i64()
+        .unwrap();
+    for _ in 0..3 {
+        sqlx::query(
+            "INSERT INTO corporate_intake_decisions (mode, candidate_id, outcome, gate, detail)
+             VALUES ('live', $1, 'multi_offer_page', 'reader_a', 'fixture')",
+        )
+        .bind(c)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let after = crate::corporate_auto::health::reread_queue(&pool)
+        .await
+        .unwrap()["cycling"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(after - before, 1);
+    retire(&pool, &f).await;
+}
+
 /// Must refuse: a held source whose page now says the offer ended is read
 /// and refused by the chain; it stays hidden. A source the evidence job
 /// did not queue (its request withdrawn) is not read at all.

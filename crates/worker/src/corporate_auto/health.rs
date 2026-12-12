@@ -38,6 +38,12 @@ const REDESIGN_OUTCOMES: &[&str] = &[
 /// A held source intake would read but has not for this long is stalled:
 /// intake runs hourly, so a due source is read within hours.
 pub const REREAD_STALL_HOURS: i64 = 24;
+/// A re-reading request this old has not brought its offer back: the
+/// queue moves but restores nothing.
+pub const REREAD_OLDEST_ALERT_HOURS: f64 = 7.0 * 24.0;
+/// A queued held source whose last this many intake decisions were all
+/// refusals is cycling: read again and again, restored never.
+pub const REREAD_CYCLE_DECISIONS: i64 = 3;
 
 /// The queue that brings held corporate offers back, measured so it cannot
 /// stall unseen (design: no person watches an admin queue). Every held
@@ -51,11 +57,23 @@ pub const REREAD_STALL_HOURS: i64 = 24;
 /// - `stalled`: held sources intake's own selection would read, due for
 ///   more than [`REREAD_STALL_HOURS`] ([`super::intake::held_sources_overdue`]);
 /// - `record_failed_24h`: intake decisions that could not be saved;
-/// - `no_path`: held programmes on neither schedule.
+/// - `no_path`: held programmes on neither schedule;
+/// - `cycling`: queued held sources whose last [`REREAD_CYCLE_DECISIONS`]
+///   intake decisions were all refusals (read, never restored).
 ///
-/// `stalled + record_failed_24h + no_path > 0` raises `reread_stalled`.
+/// `stalled + record_failed_24h + no_path + cycling > 0`, or an oldest
+/// request older than [`REREAD_OLDEST_ALERT_HOURS`], raises
+/// `reread_stalled`: a queue that keeps cycling without restoring anything
+/// is as stuck as one that stopped.
 pub async fn reread_queue(pool: &PgPool) -> Result<Value> {
-    let (held, pending, oldest, record_failed, no_path): (i64, i64, Option<f64>, i64, i64) =
+    let (held, pending, oldest, record_failed, no_path, cycling): (
+        i64,
+        i64,
+        Option<f64>,
+        i64,
+        i64,
+        i64,
+    ) =
         sqlx::query_as(
             "WITH held AS (
                  SELECT DISTINCT h.program_id, h.candidate_id
@@ -76,9 +94,17 @@ pub async fn reread_queue(pool: &PgPool) -> Result<Value> {
                 WHERE d.outcome = $1 AND d.decided_at > now() - interval '24 hours'),
                (SELECT count(DISTINCT program_id) FROM held
                 WHERE NOT EXISTS (SELECT 1 FROM corporate_evidence_targets t WHERE t.candidate_id = held.candidate_id)
-                  AND NOT EXISTS (SELECT 1 FROM corporate_intake_state s WHERE s.candidate_id = held.candidate_id))",
+                  AND NOT EXISTS (SELECT 1 FROM corporate_intake_state s WHERE s.candidate_id = held.candidate_id)),
+               (SELECT count(*) FROM corporate_evidence_targets t
+                WHERE t.reextract_requested_at IS NOT NULL
+                  AND t.candidate_id IN (SELECT candidate_id FROM held)
+                  AND (SELECT count(*) FILTER (WHERE last.outcome NOT IN ('published', 'awaiting_stability'))
+                       FROM (SELECT d.outcome FROM corporate_intake_decisions d
+                             WHERE d.candidate_id = t.candidate_id AND d.decided_at >= t.reextract_requested_at
+                             ORDER BY d.decided_at DESC, d.id DESC LIMIT $2) last) >= $2)",
         )
         .bind(super::intake::RECORD_FAILED)
+        .bind(REREAD_CYCLE_DECISIONS)
         .fetch_one(pool)
         .await?;
     let stalled =
@@ -87,6 +113,7 @@ pub async fn reread_queue(pool: &PgPool) -> Result<Value> {
     Ok(json!({
         "held": held, "pending": pending, "oldest_pending_hours": oldest,
         "stalled": stalled, "record_failed_24h": record_failed, "no_path": no_path,
+        "cycling": cycling,
     }))
 }
 
@@ -540,10 +567,16 @@ pub fn evaluate(today: &Value, previous: Option<&Value>, census_enabled: bool) -
     alerts.section_changed_same_text =
         positive(&today["resilience_24h"]["section_changed_same_text"]);
     let queue = &today["reread_queue"];
-    alerts.reread_stalled = positive(&json!(["stalled", "record_failed_24h", "no_path"]
-        .iter()
-        .map(|key| queue[*key].as_i64().unwrap_or(0))
-        .sum::<i64>()));
+    let old_request = queue["oldest_pending_hours"]
+        .as_f64()
+        .is_some_and(|hours| hours > REREAD_OLDEST_ALERT_HOURS);
+    alerts.reread_stalled = positive(&json!(
+        ["stalled", "record_failed_24h", "no_path", "cycling"]
+            .iter()
+            .map(|key| queue[*key].as_i64().unwrap_or(0))
+            .sum::<i64>()
+            + i64::from(old_request)
+    ));
     let redesigned: Vec<String> = today["resilience_24h"]["redesign_suspected"]
         .as_array()
         .into_iter()
@@ -1008,15 +1041,16 @@ mod tests {
     }
 
     #[test]
-    fn a_stalled_or_missing_way_back_alerts_and_a_moving_queue_does_not() {
+    fn a_stalled_cycling_or_missing_way_back_alerts_and_a_moving_queue_does_not() {
         let mut today = json!({"reread_queue": {"held": 30, "pending": 20,
-            "oldest_pending_hours": 900.0, "stalled": 0, "record_failed_24h": 0, "no_path": 0}});
+            "oldest_pending_hours": 100.0, "stalled": 0, "record_failed_24h": 0, "no_path": 0,
+            "cycling": 0}});
         assert_eq!(
             evaluate(&today, None, false).reread_stalled,
             None,
-            "a long queue that moves is no alert"
+            "a queue that moves and restores is no alert"
         );
-        for key in ["stalled", "record_failed_24h", "no_path"] {
+        for key in ["stalled", "record_failed_24h", "no_path", "cycling"] {
             let mut stalled = today.clone();
             stalled["reread_queue"][key] = json!(2);
             assert_eq!(
@@ -1025,7 +1059,15 @@ mod tests {
                 "{key}"
             );
         }
-        today["reread_queue"] = json!({"stalled": 5, "record_failed_24h": 3, "no_path": 1});
-        assert_eq!(evaluate(&today, None, false).reread_stalled, Some(9));
+        let mut old = today.clone();
+        old["reread_queue"]["oldest_pending_hours"] = json!(24.0 * 8.0);
+        assert_eq!(
+            evaluate(&old, None, false).reread_stalled,
+            Some(1),
+            "a request a week old restored nothing"
+        );
+        today["reread_queue"] =
+            json!({"stalled": 5, "record_failed_24h": 3, "no_path": 1, "cycling": 1});
+        assert_eq!(evaluate(&today, None, false).reread_stalled, Some(10));
     }
 }

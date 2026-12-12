@@ -529,22 +529,13 @@ impl PageEvidence {
         !needle.is_empty() && !occurrences(&self.text, &needle).is_empty()
     }
 
-    /// Whether the page still carries what a quote no longer found
-    /// verbatim stated: every value it states (`10%`, `5만원`) is still
-    /// somewhere on the page, or, for a quote stating no value, some
-    /// fragment of it still is. Without that trace the quote's offer is
-    /// gone or its value changed, a definite reading ([`fact_class`]).
-    pub fn keeps_trace_of(&self, quote: &str) -> bool {
-        let values = value_signature(quote);
-        if values.is_empty() {
-            return split_fragments(quote).iter().any(|f| self.contains(f));
-        }
-        let page = value_signature(&self.text);
-        let page: std::collections::HashSet<&str> = page.split(',').collect();
-        values
-            .split(',')
-            .filter(|v| !v.is_empty())
-            .all(|v| page.contains(v))
+    /// Whether every fragment of `quote` is still verbatim on the page.
+    /// A quote reported missing while it is (its holder or place moved, a
+    /// holder count changed) is an inconclusive reading; a quote that is
+    /// really gone is definite, whatever values remain ([`fact_class`]).
+    pub fn holds_every_fragment(&self, quote: &str) -> bool {
+        let fragments = split_fragments(quote);
+        !fragments.is_empty() && fragments.iter().all(|f| self.contains(f))
     }
 
     /// Signature of the neighbourhood of every occurrence of every fragment.
@@ -1877,12 +1868,12 @@ pub fn fact_exit(resolution: &Resolution) -> Exit {
 /// [`FactOutcome`]. Only a definite reading refutes: the page says the
 /// offer ended, is not on, excludes its audience, adds or rewords text in
 /// its section, or states another value (a value window or field that
-/// differs; a quote gone with a changed value read in its place, or with
-/// no trace of what it stated left on the page: `definite_change`,
-/// [`PageEvidence::keeps_trace_of`]). A quote gone with every value it
-/// stated still on the page, a section that only moved, or a baseline of
-/// another reader on which no first-sight reader fires is inconclusive
-/// ([`resilience::INCONCLUSIVE_REASONS`]).
+/// differs; a quote that is really gone or has a changed value read in
+/// its place: `definite_change`, [`PageEvidence::holds_every_fragment`]).
+/// A quote still verbatim on the page that only moved (another holder or
+/// place), a section that only moved, or a baseline of another reader on
+/// which no first-sight reader and no sentence comparison fires is
+/// inconclusive ([`resilience::INCONCLUSIVE_REASONS`]).
 pub fn fact_class(resolution: &Resolution, definite_change: bool) -> Class {
     match resolution {
         Resolution::Exact(FactOutcome::Confirmed { .. })
@@ -3217,16 +3208,17 @@ fn assess(
         }
     }
     // On other bytes the stored baseline cannot be compared, but the page
-    // can still be read for what is definite: the quote gone, or an ending,
-    // a date or an exclusion read as on first sight. Only when none of that
-    // fires does the reading stay inconclusive.
+    // can still be read for what is definite: the quote gone; an ending, a
+    // date or an exclusion read as on first sight; or any sentence of the
+    // quote's sections added, reworded or taken out, or its holder in
+    // another place ([`resilience::section_change_reason`]). Only when none
+    // of that fires does the reading stay inconclusive.
     if resolution == unreadable() {
-        if !split_fragments(&fact.quote)
-            .iter()
-            .all(|f| view.evidence.contains(f))
-        {
+        if !view.evidence.holds_every_fragment(&fact.quote) {
             resolution = Resolution::Exact(FactOutcome::QuoteMissing);
-        } else if let Some(reason) = resilience::page_blocked(view, &fact.quote) {
+        } else if let Some(reason) = resilience::page_blocked(view, &fact.quote).or_else(|| {
+            resilience::section_change_reason(view, &as_stored(fact, baseline, open, &stored))
+        }) {
             resolution = Resolution::Ambiguous(reason.into());
         }
     }
@@ -3344,7 +3336,7 @@ fn assess(
     Assessed {
         class: fact_class(
             &resolution,
-            shadow_update.is_some() || !view.evidence.keeps_trace_of(&fact.quote),
+            shadow_update.is_some() || !view.evidence.holds_every_fragment(&fact.quote),
         ),
         resolution,
         anchors,

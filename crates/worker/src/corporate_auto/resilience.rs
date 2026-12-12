@@ -5736,87 +5736,120 @@ pub fn held_section(view: &PageView, fact: &StoredFact<'_>) -> Option<String> {
     Some(section_digest(view, i))
 }
 
-/// The sentences a held fact's section was judged on, one set per element
-/// that held the quote at its last confirmation ([`Identity::said`]); empty
-/// without such a record.
-fn judged_sets<'f>(fact: &'f StoredFact<'_>) -> Vec<HashSet<&'f str>> {
+/// How the sections that hold a fact's quote read against the sections
+/// judged at its last confirmation ([`section_diff`]).
+struct SectionDiff {
+    /// Sentences no judged section holds (added or reworded).
+    added: Vec<String>,
+    /// Anything other than a move: a sentence added, reworded or taken
+    /// out, or a holder of the quote in another place (another heading or
+    /// label chain, another holding sentence) than any it was judged in.
+    changed: bool,
+}
+
+/// The judged sections of a held fact, one per element that held the
+/// quote's first fragment at its last confirmation ([`Identity`]), with the
+/// hashes of their sentences ([`Identity::said`]); none without a record.
+fn judged<'f>(fact: &'f StoredFact<'_>) -> Vec<(&'f Identity, HashSet<&'f str>)> {
     fact.anchors
         .fingerprint
         .iter()
         .flat_map(|f| f.identities.iter())
         .map(|identity| {
-            identity
+            let said = identity
                 .said
                 .iter()
                 .map(String::as_str)
-                .collect::<HashSet<_>>()
+                .collect::<HashSet<_>>();
+            (identity, said)
         })
-        .filter(|said| !said.is_empty())
+        .filter(|(_, said)| !said.is_empty())
         .collect()
 }
 
-/// Each place that now holds a fragment of the quote, with the sentences
-/// of its section that no single judged section contains: for every
-/// holder, the judged set it shares most sentences with is the one it is
-/// compared with (sets are never merged, so a sentence judged in another
-/// section is still new here). `None` without a record or a holder.
-fn unjudged_sentences(view: &PageView, fact: &StoredFact<'_>) -> Option<Vec<Vec<String>>> {
-    let judged = judged_sets(fact);
+/// Each place that now holds a fragment of the quote against the one
+/// section it was judged in, never a union of sections. A holder of the
+/// first fragment must stand where an identity stood (the same heading
+/// and label chain, the same holding sentence) and its section must read
+/// that identity's sentences exactly: none added, reworded or taken out.
+/// Sentences are kept unordered, so the place check is what tells a tier
+/// or audience swap (`골드 15%` and `실버 5%` trading headings) from a move.
+/// A holder of another fragment is compared with the judged section
+/// sharing most of its sentences. `None` without a record or a holder.
+fn section_diff(view: &PageView, fact: &StoredFact<'_>) -> Option<SectionDiff> {
+    let judged = judged(fact);
     if judged.is_empty() {
         return None;
     }
     let fragments = split_fragments(fact.quote);
-    if fragments.is_empty() {
-        return None;
-    }
-    let mut out = Vec::new();
-    for fragment in &fragments {
-        let held = holders(view, &fold_str(fragment));
+    let mut diff = SectionDiff {
+        added: Vec::new(),
+        changed: false,
+    };
+    for (n, fragment) in fragments.iter().enumerate() {
+        let needle = fold_str(fragment);
+        let held = holders(view, &needle);
         if held.is_empty() {
             return None;
         }
         for i in held {
             let sentences = section_sentences(view, i);
-            let best = judged
-                .iter()
-                .max_by_key(|said| {
-                    sentences
-                        .iter()
-                        .filter(|s| said.contains(said_hash(s).as_str()))
-                        .count()
-                })
-                .expect("judged is not empty");
-            out.push(
-                sentences
-                    .into_iter()
-                    .filter(|s| !best.contains(said_hash(s).as_str()))
-                    .collect(),
-            );
+            let hashes: HashSet<String> = sentences.iter().map(|s| said_hash(s)).collect();
+            let shared =
+                |said: &HashSet<&str>| hashes.iter().filter(|h| said.contains(h.as_str())).count();
+            let own = if n == 0 {
+                let in_place = judged.iter().filter(|(identity, _)| {
+                    view.same_place(i, &identity.headings, &identity.labels)
+                        && (identity.context.is_empty()
+                            || view.elements[i]
+                                .sentences()
+                                .iter()
+                                .any(|s| s.folded == identity.context))
+                });
+                match in_place.max_by_key(|(_, said)| shared(said)) {
+                    Some((_, said)) => said,
+                    None => {
+                        diff.changed = true;
+                        &judged.iter().max_by_key(|(_, said)| shared(said))?.1
+                    }
+                }
+            } else {
+                &judged.iter().max_by_key(|(_, said)| shared(said))?.1
+            };
+            for sentence in sentences {
+                if !own.contains(said_hash(&sentence).as_str()) {
+                    diff.changed = true;
+                    if !fold_str(&sentence).contains(&needle) {
+                        diff.added.push(sentence);
+                    }
+                }
+            }
+            if own.iter().any(|h| !hashes.contains(*h)) {
+                diff.changed = true;
+            }
         }
     }
-    Some(out)
+    Some(diff)
 }
 
 /// The way back's one rule about text: a held fact is re-baselined only
-/// when, for every place that holds a fragment of its quote, every
-/// sentence of that place's section is a sentence judged in one section at
-/// its last confirmation ([`Identity::said`]): the section moved by markup,
-/// layout, order or a sentence taken out, never by text added or reworded.
-/// Any sentence added (a banner, a pause, a restriction, a rewording of the
-/// statement itself) is not read here at all: the source goes to intake's
-/// re-reading, which reads the whole page with every first-sight reader
-/// (release review 2026-10-28: an ending reader alone let pauses, refusals
-/// and exclusions through). A fact with no record of what was judged has
-/// nothing to compare with and is refused the same way.
+/// when its sections only moved ([`section_diff`]): every place holding a
+/// fragment of the quote reads exactly the sentences of the one section it
+/// was judged in, in the same place. Any sentence added, reworded or taken
+/// out, or a holder in another place, is not read here at all: the source
+/// goes to intake's re-reading, which reads the whole page with every
+/// first-sight reader (release review 2026-10-28: an ending reader alone
+/// let pauses, refusals and exclusions through). A fact with no record of
+/// what was judged has nothing to compare with and is refused the same way.
 pub fn section_text_unchanged(view: &PageView, fact: &StoredFact<'_>) -> Result<(), &'static str> {
-    if judged_sets(fact).is_empty() {
+    if judged(fact).is_empty() {
         return Err("no_record");
     }
-    let places = unjudged_sentences(view, fact).ok_or("quote_missing")?;
-    if places.iter().any(|added| !added.is_empty()) {
-        return Err("text_added");
+    match section_diff(view, fact) {
+        None => Err("quote_missing"),
+        Some(diff) if diff.changed => Err("text_added"),
+        Some(_) => Ok(()),
     }
-    Ok(())
 }
 
 /// Why a section held for a change is a definite reading against the
@@ -5828,13 +5861,13 @@ pub fn section_text_unchanged(view: &PageView, fact: &StoredFact<'_>) -> Result<
 /// change is [`SECTION_TEXT_ADDED`]. A moved section is inconclusive
 /// ([`INCONCLUSIVE_REASONS`]); every reason returned here hides at once.
 pub fn section_change_reason(view: &PageView, fact: &StoredFact<'_>) -> Option<&'static str> {
-    let Some(places) = unjudged_sentences(view, fact) else {
+    let Some(diff) = section_diff(view, fact) else {
         return Some(page_blocked(view, fact.quote).unwrap_or(SECTION_TEXT_ADDED));
     };
-    let added: Vec<String> = places.into_iter().flatten().collect();
-    if added.is_empty() {
+    if !diff.changed {
         return None;
     }
+    let added = diff.added;
     let text = squash(&added.join(" | "));
     match text_ending(&text) {
         Some(Ending::Past) => return Some(SECTION_ENDED_PAST),

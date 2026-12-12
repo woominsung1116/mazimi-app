@@ -730,21 +730,81 @@ async fn select_sources(pool: &PgPool, only: Option<Vec<Uuid>>, cap: i64) -> Res
     select_sources_due(pool, only, cap, Duration::zero()).await
 }
 
-/// Held sources ([`Source::held_programs`] or [`Source::human_programs`])
-/// that intake would read now and that have been due for at least `over`:
-/// the same selection as a run, so a source intake never picks (an
-/// ineligible domain, a rejected candidate, a hub door, a source the
-/// evidence job did not queue) never counts. A source never attempted is
-/// not counted (it has no due time; intake reads those first).
+/// Held sources (a live `human` corporate monitor, or one on a held
+/// programme queued for re-reading) that intake would read now and that
+/// have been due for at least `over`, counted with the very selection a
+/// run uses ([`sources_from_sql`]), with no cap: a source intake never
+/// picks (an ineligible domain, a rejected candidate, a hub door, a source
+/// the evidence job did not queue) never counts. A source never attempted
+/// has no due time and is not counted (intake reads those first).
 pub(crate) async fn held_sources_overdue(pool: &PgPool, over: Duration) -> Result<i64> {
-    Ok(select_sources_due(pool, None, 200, over)
-        .await?
-        .iter()
-        .filter(|s| {
-            s.last_outcome.is_some()
-                && (!s.held_programs.is_empty() || !s.human_programs.is_empty())
-        })
-        .count() as i64)
+    Ok(sqlx::query_scalar(&format!(
+        "SELECT count(*) {from}
+           AND s.last_outcome IS NOT NULL
+           AND (EXISTS (SELECT 1 FROM program_source_monitors m JOIN programs p ON p.id = m.program_id
+                        WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
+                          AND m.verification_mode = 'human' AND p.program_type = 'corporate_benefit')
+                OR EXISTS (SELECT 1 FROM program_source_monitors m
+                           WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
+                             AND ({held})))
+           AND $1::bigint IS NOT NULL",
+        from = sources_from_sql(),
+        held = HELD_FOR_REREADING_SQL,
+    ))
+    .bind(0i64)
+    .bind(None::<Vec<Uuid>>)
+    .bind(live_door_lanes())
+    .bind(over.num_seconds() as f64)
+    .fetch_one(pool)
+    .await?)
+}
+
+/// The sources intake reads: `FROM … WHERE …` over candidate `c`, domain
+/// `d`, door `dr` and state `s`, binding `$2` (only these candidates),
+/// `$3` (the live door lanes) and `$4` (seconds a source must be overdue).
+/// One text for a run ([`select_sources_due`]) and its stall metric
+/// ([`held_sources_overdue`]).
+fn sources_from_sql() -> String {
+    format!(
+        "
+         FROM benefit_source_candidates c
+         JOIN benefit_source_domains d ON d.id = c.domain_id
+         LEFT JOIN LATERAL (SELECT b.id, b.name FROM benefit_candidate_brands cb JOIN brands b ON b.id = cb.brand_id
+                            WHERE cb.candidate_id = c.id ORDER BY b.name, b.id LIMIT 1) b ON true
+         LEFT JOIN corporate_doors dr ON dr.candidate_id = c.id AND dr.kind <> 'hub_rows'
+         LEFT JOIN corporate_doors pdr ON pdr.id = dr.parent_door_id
+         LEFT JOIN brands drb ON drb.id = dr.grantor_brand_id
+         LEFT JOIN corporate_intake_state s ON s.candidate_id = c.id
+         WHERE ({eligible} OR (dr.id IS NOT NULL AND {policy}))
+           -- A door's page only while its lane is a live door kind ($3).
+           AND (dr.id IS NULL OR (COALESCE(pdr.kind, dr.kind) = ANY($3) AND dr.state = 'active'))
+           AND NOT EXISTS (SELECT 1 FROM corporate_doors hub WHERE hub.candidate_id = c.id AND hub.kind = 'hub_rows')
+           AND c.status <> 'rejected'
+           AND ($2::uuid[] IS NULL OR c.id = ANY($2))
+           AND (s.candidate_id IS NULL OR s.next_attempt_at <= now() - make_interval(secs => $4))
+           AND (
+               ((b.id IS NOT NULL OR dr.id IS NOT NULL) AND NOT EXISTS (
+                    SELECT 1 FROM program_source_monitors m
+                    WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'))
+               OR (EXISTS (SELECT 1 FROM program_source_monitors m JOIN programs p ON p.id = m.program_id
+                           WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
+                             AND m.verification_mode = 'human' AND p.program_type = 'corporate_benefit')
+                   AND NOT EXISTS (SELECT 1 FROM program_source_monitors m
+                                   WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
+                                     AND m.verification_mode <> 'human')
+                   AND NOT EXISTS (SELECT 1 FROM program_source_monitors m
+                                   JOIN corporate_offer_facts f ON f.program_id = m.program_id AND f.status <> 'retired'
+                                   WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'))
+               OR (EXISTS (SELECT 1 FROM program_source_monitors m
+                           WHERE m.candidate_id = c.id AND m.verification_state <> 'retired')
+                   AND NOT EXISTS (SELECT 1 FROM program_source_monitors m
+                                   WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
+                                     AND NOT ({held})))
+           )",
+        eligible = policy::ELIGIBLE_DOMAIN_SQL,
+        policy = policy::DOMAIN_POLICY_SQL,
+        held = HELD_FOR_REREADING_SQL,
+    )
 }
 
 async fn select_sources_due(
@@ -784,46 +844,12 @@ async fn select_sources_due(
                 s.last_outcome,
                 {seed} AS seed_verified,
                 dr.id AS door_id
-         FROM benefit_source_candidates c
-         JOIN benefit_source_domains d ON d.id = c.domain_id
-         LEFT JOIN LATERAL (SELECT b.id, b.name FROM benefit_candidate_brands cb JOIN brands b ON b.id = cb.brand_id
-                            WHERE cb.candidate_id = c.id ORDER BY b.name, b.id LIMIT 1) b ON true
-         LEFT JOIN corporate_doors dr ON dr.candidate_id = c.id AND dr.kind <> 'hub_rows'
-         LEFT JOIN corporate_doors pdr ON pdr.id = dr.parent_door_id
-         LEFT JOIN brands drb ON drb.id = dr.grantor_brand_id
-         LEFT JOIN corporate_intake_state s ON s.candidate_id = c.id
-         WHERE ({eligible} OR (dr.id IS NOT NULL AND {policy}))
-           -- A door's page only while its lane is a live door kind ($3).
-           AND (dr.id IS NULL OR (COALESCE(pdr.kind, dr.kind) = ANY($3) AND dr.state = 'active'))
-           AND NOT EXISTS (SELECT 1 FROM corporate_doors hub WHERE hub.candidate_id = c.id AND hub.kind = 'hub_rows')
-           AND c.status <> 'rejected'
-           AND ($2::uuid[] IS NULL OR c.id = ANY($2))
-           AND (s.candidate_id IS NULL OR s.next_attempt_at <= now() - make_interval(secs => $4))
-           AND (
-               ((b.id IS NOT NULL OR dr.id IS NOT NULL) AND NOT EXISTS (
-                    SELECT 1 FROM program_source_monitors m
-                    WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'))
-               OR (EXISTS (SELECT 1 FROM program_source_monitors m JOIN programs p ON p.id = m.program_id
-                           WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
-                             AND m.verification_mode = 'human' AND p.program_type = 'corporate_benefit')
-                   AND NOT EXISTS (SELECT 1 FROM program_source_monitors m
-                                   WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
-                                     AND m.verification_mode <> 'human')
-                   AND NOT EXISTS (SELECT 1 FROM program_source_monitors m
-                                   JOIN corporate_offer_facts f ON f.program_id = m.program_id AND f.status <> 'retired'
-                                   WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'))
-               OR (EXISTS (SELECT 1 FROM program_source_monitors m
-                           WHERE m.candidate_id = c.id AND m.verification_state <> 'retired')
-                   AND NOT EXISTS (SELECT 1 FROM program_source_monitors m
-                                   WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
-                                     AND NOT ({held})))
-           )
+{from}
          ORDER BY s.next_attempt_at NULLS FIRST, c.discovered_at, c.id
          LIMIT $1",
-        eligible = policy::ELIGIBLE_DOMAIN_SQL,
-        policy = policy::DOMAIN_POLICY_SQL,
         held = HELD_FOR_REREADING_SQL,
         seed = SEED_VERIFIED_SQL,
+        from = sources_from_sql(),
     ))
     .bind(cap.clamp(0, 200))
     .bind(only)
