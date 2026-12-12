@@ -233,6 +233,12 @@ pub async fn search_benefits_cached(
     let search = benefit_assistant::search::search_with_cache(pool, user, intent, cache)
         .await
         .map_err(service_error)?;
+    // Optional context. A transient graph failure must not suppress the
+    // underlying ranked cards or alter the planner's write permissions.
+    let context = benefit_assistant::graph::retrieve(pool, &search)
+        .await
+        .map_err(|_| tracing::warn!("benefit retrieval context unavailable"))
+        .ok();
     let mut evidence = Vec::new();
     let results: Vec<Value> = search
         .results
@@ -286,6 +292,7 @@ pub async fn search_benefits_cached(
             "not_found": search.not_found}),
         data: json!({
             "intent": search.intent,
+            "retrieval": context,
             "results": results,
             "filter_summary": search.filter_summary,
             "total_candidates": search.total_candidates,

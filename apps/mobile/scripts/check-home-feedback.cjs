@@ -248,6 +248,19 @@ test("혜택 요약 sheet and official link wording", () => {
   assert.doesNotMatch(detail, /'자세히 보기'/);
 });
 
+test("official actions prefer a notice, keep reviewed channels and reject unsafe destinations", () => {
+  const notice = { origin: "https://a.example", url: "https://a.example/detail", label: "공고 보기" };
+  const application = { origin: "https://b.example", url: "https://b.example/apply" };
+  const program = { official_url: "https://homepage.example", application_policy: { notice_destination: notice, destination: application } };
+  assert.deepEqual(copy.officialLinks(program), [{label: "공고 보기", url: notice.url}]);
+  assert.deepEqual(copy.officialLinks({official_url: program.official_url}), []);
+  assert.deepEqual(copy.officialLinks({application_policy: {destination: {...notice, origin: application.origin}}}), []);
+  const lines = ["https://medical.example/post", "https://pharm.example/post", "http://unsafe.example/", "https://localhost/"]
+    .map((url,i) => ({source:"reviewed_notice", url, value:"공고 " + i}));
+  assert.deepEqual(copy.officialLinks({...program, application_procedure:{lines}}).map(link=>link.url),lines.slice(0,2).map(line=>line.url));
+  assert.equal(copy.officialLinks({application_policy:{destination:{...notice,kind:"portal"}}})[0].label,"기관 홈페이지에서 찾기");
+});
+
 test("region labels are Korean, 전국 when nationwide (F5.8, constants/displayLabels)", () => {
   assert.equal(regions.regionsLabel(["busan", "ulsan"]), "부산 · 울산");
   const all = ["seoul", "busan", "daegu", "incheon", "gwangju", "daejeon", "ulsan", "sejong", "gyeonggi", "gangwon", "chungbuk", "chungnam", "jeonbuk", "jeonnam", "gyeongbuk", "gyeongnam", "jeju"];

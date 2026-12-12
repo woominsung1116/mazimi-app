@@ -432,6 +432,45 @@ async fn search_parses_the_question_and_narrows_the_shared_preview() {
     assert_eq!(body["results"][0]["program_id"], scholarship.to_string());
     assert_eq!(body["results"][0]["matched_keywords"], json!([marker]));
     assert!(body["filter_summary"]["considered"].as_u64().unwrap() > 0);
+    let retrieve = format!("{base}/api/v1/assistant/retrieve");
+    let query = json!({"question":format!("부산 사는 휴학생이 받을 수 있는 {marker} 장학금?")});
+    assert_eq!(
+        client
+            .post(&retrieve)
+            .json(&query)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let res = client
+        .post(&retrieve)
+        .bearer_auth(&token)
+        .json(&query)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.headers()["cache-control"], "private, no-store");
+    assert_eq!(res.status(), 200);
+    let graph = res.json::<Value>().await.unwrap();
+    assert_eq!(graph["pages"][0]["program_id"], scholarship.to_string());
+    assert_eq!(graph["read_only"], true);
+    let edges = graph["relations"].as_array().unwrap();
+    for (kind, value) in [
+        ("enrollment", "on_leave"),
+        ("region", "busan"),
+        ("type", "scholarship"),
+    ] {
+        assert!(
+            edges.iter().any(|r| r["kind"] == kind
+                && r["value"] == value
+                && r["program_ids"] == json!([scholarship])),
+            "{graph}"
+        );
+    }
+    assert!(!graph.to_string().contains(&user.to_string()));
+    assert!(!graph.to_string().contains("raw_payload"));
     // The saved profile has no enrollment status; the question's status is
     // what admits the on-leave-only programme, without saving it.
     let saved: Option<String> =
@@ -445,7 +484,7 @@ async fn search_parses_the_question_and_narrows_the_shared_preview() {
     assert_eq!(body["not_found"], true, "{body}");
     let (_, body) = search("알림 켜줘".into()).await;
     assert_eq!(body["unsupported"], true);
-    for _ in 0..3 {
+    for _ in 0..2 {
         assert_eq!(search("장학금".into()).await.0, 200);
     }
     assert_eq!(search("장학금".into()).await.0, 429, "6 per minute");

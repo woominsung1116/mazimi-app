@@ -5,6 +5,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Text from '@/components/Text';
 import { CheckMark, EmptyState, LinkLabel, ScreenHeader, ui } from '@/components/FigmaUI';
+import ApplicationBrowser from '@/components/ApplicationBrowser';
+import { guidedApplication, pageOrigin } from '@/lib/applicationWeb';
 import ApplicationJourneyCard from '@/components/ApplicationJourneyCard';
 import ApplicationResourcesCard from '@/components/ApplicationResourcesCard';
 import { destinationForChannel, handoffLabel } from '@/lib/applicationResources';
@@ -48,8 +50,11 @@ export default function ApplyAssistant() {
   const save = useMutation({ mutationFn: ({ completed, channel }: { completed: string[]; channel?: string }) => api.savePreparation(programId, plan.data!.revision, completed, channel),
     onSuccess: data => { client.setQueryData(key, data); void invalidateAfterWrite(client, 'toggle_checklist_item', { userId: user?.id, programId }); setError(''); },
     onError: (e: Error) => { setError(apiErrorText(e)); void plan.refetch(); } });
-  async function openOfficial(informationOnly = false) {
-    if (!plan.data?.policy.can_prepare || starting) return;
+  const guided = Platform.OS === 'web' ? null : guidedApplication(plan.data);
+  const [browser, setBrowser] = useState<{url: string; owner: string; program: string} | null>(null);
+  useEffect(() => { setBrowser(null); }, [user?.id, programId]);
+  async function openOfficial(informationOnly = false, guide = false) {
+    if (!user || !plan.data?.policy.can_prepare || starting || (guide && !guided)) return;
     const channel = plan.data.selected_channel;
     const infoOnly = informationOnly || plan.data.policy.workflow.no_application_required;
     if (!infoOnly && !channel) { setError('접수 방식을 먼저 선택해 주세요.'); return; }
@@ -62,10 +67,13 @@ export default function ApplyAssistant() {
     setStarting(true); setError('');
     try {
       const fresh = await api.getPreparation(programId);
-      if (fresh.revision !== plan.data.revision || !fresh.policy.can_prepare) {
+      if (fresh.revision !== plan.data.revision || !fresh.policy.can_prepare
+          || fresh.selected_channel !== channel || destinationForChannel(fresh.policy, channel, infoOnly)?.url !== url
+          || (guide && (guidedApplication(fresh) !== url || url !== guided))) {
         client.setQueryData(key, fresh);
         throw new Error('공고 또는 신청 경로가 변경됐어요. 새 안내를 확인해 주세요.');
       }
+      if (user.id !== useAuthStore.getState().user?.id) { popup?.close(); return; }
       if (!infoOnly) {
         const saved = await api.startApplicationJourney(programId, plan.data.revision, channel!);
         client.setQueryData(journeyKey, { journey: saved });
@@ -74,6 +82,10 @@ export default function ApplyAssistant() {
       if (url) {
         const parsed = new URL(url);
         if (parsed.protocol !== 'https:' || parsed.origin !== destination?.origin) throw new Error('공식 신청 주소를 다시 확인해 주세요.');
+        if (guide) {
+          if (user.id === useAuthStore.getState().user?.id) setBrowser({url, owner:user.id, program:programId});
+          return;
+        }
         await openExternal(url, { source: 'apply_assistant', linkKind: infoOnly ? 'official' : 'apply', programId }, popup);
       }
     } catch (e) {
@@ -86,6 +98,7 @@ export default function ApplyAssistant() {
     !plan.data ? <ScrollView contentContainerStyle={{padding:16}}><EmptyState loading={plan.isLoading} title={plan.isError ? '신청 정보를 불러오지 못했어요' : '신청에 필요한 항목을 준비하고 있어요'} description={plan.isError ? apiErrorText(plan.error, NOT_FOUND_PROGRAM) : undefined} action={plan.isError ? '다시 시도' : undefined} onAction={() => plan.refetch()} />{journey.data?.journey && <ApplicationJourneyCard key={journey.data.journey.id} journey={journey.data.journey} />}</ScrollView> : <>
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
         <Text style={styles.eyebrow}>나의 신청 준비</Text><Text style={styles.title}>{plan.data.title}</Text>
+        {plan.data.schedule_note && <Text style={styles.detail}>{plan.data.schedule_note}</Text>}
         <ApplicationResourcesCard programId={programId} policy={plan.data.policy} />
         <View style={styles.progress}><View style={[styles.progressFill, { width: `${plan.data.completed_tasks.length / plan.data.tasks.length * 100}%` }]} /></View>
         <Text style={ui.muted}>{plan.data.completed_tasks.length} / {plan.data.tasks.length}개 확인</Text>
@@ -120,9 +133,14 @@ export default function ApplyAssistant() {
             return <View key={link.url} style={{ marginTop: 14, gap: 8 }}><Pressable accessibilityRole="button" accessibilityLabel={`공고에 적힌 링크 열기 ${host}`} onPress={() => { void openExternal(link.url, { source: 'apply_assistant', linkKind: 'official', programId }).catch(() => setError('링크를 열지 못했어요.')); }} style={ui.outlineButton}><Text style={ui.outlineButtonText}>{host} 열기</Text></Pressable></View>; })}
         </View>
         {journey.data?.journey && <ApplicationJourneyCard key={journey.data.journey.id} journey={journey.data.journey} />}
+        {guided && !journey.isError && journey.data?.journey?.outcome !== 'reported_applied' &&
+          <Pressable accessibilityRole="button" disabled={starting || save.isPending} style={ui.outlineButton} onPress={() => void openOfficial(false, true)}>
+            <Text style={ui.outlineButtonText}>준비 저장 후 신청 화면 안내 받기 · {pageOrigin(guided)}</Text>
+          </Pressable>}
         {journey.isError && <Text style={ui.muted}>이전에 저장한 접수 기록을 불러오지 못했어요. 새로 신청하기 전에 신청 이력을 확인해 주세요.</Text>}
         {!!error && <Text accessibilityRole="alert" style={{ color: '#070428', marginTop: 12 }}>{error}</Text>}
       </ScrollView><View style={{ padding: 16, paddingBottom: Math.max(insets.bottom, 16), borderTopWidth: 1, borderColor: '#F1F1F1' }}><Pressable accessibilityRole="button" disabled={!plan.data.policy.can_prepare || starting || (!plan.data.policy.workflow.no_application_required && !plan.data.selected_channel) || journey.isError || (plan.data.policy.workflow.no_application_required && !plan.data.policy.destination)} onPress={() => journey.data?.journey?.outcome==='reported_applied' ? router.push(`/application/${programId}`) : void openOfficial()} style={[ui.primaryButton, !plan.data.policy.can_prepare && { opacity: 0.4 }]}><Text style={ui.primaryButtonText}>{starting ? '준비 저장 중…' : journey.data?.journey?.outcome==='reported_applied' ? '기록된 신청 확인' : plan.data.policy.workflow.no_application_required ? (plan.data.policy.destination ? '이용 안내 확인' : '별도 신청이 없는 혜택') : handoffLabel(plan.data.policy, plan.data.selected_channel)}</Text></Pressable></View>
+      {browser && browser.owner === user.id && browser.program === programId && <ApplicationBrowser url={browser.url} programId={programId} source="apply_assistant" onClose={() => setBrowser(null)} />}
     </>}
   </View>;
 }

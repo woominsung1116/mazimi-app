@@ -4,14 +4,14 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "./Text";
 import Tappable from "./Tappable";
 import { displayTitle, type ApiProgram } from "@/lib/api";
-import { OFFICIAL_LINK_LABEL, summarySections } from "@/lib/displayCopy";
+import { OFFICIAL_LINK_LABEL, summarySections, type OfficialLink } from "@/lib/displayCopy";
 
 export { OFFICIAL_LINK_LABEL };
 
 // "혜택 요약" (v1.0.0 피드백 F5.7): 정보 · 조건 · 서류 · 신청 방법을 이미 받은 상세 데이터로만 한 장에 모은다.
 // 새로 지어낸 문장 없이 공고 내용을 옮기고, 맨 아래에 공식 안내 링크를 둔다 (F6.7).
 
-export default function BenefitSummarySheet({ program, visible, onClose, conditions, applicationText, onOfficial }: { program: ApiProgram; visible: boolean; onClose: () => void; conditions: string[]; applicationText: string; onOfficial: () => unknown }) {
+export default function BenefitSummarySheet({ program, visible, onClose, conditions, applicationText, links, onOfficial }: { program: ApiProgram; visible: boolean; onClose: () => void; conditions: string[]; applicationText: string; links: OfficialLink[]; onOfficial: (url: string) => unknown }) {
   const insets = useSafeAreaInsets();
   return <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent>
     <View style={s.backdrop}>
@@ -26,7 +26,11 @@ export default function BenefitSummarySheet({ program, visible, onClose, conditi
             {section.lines.map((line, index) => <View key={index} style={s.line}><View style={s.bullet} /><Text style={s.lineText}>{line}</Text></View>)}
           </View>)}
         </ScrollView>
-        <Tappable accessibilityRole="link" onPress={onOfficial} style={s.official} feedback="opacity"><Text style={s.officialText}>{OFFICIAL_LINK_LABEL}</Text></Tappable>
+        {links.length ? links.map(link => (
+          <Tappable key={link.url} accessibilityRole="link" onPress={() => onOfficial(link.url)} style={s.official} feedback="opacity">
+            <Text style={s.officialText}>{link.label}</Text>
+          </Tappable>
+        )) : <Text style={s.programTitle}>확인된 공고 링크가 없어요. 운영 기관에 문의해 주세요.</Text>}
       </View>
     </View>
   </Modal>;

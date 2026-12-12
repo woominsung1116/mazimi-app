@@ -2,6 +2,7 @@
 import type {
   AgentConfirmation, AgentEvent, AgentRun, AgentToolResult, RunStatus, StepStatus, SuggestedAction, ToolName,
 } from './agentTypes';
+import { browserStep, type BrowserStep } from './applicationWeb';
 import type { ReadinessTask } from './documentReadiness';
 
 const EVENT_TYPES = new Set(['status', 'planning', 'plan', 'tool', 'awaiting_confirmation', 'backgrounded', 'done']);
@@ -367,6 +368,11 @@ export function pendingCards(runs: (AgentRun | null)[]): number {
 }
 
 export interface Journey {
+  login?: BrowserStep;
+  canPrepare?: boolean;
+  hasTemplate?: boolean;
+  officialHandoff?: boolean;
+  scheduleNote?: string;
   programId: string;
   verdict: 'pass' | 'fail' | 'unknown' | null;
   tasks: ReadinessTask[];
@@ -381,8 +387,16 @@ export function journeyOf(run: AgentRun | null): Journey | null {
   const anchor = prep;
   if (!anchor?.program_id || !UUID.test(anchor.program_id)) return null;
   const check = run.results.find(r => r.tool === 'check_eligibility' && r.program_id === anchor.program_id);
+  const step = browserStep(anchor.data.browser_step);
   return {
     programId: anchor.program_id,
+    ...(step && anchor.data.can_prepare === true && anchor.data.official_handoff === false
+      && !anchor.data.progress_reset && (anchor.data.selected_channel == null || anchor.data.selected_channel === 'online')
+      && {login:step}),
+    ...(typeof anchor.data.schedule_note === 'string' && {scheduleNote:anchor.data.schedule_note}),
+    ...(typeof anchor.data.can_prepare === 'boolean' && {canPrepare:anchor.data.can_prepare}),
+    ...(typeof anchor.data.has_template === 'boolean' && {hasTemplate:anchor.data.has_template}),
+    ...(typeof anchor.data.official_handoff === 'boolean' && {officialHandoff:anchor.data.official_handoff}),
     verdict: check ? verdictOf(check) : null,
     tasks: preparationTasks(anchor),
     pendingCards: pendingCards([run]),

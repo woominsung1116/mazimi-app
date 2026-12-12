@@ -1008,7 +1008,9 @@ fn recommendation_count(data: &Value) -> Option<usize> {
         || rows.iter().any(|row| {
             row["topic_match"] == "mentions"
                 || row["amount_unregistered"] == true
-                || row["outside_region"] == true
+                || row["outside_region"]
+                    .as_array()
+                    .is_some_and(|r| !r.is_empty())
         })
     {
         return None;

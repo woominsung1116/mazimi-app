@@ -183,6 +183,16 @@ test('journeyOf folds a prepare run into steps and holds while a card is pending
   assert.equal(journey.verdict, 'unknown');
   assert.deepEqual(journey.tasks.map(t => t.title), ['재학증명서'], 'malformed tasks are dropped');
   assert.equal(journey.pendingCards, 1);
+  const noResource = A.journeyOf({ ...run, results: [result('get_preparation', {can_prepare:true, has_template:false,official_handoff:false, schedule_note:'대학별 접수'})] });
+  assert.equal(noResource.officialHandoff,false);
+  const step = {site:'gg24',origin:'https://gg24.gg.go.kr',can_submit:false,fingerprint:'a'.repeat(64)};
+  const login = over => A.journeyOf({...run,results:[result('get_preparation',{can_prepare:true,official_handoff:false,browser_step:step,...over})]}).login;
+  assert.deepEqual(login({}),step);
+  for (const patch of [{official_handoff:true},{can_prepare:false},{progress_reset:true},{selected_channel:'phone'}])
+    assert.equal(login(patch),undefined);
+  assert.equal(noResource.hasTemplate,false);
+  assert.equal(noResource.scheduleNote,'대학별 접수');
+  assert.equal(A.journeyOf({ ...run,results:[result('get_preparation',{can_prepare:false})] }).canPrepare,false);
   assert.equal(A.journeyOf({ ...run, confirmations: [] }).pendingCards, 0);
   assert.equal(A.journeyOf({ ...run, results: [] }), null);
   assert.equal(A.journeyOf(null), null);

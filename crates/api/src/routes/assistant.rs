@@ -320,6 +320,20 @@ pub async fn search(
         .map(Json)
 }
 
+/// Bounded read-only context for a small model. Share search's authentication,
+/// input validation, profile restrictions and per-user rate limit.
+pub async fn retrieve(
+    user: AuthUser,
+    State(state): State<AppState>,
+    input: Json<SearchQuestion>,
+) -> Result<Json<Value>, Error> {
+    let Json(hits) = search(user, State(state.clone()), input).await?;
+    benefit_assistant::graph::retrieve(&state.pool, &hits)
+        .await
+        .map(Json)
+        .map_err(crate::errors::internal_error)
+}
+
 pub async fn briefing(
     user: AuthUser,
     State(state): State<AppState>,

@@ -324,11 +324,14 @@ test("quoted passages highlight by code point and drafts never become final", ()
 });
 
 // AI benefit agent: pure helpers (lib/agent.ts) and request shapes.
-function loadAgent() {
-  const filename = path.resolve(__dirname, "..", "lib/agent.ts");
+function loadAgent(file = "agent") {
+  const filename = path.resolve(__dirname, "..", "lib", file + ".ts");
   const source = ts.transpileModule(fs.readFileSync(filename, "utf8"), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   const module = { exports: {} };
-  new Function("require", "module", "exports", source)(name => { throw new Error(`Unmocked dependency ${name}`); }, module, module.exports);
+  new Function("require", "module", "exports", source)(name => {
+    if (name === "./applicationWeb" && file === "agent") return loadAgent("applicationWeb");
+    throw new Error(`Unmocked dependency ${name}`);
+  }, module, module.exports);
   return module.exports;
 }
 const PROGRAM = "11111111-1111-4111-8111-111111111111";

@@ -740,6 +740,10 @@ fn build_app_with_options(
             post(routes::assistant::answer_stream),
         )
         .route("/api/v1/assistant/search", post(routes::assistant::search))
+        .route(
+            "/api/v1/assistant/retrieve",
+            post(routes::assistant::retrieve),
+        )
         .route("/api/v1/assistant/bundles", get(routes::assistant::bundle))
         .route(
             "/api/v1/assistant/compare",

@@ -18,18 +18,17 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { invalidateAfterWrite } from '@/lib/writeEffects';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { api, ApiRequestError, displayTitle, type SavedProgram, type ApplicationStage, benefitConditionLinesOf, formatBenefit, summaryLinesOf, programTypeLabel, resolveApplyUrl } from '@/lib/api';
+import { api, ApiRequestError, displayTitle, type SavedProgram, type ApplicationStage, benefitConditionLinesOf, formatBenefit, summaryLinesOf, programTypeLabel } from '@/lib/api';
 import { LinkLabel, EmptyState, FigmaIcon, deadlineLabel, ui } from '@/components/FigmaUI';
 import { useAuthStore } from '@/store/auth';
 import { goBack } from '@/lib/navigation';
 import { PROFILE_RETRY_TOAST, useBenefitProfile, useProfileStatus } from '@/lib/useBenefitProfile';
 import { enablePush } from '@/lib/notifications';
-import { safeOfficialUrl } from '@/lib/assistantTypes';
 import { DEADLINE_TONE_COLORS, daysLeft, deadlineTone, effectiveDeadline } from '@/lib/deadline';
 import { fieldLabelOf } from '@/constants/fields';
 import { categoryStyleOf } from '@/constants/categoryStyle';
 import { fig } from '@/constants/theme';
-import { alertSheetMessage, GUEST_ALERT_REASON, GUEST_CONDITIONS_REASON, GUEST_DOCUMENT_REASON, GUEST_SAVE_REASON, destinationButtonLabel, documentTextLines } from '@/lib/displayCopy';
+import { alertSheetMessage, GUEST_ALERT_REASON, GUEST_CONDITIONS_REASON, GUEST_DOCUMENT_REASON, GUEST_SAVE_REASON, officialLinks, documentTextLines } from '@/lib/displayCopy';
 import { NOT_FOUND_PROGRAM, errorCopy } from '@/lib/errorCopy';
 import { ALREADY_UNSAVED_TOAST, savedAfterToggle, setBookmarkToIntent } from '@/lib/bookmarkSync';
 import { REGION_UNKNOWN_LABEL, applicationMethodText, programRegionsLabel } from '@/constants/displayLabels';
@@ -106,9 +105,10 @@ export default function ProgramDetail() {
   const agent = useQuery({ queryKey: ['agent-status', user?.id], queryFn: ({ signal }) => api.getAgentStatus(signal), enabled: !!user, staleTime: 60_000, retry: false });
   const progress = useQuery({ queryKey: ['program-progress', user?.id, id], queryFn: () => api.getProgramProgress(id), enabled: !!user && !!id, retry: false });
   const p = query.data;
-  async function official() { const url = p ? resolveApplyUrl(p) : null; if (!url) { setMessage('확인된 공식 안내 링크가 없어요. 신청 안내에서 확인해 주세요.'); return; } try { await openExternal(url, { source: 'detail', linkKind: 'apply', programId: id }); } catch { setMessage('공식 안내를 열지 못했어요.'); } }
-  // A corporate offer's "전체 조건 확인" opens the official page its text was read from.
-  async function sourcePage() { const url = p ? safeOfficialUrl(p.official_url) : null; if (!url) { setMessage('확인된 공식 페이지 링크가 없어요.'); return; } try { await openExternal(url, { source: 'detail', linkKind: 'source', programId: id }); } catch { setMessage('공식 페이지를 열지 못했어요.'); } }
+  async function official(url: string) {
+    try { await openExternal(url, { source: 'detail', linkKind: 'official', programId: id }); }
+    catch { setMessage('공고를 열지 못했어요. 운영 기관에 문의해 주세요.'); }
+  }
   function application() { router.push(`/apply-assistant?programId=${id}`); }
   // The hero is a light category tile now (2026-10-31), not the photo of 34065:10919: the icons keep their on-white colours.
   const topBar = (title?: string) => <View style={[styles.topBar, { paddingTop: insets.top + 8 }, pastHero && styles.topBarSolid]}>
@@ -158,10 +158,12 @@ export default function ProgramDetail() {
   const methodLine = methodText ? p.application_procedure?.lines.find(line => line.label === methodText && line.value && !line.url) : undefined;
   const routeText = methodLine ? `${methodLine.label} : ${methodLine.value}` : methodText || p.application_procedure?.organization || applicationText;
   const left = effectiveDeadline(p); const days = left ? daysLeft(left) : NaN;
-  const periodText = days > 0 ? `마감까지 ${days}일 | 정확한 일정은 공고 확인` : deadlineLabel(p);
+  const closed = days < 0 || p.program_status === 'closed';
+  const reviewedPeriod = p.application_procedure?.lines.find(line => line.source === 'reviewed_period')?.value;
+  const periodText = reviewedPeriod ?? (days > 0 ? `마감까지 ${days}일 | 정확한 일정은 공고 확인` : deadlineLabel(p));
   const contactName = p.provider_name || p.company_name;
   const contactText = contactName ? `${contactName} | 연락처는 공고 확인` : '연락처는 공고 확인';
-  const procedureLines = p.application_procedure?.lines.filter(line => line !== methodLine) ?? [];
+  const procedureLines = p.application_procedure?.lines.filter(line => line !== methodLine && !['reviewed_notice', 'reviewed_period', 'platform_detail'].includes(line.source)) ?? [];
   const procedure = p.application_procedure && (procedureLines.length || p.application_procedure.intro || p.application_procedure.steps.length) ? { ...p.application_procedure, organization: null, lines: procedureLines } : null;
   const scrollTo = (label: string) => { setSelected(label); scroll.current?.scrollTo({ y: Math.max(0, (positions.current[label] ?? 500) - insets.top - TOP_BAR_HEIGHT), animated: true }); };
   // 지원·자격·서류 요약 174:1148: a row only with its value; 자격 and 서류 lead to their sections.
@@ -171,7 +173,7 @@ export default function ProgramDetail() {
     ...(checked ? [{ label: '자격', value: checked.count, section: '자격 조건' }] : []),
     { label: '서류', value: docRows?.count ?? '공고 확인 필요', section: '필요 서류' },
   ];
-  const corporate = p.program_type === 'corporate_benefit';
+  const links = officialLinks(p);
   // 신청 진행 단계 34065:10997: a member's own stages; until they arrive (or if they cannot), the same stages with none highlighted, never a guest's reset.
   const stages: ApplicationStage[] = user ? progress.data?.stages ?? (p.application_progress ?? []).map(stage => ({ ...stage, state: 'upcoming' as const })) : p.application_progress ?? [];
   const urgent = deadlineTone(p) === 'urgent';
@@ -200,7 +202,7 @@ export default function ProgramDetail() {
             <Text style={styles.title}>{displayTitle(p)}</Text>
           </View>
           <ApplicationResourcesCard programId={id} policy={p.application_policy} programType={p.program_type} />
-          <View style={{ gap: 8 }}>{[['운영', p.provider_name || p.company_name || '공식 안내 확인'], ['기간', deadlineLabel(p)], ['나이', ageText ?? '공식 공고 확인']].map(([label, value], index) => <View key={label} style={styles.meta}><Text style={styles.metaLabel}>{label}</Text><Text style={[styles.metaValue, index === 0 && { color: C.black }, label === '기간' && urgent && { color: DEADLINE_TONE_COLORS.urgent.text, fontWeight: '600' }]}>{value}</Text></View>)}</View>
+          <View style={{ gap: 8 }}>{[['운영', p.provider_name || p.company_name || '공식 안내 확인'], ['기간', closed ? '접수 마감' : reviewedPeriod ?? deadlineLabel(p)], ['나이', ageText ?? '공식 공고 확인']].map(([label, value], index) => <View key={label} style={styles.meta}><Text style={styles.metaLabel}>{label}</Text><Text style={[styles.metaValue, index === 0 && { color: C.black }, label === '기간' && urgent && { color: DEADLINE_TONE_COLORS.urgent.text, fontWeight: '600' }]}>{value}</Text></View>)}</View>
           <View style={styles.summaryRows}>{summaryRows.map(row => {
             const value = <><Text style={[styles.summaryValue, { color: row.section ? C.charcoal : C.green06 }]}>{row.value}</Text>{row.section ? <FigmaIcon name="arrow" size={10} color={C.charcoal} /> : null}</>;
             return <View key={row.label} style={styles.summaryRow}><Text style={styles.summaryLabel}>{row.label}</Text>
@@ -218,7 +220,7 @@ export default function ProgramDetail() {
       </View>
       {/* 34065:10986: the stepper; its chevron opens the agent when it is on, the application helper otherwise */}
       <View onLayout={e => { positions.current['진행 단계'] = e.nativeEvent.layout.y; }} style={styles.section}>
-        {sectionHeader('신청 진행 단계', undefined, agent.data?.enabled ? { label: '이 혜택 비서에게 맡기기', onPress: () => router.push(`/agent?programId=${id}`) } : { label: '신청 준비하기', onPress: application }, '600')}
+        {sectionHeader('신청 진행 단계', undefined, closed ? undefined : agent.data?.enabled ? { label: '이 혜택 비서에게 맡기기', onPress: () => router.push(`/agent?programId=${id}`) } : { label: '신청 준비하기', onPress: application }, '600')}
         {stages.length ? <View style={styles.stepper}>
           <View style={styles.stepRow}>{stages.map((stage, index) => <React.Fragment key={stage.stage}>{index > 0 && <View style={[styles.connector, { backgroundColor: stage.state === 'upcoming' ? C.secondary8 : C.secondary32 }]} />}<View accessible accessibilityLabel={stageAccessibilityLabel(stage, index)} style={[styles.step, { backgroundColor: STAGE_DOT[stage.state] }]}><Text style={styles.stepNumber}>{index + 1}</Text></View></React.Fragment>)}</View>
           <View style={styles.stepLabels}>{stages.map(stage => <Text key={stage.stage} style={[styles.stepLabel, { color: STAGE_LABEL[stage.state] }]}>{stage.label}</Text>)}</View>
@@ -229,6 +231,8 @@ export default function ProgramDetail() {
         {sectionHeader('자격 조건', checked?.count ?? '확인 필요', { label: '내 조건·남은 준비 확인', onPress: () => router.push(`/benefit-assistant?programId=${id}`) }, '700', C.charcoal)}
         <View style={styles.box}>
           {(checked?.rows ?? conditions.map(title => ({ title, note: null, mark: 'unknown' as RowMark }))).map((row, index, rows) => <View key={index} style={[styles.item, index === rows.length - 1 && styles.itemLast]}>{mark(row.mark)}<View style={{ flex: 1, gap: 4 }}><Text style={styles.itemText}>{row.title}</Text>{row.note ? <Text style={styles.itemNote}>{row.note}</Text> : null}</View></View>)}
+          {checked && benefitConditionLines.filter(line => !checked.rows.some(row => row.title === line)).map((line, i) =>
+            <Text key={i} style={styles.body}>{line}</Text>)}
           {/* 자격 안내 보충 174:1158 */}
           <View style={styles.notes}><Text style={styles.note}>지역과 거주 요건은 공식 공고를 확인해 주세요.</Text><Text style={styles.note}>최종 자격은 담당 기관에서 확인해요.</Text></View>
           <Tappable accessibilityRole="button" hitSlop={3} onPress={() => editConditions()} style={styles.outline}><Text style={styles.small}>자격 조건 수정</Text></Tappable>
@@ -245,17 +249,26 @@ export default function ProgramDetail() {
         </View>
       </View>
       <View style={styles.section}>
-        {sectionHeader('신청 방법', undefined, { label: destinationButtonLabel(p.application_policy?.destination?.label), onPress: application })}
+        {sectionHeader('신청 방법')}
         <View style={styles.method}>{[['신청 경로', routeText], ['신청 기간', periodText], ['문의처', contactText]].map(([label, value]) => <View key={label} style={styles.methodRow}><Text style={styles.methodLabel}>{label}</Text><Text style={styles.methodValue}>{value}</Text></View>)}</View>
         {procedure ? <ApplicationProcedureBody procedure={procedure} fallback={applicationText} /> : null}
-        <Tappable accessibilityRole="button" hitSlop={3} onPress={application} style={styles.outline}><Text style={styles.small}>{destinationButtonLabel(p.application_policy?.destination?.label)}</Text></Tappable>
+        {links.length ? links.map(link => (
+          <Tappable key={link.url} accessibilityRole="link" hitSlop={3} onPress={() => official(link.url)} style={styles.outline}>
+            <Text style={styles.small}>{link.label}</Text>
+          </Tappable>
+        )) : <Text style={styles.note}>확인된 공고 링크가 없어요. 운영 기관에 문의해 주세요.</Text>}
         {!!message && <Text accessibilityRole="alert" style={ui.muted}>{message}</Text>}
       </View>
     </ScrollView>
     {topBar(displayTitle(p))}
     <UndoToast toast={toast.toast} onHide={toast.hide} style={{ bottom: Math.max(insets.bottom, 12) + 76 }} />
-    <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 12) }]}><Tappable accessibilityRole="switch" accessibilityLabel="마감 알림" accessibilityState={{ checked: alertOn }} disabled={!!user && alertPreference.isLoading} loading={alerts.isPending || member.waiting === 'alert'} onPress={() => member.run('alert', () => login.prompt(GUEST_ALERT_REASON), !alertOn)} style={styles.bell}><FigmaIcon name="bell" size={20} color={alertOn ? C.primary : C.deepGray} /><Text numberOfLines={1} style={[styles.bellText, alertOn && { color: C.primary }]}>{alertOn ? '알림 켜짐' : '마감 알림'}</Text></Tappable><Tappable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${id}`)} style={[ui.primaryButton, styles.cta]} feedback="opacity"><Text style={ui.primaryButtonText}>{p.application_policy?.workflow.no_application_required ? "혜택 이용 조건 확인" : "신청 준비하기"}</Text></Tappable></View>
-    <BenefitSummarySheet program={p} visible={summaryOpen} onClose={() => setSummaryOpen(false)} conditions={conditions} applicationText={applicationText} onOfficial={() => { setSummaryOpen(false); return corporate ? sourcePage() : official(); }} />
+    {closed ? <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+      <Text style={styles.body}>접수가 마감됐어요.</Text>
+      <Tappable accessibilityRole="button" onPress={() => setSummaryOpen(true)} style={[ui.primaryButton, styles.cta]}>
+        <Text style={ui.primaryButtonText}>혜택 요약 보기</Text>
+      </Tappable>
+    </View> : <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 12) }]}><Tappable accessibilityRole="switch" accessibilityLabel="마감 알림" accessibilityState={{ checked: alertOn }} disabled={!!user && alertPreference.isLoading} loading={alerts.isPending || member.waiting === 'alert'} onPress={() => member.run('alert', () => login.prompt(GUEST_ALERT_REASON), !alertOn)} style={styles.bell}><FigmaIcon name="bell" size={20} color={alertOn ? C.primary : C.deepGray} /><Text numberOfLines={1} style={[styles.bellText, alertOn && { color: C.primary }]}>{alertOn ? '알림 켜짐' : '마감 알림'}</Text></Tappable><Tappable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${id}`)} style={[ui.primaryButton, styles.cta]} feedback="opacity"><Text style={ui.primaryButtonText}>{p.application_policy?.workflow.no_application_required ? "혜택 이용 조건 확인" : "신청 준비하기"}</Text></Tappable></View>}
+    <BenefitSummarySheet program={p} visible={summaryOpen} onClose={() => setSummaryOpen(false)} conditions={conditions} applicationText={applicationText} links={links} onOfficial={url => { setSummaryOpen(false); return official(url); }} />
     {login.dialog}
     {confirm.dialog}
   </View>;

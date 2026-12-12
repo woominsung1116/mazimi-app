@@ -5,7 +5,7 @@ import { openExternal } from '@/lib/openExternalUrl';
 import { useRouter } from 'expo-router';
 import Text from './Text';
 import { eligibilityLabels } from '@/lib/assistantTypes';
-import { JOURNEY_GOALS, type Journey } from '@/lib/agent';
+import { guidedRoute, JOURNEY_GOALS, type Journey } from '@/lib/agent';
 import { documentReadiness, readinessLabels, readinessNote, readinessSummary, type ReadinessRow } from '@/lib/documentReadiness';
 import { useVaultDocuments } from '@/lib/vault';
 
@@ -22,7 +22,8 @@ function openIssuer(url: string) {
  * server plans without a model, or an in-app screen. The user submits on
  * the official site.
  */
-export default function AgentJourney({ journey, busy, onGoal }: {
+export default function AgentJourney({ journey, busy, onGoal, onLogin }: {
+  onLogin?: () => void;
   journey: Journey; busy: boolean; onGoal: (goal: string) => void;
 }) {
   const router = useRouter();
@@ -30,6 +31,8 @@ export default function AgentJourney({ journey, busy, onGoal }: {
   const rows = documentReadiness(journey.tasks, vault);
   const summary = readinessSummary(rows);
   const held = journey.pendingCards > 0;
+  const route = guidedRoute(journey.programId);
+  const missing = rows.filter(row => row.status === 'missing' || row.status === 'stale');
   const step = (n: number, title: string, body: React.ReactNode) => <View style={s.step} accessibilityLabel={`${n}단계 ${title}`}>
     <Text style={s.index}>{n}</Text>
     <View style={s.stepBody}><Text style={s.stepTitle}>{title}</Text>{body}</View>
@@ -37,20 +40,29 @@ export default function AgentJourney({ journey, busy, onGoal }: {
   return <View style={s.card} accessibilityLabel="신청 준비 단계">
     <Text style={s.cardTitle}>신청 준비</Text>
     {step(1, '조건 확인', <Text style={s.note}>{journey.verdict ? eligibilityLabels[journey.verdict] : '조건 확인 결과가 없어요.'}</Text>)}
+    {journey.scheduleNote && <Text style={s.note}>{journey.scheduleNote}</Text>}
+    {journey.canPrepare === false ? <Pressable accessibilityRole="button" style={s.outline} onPress={() => router.push(`/programs/${journey.programId}`)}>
+      <Text style={s.outlineText}>공고에서 접수 기간과 신청 방법 확인</Text>
+    </Pressable> : <>
     {step(2, '준비 서류', rows.length ? <View style={{ gap: 8 }}>
       <Text style={s.note}>보관함 대조 {summary.have}/{summary.total}</Text>
+      {missing.length > 0 && <Text style={s.note}>먼저 준비할 서류 · {missing[0].title} ({readinessLabels[missing[0].status]})</Text>}
       {rows.map(row => <DocumentRow key={row.taskId} row={row} />)}
       <Pressable accessibilityRole="button" onPress={() => router.push('/document-vault')} style={s.link}><LinkLabel style={s.linkText}>서류 보관함 열기</LinkLabel></Pressable>
     </View> : <Text style={s.note}>공고에 정리된 제출 서류가 없어요. 공식 공고를 확인해 주세요.</Text>)}
     {step(3, '서식 작성', <View style={{ gap: 6 }}>
-      {/* No template: the form turn's own result links the guided copy sheet. */}
-      <Pressable accessibilityRole="button" disabled={busy || held} onPress={() => onGoal(JOURNEY_GOALS.form)} style={[s.outline, (busy || held) && s.disabled]}><Text style={s.outlineText}>서식 작성 시작</Text></Pressable>
+      <Pressable accessibilityRole="button" disabled={busy || held} onPress={() => journey.hasTemplate ? onGoal(JOURNEY_GOALS.form) : route && router.push(route)} style={[s.outline, (busy || held) && s.disabled]}><Text style={s.outlineText}>{journey.hasTemplate ? '서식 작성 시작' : '신청서에 옮겨 적을 내용 준비'}</Text></Pressable>
     </View>)}
     {step(4, '공식 신청', <View style={{ gap: 6 }}>
       <Text style={s.note}>제출은 공식 신청처에서 직접 해요.</Text>
-      <Pressable accessibilityRole="button" disabled={busy || held} onPress={() => onGoal(JOURNEY_GOALS.official)} style={[s.outline, (busy || held) && s.disabled]}><Text style={s.outlineText}>공식 신청 페이지로 가기</Text></Pressable>
+      {journey.login && onLogin ? <Pressable accessibilityRole="button" disabled={busy || held} onPress={onLogin}
+        style={[s.outline, (busy || held) && s.disabled]}>
+        <Text style={s.outlineText}>비서에서 온라인 로그인 · {journey.login.site === 'gg24' ? '경기민원24' : '누구나돌봄'}</Text>
+      </Pressable> : null}
+      <Pressable accessibilityRole="button" disabled={busy || held} onPress={() => journey.officialHandoff ? onGoal(JOURNEY_GOALS.official) : router.push(`/apply-assistant?programId=${journey.programId}`)} style={[s.outline, (busy || held) && s.disabled]}><Text style={s.outlineText}>{journey.officialHandoff ? '공식 신청 페이지로 가기' : '접수 방식과 공식 안내 확인'}</Text></Pressable>
     </View>)}
     {step(5, '신청 상태 기록', <Pressable accessibilityRole="button" disabled={busy || held} onPress={() => onGoal(JOURNEY_GOALS.applied)} style={[s.outline, (busy || held) && s.disabled]}><Text style={s.outlineText}>신청을 마쳤어요 · 기록하기</Text></Pressable>)}
+    </>}
     {held ? <Text style={s.note} accessibilityLiveRegion="polite">위의 승인 카드를 먼저 승인하거나 취소하면 다음 단계로 갈 수 있어요.</Text> : null}
   </View>;
 }

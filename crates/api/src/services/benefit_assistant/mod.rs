@@ -2,6 +2,7 @@
 //! quote stored text (`grounded_qa`). No model supplies facts or actions.
 pub mod bundles;
 mod eligibility;
+pub mod graph;
 pub mod search;
 use super::application_preparation::{self, Error, Plan};
 use super::{profile_validation::resolve_university, recommendations::ProgramRow};

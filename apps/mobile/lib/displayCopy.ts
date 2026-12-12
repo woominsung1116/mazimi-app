@@ -1,7 +1,7 @@
 // Pure copy rules of the home / explore / detail screens (v1.0.0 feedback).
 // Kept free of React Native so scripts/check-home-feedback.cjs can load them.
 import { daysLeft, deadlineLabel } from "./deadline";
-import { formatBenefit, hasBenefitAmount, summaryLinesOf, type ApiProgram, type RecommendationItem } from "./api";
+import { formatBenefit, hasBenefitAmount, summaryLinesOf, publicDetailLink, type ApiProgram, type RecommendationItem } from "./api";
 import { cardStatus } from "./verifiedSections";
 import { normalizeDisplayText } from "./displayText";
 
@@ -72,6 +72,33 @@ export function destinationButtonLabel(label: string | null | undefined): string
   return label;
 }
 
+export type OfficialLink = { label: string; url: string };
+
+/** The notice and the application form can point at different organisations. */
+export function officialLinks(program: ApiProgram): OfficialLink[] {
+  const links: OfficialLink[] = [];
+  const push = (label: string, url: string | null) => {
+    if (url && !links.some(link => link.url === url)) links.push({ label, url });
+  };
+  const lines = program.application_procedure?.lines ?? [];
+  for (const line of lines) {
+    if (line.source === "reviewed_notice" && line.value) push(line.value, publicDetailLink(line.url));
+  }
+  if (program.program_type === "corporate_benefit") {
+    push("공식 페이지에서 전체 조건 확인", publicDetailLink(program.official_url));
+  }
+  const policy = program.application_policy;
+  const selected = policy?.notice_destination ?? policy?.destination;
+  if (selected?.origin && !links.length) {
+    const label = selected.kind === "portal" ? "기관 홈페이지에서 찾기" : destinationButtonLabel(selected.label);
+    push(label, publicDetailLink(selected.url, selected.origin));
+  }
+  for (const line of lines) {
+    if (line.source === "platform_detail") push(line.label, publicDetailLink(line.url));
+  }
+  return links;
+}
+
 export type SummarySection = { title: string; lines: string[] };
 
 /** The notice says nothing is to be submitted (server flag `no_documents_required`). */
@@ -88,12 +115,17 @@ export function summarySections(program: ApiProgram, conditions: string[], appli
     ...summaryLinesOf(program),
     ...(hasBenefitAmount(program) ? [`지원 금액: ${formatBenefit(program)}`] : []),
     `운영: ${program.provider_name || program.company_name || "공식 안내 확인"}`,
-    `기간: ${deadlineLabel(program)}`,
+    `기간: ${program.application_procedure?.lines.find(line => line.source === "reviewed_period")?.value ?? deadlineLabel(program)}`,
   ];
   const docs = program.required_documents?.length
     ? program.required_documents.map(doc => `${doc.document_name}${doc.is_required === false ? " (해당 시)" : ""}`)
     : documentTextLines(program);
   const how = normalizeDisplayText(applicationText).lines;
+  if (program.source_type === "scholarship") {
+    for (const item of normalizeDisplayText(program.screening_method).lines) {
+      how.push(`선발 절차 · ${item}`);
+    }
+  }
   return [
     { title: "정보", lines: info },
     { title: "조건", lines: conditions.length ? conditions : ["자격 조건은 공식 안내에서 확인해 주세요."] },

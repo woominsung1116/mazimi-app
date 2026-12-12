@@ -19,7 +19,9 @@ import { addEventOnThisDevice } from '@/lib/deviceCalendar';
 import NonMemberState from '@/components/NonMemberState';
 import AssistantBriefingCard from '@/components/AssistantBriefingCard';
 import { useAiTrainingConsentPrompt } from '@/components/AiTrainingConsentDialog';
-import { openApplyUrl } from '@/lib/openExternalUrl';
+import { isTrustedGovHost, openApplyUrl } from '@/lib/openExternalUrl';
+import ApplicationBrowser from '@/components/ApplicationBrowser';
+import { loginAfterRefresh, pageOrigin, type BrowserStep } from '@/lib/applicationWeb';
 import { invalidateAfterApproval } from '@/lib/writeEffects';
 import { decideLocal, dispatchMessage, FORM_GOAL, handChatValues, heldContext, holdDictation, localRun, localValues, openFormContext, parseLocal, takeHeldDictation, LOCAL_PREFIX, type FormContext, type LocalFill } from '@/lib/formFill/chatFill';
 import { parseTemplate } from '@/lib/formFill/fields';
@@ -27,7 +29,7 @@ import { parseTemplate } from '@/lib/formFill/fields';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `local`: a turn handled on this device (form values in form context); never sent. */
-interface Entry { runId: string; goal: string; timeline: Timeline; run: AgentRun | null; error?: string; local?: LocalFill }
+interface Entry { targetProgram?: string; runId: string; goal: string; timeline: Timeline; run: AgentRun | null; error?: string; local?: LocalFill }
 
 /** The form context for values said in chat (lib/formFill/chatFill.ts).
  * null only when the programme has no form. A form that fails to load, or
@@ -85,6 +87,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [browser, setBrowser] = useState<{ url: string; programId: string; login?: string } | null>(null);
   // 누른 추천
   const [picked, setPicked] = useState<string | null>(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -99,6 +102,25 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   useEffect(() => () => { streams.current.forEach(c => c.abort()); streams.current.clear(); }, []);
   const update = (runId: string, change: (e: Entry) => Entry) => setEntries(list => list.map(e => e.runId === runId ? change(e) : e));
   const sameUser = () => useAuthStore.getState().user?.id === userId;
+
+  const opening = useRef(false);
+  async function openLogin(id: string, step: BrowserStep) {
+    if (opening.current || busy || browser || pendingCards(entries.map(e => e.run)) || !sameUser()) return;
+    opening.current = true;
+    setBusy('login');
+    setNotice('');
+    try {
+      const target = loginAfterRefresh(step, await api.getPreparation(id));
+      if (!sameUser()) return;
+      if (target) setBrowser({...target, programId:id});
+      else setNotice('신청 정보가 바뀌었어요. 접수 방식과 공식 안내를 다시 확인해 주세요.');
+    } catch {
+      if (sameUser()) setNotice('신청처를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.');
+    } finally {
+      opening.current = false;
+      if (sameUser()) setBusy(null);
+    }
+  }
 
   const refresh = useCallback(async (runId: string) => {
     try {
@@ -205,7 +227,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         // `고른 혜택` route prefers the selection (code review M2).
         pickedIds?.length ? undefined : pickedProgram ?? programId, pickedIds ?? selected);
       setGoal('');
-      setEntries(list => [...list, { runId: started.run_id, goal: trimmed, timeline: initialTimeline, run: null }]);
+      setEntries(list => [...list, { runId: started.run_id, targetProgram: pickedIds?.length ? undefined : pickedProgram ?? programId, goal: trimmed, timeline: initialTimeline, run: null }]);
       void follow(started.run_id);
     } catch (e) {
       setError(e instanceof Error ? e.message : '요청을 보내지 못했어요.');
@@ -237,10 +259,17 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         // One form approved: open it with the draft built on this device.
         const route = routeAfterApproval(decision.confirmation);
         if (route && sameUser()) router.push(route as never);
-        // An approved handoff: the official page opens in the browser (the
-        // opener shows its domain first). Nothing is submitted.
         const official = officialHandoffUrl(decision.confirmation);
-        if (official && sameUser()) openApplyUrl(official, { source: 'assistant', linkKind: 'apply', programId: decision.confirmation.program_id });
+        if (official && sameUser()) {
+          const id = decision.confirmation.program_id;
+          const result = decision.confirmation.result;
+          if (Platform.OS !== 'web' && id && id === entry.targetProgram && result?.device_open === 'official_application'
+              && result.submitted === false && pageOrigin(official) && isTrustedGovHost(official)) {
+            setBrowser({url: official, programId: id});
+          } else {
+            openApplyUrl(official, { source: 'assistant', linkKind: 'apply', programId: id });
+          }
+        }
       } else await api.rejectAgentConfirmation(confirmation.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : '처리하지 못했어요.');
@@ -303,8 +332,9 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
       {entries.map(entry => {
         const resting = isResting(entry.timeline.status);
         const answered = !!entry.run?.message || !!entry.run?.results.length;
-        // 신청 준비: the prepare turn about the programme on screen.
-        const journey = entry.run?.goal_kind === 'prepare_program' ? journeyOf(entry.run) : null;
+        // Bind later actions to this turn's explicit user selection, even
+        // when a saved programme was chosen from a chip in a general chat.
+        const journey = journeyOf(entry.run);
         const chipsAfter = entry.run && isResting(entry.run.status) ? goalChips(entry.run.message?.suggested_actions, !!programId) : [];
         return <View key={entry.runId} style={s.turn}>
           <View style={s.bubble}><Text style={s.bubbleText}>{entry.goal}</Text></View>
@@ -322,8 +352,10 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
             onApprove={() => void decide(entry, c.id, true)} onReject={() => void decide(entry, c.id, false)}
             onCalendar={() => void writeCalendar(c.id, entry)} />)}
           {/* Any pending card in this conversation holds the next turn. */}
-          {journey && journey.programId === programId && resting
-            ? <AgentJourney journey={{ ...journey, pendingCards: pendingCards(entries.map(e => e.run)) }} busy={!!busy} onGoal={goal => void send(goal, undefined, undefined, true)} /> : null}
+          {journey && journey.programId === entry.targetProgram && resting
+            ? <AgentJourney journey={{ ...journey, pendingCards: pendingCards(entries.map(e => e.run)) }} busy={!!busy}
+                onLogin={Platform.OS !== 'web' && journey.login ? () => { if (journey.login) void openLogin(journey.programId, journey.login); } : undefined}
+                onGoal={goal => void send(goal, journey.programId, [], true)} /> : null}
           {chipsAfter.length ? <View style={s.chips}>
             {chipsAfter.map((chip, i) => <Tappable key={`${entry.runId}:${chip.key}:${i}`} accessibilityRole="button"
               onPress={() => chip.route ? router.push(chip.route as never) : void send(chip.goal, chip.programId, chip.programIds, true)} style={s.chip}><Text style={s.followText}>{chip.label}</Text></Tappable>)}
@@ -346,6 +378,10 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
       <Tappable accessibilityRole="button" accessibilityLabel="보내기" disabled={!canSend} onPress={() => void send(goal)}
         style={[s.send, canSend ? null : s.sendOff]} feedback="opacity"><Text style={s.sendText}>{busy === 'send' ? '…' : '보내기'}</Text></Tappable>
     </View>
+    {browser ? <ApplicationBrowser {...browser} onClose={() => {
+      setBrowser(null);
+      setNotice('기관 화면을 닫았어요. 신청을 마쳤다면 접수 결과를 확인한 후 기록해 주세요.');
+    }} /> : null}
     {consentDialog}
   </KeyboardAvoidingView>;
 }

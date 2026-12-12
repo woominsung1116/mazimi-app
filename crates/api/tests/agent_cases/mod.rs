@@ -2421,6 +2421,18 @@ async fn recommendation_goals_return_real_search_results_and_scoped_materials() 
             .find(|r| r["tool"] == "search_benefits" && r["ok"] == true)
             .unwrap_or_else(|| panic!("no search for {q}: {view}"))["data"];
         assert_eq!(data["intent"]["study_focus"].as_str(), expected, "{view}");
+        assert_eq!(data["retrieval"]["read_only"], true, "{data}");
+        assert_eq!(
+            data["retrieval"]["pages"][0]["program_id"],
+            data["results"][0]["program_id"]
+        );
+        if expected.is_some() {
+            assert!(data["retrieval"]["relations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["kind"] == "study_group"));
+        }
         let answer = view["message"]["answer"].as_str().unwrap();
         if expected == Some("exam_costs") {
             assert_eq!(

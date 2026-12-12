@@ -123,6 +123,9 @@ export interface ApplicationDestination {
 }
 
 export interface ApplicationPreparation {
+  browser_step?: import('./applicationWeb').BrowserStep;
+  page_guidance?: boolean;
+  schedule_note?: string | null;
   revision: string;
   title: string;
   policy: NonNullable<ApiProgram["application_policy"]>;
@@ -328,15 +331,20 @@ export interface ProgramListResponse {
  */
 export function resolveApplyUrl(program: Pick<ApiProgram, "application_policy">): string | null {
   const destination = program.application_policy?.destination;
-  if (!destination?.url) return null;
+  return destination?.origin ? publicDetailLink(destination.url, destination.origin) : null;
+}
+
+/** The server can also name separate application channels' public notices. */
+export function publicDetailLink(value: string | null | undefined, origin?: string): string | null {
+  if (!value) return null;
   try {
-    const url = new URL(destination.url);
+    const url = new URL(value);
     const host = url.hostname.toLowerCase();
     const publicHost = host.includes(".") && !host.endsWith(".") && !host.includes(":") && !host.startsWith("[")
       && !/^[\d.]+$/.test(host)
       && host !== "localhost" && !/\.(localhost|local|internal|home\.arpa)$/.test(host);
     return url.protocol === "https:" && !url.username && !url.password && url.port === ""
-      && publicHost && url.origin === destination.origin
+      && publicHost && (origin === undefined || url.origin === origin)
       ? url.href : null;
   } catch { return null; }
 }
