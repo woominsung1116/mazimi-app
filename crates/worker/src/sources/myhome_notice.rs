@@ -2,9 +2,9 @@
 //!
 //! API: https://apis.data.go.kr/1613000/HWSPR02/rsdtRcritNtcList (JSON)
 //! Terms: 이용허락범위 제한 없음, 자동승인, 개발계정 1,000 calls/day.
-//! Env: `MYHOME_NOTICES_ENABLED` (off unless true) and
-//! `MYHOME_NOTICE_API_KEY` (the 공공데이터포털 인증키 the 활용신청 of
-//! 15108420 was approved for).
+//! Env: `MYHOME_NOTICES_ENABLED` (off unless true). The key is the
+//! 공공데이터포털 account key (one per account, valid for every API the account
+//! applied for): `MYHOME_NOTICE_API_KEY`, else `GOV_BENEFITS_API_KEY`.
 //!
 //! The provider lists one row per (공고, 주택 일련번호, 시군구): a 매입임대
 //! notice covering eleven 구 comes as eleven rows. One notice is one
@@ -63,12 +63,12 @@ impl MyHomeNoticeSource {
         if !enabled {
             return None;
         }
-        match std::env::var("MYHOME_NOTICE_API_KEY") {
-            Ok(key) if !key.trim().is_empty() => Some(Self::new(key.trim().to_string())),
-            _ => {
+        match api_key_from_env() {
+            Some(key) => Some(Self::new(key)),
+            None => {
                 warn!(
                     source = SOURCE,
-                    "MYHOME_NOTICES_ENABLED is set but MYHOME_NOTICE_API_KEY is not; source skipped"
+                    "MYHOME_NOTICES_ENABLED is set but no data.go.kr key is; source skipped"
                 );
                 None
             }
@@ -134,6 +134,23 @@ impl DataSource for MyHomeNoticeSource {
     }
 }
 
+/// `MYHOME_NOTICE_API_KEY`, else the account key `GOV_BENEFITS_API_KEY`.
+fn api_key_from_env() -> Option<String> {
+    pick_key(
+        std::env::var("MYHOME_NOTICE_API_KEY").ok(),
+        std::env::var("GOV_BENEFITS_API_KEY").ok(),
+    )
+}
+
+/// The first non-blank key, trimmed.
+fn pick_key(own: Option<String>, account: Option<String>) -> Option<String> {
+    [own, account]
+        .into_iter()
+        .flatten()
+        .map(|key| key.trim().to_string())
+        .find(|key| !key.is_empty())
+}
+
 /// `yearMtBegin`/`yearMtEnd` (YYYYMM) covering [`LOOKBACK_MONTHS`] before
 /// the month of `today` through that month.
 fn month_window(today: NaiveDate) -> (String, String) {
@@ -159,6 +176,14 @@ struct Page {
 /// fail the page with a fixed message, never the provider's text.
 fn parse_page(text: &str) -> Result<Page> {
     let value: Value = serde_json::from_str(text).context("not JSON")?;
+    // The data.go.kr gateway's own refusal (key not registered for this API,
+    // quota spent): only its reason code is kept.
+    if let Some(reason) = value.pointer("/OpenAPI_ServiceResponse/cmmMsgHeader/returnReasonCode") {
+        anyhow::bail!(
+            "gateway refused the request (reason {})",
+            scalar_text(reason)
+        );
+    }
     let root = value.get("response").unwrap_or(&value);
     let code = root
         .pointer("/header/resultCode")
@@ -711,6 +736,15 @@ mod tests {
         ] {
             assert!(parse_page(body).is_err(), "{body}");
         }
+        // Real gateway answer (2026-12-12) for a key without this API's 활용신청.
+        let refused = parse_page(include_str!(
+            "../../tests/fixtures/myhome_notice_key_not_registered.json"
+        ))
+        .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "gateway refused the request (reason 30)"
+        );
         let empty = parse_page(
             r#"{"response":{"header":{"resultCode":"00"},"body":{"totalCount":"0","item":""}}}"#,
         )
@@ -739,11 +773,25 @@ mod tests {
         assert_eq!(won(5_000), "5,000원");
     }
 
-    /// Live call (needs MYHOME_NOTICE_API_KEY): `cargo test -- --ignored`.
+    #[test]
+    fn own_key_wins_and_the_account_key_is_the_fallback() {
+        let own = || Some("own".to_string());
+        let account = || Some(" account ".to_string());
+        assert_eq!(pick_key(own(), account()).as_deref(), Some("own"));
+        assert_eq!(pick_key(None, account()).as_deref(), Some("account"));
+        assert_eq!(
+            pick_key(Some("  ".into()), account()).as_deref(),
+            Some("account")
+        );
+        assert_eq!(pick_key(None, Some(String::new())), None);
+    }
+
+    /// Live call (needs MYHOME_NOTICE_API_KEY or GOV_BENEFITS_API_KEY):
+    /// `cargo test -- --ignored`.
     #[tokio::test]
     #[ignore]
     async fn live_fetch_first_page() {
-        let key = std::env::var("MYHOME_NOTICE_API_KEY").expect("MYHOME_NOTICE_API_KEY");
+        let key = api_key_from_env().expect("a data.go.kr key");
         let source = MyHomeNoticeSource::new(key);
         let (begin, end) = month_window(chrono::Utc::now().date_naive());
         let page = source.fetch_page(1, &begin, &end).await.unwrap();
