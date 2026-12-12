@@ -1,0 +1,13 @@
+[Unit]
+Description=Track Mazimi public notices, application routes and form changes
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/mazimi
+StateDirectory=mazimi-application-watch
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/bin/bash /opt/mazimi/scripts/ai/application-watch.sh
+TimeoutStartSec=180
