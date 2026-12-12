@@ -57,6 +57,18 @@ pub struct SourceFetch {
     /// defective (an over-long field, a missing kind field): listed by the
     /// provider, not kept by us, like `filtered_out`.
     pub set_aside_ids: Vec<String>,
+    /// Listed records the provider itself replaced by another listed record
+    /// (a 정정공고 naming the notice it corrects). Not kept, not reported as
+    /// filtered out: the pipeline retires the stored programme at once, once
+    /// its replacement is an active programme of the same run.
+    pub superseded: Vec<Superseded>,
+}
+
+/// A source id the provider replaced, and the source id that replaces it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Superseded {
+    pub source_id: String,
+    pub by: String,
 }
 
 /// Which records a part covers.
@@ -148,6 +160,7 @@ impl SourceFetch {
             records,
             filtered_out: Vec::new(),
             set_aside_ids: Vec::new(),
+            superseded: Vec::new(),
         }
     }
 

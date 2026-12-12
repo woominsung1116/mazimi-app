@@ -1157,6 +1157,7 @@ async fn process_source<S: DataSource>(
     )
     .await;
     let fetch_complete = fetch.whole_settled();
+    let superseded = fetch.superseded;
     let records = fetch.records;
     let total = records.len();
 
@@ -1253,7 +1254,57 @@ async fn process_source<S: DataSource>(
         }
     }
 
+    let retired = retire_superseded(pool, source_name, &superseded).await?;
+    if retired > 0 {
+        info!(
+            source = source_name,
+            retired, "programmes replaced by a listed correction retired"
+        );
+    }
+
     Ok(stats)
+}
+
+/// Retires each stored programme the provider replaced by another listed one
+/// (`SourceFetch::superseded`), once the replacement is an active programme:
+/// a replacement this run could not store leaves the original shown. The
+/// original is closed as `provider_withdrawn` and names its replacement in
+/// `normalized_payload.superseded_by`.
+///
+/// TODO(user-data move): bookmarks, alerts and application states stay on
+/// the retired original. Moving them to the replacement is a user-data
+/// change kept out of this release.
+async fn retire_superseded(
+    pool: &PgPool,
+    source_name: &str,
+    superseded: &[crate::sources::Superseded],
+) -> Result<u64> {
+    if superseded.is_empty() {
+        return Ok(0);
+    }
+    let (old_ids, new_ids): (Vec<String>, Vec<String>) = superseded
+        .iter()
+        .map(|s| (s.source_id.clone(), s.by.clone()))
+        .unzip();
+    let retired = sqlx::query(
+        "UPDATE programs o SET \
+             is_active = false, program_status = 'closed', retired_at = now(), \
+             retirement_reason = 'provider_withdrawn', \
+             normalized_payload = COALESCE(o.normalized_payload, '{}'::jsonb) \
+                 || jsonb_build_object('superseded_by', s.new_id), \
+             updated_at = now() \
+         FROM unnest($2::text[], $3::text[]) AS s(old_id, new_id) \
+         WHERE o.source_type = $1 AND o.source_id = s.old_id AND o.is_active \
+           AND EXISTS (SELECT 1 FROM programs n \
+                       WHERE n.source_type = $1 AND n.source_id = s.new_id AND n.is_active)",
+    )
+    .bind(source_name)
+    .bind(&old_ids)
+    .bind(&new_ids)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(retired)
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]

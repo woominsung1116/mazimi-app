@@ -540,11 +540,15 @@ pub async fn run_due(pool: &PgPool) -> Result<()> {
     optional_source!("daily:financial", FssFinancialSource::from_env());
     optional_source!("daily:national_welfare", NationalWelfareSource::from_env());
     optional_source!("daily:local_welfare", LocalWelfareSource::from_env());
-    // 마이홈 공공임대주택 모집공고: off unless MYHOME_NOTICES_ENABLED.
-    optional_source!(
-        "daily:myhome_notice",
-        crate::sources::myhome_notice::MyHomeNoticeSource::from_env()
-    );
+    // 마이홈 공공임대주택 모집공고: off unless MYHOME_NOTICES_ENABLED; enabled
+    // without a key fails the job, recording the invalid configuration.
+    job(pool, "daily:myhome_notice", || async {
+        match crate::sources::myhome_notice::MyHomeNoticeSource::from_env()? {
+            Some(source) => ingest(pool, source).await,
+            None => Ok(disabled()),
+        }
+    })
+    .await?;
     job(pool, "daily:brand_catalog", || async {
         match FtcBrandCatalogSource::from_env() {
             Ok(s) => {
@@ -728,20 +732,29 @@ mod tests {
             "SELECT source_id, program_type, regions, region_districts, \
                         normalized_payload->'housing', normalized_payload->>'scope_note', \
                         field_category, min_age \
-                 FROM programs WHERE source_type = 'myhome_notice' ORDER BY source_id",
+                 FROM programs WHERE source_type = 'myhome_notice' AND is_active \
+                 ORDER BY source_id",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
         let ids: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-        assert_eq!(ids, ["myhome_21370", "myhome_21394", "myhome_21401"]);
+        assert_eq!(
+            ids,
+            [
+                "myhome_21370",
+                "myhome_21394",
+                "myhome_21401",
+                "myhome_21410"
+            ]
+        );
         let happy = &rows[2];
         assert_eq!(happy.1, "housing");
         assert_eq!(happy.2, ["gyeongnam"]);
         assert!(happy.3.as_ref().unwrap().contains(&"48740".to_string()));
         let housing = happy.4.as_ref().unwrap();
         assert_eq!(housing["scheme"], "행복주택");
-        assert_eq!(housing["min_deposit_won"], 12_900_000);
+        assert_eq!(housing["representative_deposit_won"], 12_900_000);
         assert_eq!(housing["sites"][0]["complex_name"], "창녕영산 1BL");
         assert_eq!(happy.5.as_deref(), Some("housing_supply_location"));
         assert_eq!(happy.6.as_deref(), Some("housing"));
@@ -756,6 +769,128 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(claims, 0, "no eligibility is stated from this source");
+    }
+
+    /// A stored notice that a listed 정정공고 replaces is retired at once, as
+    /// `provider_withdrawn` naming its replacement, and raises no
+    /// listed-not-kept alert.
+    #[tokio::test]
+    async fn a_listed_correction_retires_the_notice_it_replaces() {
+        let pool = test_pool().await;
+        // A retired original stays retired on upsert and an unchanged
+        // snapshot is not re-stored, so a rerun on the same test database
+        // starts from no row and no snapshot of the original.
+        for table in [
+            "DELETE FROM programs WHERE source_type = 'myhome_notice' AND source_id = 'myhome_21393'",
+            "DELETE FROM source_snapshots WHERE source_name = 'myhome_notice' AND source_id = 'myhome_21393'",
+        ] {
+            sqlx::query(table).execute(&pool).await.unwrap();
+        }
+        let page: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/myhome_notice_page.json"))
+                .unwrap();
+        let original: Vec<Value> = page["response"]["body"]["item"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["pblancId"] == "21393")
+            .cloned()
+            .collect();
+        assert_eq!(original.len(), 1);
+        let only_original = json!({"response": {"header": {"resultCode": "00"},
+            "body": {"totalCount": 1, "item": original}}})
+        .to_string();
+        let first = crate::sources::myhome_notice::fetch_from_page(&only_original).unwrap();
+        pipeline::run_ingestion(&pool, &FixtureFetch("myhome_notice", first))
+            .await
+            .unwrap();
+        let state = || async {
+            sqlx::query_as::<_, (bool, Option<String>, Option<String>)>(
+                "SELECT is_active, retirement_reason, normalized_payload->>'superseded_by' \
+                 FROM programs WHERE source_type = 'myhome_notice' AND source_id = 'myhome_21393'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        assert!(state().await.0, "the original is stored and active");
+
+        let full = crate::sources::myhome_notice::fetch_from_page(include_str!(
+            "../tests/fixtures/myhome_notice_page.json"
+        ))
+        .unwrap();
+        pipeline::run_ingestion(&pool, &FixtureFetch("myhome_notice", full))
+            .await
+            .unwrap();
+        assert_eq!(
+            state().await,
+            (
+                false,
+                Some("provider_withdrawn".into()),
+                Some("myhome_21401".into())
+            )
+        );
+        let open_alerts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM operational_events \
+             WHERE fingerprint = 'ingestion_listed_not_kept:myhome_notice' AND status = 'open'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(open_alerts, 0);
+    }
+
+    /// A fetch refused on its second page stores nothing and closes nothing:
+    /// the run fails before reconciliation, and the stored notices keep
+    /// their state.
+    #[tokio::test]
+    async fn a_refused_page_leaves_stored_notices_alone() {
+        struct RefusedSecondPage;
+        impl DataSource for RefusedSecondPage {
+            fn name(&self) -> &'static str {
+                "myhome_notice"
+            }
+            async fn fetch_all(&self) -> Result<crate::sources::SourceFetch> {
+                crate::sources::myhome_notice::fetch_with(
+                    |page| {
+                        std::future::ready(Ok(match page {
+                            1 => json!({"response": {"header": {"resultCode": "00"},
+                                "body": {"totalCount": 300, "numOfRows": 100,
+                                    // A full first page, so the loop asks for page 2.
+                                    "item": (0..100).map(|i| json!({"pblancId": format!("9000{i:02}"),
+                                        "pblancNm": "임시 공고", "brtcNm": "서울특별시"})).collect::<Vec<_>>()}}})
+                            .to_string(),
+                            _ => include_str!("../tests/fixtures/myhome_notice_key_not_registered.json")
+                                .to_string(),
+                        }))
+                    },
+                    std::time::Duration::ZERO,
+                )
+                .await
+            }
+        }
+        let pool = test_pool().await;
+        let full = crate::sources::myhome_notice::fetch_from_page(include_str!(
+            "../tests/fixtures/myhome_notice_page.json"
+        ))
+        .unwrap();
+        pipeline::run_ingestion(&pool, &FixtureFetch("myhome_notice", full))
+            .await
+            .unwrap();
+        let snapshot = || async {
+            sqlx::query_as::<_, (String, bool, i32)>(
+                "SELECT source_id, is_active, source_missing_runs FROM programs \
+                 WHERE source_type = 'myhome_notice' ORDER BY source_id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let before = snapshot().await;
+        assert!(pipeline::run_ingestion(&pool, &RefusedSecondPage)
+            .await
+            .is_err());
+        assert_eq!(snapshot().await, before);
     }
 
     const YOUTH_TYPO_ID: &str = "20260422005400212868";

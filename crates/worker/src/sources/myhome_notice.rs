@@ -16,7 +16,7 @@
 //! condition review says otherwise.
 
 use anyhow::{Context, Result};
-use chrono::{Datelike, Months, NaiveDate};
+use chrono::{DateTime, Datelike, FixedOffset, Months, NaiveDate, Utc};
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -25,8 +25,10 @@ use tracing::{info, warn};
 
 use super::{
     content_hash, effective_page_size, ensure_complete, http, DataSource, PartOutcome, PartScope,
-    PartState, RawRecord, SourceFetch, Unsettled, SHORT_READ,
+    PartState, RawRecord, SourceFetch, Superseded, Unsettled, SHORT_READ,
 };
+use std::future::Future;
+use std::time::Duration;
 
 pub const SOURCE: &str = "myhome_notice";
 const BASE_URL: &str = "https://apis.data.go.kr/1613000/HWSPR02/rsdtRcritNtcList";
@@ -41,6 +43,8 @@ const ID_PREFIX: &str = "myhome_";
 /// Supply types for groups young adults are not in (영구임대: 수급자, 국가유공자,
 /// 고령자 and similar). Listed by the provider's own 공급유형 name.
 const EXCLUDED_SUPPLY_TYPES: &[&str] = &["영구임대"];
+/// Pause between page requests.
+const PAGE_DELAY: Duration = Duration::from_millis(300);
 
 pub struct MyHomeNoticeSource {
     client: Client,
@@ -55,27 +59,19 @@ impl MyHomeNoticeSource {
         }
     }
 
-    /// `None` unless `MYHOME_NOTICES_ENABLED` is true and a key is set.
-    pub fn from_env() -> Option<Self> {
-        let enabled = std::env::var("MYHOME_NOTICES_ENABLED")
-            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-            .unwrap_or(false);
-        if !enabled {
-            return None;
-        }
-        match api_key_from_env() {
-            Some(key) => Some(Self::new(key)),
-            None => {
-                warn!(
-                    source = SOURCE,
-                    "MYHOME_NOTICES_ENABLED is set but no data.go.kr key is; source skipped"
-                );
-                None
-            }
-        }
+    /// `Ok(None)` unless `MYHOME_NOTICES_ENABLED` is true. Enabled without a
+    /// key is invalid configuration: an error the daily job records, not a
+    /// silent skip.
+    pub fn from_env() -> Result<Option<Self>> {
+        Ok(configured_key(
+            std::env::var("MYHOME_NOTICES_ENABLED").ok().as_deref(),
+            std::env::var("MYHOME_NOTICE_API_KEY").ok(),
+            std::env::var("GOV_BENEFITS_API_KEY").ok(),
+        )?
+        .map(Self::new))
     }
 
-    async fn fetch_page(&self, page: u32, begin: &str, end: &str) -> Result<Page> {
+    async fn fetch_page_text(&self, page: u32, begin: &str, end: &str) -> Result<String> {
         let response = http::send(
             self.client.get(BASE_URL).query(&[
                 ("serviceKey", self.api_key.as_str()),
@@ -87,8 +83,7 @@ impl MyHomeNoticeSource {
             SOURCE,
         )
         .await?;
-        let text = http::text(response, SOURCE).await?;
-        parse_page(&text).with_context(|| format!("{SOURCE}: response unreadable at page {page}"))
+        http::text(response, SOURCE).await
     }
 }
 
@@ -98,43 +93,85 @@ impl DataSource for MyHomeNoticeSource {
     }
 
     async fn fetch_all(&self) -> Result<SourceFetch> {
-        let (begin, end) = month_window(chrono::Utc::now().date_naive());
-        let mut rows = Vec::new();
-        let mut page = 1u32;
-        let mut total = None;
-        loop {
-            info!(source = SOURCE, page, "fetching page");
-            let resp = self.fetch_page(page, &begin, &end).await?;
-            total = resp.total.or(total);
-            let fetched = resp.rows.len();
-            rows.extend(resp.rows);
-            if fetched == 0 {
-                break;
-            }
-            let page_size = effective_page_size(resp.page_size, fetched, PAGE_SIZE);
-            if (fetched as u64) < page_size
-                || total.is_some_and(|t| u64::from(page) * page_size >= t)
-            {
-                break;
-            }
-            anyhow::ensure!(page < MAX_PAGES, "{SOURCE}: pagination limit exceeded");
-            page += 1;
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let (begin, end) = month_window(kst_today(Utc::now()));
+        fetch_with(|page| self.fetch_page_text(page, &begin, &end), PAGE_DELAY).await
+    }
+}
+
+/// Reads every page through `page_text` (the response body of one page) and
+/// groups the rows into records. Any page that fails, a gateway refusal
+/// included, fails the whole fetch: no partial catalogue reaches the
+/// pipeline, so nothing is reconciled from it.
+pub(crate) async fn fetch_with<F, Fut>(mut page_text: F, delay: Duration) -> Result<SourceFetch>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: Future<Output = Result<String>>,
+{
+    let mut rows = Vec::new();
+    let mut page = 1u32;
+    let mut total = None;
+    loop {
+        info!(source = SOURCE, page, "fetching page");
+        let text = page_text(page).await?;
+        let resp = parse_page(&text)
+            .with_context(|| format!("{SOURCE}: response unreadable at page {page}"))?;
+        total = resp.total.or(total);
+        let fetched = resp.rows.len();
+        rows.extend(resp.rows);
+        if fetched == 0 {
+            break;
         }
-        let complete = ensure_complete(SOURCE, rows.len(), total);
-        let fetch = group_notices(rows, complete);
-        info!(
-            source = SOURCE,
-            notices = fetch.records.len(),
-            rows = fetch.upstream_seen,
-            complete,
-            "fetch complete"
-        );
-        Ok(fetch)
+        let page_size = effective_page_size(resp.page_size, fetched, PAGE_SIZE);
+        if (fetched as u64) < page_size || total.is_some_and(|t| u64::from(page) * page_size >= t) {
+            break;
+        }
+        anyhow::ensure!(page < MAX_PAGES, "{SOURCE}: pagination limit exceeded");
+        page += 1;
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+    }
+    let complete = ensure_complete(SOURCE, rows.len(), total);
+    let fetch = group_notices(rows, complete);
+    info!(
+        source = SOURCE,
+        notices = fetch.records.len(),
+        rows = fetch.upstream_seen,
+        complete,
+        "fetch complete"
+    );
+    Ok(fetch)
+}
+
+/// The Korean calendar day of `now`.
+fn kst_today(now: DateTime<Utc>) -> NaiveDate {
+    now.with_timezone(&FixedOffset::east_opt(9 * 3_600).expect("KST offset"))
+        .date_naive()
+}
+
+/// The key to use, `None` when the source is off. Enabled ("1", "true",
+/// "yes") without a key is an error naming the variables, never their values.
+fn configured_key(
+    enabled: Option<&str>,
+    own: Option<String>,
+    account: Option<String>,
+) -> Result<Option<String>> {
+    let on = enabled
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false);
+    if !on {
+        return Ok(None);
+    }
+    match pick_key(own, account) {
+        Some(key) => Ok(Some(key)),
+        None => anyhow::bail!(
+            "MYHOME_NOTICES_ENABLED is set but neither MYHOME_NOTICE_API_KEY nor GOV_BENEFITS_API_KEY is"
+        ),
     }
 }
 
 /// `MYHOME_NOTICE_API_KEY`, else the account key `GOV_BENEFITS_API_KEY`.
+#[cfg(test)]
 fn api_key_from_env() -> Option<String> {
     pick_key(
         std::env::var("MYHOME_NOTICE_API_KEY").ok(),
@@ -209,9 +246,11 @@ fn parse_page(text: &str) -> Result<Page> {
     })
 }
 
-/// Rows grouped into one record per notice. A notice that a listed
-/// 정정공고 replaces (`beforePblancId`) and a notice of an excluded supply
-/// type are listed but not kept; a row without its notice id is set aside.
+/// Rows grouped into one record per notice. Rows of an excluded supply type
+/// are dropped, and a notice left with no rows is listed but not kept
+/// (`filtered_out`). A notice that a listed 정정공고 replaces
+/// (`beforePblancId`) is `superseded`. A row without its notice id is set
+/// aside.
 fn group_notices(rows: Vec<Map<String, Value>>, complete: bool) -> SourceFetch {
     let seen = rows.len();
     let mut set_aside = 0usize;
@@ -226,23 +265,32 @@ fn group_notices(rows: Vec<Map<String, Value>>, complete: bool) -> SourceFetch {
             None => set_aside += 1,
         }
     }
-    let replaced: BTreeSet<String> = by_notice
-        .values()
-        .flatten()
-        .filter_map(|row| row.get("beforePblancId").map(scalar_text))
-        .filter(|id| !id.is_empty())
-        .collect();
+    // Replaced id → the notice replacing it (the smallest, when several do).
+    let mut replaced_by: BTreeMap<String, String> = BTreeMap::new();
+    for (id, rows) in &by_notice {
+        for old in rows.iter().filter_map(|row| text(row, "beforePblancId")) {
+            if &old != id {
+                replaced_by.entry(old).or_insert_with(|| id.clone());
+            }
+        }
+    }
 
     let mut records = Vec::new();
     let mut filtered_out = Vec::new();
+    let mut superseded = Vec::new();
     for (id, mut rows) in by_notice {
         let source_id = format!("{ID_PREFIX}{id}");
-        let excluded = rows.iter().any(|row| {
-            row.get("suplyTyNm")
-                .map(scalar_text)
-                .is_some_and(|t| EXCLUDED_SUPPLY_TYPES.contains(&t.as_str()))
+        if let Some(by) = replaced_by.get(&id) {
+            superseded.push(Superseded {
+                source_id,
+                by: format!("{ID_PREFIX}{by}"),
+            });
+            continue;
+        }
+        rows.retain(|row| {
+            !text(row, "suplyTyNm").is_some_and(|t| EXCLUDED_SUPPLY_TYPES.contains(&t.as_str()))
         });
-        if excluded || replaced.contains(&id) {
+        if rows.is_empty() {
             filtered_out.push(source_id);
             continue;
         }
@@ -284,6 +332,7 @@ fn group_notices(rows: Vec<Map<String, Value>>, complete: bool) -> SourceFetch {
         records,
         filtered_out,
         set_aside_ids: Vec::new(),
+        superseded,
     }
 }
 
@@ -358,11 +407,14 @@ pub struct HousingNotice {
     /// Units offered across all sites, when stated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supply_count: Option<u64>,
-    /// Lowest 임대보증금 and 월 임대료 (원) across sites, when stated.
+    /// 대표 임대보증금 and 월 임대료 (원): the value every site that states
+    /// one agrees on, else none. A representative figure, never a range
+    /// bound: the specification names the fields 최소 임대보증금 and 최소 월
+    /// 임대료, but what they cover (unit types, rounds) is unconfirmed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub min_deposit_won: Option<u64>,
+    pub representative_deposit_won: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub min_monthly_rent_won: Option<u64>,
+    pub representative_monthly_rent_won: Option<u64>,
     pub sites: Vec<HousingSite>,
 }
 
@@ -381,10 +433,12 @@ pub struct HousingSite {
     pub households: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supply_count: Option<u64>,
+    /// The site's `rentGtn` and `mtRntchrg` as stated (원); see
+    /// [`HousingNotice::representative_deposit_won`].
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub min_deposit_won: Option<u64>,
+    pub deposit_won: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub min_monthly_rent_won: Option<u64>,
+    pub monthly_rent_won: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub heating: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -404,8 +458,18 @@ fn first_text(rows: &[&Value], key: &str) -> Option<String> {
     rows.iter().find_map(|row| text(row, key))
 }
 
-fn http_url(url: Option<String>) -> Option<String> {
-    url.filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+/// A public https URL in the API's own canonical form (the rule
+/// `safe_official_url` serves links by); anything else is no link.
+fn https_url(url: Option<String>) -> Option<String> {
+    mazimi_core::source_policy::canonicalize_public_https_url(&url?)
+        .ok()
+        .map(|url| url.canonical_url)
+}
+
+/// The one value every stated entry has, else `None`.
+fn agreed(values: impl Iterator<Item = Option<u64>>) -> Option<u64> {
+    let stated: BTreeSet<u64> = values.flatten().collect();
+    (stated.len() == 1).then(|| *stated.first().expect("one value"))
 }
 
 pub fn housing_notice(p: &Value) -> HousingNotice {
@@ -422,10 +486,10 @@ pub fn housing_notice(p: &Value) -> HousingNotice {
                 .get("sumSuplyCo")
                 .and_then(number)
                 .or_else(|| row.get("suplyHoCo").and_then(number)),
-            min_deposit_won: row.get("rentGtn").and_then(number),
-            min_monthly_rent_won: row.get("mtRntchrg").and_then(number),
+            deposit_won: row.get("rentGtn").and_then(number),
+            monthly_rent_won: row.get("mtRntchrg").and_then(number),
             heating: text(row, "heatMthdNm"),
-            detail_url: http_url(text(row, "pcUrl")),
+            detail_url: https_url(text(row, "pcUrl")),
         })
         .collect();
     let counts: Vec<u64> = sites.iter().filter_map(|s| s.supply_count).collect();
@@ -441,8 +505,8 @@ pub fn housing_notice(p: &Value) -> HousingNotice {
         // A count missing from any site leaves the total unknown.
         supply_count: (!counts.is_empty() && counts.len() == sites.len())
             .then(|| counts.iter().sum()),
-        min_deposit_won: sites.iter().filter_map(|s| s.min_deposit_won).min(),
-        min_monthly_rent_won: sites.iter().filter_map(|s| s.min_monthly_rent_won).min(),
+        representative_deposit_won: agreed(sites.iter().map(|s| s.deposit_won)),
+        representative_monthly_rent_won: agreed(sites.iter().map(|s| s.monthly_rent_won)),
         sites,
     }
 }
@@ -481,6 +545,34 @@ fn supply_scope(rows: &[&Value]) -> crate::regions::Scope {
         districts: (every_district && !districts.is_empty())
             .then(|| districts.into_iter().collect()),
         note: Some(crate::regions::NOTE_HOUSING_SUPPLY_LOCATION),
+    }
+}
+
+/// National suppliers of public housing.
+const NATIONAL_SUPPLIERS: &[&str] = &["LH", "한국토지주택공사", "HUG", "주택도시보증공사"];
+/// Abbreviations local housing corporations list themselves under.
+const LOCAL_SUPPLIER_ABBREVIATIONS: &[&str] = &["SH", "GH", "iH", "IH"];
+/// Name endings of local public corporations (지방공기업법 지방공사):
+/// 서울주택도시공사, 부산도시공사, 대구도시개발공사, 경북개발공사 ….
+const LOCAL_SUPPLIER_ENDINGS: &[&str] = &["도시공사", "개발공사"];
+
+/// `government` for a national supplier, `municipality` for a local public
+/// corporation, `None` (logged) for a supplier neither list names.
+fn supplier_kind(name: &str) -> Option<&'static str> {
+    let name = name.trim();
+    if NATIONAL_SUPPLIERS.contains(&name) {
+        Some("government")
+    } else if LOCAL_SUPPLIER_ABBREVIATIONS.contains(&name)
+        || LOCAL_SUPPLIER_ENDINGS.iter().any(|end| name.ends_with(end))
+    {
+        Some("municipality")
+    } else {
+        warn!(
+            source = SOURCE,
+            supplier = name,
+            "unknown housing supplier; provider kind left unset"
+        );
+        None
     }
 }
 
@@ -538,11 +630,11 @@ fn summary(h: &HousingNotice) -> Option<String> {
     if let Some(count) = h.supply_count {
         parts.push(format!("{count}호 공급"));
     }
-    if let Some(deposit) = h.min_deposit_won {
-        parts.push(format!("보증금 {}부터", won(deposit)));
+    if let Some(deposit) = h.representative_deposit_won {
+        parts.push(format!("대표 보증금 {}", won(deposit)));
     }
-    if let Some(rent) = h.min_monthly_rent_won {
-        parts.push(format!("월 임대료 {}부터", won(rent)));
+    if let Some(rent) = h.representative_monthly_rent_won {
+        parts.push(format!("대표 월 임대료 {}", won(rent)));
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
@@ -555,14 +647,9 @@ pub fn normalize_myhome_notice(p: &Value) -> crate::pipeline::NormalizedProgram 
         .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
         .unwrap_or_else(|| "Unknown".into());
     let provider_name = first_text(&rows, "suplyInsttNm");
-    // LH is a national public corporation; every other supplier (SH, GH,
-    // 부산도시공사 …) is a local one.
-    let provider_kind = match provider_name.as_deref() {
-        Some("LH") | Some("한국토지주택공사") => "government",
-        _ => "municipality",
-    };
+    let provider_kind = provider_name.as_deref().and_then(supplier_kind);
     let official_url =
-        http_url(first_text(&rows, "url")).or_else(|| http_url(first_text(&rows, "pcUrl")));
+        https_url(first_text(&rows, "url")).or_else(|| https_url(first_text(&rows, "pcUrl")));
     // The window runs from the earliest site's start to the latest site's end.
     let start = rows.iter().filter_map(|r| date(r, "beginDe")).min();
     let end = rows.iter().filter_map(|r| date(r, "endDe")).max();
@@ -572,7 +659,7 @@ pub fn normalize_myhome_notice(p: &Value) -> crate::pipeline::NormalizedProgram 
         summary: summary(&housing),
         provider_name,
         benefit_category: Some("housing".into()),
-        provider_kind: Some(provider_kind.into()),
+        provider_kind: provider_kind.map(Into::into),
         official_url,
         application_start_at: start.map(crate::pipeline::kst_start_of_day),
         application_end_at: end.map(crate::pipeline::kst_end_of_day),
@@ -605,10 +692,18 @@ mod tests {
     #[test]
     fn rows_group_into_one_record_per_notice() {
         let fetch = fixture_fetch();
-        assert_eq!(fetch.upstream_seen, 8);
+        assert_eq!(fetch.upstream_seen, 10);
         assert!(fetch.whole_settled());
         let ids: Vec<&str> = fetch.records.iter().map(|r| r.source_id.as_str()).collect();
-        assert_eq!(ids, ["myhome_21370", "myhome_21394", "myhome_21401"]);
+        assert_eq!(
+            ids,
+            [
+                "myhome_21370",
+                "myhome_21394",
+                "myhome_21401",
+                "myhome_21410"
+            ]
+        );
         assert_eq!(
             record(&fetch, "21394").payload["rows"]
                 .as_array()
@@ -616,10 +711,69 @@ mod tests {
                 .len(),
             2
         );
-        // 21393 is replaced by the listed 정정공고 21401; 21402 is 영구임대.
-        assert_eq!(fetch.filtered_out, ["myhome_21393", "myhome_21402"]);
+        // 21402 is 영구임대 only. 21393 is replaced by the listed 정정공고
+        // 21401: retired by the pipeline, not reported as filtered out.
+        assert_eq!(fetch.filtered_out, ["myhome_21402"]);
+        assert_eq!(
+            fetch.superseded,
+            [crate::sources::Superseded {
+                source_id: "myhome_21393".into(),
+                by: "myhome_21401".into()
+            }]
+        );
         assert_eq!(fetch.parts[0].set_aside, 1);
-        assert_eq!(fetch.parts[0].kept, 3);
+        assert_eq!(fetch.parts[0].kept, 4);
+    }
+
+    /// One 영구임대 site of a mixed notice drops that site, not the notice.
+    #[test]
+    fn a_mixed_notice_keeps_its_other_sites() {
+        let fetch = fixture_fetch();
+        let rows = record(&fetch, "21410").payload["rows"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["suplyTyNm"], "국민임대");
+        let norm = normalize_myhome_notice(&record(&fetch, "21410").payload);
+        assert_eq!(norm.housing.unwrap().supply_count, Some(40));
+    }
+
+    #[test]
+    fn supplier_kind_comes_from_a_known_list_only() {
+        let kind = |name: &str| {
+            normalize_myhome_notice(&json!({"pblancId": "1", "rows": [
+                {"pblancNm": "공고", "brtcNm": "서울특별시", "suplyInsttNm": name}
+            ]}))
+            .provider_kind
+        };
+        assert_eq!(kind("LH").as_deref(), Some("government"));
+        assert_eq!(kind("주택도시보증공사").as_deref(), Some("government"));
+        assert_eq!(kind("SH").as_deref(), Some("municipality"));
+        assert_eq!(kind("부산도시공사").as_deref(), Some("municipality"));
+        assert_eq!(kind("경북개발공사").as_deref(), Some("municipality"));
+        assert_eq!(kind("어느 민간 시행사"), None);
+    }
+
+    #[test]
+    fn official_url_is_a_public_https_url() {
+        let url = |url: &str, pc: &str| {
+            normalize_myhome_notice(&json!({"pblancId": "1", "rows": [
+                {"pblancNm": "공고", "brtcNm": "서울특별시", "url": url, "pcUrl": pc}
+            ]}))
+            .official_url
+        };
+        let pc =
+            "https://www.myhome.go.kr/hws/portal/sch/selectRsdtRcritNtcDetailView.do?pblancId=1";
+        assert_eq!(url("http://apply.lh.or.kr/x", pc).as_deref(), Some(pc));
+        assert_eq!(
+            url("javascript:alert(1)", "http://www.myhome.go.kr/x"),
+            None
+        );
+        assert_eq!(
+            url("https://apply.lh.or.kr/a?panId=9", pc).as_deref(),
+            Some("https://apply.lh.or.kr/a?panId=9")
+        );
     }
 
     #[test]
@@ -668,8 +822,9 @@ mod tests {
         assert_eq!(h.scheme.as_deref(), Some("행복주택"));
         assert_eq!(h.replaces_notice_id.as_deref(), Some("21393"));
         assert_eq!(h.supply_count, Some(100));
-        assert_eq!(h.min_deposit_won, Some(12_900_000));
-        assert_eq!(h.min_monthly_rent_won, Some(65_460));
+        assert_eq!(h.representative_deposit_won, Some(12_900_000));
+        assert_eq!(h.representative_monthly_rent_won, Some(65_460));
+        assert_eq!(h.sites[0].deposit_won, Some(12_900_000));
         assert_eq!(h.winners_on, NaiveDate::from_ymd_opt(2027, 1, 14));
         assert_eq!(
             h.sites[0].address.as_deref(),
@@ -677,7 +832,7 @@ mod tests {
         );
         assert_eq!(
             norm.summary.as_deref(),
-            Some("행복주택 · 아파트 · 경상남도 창녕군 · 100호 공급 · 보증금 1,290만 원부터 · 월 임대료 65,460원부터")
+            Some("행복주택 · 아파트 · 경상남도 창녕군 · 100호 공급 · 대표 보증금 1,290만 원 · 대표 월 임대료 65,460원")
         );
         // No eligibility is stated from this source.
         assert_eq!((norm.min_age, norm.max_age), (None, None));
@@ -701,7 +856,13 @@ mod tests {
         let h = norm.housing.unwrap();
         assert_eq!(h.supply_count, Some(51));
         // 0 means "not stated".
-        assert_eq!((h.min_deposit_won, h.min_monthly_rent_won), (None, None));
+        assert_eq!(
+            (
+                h.representative_deposit_won,
+                h.representative_monthly_rent_won
+            ),
+            (None, None)
+        );
         assert_eq!(
             norm.summary.as_deref(),
             Some("매입임대 · 다가구주택 · 강원특별자치도 강릉시 외 1곳 · 51호 공급")
@@ -786,15 +947,144 @@ mod tests {
         assert_eq!(pick_key(None, Some(String::new())), None);
     }
 
+    /// Sites that state different figures have no representative one; the
+    /// summary never presents a figure as a lower bound.
+    #[test]
+    fn differing_site_figures_have_no_representative_value() {
+        let payload = json!({"pblancId": "1", "rows": [
+            {"pblancNm": "공고", "brtcNm": "서울특별시", "rentGtn": 10_000_000, "mtRntchrg": 100_000},
+            {"pblancNm": "공고", "brtcNm": "서울특별시", "rentGtn": 20_000_000, "mtRntchrg": 0}
+        ]});
+        let norm = normalize_myhome_notice(&payload);
+        let h = norm.housing.unwrap();
+        assert_eq!(h.representative_deposit_won, None);
+        assert_eq!(h.representative_monthly_rent_won, Some(100_000));
+        let summary = norm.summary.unwrap();
+        assert!(
+            !summary.contains("부터") && !summary.contains("보증금"),
+            "{summary}"
+        );
+    }
+
+    #[test]
+    fn enabled_without_a_key_is_a_configuration_error() {
+        let key = |on: Option<&str>, own: Option<&str>, account: Option<&str>| {
+            configured_key(on, own.map(Into::into), account.map(Into::into))
+        };
+        assert_eq!(key(None, Some("k"), None).unwrap(), None);
+        assert_eq!(key(Some("false"), Some("k"), None).unwrap(), None);
+        assert_eq!(
+            key(Some("true"), None, Some("acct")).unwrap().as_deref(),
+            Some("acct")
+        );
+        let error = key(Some("true"), None, Some(" ")).unwrap_err().to_string();
+        assert!(error.contains("MYHOME_NOTICE_API_KEY") && error.contains("GOV_BENEFITS_API_KEY"));
+    }
+
+    #[test]
+    fn the_month_window_follows_the_korean_date() {
+        // 2026-11-30 16:00 UTC is 2026-12-01 01:00 in Korea.
+        let now = DateTime::parse_from_rfc3339("2026-11-30T16:00:00Z")
+            .unwrap()
+            .to_utc();
+        assert_eq!(
+            month_window(kst_today(now)),
+            ("202512".into(), "202612".into())
+        );
+    }
+
+    // ── fetch_with: the page loop, with scripted page bodies ──────────────
+
+    fn page_body(ids: std::ops::Range<u32>, total: Option<u64>, num_of_rows: u32) -> String {
+        let items: Vec<Value> = ids
+            .map(|i| json!({"pblancId": format!("{i}"), "pblancNm": "공고", "suplyTyNm": "행복주택", "brtcNm": "서울특별시"}))
+            .collect();
+        let mut body = json!({"numOfRows": num_of_rows, "item": items});
+        if let Some(total) = total {
+            body["totalCount"] = json!(total);
+        }
+        json!({"response": {"header": {"resultCode": "00"}, "body": body}}).to_string()
+    }
+
+    async fn scripted(pages: impl Fn(u32) -> Result<String>) -> (Result<SourceFetch>, Vec<u32>) {
+        let calls = std::cell::RefCell::new(Vec::new());
+        let fetch = fetch_with(
+            |page| {
+                calls.borrow_mut().push(page);
+                std::future::ready(pages(page))
+            },
+            Duration::ZERO,
+        )
+        .await;
+        (fetch, calls.into_inner())
+    }
+
+    #[tokio::test]
+    async fn two_pages_are_read_to_the_total() {
+        let (fetch, calls) = scripted(|page| {
+            Ok(match page {
+                1 => page_body(0..100, Some(150), 100),
+                _ => page_body(100..150, Some(150), 100),
+            })
+        })
+        .await;
+        let fetch = fetch.unwrap();
+        assert_eq!(calls, [1, 2]);
+        assert_eq!((fetch.upstream_seen, fetch.records.len()), (150, 150));
+        assert!(fetch.whole_settled());
+    }
+
+    #[tokio::test]
+    async fn a_provider_page_size_below_the_request_is_followed() {
+        let (fetch, calls) = scripted(|page| {
+            let start = (page - 1) * 10;
+            Ok(page_body(start..(start + 10).min(25), Some(25), 10))
+        })
+        .await;
+        assert_eq!(calls, [1, 2, 3]);
+        assert_eq!(fetch.unwrap().upstream_seen, 25);
+    }
+
+    #[tokio::test]
+    async fn endless_full_pages_stop_with_an_error_at_the_page_limit() {
+        let (fetch, calls) = scripted(|page| {
+            let start = page * 1000;
+            Ok(page_body(start..start + 100, None, 100))
+        })
+        .await;
+        assert!(fetch.unwrap_err().to_string().contains("pagination limit"));
+        assert_eq!(calls.len(), MAX_PAGES as usize);
+    }
+
+    /// A gateway refusal on a later page fails the whole fetch: no partial
+    /// catalogue reaches the pipeline (no reconciliation; see the daily test
+    /// `a_refused_page_leaves_stored_notices_alone`).
+    #[tokio::test]
+    async fn a_refusal_mid_run_fails_the_fetch() {
+        let (fetch, calls) = scripted(|page| {
+            Ok(match page {
+                1 => page_body(0..100, Some(300), 100),
+                _ => include_str!("../../tests/fixtures/myhome_notice_key_not_registered.json")
+                    .to_string(),
+            })
+        })
+        .await;
+        assert_eq!(calls, [1, 2]);
+        let error = format!("{:#}", fetch.unwrap_err());
+        assert!(
+            error.contains("gateway refused the request (reason 30)"),
+            "{error}"
+        );
+    }
+
     /// Live call (needs MYHOME_NOTICE_API_KEY or GOV_BENEFITS_API_KEY):
     /// `cargo test -- --ignored`.
     #[tokio::test]
     #[ignore]
     async fn live_fetch_first_page() {
-        let key = api_key_from_env().expect("a data.go.kr key");
-        let source = MyHomeNoticeSource::new(key);
-        let (begin, end) = month_window(chrono::Utc::now().date_naive());
-        let page = source.fetch_page(1, &begin, &end).await.unwrap();
+        let source = MyHomeNoticeSource::new(api_key_from_env().expect("a data.go.kr key"));
+        let (begin, end) = month_window(kst_today(Utc::now()));
+        let page = parse_page(&source.fetch_page_text(1, &begin, &end).await.unwrap()).unwrap();
         assert!(!page.rows.is_empty());
         assert!(page.rows[0].contains_key("pblancId"));
     }
