@@ -746,12 +746,10 @@ pub(crate) async fn held_sources_overdue(pool: &PgPool, over: Duration) -> Resul
                           AND m.verification_mode = 'human' AND p.program_type = 'corporate_benefit')
                 OR EXISTS (SELECT 1 FROM program_source_monitors m
                            WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
-                             AND ({held})))
-           AND $1::bigint IS NOT NULL",
+                             AND ({held})))",
         from = sources_from_sql(),
         held = HELD_FOR_REREADING_SQL,
     ))
-    .bind(0i64)
     .bind(None::<Vec<Uuid>>)
     .bind(live_door_lanes())
     .bind(over.num_seconds() as f64)
@@ -760,8 +758,9 @@ pub(crate) async fn held_sources_overdue(pool: &PgPool, over: Duration) -> Resul
 }
 
 /// The sources intake reads: `FROM … WHERE …` over candidate `c`, domain
-/// `d`, door `dr` and state `s`, binding `$2` (only these candidates),
-/// `$3` (the live door lanes) and `$4` (seconds a source must be overdue).
+/// `d`, door `dr` and state `s`, binding `$1` (only these candidates),
+/// `$2` (the live door lanes) and `$3` (seconds a source must be overdue).
+/// A caller's own binds start at `$4`.
 /// One text for a run ([`select_sources_due`]) and its stall metric
 /// ([`held_sources_overdue`]).
 fn sources_from_sql() -> String {
@@ -776,12 +775,12 @@ fn sources_from_sql() -> String {
          LEFT JOIN brands drb ON drb.id = dr.grantor_brand_id
          LEFT JOIN corporate_intake_state s ON s.candidate_id = c.id
          WHERE ({eligible} OR (dr.id IS NOT NULL AND {policy}))
-           -- A door's page only while its lane is a live door kind ($3).
-           AND (dr.id IS NULL OR (COALESCE(pdr.kind, dr.kind) = ANY($3) AND dr.state = 'active'))
+           -- A door's page only while its lane is a live door kind ($2).
+           AND (dr.id IS NULL OR (COALESCE(pdr.kind, dr.kind) = ANY($2) AND dr.state = 'active'))
            AND NOT EXISTS (SELECT 1 FROM corporate_doors hub WHERE hub.candidate_id = c.id AND hub.kind = 'hub_rows')
            AND c.status <> 'rejected'
-           AND ($2::uuid[] IS NULL OR c.id = ANY($2))
-           AND (s.candidate_id IS NULL OR s.next_attempt_at <= now() - make_interval(secs => $4))
+           AND ($1::uuid[] IS NULL OR c.id = ANY($1))
+           AND (s.candidate_id IS NULL OR s.next_attempt_at <= now() - make_interval(secs => $3))
            AND (
                ((b.id IS NOT NULL OR dr.id IS NOT NULL) AND NOT EXISTS (
                     SELECT 1 FROM program_source_monitors m
@@ -846,15 +845,15 @@ async fn select_sources_due(
                 dr.id AS door_id
 {from}
          ORDER BY s.next_attempt_at NULLS FIRST, c.discovered_at, c.id
-         LIMIT $1",
+         LIMIT $4",
         held = HELD_FOR_REREADING_SQL,
         seed = SEED_VERIFIED_SQL,
         from = sources_from_sql(),
     ))
-    .bind(cap.clamp(0, 200))
     .bind(only)
     .bind(live_door_lanes())
     .bind(overdue.num_seconds() as f64)
+    .bind(cap.clamp(0, 200))
     .fetch_all(pool)
     .await
     .context("failed to select intake sources")?;
