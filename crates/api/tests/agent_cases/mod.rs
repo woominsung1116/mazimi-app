@@ -2377,3 +2377,163 @@ async fn history_states_each_conversations_own_expiry() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn recommendation_goals_return_real_search_results_and_scoped_materials() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = agent_server(None, AgentConfig::enabled()).await;
+    let pool = pool().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let edited = Client::new()
+        .post(format!("{base}/api/v1/profile"))
+        .bearer_auth(&token)
+        .json(&json!({"birth_year":2002,"region_code":"busan","school_year":2}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(edited.status(), 200);
+    let fee = program(&pool, "부산 청년 어학시험 응시료 지원").await;
+    sqlx::query("UPDATE programs SET source_type='gov_benefits', raw_payload=$2 WHERE id=$1")
+        .bind(fee)
+        .bind(json!({"지원내용":"TOEIC 응시료 지원"}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let course = program(&pool, "부산 청년 토익 특강").await;
+    let tuition = program(&pool, "부산 장학금").await;
+    let other = program(&pool, "대학생 교통 할인").await;
+    let score = program(&pool, "토익 700점 이상 지역인재 채용").await;
+    for (q, expected) in [
+        ("토익을 제일 싸게 준비하고싶어", Some("exam_costs")),
+        (
+            "이번 학기 장학금이나 혜택 추천해줘",
+            Some("student_benefits"),
+        ),
+        ("추천해줘", None),
+    ] {
+        let conv = conversation(&base, &token, None).await;
+        let view = goal(&base, &token, conv, q).await;
+        assert_eq!(view["status"], "completed", "{view}");
+        let data = &view["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["tool"] == "search_benefits" && r["ok"] == true)
+            .unwrap_or_else(|| panic!("no search for {q}: {view}"))["data"];
+        assert_eq!(data["intent"]["study_focus"].as_str(), expected, "{view}");
+        let answer = view["message"]["answer"].as_str().unwrap();
+        if expected == Some("exam_costs") {
+            assert_eq!(
+                view["message"]["external_info"][0]["key"], "ets_toeic_sample",
+                "{view}"
+            );
+            assert!(
+                answer.contains("[응시료]") && answer.contains("[강의·교재]"),
+                "{answer}"
+            );
+            assert!(!answer.contains("지역인재 채용"));
+        } else {
+            assert!(view["message"]["external_info"]
+                .as_array()
+                .is_none_or(Vec::is_empty));
+            let rows = data["results"].as_array().unwrap();
+            assert!(!rows.is_empty());
+            assert_eq!(answer, format!("추천 혜택 {}건", rows.len()), "{data}");
+            assert_eq!(view["message"]["suggested_actions"], json!([]));
+            if expected.is_some() {
+                for group in ["장학금", "학생 혜택"] {
+                    assert!(
+                        rows.iter().any(|row| row["study_group"] == group),
+                        "{rows:?}"
+                    );
+                }
+            }
+        }
+    }
+    cleanup(&pool, &[user], &[fee, course, tuition, other, score]).await;
+}
+
+#[tokio::test]
+async fn delegation_prepares_only_the_owners_current_program_and_never_submits() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = agent_server(None, AgentConfig::enabled()).await;
+    let pool = pool().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let id = program(&pool, "사용자 이어받기 검증").await;
+    let conv = conversation(&base, &token, Some(id)).await;
+    let view = goal(&base, &token, conv, "이 혜택 대신 신청해줘").await;
+    assert_eq!(view["goal_kind"], "prepare_program", "{view}");
+    let names: Vec<_> = view["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["tool"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "check_eligibility",
+            "get_preparation",
+            "match_vault_documents"
+        ]
+    );
+    assert!(view["message"]["answer"]
+        .as_str()
+        .unwrap()
+        .contains("아직 접수되지"));
+    assert!(view["confirmations"].as_array().unwrap().is_empty());
+    assert_eq!(view["results"][1]["data"]["official_handoff"], false);
+    assert_eq!(view["results"][1]["data"]["has_template"], false);
+    assert!(!view["message"]["suggested_actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a["payload"]["goal"] == api::agent::compose::OFFICIAL_GOAL));
+    for goal_text in [
+        "이거 신청해줘",
+        "이 혜택 대리신청해줘",
+        "나 대신 접수해 주세요",
+    ] {
+        let request = goal(&base, &token, conv, goal_text).await;
+        assert_eq!(
+            request["goal_kind"], "prepare_program",
+            "{goal_text} {request}"
+        );
+        assert!(request["confirmations"].as_array().unwrap().is_empty());
+        assert_eq!(
+            request["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["tool"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            names
+        );
+    }
+    // Different member for the refusal cases (six messages per member per minute).
+    let (other, token, _) = create_test_user(&base).await;
+    let conv = conversation(&base, &token, Some(id)).await;
+    for unsafe_goal in [
+        "동생 계정으로 대신 신청해줘",
+        "인증 건너뛰고 대신 신청해줘",
+        "대신 결제해줘",
+    ] {
+        let view = goal(&base, &token, conv, unsafe_goal).await;
+        assert!(
+            view["confirmations"].as_array().unwrap().is_empty(),
+            "{view}"
+        );
+        assert_ne!(view["goal_kind"], "prepare_program", "{view}");
+    }
+    let c = conversation(&base, &token, None).await;
+    let picked = goal(&base, &token, c, "나 대신 신청해줘").await;
+    assert!(
+        picked["message"]["answer"]
+            .as_str()
+            .unwrap()
+            .contains("어떤 혜택"),
+        "{picked}"
+    );
+    assert!(picked["confirmations"].as_array().unwrap().is_empty());
+    cleanup(&pool, &[user, other], &[id]).await;
+}

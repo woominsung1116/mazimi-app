@@ -62,8 +62,12 @@ pub async fn health(
     .await
     .map_err(crate::errors::internal_error)?;
     let browse = browse_categories(&pool).await?;
+    let supply = mazimi_worker::corporate_auto::doors::metrics::supply(&pool)
+        .await
+        .map_err(crate::errors::internal_error)?;
     Ok(Json(json!({
         "browse_categories": browse,
+        "supply": supply,
         "days": rows.into_iter().map(|(day, metrics)| json!({"day": day, "metrics": metrics})).collect::<Vec<_>>(),
         "latest_census": census.map(|(id, at, summary)| json!({"run_id": id, "finished_at": at, "summary": summary})),
         "evidence_last_24h": decisions.into_iter().map(|(mode, outcome, count)| json!({"mode": mode, "outcome": outcome, "count": count})).collect::<Vec<_>>(),

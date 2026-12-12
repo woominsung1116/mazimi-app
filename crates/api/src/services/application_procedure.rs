@@ -73,6 +73,9 @@ fn kst_date(at: DateTime<Utc>) -> String {
 
 /// The application window: the stored dates, else 보조금24's own 신청기한 text.
 fn period(program: &Program) -> Option<(String, &'static str)> {
+    if let Some(round) = mazimi_core::scholarship::for_program(program) {
+        return Some((round.period.clone(), "reviewed_period"));
+    }
     let end = program.application_end_at.or(program.deadline_at);
     match (program.application_start_at, end) {
         (Some(start), Some(end)) => Some((
@@ -137,6 +140,18 @@ pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProce
     };
 
     let mut lines = Vec::new();
+    if let Some(round) = mazimi_core::scholarship::for_program(program) {
+        for notice in &round.notices {
+            if let Some(d) = application_destination::resolve(Some(&notice.url)) {
+                lines.push(Line {
+                    label: "모집 공고",
+                    value: Some(notice.label.clone()),
+                    url: Some(d.url),
+                    source: "reviewed_notice",
+                });
+            }
+        }
+    }
     let contact = raw(program, &["전화문의"])
         .map(|t| (t.replace('/', " "), "전화문의"))
         .or_else(|| raw(program, &["rprsCtadr"]).map(|t| (t.to_owned(), "rprsCtadr")));
@@ -648,6 +663,64 @@ mod tests {
         assert_eq!(
             line(&d, "전화 문의").unwrap().value.as_deref(),
             Some("1600-1004")
+        );
+    }
+
+    #[test]
+    fn scholarship_round_links_are_not_an_online_application() {
+        let p = program(
+            "scholarship",
+            json!({
+              "title":"연구지원금", "provider_name":"재단법인 한독제석재단", "program_type":"scholarship",
+              "official_url":"http://www.handokjeseokfoundation.org",
+              "summary":"의학/약학 각 3000만원",
+              "raw_payload":{"운영기관명":"재단법인 한독제석재단", "상품명":"연구지원금",
+                 "모집시작일":"2026-11-03", "모집종료일":"2026-12-14", "성적기준 상세내용":"해당없음",
+                 "선발인원 상세내용":"○ 의학 1명/약학 1명","추천필요여부 상세내용":"○ 학회 추천"}
+            }),
+        );
+        let (info, criteria) = crate::services::program_content::details(&p, None);
+        let info = info.unwrap();
+        assert!(
+            info.contains("선발 인원") && info.contains("학회 추천") && info.contains("3000만원")
+        );
+        assert_eq!(criteria.unwrap(), "추천 · 학회 추천");
+        let d = derived(&p);
+        let links = d
+            .lines
+            .iter()
+            .filter(|l| l.source == "reviewed_notice")
+            .collect::<Vec<_>>();
+        assert_eq!(links.len(), 2);
+        assert!(links[0].url.as_ref().unwrap().contains("kams.or.kr"));
+        assert!(links[1].url.as_ref().unwrap().contains("psk.or.kr"));
+        assert!(!line(&d, "신청 기간")
+            .unwrap()
+            .value
+            .as_ref()
+            .unwrap()
+            .contains("12.14"));
+        let policy = with_resources(&p, Default::default());
+        assert!(!policy.can_submit && policy.destination.is_none());
+    }
+
+    #[test]
+    fn public_detail_only_adds_allowed_fields_and_keeps_source_scopes_separate() {
+        let p = program(
+            "gov_benefits",
+            json!({"summary":"교통비 지원", "raw_payload":{
+                "지원내용":"○ 교통비 지원○ 월 3만원", "지원대상":"○ 관내 학생","선정기준":"관내 학생",
+                "internal":"not for display", "추천필요여부 상세내용":"not for display"
+            }}),
+        );
+        let (summary, criteria) = crate::services::program_content::details(&p, None);
+        assert_eq!(summary.as_deref(), Some("교통비 지원\n월 3만원"));
+        assert_eq!(criteria.as_deref(), Some("지원 대상 · 관내 학생"));
+        let mut other = p.clone();
+        other.source_type = "corporate_official".into();
+        assert_eq!(
+            crate::services::program_content::details(&other, Some("원문")),
+            (p.summary, Some("원문".into()))
         );
     }
 

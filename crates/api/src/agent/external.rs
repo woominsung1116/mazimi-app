@@ -130,6 +130,16 @@ pub fn needs_related(ask: FinanceAsk, results: &[ToolResult]) -> bool {
     ask == FinanceAsk::Saving && searched(results) && !shows_benefit(results)
 }
 
+/// A public practice PDF accompanies only a successful, scoped search.
+/// Keep it separate from subsidies, including when there is no local match.
+pub fn toeic_material(results: &[ToolResult]) -> bool {
+    results.iter().any(|r| {
+        r.ok && r.tool == ToolName::SearchBenefits
+            && r.data["intent"]["study_focus"] == "exam_costs"
+            && r.data["intent"]["keywords"][0] == "토익"
+    })
+}
+
 /// A search ran and answered (found something or nothing).
 pub fn searched(results: &[ToolResult]) -> bool {
     results
@@ -351,6 +361,17 @@ mod tests {
         // A search listing benefits keeps the card.
         let listed = search(json!([{"program_id": uuid::Uuid::nil()}]), true);
         assert!(!about_one_benefit(false, &[listed]));
+    }
+
+    #[test]
+    fn study_material_cannot_be_requested_by_title_alone() {
+        let mut r = search(json!([]), true);
+        r.data["intent"] = json!({"keywords":["토익"]});
+        assert!(!toeic_material(std::slice::from_ref(&r)));
+        r.data["intent"]["study_focus"] = json!("exam_costs");
+        assert!(toeic_material(std::slice::from_ref(&r)));
+        r.data["intent"]["keywords"] = json!(["토플"]);
+        assert!(!toeic_material(&[r]));
     }
 
     fn search(results: serde_json::Value, ok: bool) -> ToolResult {

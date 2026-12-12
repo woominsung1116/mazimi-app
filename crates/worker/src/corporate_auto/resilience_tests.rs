@@ -3012,3 +3012,49 @@ fn an_aside_naming_the_offer_with_an_ending_is_read_page_wide() {
     )
     .confirms());
 }
+
+#[test]
+fn point_facts_survive_unrelated_faq_answers_on_the_real_page() {
+    let html = include_str!("../../tests/fixtures/real_pages/435bcc1e.html");
+    for quote in [
+        "다이소 멤버십 고객님께 제공하는 혜택으로, 결제금액의 0.1%가 적립됩니다.",
+        "적립된 포인트는 다이소몰/다이소 매장에서 상품 구매 시 1포인트=1원의 가치로 사용할 수 있습니다.",
+        "포인트는 매장 및 다이소몰 주문 시 50P단위로 사용할 수 있습니다.",
+        "500원 이하 구매 시 포인트는 적립되지 않습니다.",
+        "포인트 적립 금액은 소수점 이하 절삭하여 적립되며, 500원 이하 구매 시 포인트는 적립되지 않습니다.",
+    ] {
+        let reading = adopted_on(html, quote);
+        assert!(reading.confirms(), "{quote}: {reading:?}");
+    }
+}
+
+#[test]
+fn point_faq_preserves_conditions_cancellations_and_dates() {
+    let quote = "예시몰 포인트는 주문 시 100P 단위로 사용할 수 있습니다.";
+    let page = |here: &str, other: &str| {
+        shell(&format!(
+            "<section><h2>이용 안내</h2><ul><li><button>포인트는 어떻게 쓰나요?</button><div><p>{quote}</p><p>{here}</p></div></li>\
+             <li><button>다른 문의가 있나요?</button><div><p>{other}</p></div></li></ul></section>"
+        ))
+    };
+    let unrelated = "법인 명의의 인증서는 사용할 수 없습니다.";
+    assert!(adopted_on(&page("", unrelated), quote).confirms());
+    assert!(!adopted_on(&page(unrelated, ""), quote).confirms());
+    for other in [
+        "본 혜택은 적용되지 않습니다.",
+        "예시몰 포인트는 전화 주문 시 사용할 수 없습니다.",
+        "예시몰 현금 결제 시 사용할 수 없습니다.",
+        "예시몰 로그인 후에도 사용할 수 없습니다.",
+        "예시몰 포인트는 전체 매장에서 사용 불가합니다.",
+        "예시몰 멤버십은 적용되지 않습니다.",
+        "이벤트가 종료되었습니다.",
+        "행사 기간 2022.01.01 ~ 2022.01.02",
+    ] {
+        let reading = adopted_on(&page("", other), quote);
+        assert!(!reading.confirms(), "{other}: {reading:?}");
+    }
+    let ordinary_list = page("", unrelated)
+        .replace("<button>", "<span>")
+        .replace("</button>", "</span>");
+    assert!(!adopted_on(&ordinary_list, quote).confirms());
+}

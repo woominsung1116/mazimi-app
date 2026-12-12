@@ -48,6 +48,14 @@ pub struct SearchResult {
     pub item: RecommendationItem,
     /// Question keywords the title or summary contains.
     pub matched_keywords: Vec<String>,
+    /// Title words are a stronger signal than synonyms or a mention in
+    /// the fine print. Computed once per row, kept out of the response.
+    #[serde(skip)]
+    direct_title_matches: usize,
+    #[serde(skip)]
+    expense_in_title: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub study_group: Option<&'static str>,
     /// The youth_fit card label of a demoted row the question asked for
     /// ("아동·청소년 대상일 수 있음"); such rows come after the others.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -435,7 +443,9 @@ pub async fn search_with_cache(
     // Relevance reranker (ASSISTANT_SEARCH_RERANK_ENABLED): the query vector
     // off the async runtime; filter_candidates then reranks from cached
     // programme vectors.
-    let rerank = match crate::services::relevance::global() {
+    let rerank = match crate::services::relevance::global()
+        .filter(|_| response.intent.study_focus.is_none())
+    {
         Some(relevance) => {
             let words = rerank_words(&response.intent);
             let r = relevance.clone();
@@ -452,8 +462,9 @@ pub async fn search_with_cache(
         response.intent.region.unwrap_or("").to_owned(),
         response.intent.enrollment_status.map(str::to_owned),
         format!(
-            "{:?}",
-            youth_fit::requested_targets(&response.intent.keywords.join(" "))
+            "{:?}:{:?}",
+            youth_fit::requested_targets(&response.intent.keywords.join(" ")),
+            response.intent.study_focus
         ),
     );
     if let Some(cached) = cache.as_ref().filter(|c| c.key == key) {
@@ -535,13 +546,17 @@ pub async fn search_with_cache(
     type Meta = (Uuid, Option<String>, bool, Option<String>, Option<String>);
     type MetaValue = RowMeta;
     let meta: HashMap<Uuid, MetaValue> = sqlx::query_as::<_, Meta>(&format!(
-        "SELECT programs.id, summary, {FINANCIAL_PRODUCT_SQL},
+        "SELECT programs.id,
+                    CASE WHEN $2 AND programs.source_type = 'gov_benefits'
+                         THEN concat_ws(' ', summary, programs.raw_payload->>'지원내용')
+                         ELSE summary END, {FINANCIAL_PRODUCT_SQL},
                     COALESCE(yf.reviewed_verdict, yf.verdict),
                     CASE WHEN yf.reviewed_verdict IS NULL THEN yf.target ELSE yf.reviewed_target END
              FROM programs LEFT JOIN program_youth_fit yf ON yf.program_id = programs.id
              WHERE programs.id = ANY($1)"
     ))
     .bind(&ids)
+    .bind(response.intent.study_focus.is_some())
     .fetch_all(&mut *tx)
     .await
     .map_err(crate::errors::internal_error)?
@@ -582,6 +597,111 @@ pub async fn search_with_cache(
     };
     *cache = Some(candidates.clone());
     Ok(filter_candidates(response, candidates, rerank.as_ref()))
+}
+
+// Restrict recommendations to the requested expense or student group.
+// A language score in the eligibility requirements is not financial help.
+fn study_group(
+    intent: &SearchIntent,
+    item: &RecommendationItem,
+    summary: Option<&str>,
+) -> Option<&'static str> {
+    use mazimi_core::agent::StudyFocus;
+    let title = item
+        .title
+        .split_whitespace()
+        .collect::<String>()
+        .to_lowercase();
+    match intent.study_focus? {
+        StudyFocus::StudentBenefits => {
+            if item.program_type == "scholarship" || title.contains("장학") {
+                Some("장학금")
+            } else if item.program_type == "campus_benefit"
+                || ["대학생", "재학생", "학자금", "학생할인", "등록금", "기숙사"]
+                    .iter()
+                    .any(|w| title.contains(w))
+            {
+                Some("학생 혜택")
+            } else {
+                None
+            }
+        }
+        StudyFocus::ExamCosts => {
+            let (ko, en) = match intent.keywords.first()?.as_str() {
+                "토익" => ("토익", "toeic"),
+                "토플" => ("토플", "toefl"),
+                "오픽" => ("오픽", "opic"),
+                _ => return None,
+            };
+            let text = title
+                + " "
+                + &summary
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .collect::<String>()
+                    .to_lowercase();
+            let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
+            // TOEIC Speaking has separate fees. A passing
+            // score for a job or award does not identify a covered exam.
+            let subject = text
+                .replace("토익스피킹", "")
+                .replace("toeicspeaking", "")
+                .replace("토익스픽", "");
+            let named = (subject.contains(ko) || subject.contains(en))
+                && !(ko == "오픽" && subject.contains("topic") && !subject.contains(ko))
+                && !text.contains(&format!("{ko}제외"))
+                && !has(&[
+                    "점이상",
+                    "점이하",
+                    "가산점",
+                    "우대사항",
+                    "어학능력소지자",
+                    "기준점수",
+                ]);
+            if !named && has(&[ko, en]) {
+                return None;
+            }
+            if !named
+                && (!has(&["어학", "공인영어", "외국어"])
+                    || has(&[
+                        "토익", "toeic", "토플", "toefl", "오픽", "opic", "텝스", "teps",
+                    ]))
+            {
+                return None;
+            }
+            if has(&[
+                "응시료",
+                "응시비",
+                "접수비",
+                "시험비",
+                "응시수수료",
+                "응시지원금",
+            ]) && !has(&["응시료제외", "응시료미지원", "응시료본인부담"])
+            {
+                Some(if named {
+                    "응시료"
+                } else {
+                    "응시료 · 대상 시험 확인"
+                })
+            } else if named
+                && has(&[
+                    "수강료",
+                    "인강",
+                    "강의",
+                    "강좌",
+                    "특강",
+                    "교재",
+                    "학습비",
+                    "교육비",
+                ])
+                && !has(&["채용", "어학성적소지자"])
+            {
+                Some("강의·교재")
+            } else {
+                None
+            }
+        }
+    }
 }
 
 /// The topic words a search is reranked against: its keywords and the
@@ -786,7 +906,13 @@ fn filter_candidates(
         }) {
             *pool_fields.entry(field.0).or_default() += 1;
         }
-        let topic = if fields.is_empty() {
+        let study_group = study_group(intent, &item, summary);
+        let topic = if intent.study_focus.is_some() {
+            if study_group.is_none() || deadline_days.is_some_and(|d| d < 0) {
+                continue;
+            }
+            Some(TopicMatch::Title)
+        } else if fields.is_empty() {
             None
         } else {
             match topic_match(&fields, &soft, &item, summary) {
@@ -795,8 +921,28 @@ fn filter_candidates(
             }
         };
         let item_id = item.program_id;
+        let (direct_title_matches, expense_in_title) =
+            if intent.study_focus.is_some() || matched_keywords.is_empty() {
+                (0, false)
+            } else {
+                let title = item
+                    .title
+                    .split_whitespace()
+                    .collect::<String>()
+                    .to_lowercase();
+                let direct = matched_keywords
+                    .iter()
+                    .filter(|k| k.chars().count() >= 2 && title.contains(k.as_str()));
+                let expense = direct
+                    .clone()
+                    .any(|k| k.chars().count() >= 3 && k.ends_with(['비', '료']));
+                (direct.count(), expense)
+            };
         results.push(SearchResult {
             item,
+            direct_title_matches,
+            expense_in_title,
+            study_group,
             matched_keywords,
             youth_fit_label: verdict
                 .filter(|_| requested_only)
@@ -835,11 +981,30 @@ fn filter_candidates(
             r.topic_match,
             !r.outside_region.is_empty(),
             !r.local,
+            !r.expense_in_title,
+            std::cmp::Reverse(r.direct_title_matches),
             std::cmp::Reverse(r.matched_keywords.len()),
             r.youth_fit_label.is_some(),
             if by_deadline { r.deadline_days } else { None },
         )
     });
+    if intent.study_focus == Some(mazimi_core::agent::StudyFocus::ExamCosts) {
+        // Two feeds can carry the same local award. Only collapse a shared
+        // record URL and title, never two similar offers from different cities.
+        let mut seen = std::collections::HashSet::new();
+        results.retain(|r| {
+            let Some(url) = r.item.official_url.as_deref() else {
+                return true;
+            };
+            if !(url.contains("svcId=")
+                || url.contains("/rcvfvrSvc/dtlEx/")
+                || url.contains("/ythPlcyDetail/"))
+            {
+                return true;
+            }
+            seen.insert((r.item.title.clone(), url.to_owned(), r.study_group))
+        });
+    }
     if !fields.is_empty() {
         let on_topic = results
             .iter()
@@ -879,7 +1044,30 @@ fn filter_candidates(
             nearest,
         });
     }
-    if let Some((relevance, query, words)) = rerank {
+    // The generic embedding floor is for a single topic. Preserve both
+    // halves of a mixed search within the same region and eligibility tier.
+    if intent.study_focus.is_some() {
+        let uncertain = |r: &SearchResult| r.study_group == Some("응시료 · 대상 시험 확인");
+        results.sort_by_key(|r| {
+            (
+                !r.outside_region.is_empty(),
+                r.youth_fit_label.is_some(),
+                uncertain(r),
+            )
+        });
+        if let Some(first) = results.first() {
+            if let Some(index) = results.iter().position(|r| {
+                r.study_group != first.study_group
+                    && !uncertain(r)
+                    && r.outside_region == first.outside_region
+                    && r.youth_fit_label == first.youth_fit_label
+                    && r.amount_unread == first.amount_unread
+                    && r.item.eligibility_status == first.item.eligibility_status
+            }) {
+                results[1..=index].rotate_right(1);
+            }
+        }
+    } else if let Some((relevance, query, words)) = rerank {
         // Tiers: the rules' topic groups, in their order.
         let mut tier = 0u8;
         let candidates: Vec<crate::services::relevance::Candidate<'_>> = results
@@ -907,7 +1095,7 @@ fn filter_candidates(
         results = order.into_iter().filter_map(|i| slots[i].take()).collect();
     }
     // Words of the question's own no listed row matches (a field search).
-    if !words_only {
+    if !words_only && intent.study_focus.is_none() {
         response.unmatched_words = asked_words
             .into_iter()
             .filter(|(word, forms)| {
@@ -997,6 +1185,46 @@ mod tests {
             .iter()
             .map(|r| r.item.title.as_str())
             .collect()
+    }
+
+    #[test]
+    fn direct_title_words_beat_broad_synonyms_and_false_substrings() {
+        let rows = |field: &str, word: &str, a: &str, b: &str| {
+            search_rows(
+                mazimi_core::agent::SearchArgs {
+                    fields: vec![field.into()],
+                    keywords: vec![word.into()],
+                    ..Default::default()
+                },
+                vec![titled(a, None), titled(b, None)],
+            )
+        };
+        let care = search_rows(
+            mazimi_core::agent::SearchArgs {
+                keywords: vec!["거동".into(), "간병비".into()],
+                ..Default::default()
+            },
+            vec![
+                titled("거동불편 어르신 식사배달", None),
+                titled("간병비 지급", None),
+            ],
+        );
+        assert_eq!(titles(&care)[0], "간병비 지급");
+        let bus = rows("living", "버스", "커피 멤버스 적립", "시내버스 환급");
+        assert_eq!(titles(&bus), ["시내버스 환급"]);
+        let rent = rows("housing", "월세", "주거안전 지원", "청년 월세 지원");
+        assert_eq!(titles(&rent)[0], "청년 월세 지원");
+        let books = search_rows(
+            mazimi_core::agent::SearchArgs {
+                keywords: vec!["책".into()],
+                ..Default::default()
+            },
+            vec![
+                titled("청년 정책 지원", None),
+                titled("청소년 도서 구입비", None),
+            ],
+        );
+        assert_eq!(titles(&books), ["청소년 도서 구입비"]);
     }
 
     /// QA B3: a word no row has (a leftover ending, "맞으") no longer
@@ -1115,6 +1343,100 @@ mod tests {
             once_amounts: HashMap::new(),
         };
         filter_candidates(empty(intent::from_parts(&args)), candidates, None)
+    }
+
+    #[test]
+    fn cost_support_is_not_a_score_requirement() {
+        let found = search_meta(
+            mazimi_core::agent::SearchArgs {
+                study_focus: Some(mazimi_core::agent::StudyFocus::ExamCosts),
+                fields: vec!["education".into()],
+                keywords: vec!["토익".into()],
+                ..Default::default()
+            },
+            vec![
+                (titled("청년 채용 교육비", None), Some("토익 750점 이상")),
+                (titled("어학시험 응시료 지원", None), None),
+                (titled("토플 어학시험 응시료 지원", None), None),
+                (titled("토익스피킹 응시료 지원", None), None),
+                (titled("시험비 지원", None), Some("토익 700점 이상 채용자")),
+                (
+                    titled("온실가스 교육비 지원", None),
+                    Some("어학능력 소지자(TOEIC 등)"),
+                ),
+                (
+                    titled("자격시험 지원", Some("employment")),
+                    Some("TOEIC 응시료 지원"),
+                ),
+                (titled("토익 응시비 지원", None), None),
+                (titled("온라인 토익 무료 강의", None), None),
+                (
+                    titled("청년 취업 역량 강화", None),
+                    Some("면접대비반, 토익특강"),
+                ),
+            ],
+        );
+        let groups: Vec<_> = found.results.iter().filter_map(|r| r.study_group).collect();
+        // Mix the top two, then respect the normal relevance order.
+        assert_eq!(groups.len(), 5);
+        assert_eq!(&groups[..2], ["응시료", "강의·교재"]);
+        assert_eq!(groups.last(), Some(&"응시료 · 대상 시험 확인"));
+        let mut matches: Vec<_> = found
+            .results
+            .iter()
+            .map(|r| (r.item.title.as_str(), r.study_group.unwrap()))
+            .collect();
+        matches.sort();
+        let mut expected = vec![
+            ("자격시험 지원", "응시료"),
+            ("토익 응시비 지원", "응시료"),
+            ("온라인 토익 무료 강의", "강의·교재"),
+            ("청년 취업 역량 강화", "강의·교재"),
+            ("어학시험 응시료 지원", "응시료 · 대상 시험 확인"),
+        ];
+        expected.sort();
+        assert_eq!(matches, expected);
+    }
+
+    #[test]
+    fn exam_support_collapses_an_identical_record_but_keeps_other_regions() {
+        let args = mazimi_core::agent::SearchArgs {
+            study_focus: Some(mazimi_core::agent::StudyFocus::ExamCosts),
+            fields: vec!["education".into()],
+            keywords: vec!["토익".into()],
+            ..Default::default()
+        };
+        let row = |id| {
+            let mut r = titled("토익 응시료 지원", None);
+            r.official_url = Some(format!("https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{id}"));
+            (r, None)
+        };
+        let found = search_meta(args, vec![row(12), row(12), row(13)]);
+        assert_eq!(found.results.len(), 2);
+        assert_ne!(
+            found.results[0].item.official_url,
+            found.results[1].item.official_url
+        );
+    }
+
+    #[test]
+    fn student_search_mixes_categories_and_omits_unrelated_education() {
+        let found = search_meta(
+            mazimi_core::agent::SearchArgs {
+                study_focus: Some(mazimi_core::agent::StudyFocus::StudentBenefits),
+                fields: vec!["education".into()],
+                keywords: vec!["장학금".into()],
+                ..Default::default()
+            },
+            vec![
+                (titled("학기 장학금", None), None),
+                (titled("성적 장학금", None), None),
+                (titled("청년 취업 교육", Some("education")), None),
+                (titled("대학생 교통 할인", Some("transport")), None),
+            ],
+        );
+        let groups: Vec<_> = found.results.iter().filter_map(|r| r.study_group).collect();
+        assert_eq!(groups, ["장학금", "학생 혜택", "장학금"]);
     }
 
     /// PR #20 review H2: "the earliest" is the earliest row that answers the

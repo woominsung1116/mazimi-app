@@ -106,6 +106,68 @@ impl GateMetrics {
 /// found.
 const LANE_SQL: &str = "COALESCE(parent.kind, dr.kind)";
 
+/// Live inventory for an operator, not an automatic publication decision.
+/// Count redemption brands once across issuers. A sponsor-only association
+/// does not make a brand a place a user can redeem an offer.
+pub async fn supply(pool: &PgPool) -> Result<Value, sqlx::Error> {
+    let opted_out = super::lifecycle::OPTED_OUT_SQL
+        .replace("$1", "dr.domain_id")
+        .replace("$2", "x.redeem_brand_id")
+        .replace("$3", "dr.grantor_brand_id");
+    sqlx::query_scalar(&format!(
+        "WITH visible AS (
+           SELECT id FROM current_programs WHERE program_type = 'corporate_benefit'
+         ), redeemable AS (
+           SELECT DISTINCT pb.brand_id FROM visible v JOIN program_brands pb ON pb.program_id = v.id
+           JOIN brands b ON b.id = pb.brand_id AND b.is_active
+           WHERE pb.relationship_type = 'redeemable_at'
+         ), held AS (
+           SELECT h.hold_reason, count(DISTINCT h.program_id) AS n
+           FROM program_source_holds h JOIN programs p ON p.id = h.program_id
+           WHERE h.resolved_at IS NULL AND p.retired_at IS NULL AND p.program_type = 'corporate_benefit'
+           GROUP BY h.hold_reason
+         ), observed AS (
+           SELECT dr.id AS door_id, issuer.name AS issuer, x.redeem_brand_id, b.name,
+                  dr.ground_truth_checked_at IS NULL AS needs_ground_truth,
+                  d.terms_review_outcome, r.brand_id IS NULL AS new_brand,
+                  x.sightings >= 2 AND x.rereads > 0 AND x.rereads = x.rereads_identical
+                    AND x.last_seen_at - x.first_seen_at >= make_interval(secs => $1) AS repeated
+           FROM corporate_door_offers x JOIN corporate_doors dr ON dr.id = x.door_id
+           JOIN benefit_source_domains d ON d.id = dr.domain_id
+           JOIN brands b ON b.id = x.redeem_brand_id AND b.is_active
+           JOIN brands issuer ON issuer.id = dr.grantor_brand_id AND issuer.is_active
+           LEFT JOIN redeemable r ON r.brand_id = b.id
+           WHERE dr.kind = 'hub_rows' AND dr.state = 'active' AND x.status = 'observed'
+             AND x.issuer_brand_id = dr.grantor_brand_id
+             AND x.missing_since IS NULL AND x.last_seen_at > now() - interval '48 hours'
+             AND (x.starts_on IS NULL OR x.starts_on <= (now() AT TIME ZONE 'Asia/Seoul')::date)
+             AND (x.ends_on IS NULL OR x.ends_on >= (now() AT TIME ZONE 'Asia/Seoul')::date)
+             AND {policy} AND {terms} AND NOT ({opted_out})
+             AND NOT EXISTS (SELECT 1 FROM corporate_benefit_identities i
+                 WHERE i.issuer_brand_id = x.issuer_brand_id AND i.redeem_brand_id = b.id
+                   AND i.value_kind = x.value_kind)
+         ), hubs AS (
+           SELECT door_id, issuer, terms_review_outcome, needs_ground_truth, count(*) AS observations,
+                  count(*) FILTER (WHERE repeated) AS identical_rereads,
+                  COALESCE(jsonb_agg(DISTINCT name ORDER BY name) FILTER (WHERE new_brand), '[]') AS new_brands
+           FROM observed GROUP BY door_id, issuer, terms_review_outcome, needs_ground_truth
+         )
+         SELECT jsonb_build_object(
+           'visible_programs', (SELECT count(*) FROM visible),
+           'redeemable_brands', (SELECT count(*) FROM redeemable),
+           'holds_by_reason', COALESCE((SELECT jsonb_object_agg(hold_reason,n) FROM held), '{{}}'),
+           'review_only', true,
+           'observations', (SELECT count(*) FROM observed),
+           'new_redeemable_brands', (SELECT count(DISTINCT redeem_brand_id) FROM observed WHERE new_brand),
+           'hubs', COALESCE((SELECT jsonb_agg(h ORDER BY issuer,door_id) FROM hubs h), '[]'))",
+        policy = crate::corporate_auto::policy::DOMAIN_POLICY_SQL,
+        terms = super::HUB_TERMS_ALLOWED_SQL,
+    ))
+    .bind(super::lifecycle::STABLE_AFTER.num_seconds() as f64)
+    .fetch_one(pool)
+    .await
+}
+
 pub async fn collect(pool: &PgPool, days: i32) -> Result<GateMetrics> {
     let mut m = GateMetrics {
         window_days: days,

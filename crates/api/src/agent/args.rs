@@ -280,11 +280,18 @@ fn clean_keyword(candidate: &str, goal: &str, goal_compact: &str) -> Option<Stri
         .iter()
         .find_map(|g| keyword.strip_suffix(g).filter(|s| s.chars().count() >= 2))
         .unwrap_or(keyword);
+    let keyword = keyword
+        .strip_suffix("할")
+        .filter(|s| s.chars().count() >= 2 && !mazimi_core::categories::fields_named(s).is_empty())
+        .unwrap_or(keyword);
     let keep = !keyword.is_empty()
         && keyword.chars().count() <= MAX_KEYWORD_CHARS
         && storable_keyword(keyword, goal)
         && goal_compact.contains(keyword)
-        && !keyword.ends_with(NON_NOUN_ENDINGS)
+        && (!keyword.ends_with(NON_NOUN_ENDINGS)
+            || mazimi_core::categories::fields_named(keyword)
+                .iter()
+                .any(|f| mazimi_core::categories::field_cues_in(f, keyword).contains(&keyword)))
         && !GENERIC_KEYWORDS.contains(&keyword)
         && !is_stop_keyword(keyword)
         && !VERB_FRAGMENTS.iter().any(|f| keyword.contains(f))
@@ -321,9 +328,23 @@ pub(crate) fn keywords<'a>(
                 out.push(keyword);
             }
         }
-        if out.len() == MAX_KEYWORDS {
-            break;
-        }
+    }
+    // Prefer catalogue topics and expense nouns over an introductory
+    // phrase when the planner can store only three words. Keep their order.
+    if out.len() > MAX_KEYWORDS {
+        let mut ranked: Vec<_> = out.into_iter().enumerate().collect();
+        ranked.sort_by_key(|(_, word)| {
+            if word.ends_with(['비', '료', '금']) {
+                0
+            } else if !mazimi_core::categories::fields_named(word).is_empty() {
+                1
+            } else {
+                2
+            }
+        });
+        ranked.truncate(MAX_KEYWORDS);
+        ranked.sort_by_key(|(i, _)| *i);
+        out = ranked.into_iter().map(|(_, word)| word).collect();
     }
     out
 }
@@ -379,10 +400,13 @@ fn parse(goal: &str) -> SearchArgs {
             .any(|w| w == "graduate" || w == "graduates" || w == "graduated")
         {
             Some("graduated")
-        } else if words
-            .iter()
-            .any(|w| w.starts_with("다니") || w.starts_with("다녀"))
-        {
+        } else if words.windows(2).any(|pair| {
+            let site = text::stem(&pair[0]);
+            (site.contains("학교")
+                || site.contains("대학")
+                || (site.ends_with('대') && !site.ends_with("군대") && !site.ends_with("부대")))
+                && (pair[1].starts_with("다니") || pair[1].starts_with("다녀"))
+        }) {
             // "학교 다니면서": attending school, said as a verb.
             Some("enrolled")
         } else {
@@ -390,6 +414,7 @@ fn parse(goal: &str) -> SearchArgs {
         }
     });
     SearchArgs {
+        study_focus: None,
         region: parsed.region.map(str::to_owned),
         enrollment_status: enrollment.map(str::to_owned),
         program_types: PROGRAM_TYPES
@@ -461,6 +486,9 @@ fn topics(goal: &str) -> Vec<(Vec<String>, Vec<String>)> {
 /// other topic's field covers are shared. One search when the goal names
 /// one topic, or when the search's topics are not exactly the goal's words'.
 pub(crate) fn split_topics(args: &SearchArgs, goal: &str) -> Vec<SearchArgs> {
+    if args.study_focus.is_some() {
+        return vec![args.clone()];
+    }
     let topics = topics(goal);
     let same = |mine: &[String], theirs: Vec<&String>| {
         mine.len() == theirs.len() && theirs.iter().all(|x| mine.contains(x))
@@ -688,6 +716,12 @@ pub(crate) fn search(goal: &str, keep_keywords: bool) -> SearchArgs {
     search_read(&Goal::read(goal), keep_keywords)
 }
 
+/// Only a whole, positive read request may take this path. The parser is
+/// shared with standalone benefit search. Refusals are checked by the caller.
+pub(crate) fn discovery(goal: &str) -> Option<SearchArgs> {
+    intent::discovery(goal)
+}
+
 /// A goal as the arguments read it: spaced, and without its exclusions
 /// (`intent::exclusions`), computed once at the entry. Every leaf (filters,
 /// fields, the parser's and the model's keywords) reads `cleaned`; the
@@ -715,7 +749,12 @@ fn search_read(goal: &Goal, keep_keywords: bool) -> SearchArgs {
         .iter()
         .map(|r| (*r).to_owned())
         .collect();
-    if keep_keywords {
+    if let Some(focus) = goal.parsed.study_focus {
+        args.study_focus = Some(focus);
+        args.fields = goal.parsed.fields.iter().map(|v| (*v).to_owned()).collect();
+        args.program_types.clear();
+        args.keywords = goal.parsed.keywords.clone();
+    } else if keep_keywords {
         args.keywords = keywords(
             goal.parsed.keywords.iter().map(String::as_str),
             &goal.cleaned,
@@ -733,7 +772,7 @@ pub(crate) fn search_with_model_keywords<'a>(
     let goal = Goal::read(goal);
     let mut args = search_read(&goal, true);
     let from_model = keywords(model_keywords, &goal.cleaned);
-    if !from_model.is_empty() {
+    if args.study_focus.is_none() && !from_model.is_empty() {
         args.keywords = from_model;
     }
     args
@@ -1104,6 +1143,36 @@ pub(crate) fn profile_patch(goal: &str) -> Option<ProfilePatchArgs> {
 #[cfg(test)]
 mod tests {
 
+    #[test]
+    fn recommendation_requests_keep_their_scope_and_exclude_unrelated_actions() {
+        use mazimi_core::agent::StudyFocus;
+        for goal in [
+            "추천해줘",
+            "나에게 맞는 혜택을 추천해주세요",
+            "내 조건에 맞는 지원금 추천 부탁해",
+        ] {
+            assert_eq!(discovery(goal), Some(SearchArgs::default()), "{goal}");
+        }
+        let exam = discovery("서울에서 TOEIC을 가장 저렴하게 공부하고 싶어요").unwrap();
+        assert_eq!(exam.study_focus, Some(StudyFocus::ExamCosts));
+        assert_eq!(exam.region.as_deref(), Some("seoul"));
+        assert_eq!(exam.keywords, ["토익"]);
+        let mixed = discovery("이번 학기에 장학금이랑 다른 혜택도 같이 찾아줘").unwrap();
+        assert_eq!(mixed.study_focus, Some(StudyFocus::StudentBenefits));
+        assert!(mixed.program_types.is_empty());
+        for goal in [
+            "토익 말고 토플",
+            "토익 신청 결제해줘",
+            "장학금만 찾아줘",
+            "친구에게 맞는 혜택 추천해줘",
+            "가장 싼 상품 구매해줘",
+            "토익 800점이 장학금 조건이야?",
+            "추천해줘 그리고 신청도 해줘",
+        ] {
+            assert!(discovery(goal).is_none(), "{goal}");
+        }
+    }
+
     /// QA B6: two topics joined are two searches; one topic stays one.
     /// Audit M6: an amount bound is a structured filter, never keywords.
     #[test]
@@ -1361,6 +1430,22 @@ mod tests {
         ] {
             assert_eq!(without_fields(search(goal, true)), expected, "{goal}");
         }
+    }
+
+    #[test]
+    fn late_topics_survive_the_keyword_limit() {
+        assert_eq!(parse("군대 다녀온 뒤 취업 지원").enrollment_status, None);
+        assert_eq!(
+            keywords(["이력서", "사진"], "이력서 사진"),
+            ["이력서", "사진"]
+        );
+        assert_eq!(parse("직장 다니면서 교육 지원").enrollment_status, None);
+        let words = keywords(
+            ["가족", "여러", "곳에서", "임차료", "심리상담"],
+            "가족 여러 곳에서 임차료 심리상담",
+        );
+        assert!(words.contains(&"임차료".into()) && words.contains(&"심리상담".into()));
+        assert_eq!(keywords(["저축할"], "저축할 때"), ["저축"]);
     }
 
     #[test]

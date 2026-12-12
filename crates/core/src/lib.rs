@@ -11,6 +11,68 @@ pub mod categories;
 pub mod condition_review;
 pub mod config;
 pub mod corporate_categories;
+
+/// Short-lived product price/stock events have no place in the benefit feed.
+/// A membership may still explicitly exclude those products.
+pub fn is_flash_sale(text: &str) -> bool {
+    let compact: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    [
+        "오늘의특가",
+        "오늘만특가",
+        "오늘특가",
+        "타임딜",
+        "타임세일",
+        "번개딜",
+        "실시간특가",
+        "실시간재고",
+        "최저가상품",
+        "flashdeal",
+        "flashsale",
+        "오특상품",
+    ]
+    .iter()
+    .any(|key| {
+        compact.match_indices(key).any(|(pos, m)| {
+            let tail = &compact[pos + m.len()..];
+            ![
+                "상품제외",
+                "제품제외",
+                "제외",
+                "는제외",
+                "상품은제외",
+                "적립제외",
+                "상품적립제외",
+                "적용불가",
+            ]
+            .iter()
+            .any(|s| tail.starts_with(s))
+        })
+    })
+}
+
+#[test]
+fn sale_exclusions_do_not_hide_a_real_membership() {
+    for sale in [
+        "오늘의 특가 립밤",
+        "한정 수량 타임딜",
+        "FLASH SALE 50%",
+        "실시간 재고 확인",
+        "오특 상품 30% 할인",
+    ] {
+        assert!(is_flash_sale(sale));
+    }
+    for benefit in [
+        "학생 특가 정기권",
+        "회원 결제시 2% 적립 (타임딜 상품 제외)",
+        "응시료 50% 지원",
+    ] {
+        assert!(!is_flash_sale(benefit));
+    }
+}
 pub mod database;
 pub mod display_text;
 pub mod districts;
@@ -25,6 +87,7 @@ pub mod notice_dates;
 pub mod official_page;
 pub mod privacy_policy;
 pub mod rule_engine;
+pub mod scholarship;
 pub mod sensitive_digits;
 pub mod source_policy;
 pub mod structural;

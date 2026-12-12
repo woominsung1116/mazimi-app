@@ -217,13 +217,26 @@ pub fn search_lines(
         return Vec::new();
     };
     let data = &last.data;
+    let mut lines: Vec<String> = Vec::new();
+    if data["intent"]["study_focus"] == "exam_costs" && data["intent"]["keywords"][0] == "토익" {
+        lines.push("먼저 ETS의 무료 듣기·읽기 샘플 문제를 풀어 보고, 부족한 유형만 강의나 교재로 보완해 보세요.".into());
+    }
     if data["required_profile_fields"]
         .as_array()
         .is_some_and(|f| !f.is_empty())
     {
-        return vec!["혜택을 찾으려면 프로필에 출생연도와 거주 지역이 필요해요.".into()];
+        lines.push("혜택을 찾으려면 프로필에 출생연도와 거주 지역이 필요해요.".into());
+        return lines;
     }
-    let mut lines: Vec<String> = Vec::new();
+    match data["intent"]["study_focus"].as_str() {
+        Some("exam_costs") => {
+            lines.push("응시료는 접수 전에 대상 시험과 지원 한도, 신청 시기를 확인하세요. 강의·교재비는 별도라서 최저가와 실제 부담액은 확인이 필요해요.".into());
+        }
+        Some("student_benefits") => {
+            lines.push("장학금과 학생 혜택을 함께 찾아봤어요. 학교마다 학기와 접수 일정이 달라 공고에서 해당 학기를 확인해 주세요.".into());
+        }
+        _ => {}
+    }
     let rows: Vec<&Value> = data["results"].as_array().into_iter().flatten().collect();
     let topic = &data["topic"];
     let labels = strings(topic, "labels").join("·");
@@ -278,7 +291,7 @@ pub fn search_lines(
         // The question's own words no listed row matches: said first, so the
         // field's rows never read as a match for them (PR #20 review H3).
         let unmatched = strings(data, "unmatched_words");
-        if !unmatched.is_empty() {
+        if !unmatched.is_empty() && data["intent"]["study_focus"].is_null() {
             let quoted: Vec<String> = unmatched.iter().map(|w| format!("‘{w}’")).collect();
             lines.push(format!(
                 "{}{} 직접 맞는 혜택은 찾지 못해 {} 분야 혜택을 보여 드려요.",
@@ -297,7 +310,17 @@ pub fn search_lines(
     let blocks: Vec<&str> = shown.iter().map(|(_, block)| block.as_str()).collect();
     let (rows_shown, shared) = hoist_shared(&blocks);
     for (i, block) in rows_shown.iter().enumerate() {
-        lines.push(format!("{}. {block}", i + 1));
+        let label = match shown[i].0["study_group"].as_str() {
+            Some(
+                group @ ("장학금"
+                | "학생 혜택"
+                | "응시료"
+                | "강의·교재"
+                | "응시료 · 대상 시험 확인"),
+            ) => format!("[{group}] "),
+            _ => String::new(),
+        };
+        lines.push(format!("{}. {label}{block}", i + 1));
     }
     // No parsed deadline: mazimi holds none, which says nothing about the
     // notice (PR #20 review M2). Said with the rows' shared sentences, once.
@@ -995,6 +1018,26 @@ mod tests {
             json!({"results": rows, "topic": topic, "region_label": "부산",
                 "intent": {}, "args": {"fields": ["housing"]}, "total_candidates": 2}),
         )
+    }
+
+    #[test]
+    fn exam_support_distinguishes_unconfirmed_fees_from_learning_costs() {
+        let mut s = search(
+            json!([
+                {"program_id": Uuid::new_v4(),"title":"어학시험 지원","study_group":"응시료 · 대상 시험 확인"},
+                {"program_id": Uuid::new_v4(),"title":"토익 인강","study_group":"강의·교재"}
+            ]),
+            Value::Null,
+        );
+        s.data["intent"]["study_focus"] = json!("exam_costs");
+        let text = search_lines(&[&s], &HashMap::new(), "").join(" ");
+        for phrase in [
+            "[응시료 · 대상 시험 확인]",
+            "[강의·교재]",
+            "최저가와 실제 부담액은 확인이 필요",
+        ] {
+            assert!(text.contains(phrase), "{text}");
+        }
     }
 
     /// Round 2 (code L-9): a length or an implicit window is said as a

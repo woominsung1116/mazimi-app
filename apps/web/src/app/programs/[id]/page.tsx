@@ -79,7 +79,17 @@ export default function ProgramDetailPage() {
   // "공식 안내 원문": a corporate offer's passage stays verbatim, never split or cleaned.
   const summaryLines = isCorporate ? (program.summary?.trim() ? [program.summary.trim()] : []) : displayLines(program.summary_lines, program.summary_display, program.summary);
   const officialPageUrl = isCorporate ? safeHttpsUrl(program.official_url) : null;
-  const noticeUrl = safeHttpsUrl(program.official_url);
+  const notice = program.application_policy?.notice_destination;
+  const noticeUrl = safeDestinationUrl(notice);
+  const lines = program.application_procedure?.lines ?? [];
+  const roundPeriod = lines.find(line => line.source === "reviewed_period")?.value;
+  const extraLinks = lines.flatMap(line => {
+    const url = safeHttpsUrl(line.url);
+    if (!url || !["reviewed_notice", "platform_detail"].includes(line.source)) return [];
+    return [{ url, label: line.source === "reviewed_notice" ? line.value : line.label }];
+  });
+  const criteria = program.benefit_conditions_lines ?? [];
+  const screening = program.source_type === "scholarship" ? displayLines(null, null, program.screening_method ?? null) : [];
   const deadline = effectiveDeadline(program);
   const deadlineDate = deadline ? formatDeadlineDate(deadline) : null;
   const resources = program.application_policy?.resources;
@@ -171,6 +181,18 @@ export default function ProgramDetailPage() {
           </div>
         )}
 
+        {criteria.length > 0 && <section className="mb-6 rounded-xl bg-white p-5">
+          <h2 className="mb-2 font-semibold">자격 조건</h2>
+          <ul className="list-disc space-y-2 pl-5 text-sm text-gray-600">
+            {criteria.map((item, i) => <li key={i}>{item}</li>)}
+          </ul>
+        </section>}
+        {screening.length > 0 && <section className="mb-6 rounded-xl bg-white p-5">
+          <h2 className="mb-2 font-semibold">선발 절차</h2>
+          <ol className="list-decimal space-y-2 pl-5 text-sm text-gray-600">
+            {screening.map((item, i) => <li key={i}>{item}</li>)}
+          </ol>
+        </section>}
         {/* Deadline: the earliest end date (application, notice or validity) */}
         {deadlineDate && (
           <div className="rounded-xl bg-white p-5 shadow-sm border border-gray-100 mb-6">
@@ -178,7 +200,7 @@ export default function ProgramDetailPage() {
               신청 기한
             </h2>
             <p className="text-sm text-gray-600">
-              {deadlineDate}
+              {roundPeriod ?? deadlineDate}
             </p>
           </div>
         )}
@@ -189,11 +211,15 @@ export default function ProgramDetailPage() {
           {noticeUrl && (
             <>
               {" · "}
-              <a href={noticeUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-teal-700 underline">공식 공고 보기</a>
+              <a href={noticeUrl} target="_blank" rel="noopener noreferrer" className="font-medium text-teal-700 underline">{notice?.kind === "portal" ? "기관 홈페이지에서 찾기" : "공식 공고 보기"}</a>
             </>
           )}
         </p>
 
+        {extraLinks.map(link => <a key={link.url} href={link.url} target="_blank" rel="noopener noreferrer"
+          className="mb-3 block rounded-xl border border-teal-600 p-3 text-center text-sm font-semibold text-teal-700">{link.label}</a>)}
+        {!extraLinks.length && !noticeUrl && !destinationUrl && !officialPageUrl &&
+          <p className="mb-6 text-sm text-gray-600">확인된 공고 링크가 없어요. 운영 기관에 문의해 주세요.</p>}
         {/* Only what the person can act on: no pipeline status */}
         {resources && (resources.notice || resources.templates.length > 0) && <OfficialResources resources={resources} />}
 

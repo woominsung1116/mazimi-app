@@ -1,0 +1,334 @@
+//! Display-only supplement to the brief list summary. Only documented public
+//! fields are allowed. None of this text establishes personal eligibility.
+use super::application_destination;
+use chrono::{Datelike, Utc};
+use mazimi_core::{display_text, models::Program, scholarship};
+use std::sync::LazyLock;
+
+fn past_year_only(text: &str, current_year: i32) -> bool {
+    static YEAR: LazyLock<regex::Regex> =
+        LazyLock::new(|| regex::Regex::new("20[0-9]{2}").unwrap());
+    YEAR.find_iter(text)
+        .filter_map(|m| m.as_str().parse::<i32>().ok())
+        .max()
+        .is_some_and(|year| year < current_year)
+}
+
+fn add(lines: &mut Vec<String>, label: &str, value: Option<&str>) {
+    let Some(value) = value.filter(|s| s.len() <= 24000) else {
+        return;
+    };
+    for item in display_text::normalize(Some(value)).lines {
+        let suffix = format!(" · {item}");
+        if matches!(
+            item.replace(' ', "").as_str(),
+            "" | "해당없음"
+                | "없음"
+                | "미정"
+                | "기타"
+                | "기관확인필요"
+                | "자세한사항은홈페이지참고"
+                | "null"
+                | "홈페이지참고"
+                | "첨부파일참고"
+                | "자세한사항은첨부파일또는홈페이지참고"
+        ) || lines
+            .iter()
+            .any(|line| line == &item || line.ends_with(&suffix))
+        {
+            continue;
+        }
+        lines.push(if label.is_empty() {
+            item
+        } else {
+            format!("{label} · {item}")
+        });
+    }
+}
+
+pub fn old_schedule(p: &Program, year: i32) -> bool {
+    if p.effective_deadline().is_some() {
+        return false;
+    }
+    let key = match p.source_type.as_str() {
+        "gov_benefits" => "신청기한",
+        "youth_center" => "aplyYmd",
+        _ => return false,
+    };
+    p.raw_payload
+        .as_ref()
+        .and_then(|r| r.get(key))
+        .and_then(|s| s.as_str())
+        .is_some_and(|s| past_year_only(s, year))
+}
+
+pub fn schedule_note(p: &Program) -> Option<&'static str> {
+    if p.program_type == "corporate_benefit" {
+        return None;
+    }
+    if old_schedule(p, mazimi_core::seoul_date(Utc::now()).year()) {
+        return Some(
+            "이전 연도 신청 일정만 확인돼요. 올해 모집 여부와 기한을 운영 기관에 확인하세요.",
+        );
+    }
+    if let Some(round) = scholarship::for_program(p) {
+        return Some(&round.period);
+    }
+    static INDICATOR: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"추천|\s내부\s*마감|기관별|학교별|별도\s*마감").unwrap()
+    });
+    let raw = p.raw_payload.as_ref().unwrap_or(&serde_json::Value::Null);
+    let cues = [
+        p.application_method.as_deref(),
+        raw["추천필요여부 상세내용"].as_str(),
+        raw["detail"]["신청방법"].as_str(),
+        raw["신청기한"].as_str(),
+        raw["aplyYmd"].as_str(),
+    ];
+    INDICATOR.is_match(&cues.into_iter().flatten().collect::<Vec<_>>().join(" "))
+        .then_some("학교나 기관의 추천을 거쳐야 한다면 공고 마감 전에 내부 접수가 끝날 수 있어요. 담당 부서에 먼저 확인하세요.")
+}
+
+pub fn can_recommend(p: &Program, now: chrono::DateTime<Utc>) -> bool {
+    p.is_currently_available(now)
+        && !(p.program_type == "corporate_benefit" && mazimi_core::is_flash_sale(&p.title))
+        && !old_schedule(p, mazimi_core::seoul_date(now).year())
+        && scholarship::for_program(p)
+            .and_then(|round| round.limit(p.application_end_at))
+            .is_none_or(|end| end > now)
+}
+
+/// Apply only verified changes to the current in-memory record. Run after
+/// loading signed evidence, before building a response or a checklist.
+pub(crate) fn apply_guide(p: &mut Program) {
+    if p.source_type != "scholarship" || p.program_type != "scholarship" {
+        return;
+    }
+    if let Some(round) = scholarship::for_program(p) {
+        p.application_end_at = round.limit(p.application_end_at);
+        p.application_method = Some(round.method.clone());
+    }
+    if p.screening_method.is_none() {
+        p.screening_method = p.raw_payload.as_ref().and_then(scholarship::screening);
+    }
+    if p.summary
+        .as_deref()
+        .is_some_and(|s| scholarship::suspect_amount(p, s))
+    {
+        let valid = display_text::normalize(p.summary.as_deref())
+            .lines
+            .into_iter()
+            .filter(|line| !scholarship::suspect_amount(p, line))
+            .collect::<Vec<_>>();
+        p.summary = (!valid.is_empty()).then(|| valid.join("\n"));
+        p.benefit_amount_once = None;
+        p.benefit_amount_monthly = None;
+        p.benefit_amount_semester = None;
+    }
+}
+
+/// The second value is the condition list, kept out of the award amount.
+/// Do not mutate the stored summary or the fingerprint of any application.
+pub fn details(p: &Program, conditions: Option<&str>) -> (Option<String>, Option<String>) {
+    let original = || (p.summary.clone(), conditions.map(str::to_string));
+    if p.program_type == "corporate_benefit" {
+        return original();
+    }
+    let Some(raw) = p.raw_payload.as_ref() else {
+        return original();
+    };
+    let mut info = display_text::normalize(p.summary.as_deref()).lines;
+    let mut criteria = display_text::normalize(conditions).lines;
+    let field = |key: &str| raw.get(key).and_then(|v| v.as_str());
+    match p.source_type.as_str() {
+        "gov_benefits" => {
+            add(&mut info, "", field("지원내용"));
+            add(&mut criteria, "지원 대상", field("지원대상"));
+            add(&mut criteria, "선정 기준", field("선정기준"));
+        }
+        "youth_center" => {
+            add(&mut info, "", field("plcySprtCn"));
+            add(&mut criteria, "추가 자격", field("addAplyQlfcCndCn"));
+            add(&mut criteria, "참여 제한", field("ptcpPrpTrgtCn"));
+            add(&mut criteria, "소득 기준", field("earnEtcCn"));
+        }
+        "local_welfare" if p.summary.as_deref().map(str::trim) == Some(p.title.trim()) => {
+            for (label, key) in [
+                ("지원 방식", "srvPvsnNm"),
+                ("지원 주기", "sprtCycNm"),
+                ("신청 방법", "aplyMtdNm"),
+                ("담당 부서", "bizChrDeptNm"),
+            ] {
+                add(&mut info, label, field(key));
+            }
+        }
+        "national_welfare" => {
+            add(
+                &mut criteria,
+                "지원 대상",
+                raw["detail"]["tgtrDtlCn"].as_str(),
+            );
+            add(
+                &mut criteria,
+                "선정 기준",
+                raw["detail"]["slctCritCn"].as_str(),
+            );
+        }
+        "scholarship" if p.program_type == "scholarship" => {
+            if let Some(r) = scholarship::for_program(p) {
+                for note in &r.notes {
+                    add(&mut info, "", Some(note));
+                }
+            }
+            add(&mut info, "선발 인원", field("선발인원 상세내용"));
+            for (label, key) in [
+                ("지원 대상", "특정자격 상세내용"),
+                ("추천", "추천필요여부 상세내용"),
+                ("자격 제한", "자격제한 상세내용"),
+                ("성적", "성적기준 상세내용"),
+                ("소득", "소득기준 상세내용"),
+                ("거주 요건", "지역거주여부 상세내용"),
+            ] {
+                add(&mut criteria, label, field(key));
+            }
+        }
+        _ => return original(),
+    }
+    info.retain(|s| s.trim() != p.title.trim() && !scholarship::suspect_amount(p, s));
+    if info.is_empty() {
+        if p.source_type == "gov_benefits" {
+            add(&mut info, "지원 대상", field("지원대상"));
+        }
+        add(&mut info, "신청 방법", p.application_method.as_deref());
+        add(
+            &mut info,
+            "운영 기관",
+            field("sprvsnInstCdNm").or(p.provider_name.as_deref()),
+        );
+    }
+    if let Some(note) = schedule_note(p) {
+        if scholarship::for_program(p).is_none() {
+            info.insert(0, note.into());
+        }
+    }
+    let join = |v: Vec<String>| (!v.is_empty()).then(|| v.join("\n"));
+    (join(info), join(criteria))
+}
+
+/// Match a platform's exact public record. Cross-posts and application
+/// forms are not interchangeable with a source-platform detail.
+pub(crate) fn same_record(source: &str, id: &str, url: &str) -> bool {
+    if id.is_empty()
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric())
+        || application_destination::resolve(Some(url)).is_none()
+    {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if url.fragment().is_some()
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return false;
+    }
+    match (source, url.host_str().unwrap_or_default()) {
+        ("gov_benefits", "plus.gov.kr") => {
+            url.path() == "/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl"
+                && url.query_pairs().all(|(k, v)| match k.as_ref() {
+                    "svcId" => v == id,
+                    "svcSeq" => !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()),
+                    "bnefType" => v == "all",
+                    _ => false,
+                })
+                && url
+                    .query_pairs()
+                    .filter(|(key, _)| key == "svcId")
+                    .map(|(_, v)| v)
+                    .eq([id])
+        }
+        ("gov_benefits", "www.gov.kr") => {
+            url.query().is_none() && url.path() == format!("/portal/rcvfvrSvc/dtlEx/{id}")
+        }
+        ("youth_center", "www.youthcenter.go.kr") => {
+            url.query().is_none()
+                && url.path() == format!("/youthPolicy/ythPlcyTotalSearch/ythPlcyDetail/{id}")
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn title_only_is_replaced_with_public_details_and_unsourced_dates_block_recommendation() {
+        let mut p:Program=serde_json::from_value(serde_json::json!({
+            "id":uuid::Uuid::new_v4(),"program_type":"benefit","source_type":"gov_benefits",
+            "title":"예시 지원","summary":"예시 지원","program_status":"active","is_active":true,
+            "created_at":Utc::now(),"updated_at":Utc::now(),
+            "raw_payload":{"지원내용":"예시 지원","지원대상":"만 19세 청년","신청기한":"2021년 상반기","비공개":"임의값"}
+        })).unwrap();
+        let (info, conditions) = details(&p, None);
+        let info = info.unwrap();
+        assert!(conditions.unwrap().contains("19세"));
+        assert!(
+            !info.contains("예시 지원") && !info.contains("임의값") && info.contains("이전 연도")
+        );
+        assert!(!can_recommend(&p, Utc::now()));
+        p.application_end_at = Some(Utc::now() + chrono::Duration::days(3));
+        assert!(can_recommend(&p, Utc::now()));
+    }
+
+    #[test]
+    fn date_warning_is_not_a_closure_or_a_claim_about_recurring_intakes() {
+        assert!(past_year_only("2025년 대상자 모집 마감", 2026));
+        assert!(past_year_only("공고일~2025-11-30", 2026));
+        assert!(!past_year_only("2025.12 ~ 2026.02", 2026));
+        assert!(!past_year_only("2027년 모집 예정", 2026));
+        assert!(!past_year_only("연중 수시", 2026));
+    }
+
+    #[test]
+    fn match_the_entire_portal_id_not_a_prefix_or_redirect() {
+        let url =
+            "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcId=120";
+        assert!(same_record("gov_benefits", "120", url));
+        assert!(!same_record("gov_benefits", "12", url));
+        assert!(same_record(
+            "gov_benefits",
+            "120",
+            &format!("{url}&svcSeq=505&bnefType=all")
+        ));
+        assert!(!same_record(
+            "gov_benefits",
+            "120",
+            &format!("{url}&redirect=https://example.org")
+        ));
+        assert!(!same_record("gov_benefits", "120", &format!("{url}#wrong")));
+        assert!(!same_record(
+            "gov_benefits",
+            "120",
+            &format!("{url}&svcId=9")
+        ));
+        assert!(!same_record(
+            "gov_benefits",
+            "120",
+            &url.replace("plus.gov.kr", "example.org")
+        ));
+        assert!(!same_record("youth_center", "120", url));
+    }
+    #[test]
+    fn no_duplicate_items_or_empty_conditions() {
+        let mut items = vec!["1인당 50만원".into()];
+        add(&mut items, "", Some("○ 1인당 50만원○ 최대 2회"));
+        add(
+            &mut items,
+            "추천",
+            Some("○ 해당 없음※ 자세한 사항은 첨부파일 또는 홈페이지 참고"),
+        );
+        assert_eq!(items, ["1인당 50만원", "최대 2회"]);
+    }
+}

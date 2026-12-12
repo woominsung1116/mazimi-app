@@ -163,6 +163,14 @@ fn validate(
                 ));
             }
         }
+        if offer.enabled
+            && (mazimi_core::is_flash_sale(&offer.title)
+                || mazimi_core::is_flash_sale(&offer.summary))
+        {
+            return Err(invalid(
+                "실시간 상품 특가와 재고 정보는 혜택으로 등록할 수 없습니다.",
+            ));
+        }
         if !ids.insert(&offer.external_id) {
             return Err(invalid("동일한 external_id를 중복 전송할 수 없습니다."));
         }

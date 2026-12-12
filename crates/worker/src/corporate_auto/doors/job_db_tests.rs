@@ -320,6 +320,27 @@ async fn a_shadow_hub_read_records_offers_and_publishes_nothing() {
             .await
             .unwrap();
     assert_eq!(programmes, 0, "shadow never publishes");
+    let supply = super::metrics::supply(&pool).await.unwrap();
+    let hub = supply["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["door_id"] == id.to_string())
+        .unwrap();
+    assert_eq!(hub["identical_rereads"], 0);
+    assert_eq!(hub["needs_ground_truth"], false);
+    assert!(hub["observations"].as_i64().unwrap() > 0);
+    sqlx::query("UPDATE corporate_door_offers SET missing_since = now() WHERE door_id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after = super::metrics::supply(&pool).await.unwrap();
+    assert!(after["hubs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["door_id"] != id.to_string()));
     // Not due again today: a second run makes no request.
     let again = run_with(&pool, &shadow, &http, spacing(), Some(&[id]))
         .await

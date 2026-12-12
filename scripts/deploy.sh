@@ -100,6 +100,16 @@ set -a
 source "$ENV_FILE"
 set +a
 
+# A host using the internal planner must keep its private API network on
+# every rebuild. External planner URLs and hosts without the profile keep
+# their existing Compose configuration.
+if [[ "${ASSISTANT_AGENT_PLANNER_ENABLED:-false}" == true
+      && "${ASSISTANT_AGENT_PLANNER_URL:-}" == "http://planner:11434"
+      && -n "${PLANNER_OLLAMA_IMAGE:-}" ]]; then
+    COMPOSE="$COMPOSE -f $REPO_ROOT/infra/docker/compose.planner.yml"
+    log "Keeping the API on the internal planner network"
+fi
+
 DATABASE_MODE="${DATABASE_MODE:-auto}"
 case "$DATABASE_MODE" in
     auto)

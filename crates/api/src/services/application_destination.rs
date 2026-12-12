@@ -117,10 +117,26 @@ pub async fn load(
         Option<String>,
         Option<String>,
         Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+        Vec<String>,
     );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT s.state, c.url, c.kind, c.access, n.url, n.kind, n.access
+        "SELECT s.state, c.url, c.kind, c.access, n.url, n.kind, n.access,
+                p.source_type, p.source_id, n.check_status,
+                CASE WHEN p.source_type IN ('gov_benefits','youth_center')
+                       AND p.program_type <> 'corporate_benefit'
+                       AND (n.check_status IN ('soft_fail','hard_fail','blocked') OR
+                          (n.kind='information' AND strpos(n.url,p.source_id)=0))
+                     THEN ARRAY(SELECT a.url FROM program_link_candidates a
+                            WHERE a.program_id=s.program_id AND a.id<>n.id
+                              AND a.kind='information' AND a.check_status IN ('ok','skipped')
+                              AND a.origin<>'rejected' AND NOT a.demoted AND NOT a.free_text
+                            ORDER BY (a.check_status='ok') DESC, a.field_rank, a.id)
+                     ELSE ARRAY[]::text[] END
          FROM program_link_selections s
+         JOIN programs p ON p.id=s.program_id
          LEFT JOIN program_link_candidates c ON c.id=s.selected_id AND c.program_id=s.program_id
          LEFT JOIN program_link_candidates n ON n.id=s.notice_id AND n.program_id=s.program_id
          WHERE s.program_id=$1",
@@ -136,7 +152,19 @@ pub async fn load(
         })
     };
     Ok(match row {
-        Some((state, url, kind, access, n_url, n_kind, n_access)) => match state.as_str() {
+        Some((
+            state,
+            url,
+            kind,
+            access,
+            n_url,
+            n_kind,
+            n_access,
+            source,
+            source_id,
+            check,
+            alternatives,
+        )) => match state.as_str() {
             "none" => LinkState::Resolved {
                 selected: None,
                 notice: None,
@@ -144,15 +172,48 @@ pub async fn load(
             "selected" => match link(url, kind, access) {
                 // The selected row was replaced between two worker steps.
                 None => LinkState::Pending,
-                selected => LinkState::Resolved {
-                    selected,
-                    notice: link(n_url, n_kind, n_access),
-                },
+                selected => {
+                    // A reviewed application link stays the action. Repair only
+                    // the display notice, including in the agent and checklist.
+                    let notice = best_notice(
+                        link(n_url, n_kind, n_access),
+                        &source,
+                        source_id.as_deref(),
+                        check.as_deref(),
+                        alternatives,
+                    );
+                    LinkState::Resolved { selected, notice }
+                }
             },
             _ => LinkState::Pending,
         },
         None => LinkState::Pending,
     })
+}
+
+pub(super) fn best_notice(
+    notice: Option<SelectedLink>,
+    source: &str,
+    source_id: Option<&str>,
+    check: Option<&str>,
+    alternatives: Vec<String>,
+) -> Option<SelectedLink> {
+    if alternatives.is_empty() {
+        return notice;
+    }
+    if let (Some(old), Some(id)) = (&notice, source_id) {
+        let matches = |value: &str| super::program_content::same_record(source, id, value);
+        if !matches(&old.url) || matches!(check, Some("soft_fail" | "hard_fail" | "blocked")) {
+            if let Some(url) = alternatives.into_iter().find(|url| matches(url)) {
+                return Some(SelectedLink {
+                    url,
+                    kind: "information".into(),
+                    access: "direct".into(),
+                });
+            }
+        }
+    }
+    notice
 }
 
 /// The label and kind the client shows for a resolver link (design 5.5),

@@ -78,6 +78,10 @@ pub const DETAIL_TABLE_CLASSES: &[(&str, &str)] = &[
     ("benefit_feeds", "visibility"),
     ("benefit_source_domains", "visibility"),
     ("withheld_program_sources", "visibility"),
+    // Existing resolver navigation, never an offer term. Alternate notices
+    // are restricted to same-ID government and youth platform details.
+    ("program_link_selections", "navigation"),
+    ("program_link_candidates", "navigation"),
     ("eligibility_rules", "side"),
     ("program_documents", "side"),
     ("program_application_resources", "side"),
@@ -1237,6 +1241,13 @@ pub fn korean_title_tail(offer: &Offer) -> Result<String, &'static str> {
 /// 후 첫 구매 시 10% 할인" keeps its condition), without a leading brand
 /// name, at most [`super::doors::rows::MAX_LINE_CHARS`] characters.
 pub fn offer_title_tail(offer: &Offer) -> Result<String, &'static str> {
+    if offer
+        .facts
+        .iter()
+        .any(|f| mazimi_core::is_flash_sale(&f.quote))
+    {
+        return Err("flash_sale");
+    }
     let Some(scope_brand) = offer.scope_brand.as_deref() else {
         return korean_title_tail(offer);
     };
@@ -1932,6 +1943,13 @@ fn covering_sentences(lines: &[String], quote: &str) -> Option<Vec<String>> {
 /// word (`condition_not_carried`) or a footnote mark has no footnote
 /// (`footnote_unresolved`). Checked again by [`display_invariant`].
 pub fn compose_display(html: &str, offer: &Offer) -> Result<String, &'static str> {
+    if offer
+        .facts
+        .iter()
+        .any(|f| mazimi_core::is_flash_sale(&f.quote))
+    {
+        return Err("flash_sale");
+    }
     let section = offer_section(html);
     if !section.uncarried.is_empty() {
         return Err("condition_not_carried");
@@ -3402,6 +3420,8 @@ mod detail_table_tests {
                 "application_procedure::guest_stages",
                 "application_resources::load",
                 "evidence::load",
+                "program_content::details",
+                "program_content::apply_guide",
                 "required_documents::load"
             ]
             .into_iter()
@@ -3422,6 +3442,11 @@ mod detail_table_tests {
         let procedure = include_str!("../../../api/src/services/application_procedure.rs");
         read.extend(tables(body(procedure, "pub fn derive(")));
         read.extend(tables(body(procedure, "pub fn guest_stages(")));
+        let content = include_str!("../../../api/src/services/program_content.rs");
+        read.extend(tables(body(content, "pub fn details(")));
+        read.extend(tables(body(content, "pub(crate) fn apply_guide(")));
+        let destination = include_str!("../../../api/src/services/application_destination.rs");
+        read.extend(tables(body(destination, "pub async fn load(")));
         // The view the route reads, as last defined by a migration: the newest
         // file under infra/migrations that defines current_programs, found
         // here at test time so redefining the view never needs this test

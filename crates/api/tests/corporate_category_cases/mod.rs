@@ -705,6 +705,9 @@ async fn admin_health_counts_rows_no_keyword_recognised() {
     let read = || async {
         let (status, _, body) = get(&client, &url, &[], Some(&admin)).await;
         assert_eq!(status, 200, "{body}");
+        assert_eq!(body["supply"]["review_only"], true);
+        assert!(body["supply"]["holds_by_reason"].is_object());
+        assert!(body["supply"]["new_redeemable_brands"].is_number());
         body["browse_categories"].clone()
     };
     let before = read().await;

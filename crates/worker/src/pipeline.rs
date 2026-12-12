@@ -94,7 +94,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // financial product (audit H2); a residence text naming exactly one
         // place is that place, with its districts (audit M2).
         // v6: a residence that is a bare sido is collected and sido-wide.
-        "scholarship" => 6,
+        // v7 keeps scholarship screening text and bounds the intake by
+        // a reviewed applicant deadline when the foundation has a later one.
+        "scholarship" => 7,
         "local_scraper" => 2,
         // v4 (fss_financial) reads "만19세~만34세" (만 repeated after the
         // separator) as 19–34 instead of no age bound.
@@ -7715,6 +7717,9 @@ fn normalize_scholarship(p: &serde_json::Value) -> NormalizedProgram {
         "scholarship"
     };
 
+    let round = (program_type == "scholarship")
+        .then(|| mazimi_core::scholarship::reviewed_round(p))
+        .flatten();
     let mut norm = NormalizedProgram {
         program_type: program_type.into(),
         title,
@@ -7725,17 +7730,19 @@ fn normalize_scholarship(p: &serde_json::Value) -> NormalizedProgram {
         provider_kind,
         official_url,
         application_start_at: start,
-        application_end_at: end,
+        application_end_at: round.map_or(end, |r| r.limit(end)),
         min_age: None,
         max_age: None,
         regions: scope.regions,
         region_districts: scope.districts,
         scope_note: scope.note,
-        application_method: None,
+        application_method: round.map(|r| r.method.clone()),
         // The source's own documents field, verbatim (the API splits it
         // into a checklist for display).
         submission_documents: source_text(p, "제출서류 상세내용"),
-        screening_method: None,
+        screening_method: (program_type == "scholarship")
+            .then(|| mazimi_core::scholarship::screening(p))
+            .flatten(),
         source_status: None,
         source_rule_conditions: crate::eligibility_codes::scholarship_conditions(p),
         ..Default::default()
@@ -8751,6 +8758,29 @@ mod date_parsing_tests {
         let normalized = normalize("scholarship", "K1", &raw, &HashSet::new());
         assert_eq!(normalized.application_start_at, None);
         assert_eq!(normalized.application_end_at, None);
+    }
+
+    #[test]
+    fn scholarship_uses_the_last_society_deadline_only_for_the_matching_round() {
+        let mut raw = serde_json::json!({"운영기관명":"재단법인 한독제석재단", "상품명":"연구지원금",
+            "모집시작일":"2026-11-03","모집종료일":"2026-12-14", "선발방법 상세내용":"○ 학회 추천○ 서류 심사"});
+        let p = normalize_scholarship(&raw);
+        assert_eq!(
+            p.screening_method.as_deref(),
+            Some("○ 학회 추천○ 서류 심사")
+        );
+        assert_eq!(
+            p.application_end_at.unwrap().to_rfc3339(),
+            "2026-12-09T14:59:59+00:00"
+        );
+        raw["모집종료일"] = "2027-12-14".into();
+        assert_eq!(
+            normalize_scholarship(&raw)
+                .application_end_at
+                .unwrap()
+                .to_rfc3339(),
+            "2027-12-14T14:59:59+00:00"
+        );
     }
 
     #[test]

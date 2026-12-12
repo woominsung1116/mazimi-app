@@ -33,7 +33,54 @@ pub struct Plan {
     pub progress_reset: bool,
     pub selected_channel: Option<String>,
     pub official_links: Vec<OfficialLink>,
+    /// On-device page guidance only after the user selects the online channel.
+    /// Never authorizes a model handoff or changes the preparation revision.
+    pub page_guidance: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_step: Option<BrowserStep>,
+    pub schedule_note: Option<&'static str>,
 }
+/// The chat receives a display origin and a fingerprint, never a URL for
+/// the model to open. The device requests the current plan again on tap.
+/// This describes a proposed navigation, not a grant or a login result.
+#[derive(Debug, Serialize)]
+pub struct BrowserStep {
+    origin: String,
+    fingerprint: String,
+    site: &'static str,
+    can_submit: bool,
+}
+
+fn browser_step(
+    id: Uuid,
+    revision: &str,
+    policy: &application_policy::ApplicationPolicy,
+    page_guidance: bool,
+) -> Option<BrowserStep> {
+    let d = policy.destination.as_ref()?;
+    if !page_guidance
+        || policy.can_submit
+        || !policy.workflow.channels.iter().any(|c| c.id == "online")
+        || d.evidence != "link_resolver"
+    {
+        return None;
+    }
+    // Only public application pages with a separately checked, same-origin
+    // login screen. Never infer a login URL or a return URL from the page.
+    let site = match d.url.as_str() {
+        "https://gg24.gg.go.kr/svcreqst/selectSvcReqst.do?svc_seq=850" => "gg24",
+        "https://www.gg.go.kr/ggcare/hmpg/srap/appl/srapInfoForm.do" => "ggcare",
+        _ => return None,
+    };
+    let material = serde_json::to_vec(&(id, revision, &d.origin, &d.url, d.kind, site)).ok()?;
+    Some(BrowserStep {
+        origin: d.origin.clone(),
+        fingerprint: format!("{:x}", Sha256::digest(material)),
+        site,
+        can_submit: false,
+    })
+}
+
 const MAX_OFFICIAL_LINKS: usize = 3;
 
 /// Extract up to three distinct HTTPS links from the application-method text.
@@ -108,7 +155,7 @@ pub(crate) async fn build(pool: &PgPool, id: Uuid) -> Result<Plan, Error> {
 pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> Result<Plan, Error> {
     // Same availability rule as the assistant, compare and recommendations:
     // a checklist is not offered for an upcoming or closed intake.
-    let p = sqlx::query_as::<_, Program>(&format!(
+    let mut p = sqlx::query_as::<_, Program>(&format!(
         "SELECT * FROM current_programs WHERE id = $1 AND {}",
         mazimi_core::currently_available_sql("", "now()")
     ))
@@ -130,6 +177,7 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
     let (resources, identity) = super::application_resources::load_with_identity(connection, &p)
         .await
         .map_err(crate::errors::internal_error)?;
+    super::program_content::apply_guide(&mut p);
     let policy = application_policy::with_resources(&p, resources);
     // The same policy as if no verification had expired: the revision hashes
     // identity, so expiry and re-approval of the same entry keep progress.
@@ -224,7 +272,29 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
     );
     let selected_channel =
         (policy.workflow.channels.len() == 1).then(|| policy.workflow.channels[0].id.to_owned());
+    let page_guidance = if let Some(d) = policy.destination.as_ref().filter(|d| {
+        policy.can_prepare
+            && !policy.workflow.no_application_required
+            && matches!(d.kind, "application" | "login_required")
+            && !d.url.contains("&amp;")
+    }) {
+        match d.evidence {
+            "reviewed_application" => policy.reviewed_application().is_some(),
+            "link_resolver" => sqlx::query_scalar::<_,bool>(
+                "SELECT EXISTS (SELECT 1 FROM program_link_selections s
+                 JOIN program_link_candidates a ON a.id=s.selected_id AND a.program_id=s.program_id
+                 WHERE s.program_id=$1 AND s.state='selected' AND a.url=$2 AND a.kind='application'
+                 AND a.check_status='ok' AND NOT a.free_text AND NOT a.demoted AND a.origin<>'rejected')"
+            ).bind(id).bind(&d.url).fetch_one(&mut *connection).await.map_err(crate::errors::internal_error)?,
+            _ => false,
+        }
+    } else {
+        false
+    };
     Ok(Plan {
+        browser_step: browser_step(id, &revision, &policy, page_guidance),
+        page_guidance,
+        schedule_note: super::program_content::schedule_note(&p),
         revision,
         title: p.title.clone(),
         policy,

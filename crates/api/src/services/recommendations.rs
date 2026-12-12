@@ -359,7 +359,7 @@ fn evaluate_snapshot(
         let id = row.program.id;
         let applicant = snapshot.applicant.get(&id).copied();
         let decision = (|| {
-            if !row.program.is_currently_available(now) {
+            if !super::program_content::can_recommend(&row.program, now) {
                 return Err(ExclusionReason::NotOpen);
             }
             // Same structural gate `evaluate_assumed` starts with; checked
@@ -493,6 +493,13 @@ async fn hydrate(
         for id in missing {
             let (_, application_method, submission_documents, screening_method, summary) =
                 guides.remove(&id).unwrap_or((id, None, None, None, None));
+            let row = snapshot.row(id).map(|r| &r.row.program);
+            let application_method = row
+                .and_then(mazimi_core::scholarship::for_program)
+                .map(|r| r.method.clone())
+                .or(application_method);
+            let summary = summary
+                .filter(|s| !row.is_some_and(|p| mazimi_core::scholarship::suspect_amount(p, s)));
             cached.insert(
                 id,
                 std::sync::Arc::new(Hydration {
@@ -798,7 +805,7 @@ pub(crate) fn decide(
     review: ReviewContext<'_>,
 ) -> Result<Decided, ExclusionReason> {
     // The list's first gate: a row it cannot act on now is not open.
-    if !prog.is_currently_available(review.now) {
+    if !super::program_content::can_recommend(prog, review.now) {
         return Err(ExclusionReason::NotOpen);
     }
     let profile = audience_profile(input, mazimi_core::seoul_date(review.now));

@@ -243,6 +243,7 @@ const AGE_FORM: &str = "<age>";
 
 /// Extra surface forms a question word also matches, compacted (no spaces).
 const SYNONYMS: &[(&str, &[&str])] = &[
+    ("책", &["도서구입", "도서구매", "독서", "책값", "서적구입"]),
     ("마감", &["까지", "기한", "기간"]),
     ("언제", &["기간", "마감", "까지", "기한", "일정"]),
     ("기간", &["까지"]),
@@ -355,13 +356,19 @@ pub(crate) fn query_terms(question: &str) -> Vec<Term> {
             continue;
         }
         let stemmed = stem(&word).to_owned();
-        if is_stop(&stemmed) || stemmed.chars().count() < 2 {
+        if is_stop(&stemmed) || (stemmed.chars().count() < 2 && stemmed != "책") {
             continue;
         }
         if terms.iter().any(|t| t.surface == stemmed) {
             continue;
         }
-        let mut forms = vec![stemmed.clone()];
+        // A single 책 also occurs inside 정책, 대책, 책임. Keep the
+        // user's word as the label, and match only specific book forms.
+        let mut forms = if stemmed == "책" {
+            vec![]
+        } else {
+            vec![stemmed.clone()]
+        };
         // 휴학생 → 휴학, 대학원생 → 대학원: notices name the status.
         if stemmed.chars().count() >= 3 {
             if let Some(base) = stemmed.strip_suffix('생') {

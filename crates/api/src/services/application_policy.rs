@@ -19,6 +19,19 @@ pub struct ApplicationPolicy {
     pub workflow: Workflow,
 }
 
+impl ApplicationPolicy {
+    /// Both the preparation card and the confirmation re-check use this rule.
+    pub fn reviewed_application(&self) -> Option<&Destination> {
+        self.destination.as_ref().filter(|d| {
+            self.can_prepare
+                && !self.workflow.no_application_required
+                && d.evidence == "reviewed_application"
+                && matches!(d.kind, "application" | "login_required")
+                && super::benefit_assistant::safe_official_url(Some(&d.url)).is_some()
+        })
+    }
+}
+
 pub fn with_resources(
     program: &Program,
     resources: super::application_resources::Resources,
@@ -26,7 +39,11 @@ pub fn with_resources(
     // The worker's selected links; the official URL until it has resolved.
     let (link_application, link_notice) =
         application_destination::fallback(program.official_url.as_deref(), &resources.link);
-    let mut workflow = application_workflow::classify(program.application_method.as_deref());
+    let round = mazimi_core::scholarship::for_program(program);
+    let method = round
+        .map(|r| r.method.as_str())
+        .or(program.application_method.as_deref());
+    let mut workflow = application_workflow::classify(method);
     if resources.application.is_some() && workflow.channels.iter().all(|c| c.id == "unknown") {
         workflow.channels = application_workflow::classify(Some("온라인신청")).channels;
         workflow.needs_confirmation = true;
@@ -36,6 +53,14 @@ pub fn with_resources(
         .notice
         .as_ref()
         .and_then(|r| application_destination::resolve(Some(&r.url)))
+        .or_else(|| {
+            round
+                // One notice may be the default. For multiple fields (e.g.
+                // medicine and pharmacy), the applicant chooses on the detail.
+                .filter(|r| r.notices.len() == 1)
+                .and_then(|r| r.notices.first())
+                .and_then(|n| application_destination::resolve(Some(&n.url)))
+        })
         .or(link_notice);
     let destination = resources
         .application
@@ -46,7 +71,8 @@ pub fn with_resources(
         .or_else(|| notice_destination.clone());
     let has_method = workflow.channels.iter().any(|c| c.id != "unknown");
     let origin = destination.as_ref().map(|link| link.origin.clone());
-    let current = program.is_currently_available(Utc::now());
+    let now = Utc::now();
+    let current = super::program_content::can_recommend(program, now);
     ApplicationPolicy {
         resources,
         notice_destination,

@@ -187,6 +187,8 @@ pub(super) async fn guidance_on(
         .await
         .map_err(crate::errors::internal_error)?,
     );
+    let mut program = program;
+    super::program_content::apply_guide(&mut program);
     let answer = question.map(|asked| {
         crate::services::grounded_qa::answer(&crate::services::grounded_qa::Inputs {
             question: asked.question,
@@ -226,7 +228,8 @@ pub(super) async fn guidance_on(
         .collect();
     let deadline = program.effective_deadline();
     let source = Source {
-        official_url: safe_official_url(program.official_url.as_deref()),
+        official_url: safe_official_url(plan.policy.notice_destination.as_ref()
+            .map(|n|n.url.as_str()).or(program.official_url.as_deref())) ,
         last_synced_at: program.last_synced_at, program_updated_at:program.updated_at, checked_at:Utc::now(),
         note:"저장된 공식 출처 자료를 기준으로 안내해요. 수집 시각은 지금 원문을 재검증했다는 뜻이 아니에요. 최종 조건은 공식 공고를 확인해 주세요.",
     };

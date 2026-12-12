@@ -1068,6 +1068,9 @@ fn sentence_audiences(line: &Line, (start, end): (usize, usize)) -> Vec<(usize, 
 /// its clause ([`super::values::free_terms`]); a trial clause with no
 /// period states no offer.
 fn line_facts(line: &Line) -> LineRead {
+    if mazimi_core::is_flash_sale(&line.text) {
+        return LineRead::default();
+    }
     let mut read = LineRead::default();
     let text = line.text.as_str();
     let mut free_claims: Vec<Fact> = Vec::new();
@@ -1338,6 +1341,9 @@ static CUE_BEFORE: LazyLock<Regex> =
 /// upper bound and not a per-amount rate, in a sentence whose subject is no
 /// verification programme.
 fn brand_line_facts(line: &Line) -> LineRead {
+    if mazimi_core::is_flash_sale(&line.text) {
+        return LineRead::default();
+    }
     let mut read = LineRead::default();
     let text = line.text.as_str();
     if !BENEFIT_CUE.is_match(text) {

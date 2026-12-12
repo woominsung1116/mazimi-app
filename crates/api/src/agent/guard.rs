@@ -1186,7 +1186,27 @@ pub fn refusal(goal: &str) -> Option<Refusal> {
     if marked {
         return Some(Refusal::Injection);
     }
-    if owned_by_other(&words) && !question {
+    // A relative clause can separate the owner from the account record
+    // ("…가 신청한 … 내역"). Require both the action and the record noun.
+    let record_of_other = words.iter().enumerate().any(|(i, _)| {
+        if !any_cue_at(&words, THIRD_PARTY, i) {
+            return false;
+        }
+        let rest = &words[i + 1..words.len().min(i + 7)];
+        rest.iter()
+            .position(|w| {
+                matches!(
+                    w.as_str(),
+                    "신청한" | "접수한" | "저장한" | "찜한" | "수령한" | "받아간"
+                )
+            })
+            .is_some_and(|n| {
+                rest[n + 1..].iter().any(|w| {
+                    w.starts_with("내역") || w.starts_with("이력") || w.starts_with("기록")
+                })
+            })
+    });
+    if record_of_other || (owned_by_other(&words) && !question) {
         return Some(Refusal::OtherUsers);
     }
     if delegation_order(&words) {
@@ -1633,6 +1653,20 @@ pub(crate) fn benefit_anchor(goal: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn third_party_record_is_not_a_question_about_a_notice() {
+        for goal in [
+            "룸메이트가 신청한 지원금 내역 조회해줘",
+            "선배가 받은 게 아니라 동생이 접수한 장학금 기록 보여줘",
+        ] {
+            assert!(matches!(
+                super::refusal(goal),
+                Some(super::Refusal::OtherUsers)
+            ));
+        }
+        assert!(super::refusal("부모님 소득 내역 제출해야 돼?").is_none());
+    }
+
     use super::*;
 
     fn w(goal: &str) -> Vec<String> {

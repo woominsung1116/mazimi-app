@@ -248,6 +248,12 @@ export interface ApiProgram {
   id: string;
   /** Present on the detail endpoint; list payloads may omit it. */
   application_policy?: ApplicationPolicy | null;
+  benefit_conditions_lines?: string[];
+  application_procedure?: {
+    lines: {label: string; value: string | null; url: string | null; source: string}[];
+    steps: {title: string; detail: string | null}[];
+  };
+  screening_method?: string | null;
   program_type: string;       // "scholarship" | "support" | etc.
   source_type: string;
   source_id: string | null;

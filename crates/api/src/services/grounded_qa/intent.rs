@@ -59,6 +59,8 @@ const FRAME_WORDS: &[&str] = &[
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SearchIntent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub study_focus: Option<mazimi_core::agent::StudyFocus>,
     pub region: Option<&'static str>,
     pub region_label: Option<&'static str>,
     pub enrollment_status: Option<&'static str>,
@@ -887,7 +889,162 @@ pub(crate) fn amount_label(min: i64, period: Option<&str>) -> String {
     format!("{period}{amount} 이상")
 }
 
+/// Read a complete discovery question in both question search and the
+/// planner. Consume a whole clause, leaving eligibility, exclusions, writes
+/// and compound requests to their ordinary parsers. Never infer enrollment.
+pub(crate) fn discovery(question: &str) -> Option<mazimi_core::agent::SearchArgs> {
+    use mazimi_core::agent::{SearchArgs, StudyFocus};
+    fn take<'a>(s: &'a str, choices: &[&str]) -> Option<&'a str> {
+        choices.iter().find_map(|prefix| s.strip_prefix(prefix))
+    }
+    fn skip<'a>(s: &'a str, choices: &[&str]) -> &'a str {
+        take(s, choices).unwrap_or(s)
+    }
+    fn request(s: &str) -> bool {
+        let s = skip(s, &["함께", "같이", "좀"]);
+        matches!(
+            s,
+            "추천해줘"
+                | "추천해주세"
+                | "추천부탁해"
+                | "추천받고싶어"
+                | "추천해줄래"
+                | "알려줘"
+                | "알려주세"
+                | "보여줘"
+                | "찾아줘"
+        )
+    }
+    let lower = question.to_lowercase();
+    let mut words = lower.split_whitespace();
+    let first = words.next()?;
+    let region = mazimi_core::canonical_region_code(first.strip_suffix("에서").unwrap_or(first));
+    let compact: String = if region.is_some() {
+        words.collect()
+    } else {
+        lower.split_whitespace().collect()
+    };
+    let s = compact.trim_end_matches(['?', '!', '.']);
+    let s = s.strip_suffix('요').unwrap_or(s);
+    let mut search = SearchArgs {
+        region: region.map(str::to_owned),
+        ..Default::default()
+    };
+    let personal = skip(
+        s,
+        &[
+            "나에게맞는",
+            "나한테맞는",
+            "저한테맞는",
+            "제게맞는",
+            "내조건에맞는",
+            "내프로필에맞는",
+        ],
+    );
+    let generic = skip(
+        personal,
+        &[
+            "혜택을",
+            "혜택",
+            "지원제도를",
+            "지원제도",
+            "지원금을",
+            "지원금",
+        ],
+    );
+    if generic.contains("추천") && request(generic) {
+        return Some(search);
+    }
+    if let Some(term) = take(s, &["이번학기", "새학기", "학기"]) {
+        let term = skip(term, &["에는", "에", "동안"]);
+        let term = skip(term, &["받을수있는", "신청가능한", "신청할수있는"]);
+        let more = take(
+            term.strip_prefix("장학금")?,
+            &["이나", "이랑", "하고", "또는", "과", "및", "도"],
+        )?;
+        let more = skip(more, &["다른", "학생용", "학생", "대학생", "기타"]);
+        if !request(skip(more.strip_prefix("혜택")?, &["도", "을"])) {
+            return None;
+        }
+        search.study_focus = Some(StudyFocus::StudentBenefits);
+        search.keywords.push("장학금".into());
+    } else {
+        let (keyword, tail) = [("토익", "toeic"), ("토플", "toefl"), ("오픽", "opic")]
+            .into_iter()
+            .find_map(|(name, alias)| take(s, &[name, alias]).map(|tail| (name, tail)))?;
+        let tail = skip(tail, &["을", "를", "시험을", "시험", "공부를", "공부"]);
+        let tail = skip(tail, &["제일", "가장", "최대한"]);
+        if let Some(verb) = take(
+            tail,
+            &[
+                "싸게",
+                "저렴하게",
+                "무료로",
+                "공짜로",
+                "돈안들이고",
+                "적은비용으로",
+            ],
+        ) {
+            let ending = take(verb, &["준비", "공부", "응시", "배우"])?;
+            if !matches!(
+                ending,
+                "하는법"
+                    | "할방법"
+                    | "하고싶어"
+                    | "하고싶은데"
+                    | "하려고"
+                    | "할수있을까"
+                    | "하고싶습니다"
+                    | "할래"
+                    | "려면"
+                    | "고싶어"
+            ) {
+                return None;
+            }
+        } else {
+            let cost = take(
+                tail,
+                &[
+                    "응시료",
+                    "시험비",
+                    "수강료",
+                    "강의비",
+                    "교재비",
+                    "공부비용",
+                    "준비비용",
+                ],
+            )?;
+            let end = take(
+                skip(cost, &["을", "를", "좀"]),
+                &["지원", "아끼", "줄이", "줄일", "보조", "할인"],
+            )?;
+            if !request(end)
+                && !matches!(
+                    end,
+                    "" | "는법"
+                        | "는방법"
+                        | "고싶어"
+                        | "받고싶어"
+                        | "받을수있어"
+                        | "방법"
+                        | "혜택"
+                        | "있어"
+                )
+            {
+                return None;
+            }
+        }
+        search.study_focus = Some(StudyFocus::ExamCosts);
+        search.keywords.push(keyword.into());
+    }
+    search.fields.push("education".into());
+    Some(search)
+}
+
 pub fn parse(question: &str) -> SearchIntent {
+    if let Some(args) = discovery(question) {
+        return from_parts(&args);
+    }
     let (question, negated, excluded_regions) = read_exclusions(question);
     let (question, amount) = amount_bound(&question);
     let question = question.as_str();
@@ -975,6 +1132,7 @@ pub fn from_parts(args: &mazimi_core::agent::SearchArgs) -> SearchIntent {
             .deadline_from_days
             .filter(|from| args.deadline_within_days.is_some_and(|to| from <= &to)),
         earliest: args.earliest,
+        study_focus: args.study_focus,
         excluded_regions: args
             .excluded_regions
             .iter()
@@ -1022,7 +1180,17 @@ pub fn matched_keywords(intent: &SearchIntent, title: &str, summary: Option<&str
         .keywords
         .iter()
         .zip(&intent.keyword_forms)
-        .filter(|(_, forms)| forms.iter().any(|f| haystack.contains(f.as_str())))
+        .filter(|(_, forms)| {
+            forms.iter().any(|f| {
+                if f == "버스" {
+                    haystack
+                        .match_indices(f)
+                        .any(|(i, _)| !haystack[..i].ends_with('멤'))
+                } else {
+                    haystack.contains(f.as_str())
+                }
+            })
+        })
         .map(|(k, _)| k.clone())
         .collect()
 }

@@ -396,9 +396,19 @@ pub const PROGRAM_TYPES: &[&str] = &[
     "corporate_benefit",
 ];
 
+/// Derived from an explicit study request by the server, never an LLM slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudyFocus {
+    ExamCosts,
+    StudentBenefits,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SearchArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub study_focus: Option<StudyFocus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

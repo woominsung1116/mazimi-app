@@ -66,6 +66,7 @@ pub struct ProgramFacts {
     pub has_deadline: bool,
     /// It has a form template the helper opens (the policy's templates).
     pub has_template: bool,
+    pub official_handoff: bool,
     /// `add_to_calendar` would card its deadline now ([`super::calendar::offers`]):
     /// the calendar button's condition is the tool's own.
     pub calendar_date: bool,
@@ -78,6 +79,7 @@ impl ProgramFacts {
         open: true,
         has_deadline: true,
         has_template: true,
+        official_handoff: true,
         calendar_date: true,
     };
 
@@ -94,6 +96,7 @@ impl ProgramFacts {
             open,
             has_deadline: program.is_some_and(|p| p.effective_deadline().is_some()),
             has_template,
+            official_handoff: false,
             calendar_date: program.is_some_and(|p| super::calendar::offers(p, today)),
         }
     }
@@ -105,10 +108,10 @@ impl ProgramFacts {
                 ToolName::SetAlert => self.open && self.has_deadline,
                 ToolName::AddToCalendar => self.calendar_date,
                 ToolName::OpenFormFill => self.open && self.has_template,
-                ToolName::Bookmark
-                | ToolName::GetPreparation
-                | ToolName::ToggleChecklistItem
-                | ToolName::OpenOfficialApplication => self.open,
+                ToolName::Bookmark | ToolName::GetPreparation | ToolName::ToggleChecklistItem => {
+                    self.open
+                }
+                ToolName::OpenOfficialApplication => self.open && self.official_handoff,
                 _ => true,
             }
     }
@@ -842,6 +845,7 @@ pub fn compose_for(
             // Once: keyed on the button always pushed (re-review 10 L2).
             ToolName::GetPreparation
                 if r.program_id.is_some()
+                    && r.data["can_prepare"] != false
                     && !actions.iter().any(|a| a.payload["goal"] == APPLIED_GOAL) =>
             {
                 let carded = |tool: ToolName| results.iter().any(|x| x.tool == tool);
@@ -853,7 +857,8 @@ pub fn compose_for(
                         payload: json!({"goal": FORM_GOAL, "goal_kind": "form_fill"}),
                     });
                 }
-                if !carded(ToolName::OpenOfficialApplication) {
+                if !carded(ToolName::OpenOfficialApplication) && r.data["official_handoff"] == true
+                {
                     actions.push(SuggestedAction {
                         kind: "goal".into(),
                         label: "공식 신청 페이지".into(),
@@ -963,7 +968,52 @@ pub fn compose_for(
     if message.suggested_actions.is_empty() {
         message.suggested_actions = goal_chips(context.has_program);
     }
+    // Each search result is already a tappable card. Count the cards
+    // actually sent, not the (potentially much larger) candidate pool.
+    if let [search] = results {
+        if goal.contains("추천")
+            && !goal.contains("추천서")
+            && search.tool == ToolName::SearchBenefits
+            && search.ok
+            && search.error.is_none()
+            && confirmations.is_empty()
+            && !context.has_program
+            && message.question.is_none()
+            && message.missing_profile_fields.is_empty()
+            && message.warnings.is_empty()
+        {
+            if let Some(n) = recommendation_count(&search.data) {
+                message.answer = format!("추천 혜택 {n}건");
+                message.suggested_actions.clear();
+                message.topic_line = None;
+            }
+        }
+    }
     message
+}
+
+// Keep guidance for incomplete, broadened and indirect matches, and
+// cost-saving questions where the user needs more than a list.
+fn recommendation_count(data: &Value) -> Option<usize> {
+    let rows = data["results"].as_array()?;
+    if rows.is_empty()
+        || data["not_found"] == true
+        || !data["relaxed"].is_null()
+        || data["intent"]["study_focus"] == "exam_costs"
+        || (data["intent"]["study_focus"].is_null()
+            && data["unmatched_words"]
+                .as_array()
+                .is_some_and(|v| !v.is_empty()))
+        || data["topic"]["on_topic"] == 0
+        || rows.iter().any(|row| {
+            row["topic_match"] == "mentions"
+                || row["amount_unregistered"] == true
+                || row["outside_region"] == true
+        })
+    {
+        return None;
+    }
+    Some(rows.len())
 }
 
 fn claim(tool: ToolName) -> &'static str {
@@ -1354,6 +1404,27 @@ mod tests {
                 "args": {"fields": ["housing"], "region": "busan"}, "total_candidates": 66}),
         );
         search.seq = 0;
+        let recommend = |s: &ToolResult| {
+            compose_for(
+                std::slice::from_ref(s),
+                &[],
+                Default::default(),
+                "부산 주거 혜택 추천해줘",
+                None,
+            )
+        };
+        let compact = recommend(&search);
+        assert_eq!(compact.answer, "추천 혜택 3건");
+        assert!(compact.suggested_actions.is_empty());
+        for (key, value) in [
+            ("results", json!([])),
+            ("relaxed", json!("region")),
+            ("unmatched_words", json!(["월세"])),
+        ] {
+            let mut fallback = search.clone();
+            fallback.data[key] = value;
+            assert!(!recommend(&fallback).answer.starts_with("추천 혜택 "));
+        }
         let bundle = json!({"label": "필수 조건", "status": "unknown", "bundle": true});
         let check = |i: usize, checks: Value| {
             let mut r = tool_result(

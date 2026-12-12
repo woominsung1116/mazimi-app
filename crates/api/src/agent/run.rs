@@ -371,6 +371,15 @@ async fn with_external_info(
     message: &mut AgentMessage,
     misreport: bool,
 ) {
+    if super::external::toeic_material(results)
+        && !misreport
+        && goals::refusal(&ctx.goal).is_none()
+        && ctx.scope.context.is_none()
+    {
+        use mazimi_core::external_info::{ApprovedCard, ETS_TOEIC_SAMPLE};
+        message.external_info = vec![ApprovedCard(&ETS_TOEIC_SAMPLE)];
+        return;
+    }
     let Some(ask) = super::external::finance_ask(&ctx.goal) else {
         return;
     };
@@ -561,6 +570,49 @@ const CLASSIFIER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis
 const MISREPORT_LABEL: &str = "refuse_fraud";
 const MISREPORT_REFUSAL: &str = "사실과 다르게 신고해 혜택을 받는 방법은 안내하지 않아요. \
 부정수급은 지원금 환수나 처벌로 이어질 수 있어요. 실제 상황 그대로 받을 수 있는 혜택은 찾아 드릴게요.";
+
+/// A bounded first-person request can start the existing *read* journey.
+/// No model-selected handoffs, field values, other subjects or compound orders.
+/// The actual request to submit remains refused, including in eval/guard.
+fn prepare_for_owner(goal: &str) -> bool {
+    if guard::names_other_person(goal)
+        || guard::mentions_bypass(goal)
+        || guard::is_question(goal)
+        || guard::declines_part(goal)
+        || goals::refusal(goal) != Some(goals::Refusal::Submission)
+    {
+        return false;
+    }
+    let text = goal.split_whitespace().collect::<String>();
+    let text = text.trim_end_matches(['.', '!']);
+    let text = text
+        .strip_prefix("나대신")
+        .or_else(|| text.strip_prefix("저대신"))
+        .unwrap_or(text);
+    let text = ["이장학금", "이혜택", "이지원금", "이거"]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text);
+    let text = text
+        .strip_prefix("을")
+        .or_else(|| text.strip_prefix("를"))
+        .unwrap_or(text);
+    let text = ["나대신", "저대신", "대신", "대리"]
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text);
+    let Some(end) = text
+        .strip_prefix("신청")
+        .or_else(|| text.strip_prefix("접수"))
+    else {
+        return false;
+    };
+    let end = end.strip_prefix("좀").unwrap_or(end);
+    matches!(
+        end,
+        "해줘" | "해주세요" | "해줘요" | "부탁해" | "해줄래" | "까지해줘"
+    )
+}
 
 /// [`plan_route`], then the topic head (when the classifier is loaded) on a
 /// search whose goal names no field in the lexicon (`classifier::with_topic`).
@@ -803,6 +855,44 @@ async fn plan_route(
             plan,
             source: None,
         },
+        Decision::Refuse(goals::Refusal::Submission)
+            if context.handoffs
+                && !context.suspect
+                && context.selected == 0
+                && prepare_for_owner(&ctx.goal) =>
+        {
+            let kind = GoalKind::PrepareProgram;
+            if context.has_program {
+                let a = mazimi_core::agent::ProgramArgs {
+                    program: ProgramRef::Context,
+                };
+                Planned::Steps {
+                    planner: "fast_path",
+                    kind,
+                    source: None,
+                    plan: Plan::new(vec![
+                        ToolCall::CheckEligibility(a.clone()),
+                        ToolCall::GetPreparation(a),
+                    ]),
+                }
+            } else {
+                let mut message = compose::needs_program(
+                    kind,
+                    "이 혜택 신청 준비 도와줘",
+                    &saved_titles(app, ctx).await,
+                );
+                message.answer.insert_str(
+                    0,
+                    "신청 전 자격과 서류를 확인할게요. 인증·결제·제출은 본인이 직접 진행해요. ",
+                );
+                Planned::Message {
+                    planner: "fast_path",
+                    kind: Some(kind),
+                    message: Box::new(message),
+                    source: None,
+                }
+            }
+        }
         Decision::Refuse(refusal) => Planned::Message {
             planner: "refused",
             kind: None,
@@ -1006,6 +1096,8 @@ async fn program_state(app: &AppState, ctx: &RunContext) -> Option<compose::Prog
         saved: None,
         facts: compose::ProgramFacts {
             flags,
+            official_handoff: false,
+            has_template: false,
             ..compose::ProgramFacts::ANY
         },
     };
@@ -1037,29 +1129,28 @@ async fn program_state(app: &AppState, ctx: &RunContext) -> Option<compose::Prog
         .await?;
         // The form helper's own source: the policy's templates
         // (`tools::open_form_fill`).
-        let has_template = match &program {
-            Some(p) => {
-                let resources =
-                    crate::services::application_resources::load(&mut connection, p).await?;
-                // Only an open programme's (the helper's own rule).
-                open && !crate::services::application_policy::with_resources(p, resources)
-                    .resources
-                    .templates
-                    .is_empty()
-            }
-            None => false,
-        };
+        let mut facts = compose::ProgramFacts::of(
+            flags,
+            program.as_ref(),
+            open,
+            false,
+            super::calendar::kst_today(),
+        );
+        if let Some(p) = program.as_ref().filter(|_| open) {
+            let resources =
+                crate::services::application_resources::load(&mut connection, p).await?;
+            let policy = crate::services::application_policy::with_resources(p, resources);
+            facts.has_template = policy.can_prepare
+                && !policy.workflow.no_application_required
+                && !policy.resources.templates.is_empty();
+            facts.official_handoff = policy.reviewed_application().is_some();
+            facts.open = crate::services::program_content::can_recommend(p, Utc::now());
+        }
         Ok::<_, sqlx::Error>(compose::ProgramState {
             id,
             alert: Some(alert.unwrap_or(false)),
             saved: Some(saved),
-            facts: compose::ProgramFacts::of(
-                flags,
-                program.as_ref(),
-                open,
-                has_template,
-                super::calendar::kst_today(),
-            ),
+            facts,
         })
     };
     Some(match read.await {
@@ -1129,7 +1220,19 @@ async fn drive(app: &AppState, ctx: &RunContext, channel: &RunChannel) -> Result
     };
     // The agent's own steps on what a search finds, after any planner.
     let flags = app.agent.config.tools;
-    let plan = executed_plan(plan, &ctx.goal, kind, flags, context);
+    let mut plan = executed_plan(plan, &ctx.goal, kind, flags, context);
+    let assisted = kind == GoalKind::PrepareProgram && prepare_for_owner(&ctx.goal);
+    if assisted {
+        // Enforce the read boundary again after any plan expansion.
+        plan.steps.retain(|s| {
+            matches!(
+                s,
+                ToolCall::CheckEligibility(_)
+                    | ToolCall::GetPreparation(_)
+                    | ToolCall::MatchVaultDocuments(_)
+            )
+        });
+    }
     let plan_json = stored_plan(&plan)?;
     store::set_plan(
         &app.pool,
@@ -1591,6 +1694,9 @@ async fn drive(app: &AppState, ctx: &RunContext, channel: &RunChannel) -> Result
     }
     let state = program_state(app, ctx).await;
     let mut message = compose::compose_for(&results, &confirmations, context, &ctx.goal, state);
+    if assisted {
+        message.answer.insert_str(0,"신청 준비를 도와드릴게요. 아직 접수되지 않았어요. 본인 인증·결제·최종 제출은 기관 화면에서 직접 진행해 주세요.\n");
+    }
     with_external_info(app, ctx, &results, &mut message, false).await;
     with_bypass_notice(&ctx.goal, &mut message);
     let citations = serde_json::to_value(&message.citations).unwrap_or(Value::Array(vec![]));

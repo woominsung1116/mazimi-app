@@ -650,18 +650,9 @@ async fn official_destination(
     let plan = application_preparation::load_on(connection, user, program)
         .await
         .map_err(|_| unavailable())?;
-    // Only a reviewed application resource is the official application page
-    // (security review M2): a notice link or a crawled `official_url` gets
-    // no card. The raw URL is the detail page CTA's (it may carry an SPA
-    // route); it must still pass the public-https policy.
     plan.policy
-        .destination
-        .filter(|d| {
-            d.evidence == "reviewed_application"
-                && matches!(d.kind, "application" | "login_required")
-        })
-        .map(|d| d.url)
-        .filter(|url| crate::services::benefit_assistant::safe_official_url(Some(url)).is_some())
+        .reviewed_application()
+        .map(|d| d.url.clone())
         .ok_or_else(|| {
             tool_error(
                 "no_official_destination",
@@ -679,6 +670,9 @@ async fn form_templates(
     let plan = application_preparation::load_on(connection, user, program)
         .await
         .map_err(|_| unavailable())?;
+    if !plan.policy.can_prepare || plan.policy.workflow.no_application_required {
+        return Ok(Vec::new());
+    }
     let mut templates = plan.policy.resources.templates;
     templates.sort_by_key(|t| t.id);
     Ok(templates)

@@ -1593,13 +1593,11 @@ fn own_period_passed(text: &str, offer: &OfferIdentity, clock: &Clock) -> bool {
 
 /// Why the section around a statement keeps it from being shown, the most
 /// certain reason first: a past-tense ending, a passed end date, another
-/// stated ending, a start ahead, an exclusion. `pieces` are read for dates
-/// and exclusions, `readable` (the same text without skipped navigation and
+/// stated ending, a start ahead. `pieces` are read for dates, `readable` (the same text without skipped navigation and
 /// unselected tabs) for endings; the statement itself is taken out (it may
 /// carry its own condition, 제외; its own end date still counts).
 fn section_reason(
     offer: &OfferIdentity,
-    own: &[&str],
     pieces: &[&str],
     period: &[&str],
     readable: &[&str],
@@ -1655,9 +1653,6 @@ fn section_reason(
             .any(|piece| has_future_start_at(&deadline_sentences(piece, offer), clock))
     {
         return Some(SECTION_NOT_STARTED);
-    }
-    if clock.first_sight {
-        return exclusion_reason(own, pieces, statement);
     }
     None
 }
@@ -1763,12 +1758,78 @@ fn subject_words(statement: &str) -> Vec<String> {
         .collect()
 }
 
+/// A point value in an FAQ can share a heading, a brand name and a verb
+/// (e.g. 사용할) with every other answer. Only disregard a separate
+/// question's operational rule when it can't be about the points. Never
+/// remove the same clause from the answer itself, a label, or a footnote.
+/// Dates, endings, quote matching and subsequent section checks use all text.
+fn other_faq_operations(view: &PageView, i: usize, statement: &str) -> HashSet<String> {
+    let mut other = HashSet::new();
+    if !statement.contains("적립") && !statement.contains("포인트") {
+        return other;
+    }
+    let Some(item) = view
+        .element_ref(i)
+        .ancestors()
+        .filter_map(scraper::ElementRef::wrap)
+        .find(|e| e.value().name() == "li")
+    else {
+        return other;
+    };
+    let Some(list) = item.parent().and_then(scraper::ElementRef::wrap) else {
+        return other;
+    };
+    let question = |row: scraper::ElementRef<'_>| {
+        let mut children = row.child_elements();
+        let control = children.next()?;
+        (row.value().name() == "li"
+            && matches!(control.value().name(), "a" | "button")
+            && children.next().is_some())
+        .then(|| view.texts.of(control))
+    };
+    if !question(item).is_some_and(|q| q.contains("포인트") && q.trim_end().ends_with('?')) {
+        return other;
+    }
+    static OPERATION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:계정으로로그인할수없어요|인증서(?:는|를)사용할수없습니다|택배배송으로구매하실수없습니다|전화주문은지원하지않습니다|상품권구매시에는현금결제가불가하며카드결제만가능합니다|당일에한해멤버십콜센터)$")
+            .expect("service operation")
+    });
+    static BENEFIT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)포인트|적립|차감|전환|사용처|혜택|이벤트|할인|쿠폰|프로모션|대상|제외|[0-9%]|point|reward").expect("benefit reference")
+    });
+    let keep = view.elements[i].node;
+    for row in list
+        .child_elements()
+        .filter(|row| row.id() != item.id() && question(*row).is_some())
+    {
+        let text = section_text(row, keep, false);
+        for clause in clauses(&text) {
+            let folded = fold_str(clause);
+            if OPERATION.is_match(&folded) && !BENEFIT.is_match(&folded) {
+                other.insert(clause.trim().to_owned());
+            }
+        }
+    }
+    // Retain any repeated wording in the fact's own Q&A or a footnote.
+    for part in std::iter::once(item).chain(footnotes(&view.texts, view.root(i))) {
+        for clause in clauses(&section_text(part, keep, false)) {
+            other.remove(clause.trim());
+        }
+    }
+    other
+}
+
 /// An exclusion that keeps this offer from being shown, read at first sight
 /// only. In the statement's own element and its labels any exclusion that
 /// is not ordinary commerce wording counts (`학생 10% 할인 (온라인 제외)`);
 /// in a separate note of the section only one that names the offer's
 /// subject (its audience, product or value) or cancels the offer itself.
-fn exclusion_reason(own: &[&str], pieces: &[&str], statement: &str) -> Option<&'static str> {
+fn exclusion_reason(
+    own: &[&str],
+    pieces: &[&str],
+    statement: &str,
+    other: &HashSet<String>,
+) -> Option<&'static str> {
     let statement_squash = squash(statement);
     let subject = subject_words(statement);
     let values: Vec<String> = value_signature(statement)
@@ -1807,7 +1868,9 @@ fn exclusion_reason(own: &[&str], pieces: &[&str], statement: &str) -> Option<&'
         if clauses(&rest).into_iter().any(|clause| {
             // Ordinary commerce wording is taken out; what remains is read.
             let clause = GENERIC_EXCLUSION.replace_all(clause, " # ");
-            excluding(&clause) && (OFFER_CANCELLED.is_match(&clause) || names_subject(&clause))
+            excluding(&clause)
+                && (OFFER_CANCELLED.is_match(&clause)
+                    || (names_subject(&clause) && !other.contains(clause.trim())))
         }) {
             return Some(SECTION_EXCLUDED);
         }
@@ -4948,7 +5011,13 @@ fn element_reason(
         return Some(SECTION_ENDED_CONFIRMED);
     }
     let offer = OfferIdentity::new(view.elements[i].headings.iter().map(String::as_str));
-    section_reason(&offer, &own, &pieces, &period, &readable, statement, clock)
+    section_reason(&offer, &pieces, &period, &readable, statement, clock).or_else(|| {
+        if !clock.first_sight {
+            return None;
+        }
+        let other = other_faq_operations(view, i, statement);
+        exclusion_reason(&own, &pieces, statement, &other)
+    })
 }
 
 /// A whole label of the offer's own period (`이벤트 기간`, `기간`, `행사

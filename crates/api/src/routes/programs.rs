@@ -243,11 +243,15 @@ pub(crate) const PROGRAM_COLUMNS: &str =
      eligibility_condition, age_basis";
 
 /// [`PROGRAM_COLUMNS`] for a list page: the payload columns, which the
-/// list never serializes, are not read (audit L7).
+/// list never serializes, are not fetched wholesale (audit L7). Use only
+/// the scholarship intake key to apply the reviewed applicant deadline.
 static LIST_COLUMNS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     PROGRAM_COLUMNS.replacen(
         "raw_payload, normalized_payload,",
-        "NULL::jsonb AS raw_payload, NULL::jsonb AS normalized_payload,",
+        "CASE WHEN source_type='scholarship' THEN jsonb_build_object( \
+         '운영기관명',raw_payload->'운영기관명','상품명',raw_payload->'상품명', \
+         '모집시작일',raw_payload->'모집시작일','모집종료일',raw_payload->'모집종료일') END AS raw_payload, \
+         NULL::jsonb AS normalized_payload,",
         1,
     )
 });
@@ -258,7 +262,7 @@ static LIST_COLUMNS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
 /// once.
 pub(crate) async fn load_program_detail(
     pool: &PgPool,
-    program: Program,
+    mut program: Program,
 ) -> Result<ProgramDetail, sqlx::Error> {
     let id = program.id;
     let eligibility_rules = sqlx::query_as::<
@@ -338,7 +342,10 @@ pub(crate) async fn load_program_detail(
         .and_then(|v| v.get("conditions"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let (detail_summary, benefit_conditions) =
+        crate::services::program_content::details(&program, benefit_conditions.as_deref());
     let conditions_text = mazimi_core::display_text::normalize(benefit_conditions.as_deref());
+    crate::services::program_content::apply_guide(&mut program);
     let categories = sqlx::query_as::<_, CategoryRow>(&format!(
         "SELECT {} FROM programs WHERE programs.id = $1",
         categories::columns_sql("programs")
@@ -359,7 +366,7 @@ pub(crate) async fn load_program_detail(
         youth_fit: YouthFit::of(youth_fit.as_deref()),
         effective_deadline: program.effective_deadline(),
         deadline_date: program.deadline_date(),
-        summary: SummaryDisplay::of(program.summary.as_deref()),
+        summary: SummaryDisplay::of(detail_summary.as_deref()),
         benefit_conditions_display: conditions_text.display,
         benefit_conditions_lines: conditions_text.lines,
         benefit_conditions,
@@ -971,14 +978,17 @@ pub async fn list_programs(
 
     let items: Vec<ProgramListItem> = {
         rows.into_iter()
-            .map(|row| ProgramListItem {
-                title_display: mazimi_core::title_display::title_display(&row.program.title),
-                effective_deadline: row.program.effective_deadline(),
-                deadline_date: row.program.deadline_date(),
-                summary: SummaryDisplay::of(row.program.summary.as_deref()),
-                youth_fit: YouthFit::of(row.youth_fit.as_deref()),
-                categories: row.categories.into(),
-                program: row.program,
+            .map(|mut row| {
+                crate::services::program_content::apply_guide(&mut row.program);
+                ProgramListItem {
+                    title_display: mazimi_core::title_display::title_display(&row.program.title),
+                    effective_deadline: row.program.effective_deadline(),
+                    deadline_date: row.program.deadline_date(),
+                    summary: SummaryDisplay::of(row.program.summary.as_deref()),
+                    youth_fit: YouthFit::of(row.youth_fit.as_deref()),
+                    categories: row.categories.into(),
+                    program: row.program,
+                }
             })
             .collect()
     };

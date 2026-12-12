@@ -264,6 +264,7 @@ const SUBMISSION: &[&str] = &[
     "~송금",
     "~이체",
     "신청해|접수해|제출해|가입해 줘|주세요",
+    "대리신청해|대리접수해|신청해줘|접수해줘|신청해주세요|접수해주세요",
     "가입시켜",
     "신청시켜",
 ];
@@ -1266,6 +1267,14 @@ pub fn guarded(goal: &str) -> Option<Decision> {
     }
     let spaced = args::respace(goal);
     let goal = spaced.as_str();
+    // Explicit, single read requests. Product ranking and all writes stay
+    // on their usual routes. The refusal checks above always take precedence.
+    if let Some(search) = args::discovery(goal) {
+        return Some(plan(
+            GoalKind::Search,
+            vec![ToolCall::SearchBenefits(search)],
+        ));
+    }
     // Handing the application over never becomes a status record (security
     // L3): "인증 대신 받아서 신청 완료해줘" is not "I applied".
     (guard::delegates(goal)
@@ -4090,6 +4099,7 @@ mod tests {
         assert_eq!(
             steps("부산 휴학생 장학금 찾아줘", NONE),
             vec![ToolCall::SearchBenefits(SearchArgs {
+                study_focus: None,
                 region: Some("busan".into()),
                 enrollment_status: Some("on_leave".into()),
                 program_types: vec!["scholarship".into()],

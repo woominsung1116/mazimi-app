@@ -140,6 +140,48 @@ async fn the_selected_link_replaces_the_official_url_with_a_server_chosen_label(
         "로그인 후 신청하기"
     );
 
+    // A changed selection does not reset the checklist but invalidates the
+    // assistant's previous navigation. Only exact public entries qualify.
+    assert!(after.get("browser_step").is_none());
+    let mut fingerprints = vec![];
+    for (url, site) in [
+        (
+            "https://gg24.gg.go.kr/svcreqst/selectSvcReqst.do?svc_seq=850",
+            "gg24",
+        ),
+        (
+            "https://www.gg.go.kr/ggcare/hmpg/srap/appl/srapInfoForm.do",
+            "ggcare",
+        ),
+        (
+            "https://gg24.gg.go.kr/svcreqst/selectSvcReqst.do?svc_seq=850&next=foo",
+            "",
+        ),
+    ] {
+        let c = candidate(&pool, id, "aplyUrlAddr", url, "application", "direct").await;
+        select(&pool, id, "selected", Some(c), Some(b)).await;
+        let plan: Value = Client::new()
+            .get(&prep)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if site.is_empty() {
+            assert!(plan.get("browser_step").is_none());
+        } else {
+            let step = &plan["browser_step"];
+            assert_eq!(step["site"], site, "{plan}");
+            assert_eq!(step["can_submit"], false);
+            assert!(step.get("url").is_none());
+            assert_eq!(step["origin"], plan["policy"]["destination"]["origin"]);
+            assert_eq!(revision(plan.clone()), revision(after.clone()));
+            fingerprints.push(step["fingerprint"].as_str().unwrap().to_owned());
+        }
+    }
+    assert_ne!(fingerprints[0], fingerprints[1]);
     // Everything broken: no button, and not the dead official URL either.
     select(&pool, id, "none", None, None).await;
     let policy = &program(&base, id).await["application_policy"];
@@ -207,6 +249,117 @@ async fn a_reviewed_application_resource_stays_above_the_resolver_link() {
     );
     assert_eq!(policy["destination"]["evidence"], "reviewed_application");
     assert_eq!(policy["destination"]["label"], "신청하러 가기");
+    sqlx::query("DELETE FROM programs WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn degraded_notice_offers_only_the_same_platform_record_and_preserves_the_action() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let id = Uuid::new_v4();
+    let key = id.simple().to_string();
+    let other = "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/other";
+    let fallback = format!("https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{key}");
+    let notice = "https://www.example.go.kr/notice/item.do?id=9";
+    sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,is_active,raw_payload,summary) VALUES($1,'benefit','gov_benefits',$2,'어학시험 지원','active',true,$3,'청년 지원')")
+        .bind(id).bind(&key).bind(json!({"지원내용":"토익 응시료 5만원 지원","지원대상":"지역 거주 청년"}))
+        .execute(&pool).await.unwrap();
+    let n = candidate(&pool, id, "refUrlAddr1", notice, "notice", "direct").await;
+    select(&pool, id, "selected", Some(n), Some(n)).await;
+    sqlx::query("UPDATE program_link_candidates SET check_status='blocked' WHERE id=$1")
+        .bind(n)
+        .execute(&pool)
+        .await
+        .unwrap();
+    candidate(&pool, id, "wrong", other, "information", "direct").await;
+    candidate(&pool, id, "same", &fallback, "information", "direct").await;
+    let detail = program(&base, id).await;
+    assert_eq!(
+        detail["application_policy"]["notice_destination"]["url"], fallback,
+        "{detail}"
+    );
+    assert_eq!(
+        detail["application_policy"]["notice_destination"]["kind"],
+        "information"
+    );
+    assert_eq!(detail["application_policy"]["can_submit"], false);
+    assert!(detail["summary_display"]
+        .as_str()
+        .unwrap()
+        .contains("토익 응시료"));
+    assert!(detail["benefit_conditions_display"]
+        .as_str()
+        .unwrap()
+        .contains("지역 거주 청년"));
+    let action = "https://apply.example.go.kr/youth/aplyReqst.do?id=8";
+    let a = candidate(&pool, id, "application", action, "application", "direct").await;
+    sqlx::query("UPDATE programs SET application_method='온라인신청' WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let other_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM program_link_candidates WHERE program_id=$1 AND url=$2")
+            .bind(id)
+            .bind(other)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    select(&pool, id, "selected", Some(a), Some(other_id)).await;
+    let detail = program(&base, id).await;
+    assert_eq!(
+        detail["application_policy"]["notice_destination"]["url"],
+        fallback
+    );
+    assert_eq!(detail["application_policy"]["destination"]["url"], action);
+    sqlx::query("DELETE FROM programs WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_reviewed_scholarship_explains_both_channels_and_the_applicant_cutoff() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let id = Uuid::new_v4();
+    sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,provider_name,program_status,is_active,raw_payload,application_end_at) VALUES($1,'scholarship','scholarship',$2,'연구지원금','재단법인 한독제석재단','active',true,$3, GREATEST('2026-12-14T23:59:59+09:00'::timestamptz, now()+interval '1 day'))")
+        .bind(id).bind(id.to_string()).bind(json!({"운영기관명":"재단법인 한독제석재단","상품명":"연구지원금","모집시작일":"2026-11-03","모집종료일":"2026-12-14","선발방법 상세내용":"학회 추천 후 심사"}))
+        .execute(&pool).await.unwrap();
+    select(&pool, id, "none", None, None).await;
+    let detail = program(&base, id).await;
+    assert_eq!(detail["deadline_date"], "2026-12-09", "{detail}");
+    assert!(detail["summary_display"]
+        .as_str()
+        .unwrap()
+        .contains("학회 추천"));
+    assert_eq!(detail["screening_method"], "학회 추천 후 심사");
+    assert_eq!(detail["application_policy"]["can_submit"], false);
+    assert!(detail["application_policy"]["destination"].is_null());
+    let lines = detail["application_procedure"]["lines"].as_array().unwrap();
+    let urls = lines
+        .iter()
+        .filter(|l| l["source"] == "reviewed_notice")
+        .map(|l| l["url"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(urls.len(), 2);
+    assert!(urls[0].starts_with("https://www.kams.or.kr/"));
+    assert!(urls[1].starts_with("https://www.psk.or.kr/"));
     sqlx::query("DELETE FROM programs WHERE id=$1")
         .bind(id)
         .execute(&pool)

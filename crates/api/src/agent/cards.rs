@@ -34,6 +34,8 @@ const TARGETS: &[&str] = &[
     "이 공고",
     "이 장학금",
     "이 지원금",
+    "이 지원사업",
+    "이 사업",
     "이 정책",
     "이 프로그램",
     "이거",
@@ -306,7 +308,8 @@ fn split(text: &str) -> Vec<Clause> {
                 JOINERS.contains(&w)
                     || ["진짜", "진짜로", "진심으로", "정말", "정말로"].contains(&w)
             };
-            if BENIGN.contains(&word) || (word == "아니" && emphasis(next)) {
+            let recent = word == "지금" && matches!(next, "본" | "보던" | "보는");
+            if (BENIGN.contains(&word) && !recent) || (word == "아니" && emphasis(next)) {
                 continue;
             }
         }
@@ -806,7 +809,17 @@ fn declarative(word: &str, next: &str) -> bool {
 
 /// The clause without its leading target and its fillers, as one string.
 fn compact(clause: &[String]) -> String {
+    // "지금 본 혜택", "방금 보던 거": recent on-screen reference only.
     let mut words: &[String] = clause;
+    if words.len() >= 4
+        && matches!(words[0].as_str(), "지금" | "방금")
+        && matches!(words[1].as_str(), "본" | "보던" | "보는")
+        && (targeted(&words[2..], &["혜택"])
+            || targeted(&words[2..], &["거"])
+            || targeted(&words[2..], &["공고"]))
+    {
+        words = &words[3..];
+    }
     loop {
         if words.first().is_some_and(|w| FILLERS.contains(&w.as_str())) {
             words = &words[1..];
@@ -828,6 +841,14 @@ fn compact(clause: &[String]) -> String {
     });
     if let Some(n) = fixed.or_else(|| saved_target(words)) {
         words = &words[n..];
+    }
+    // A purpose preceding a save is not an instruction to save later.
+    if words.len() > 2
+        && words[0] == "나중에"
+        && matches!(words[1].as_str(), "보게" | "보려고" | "보도록")
+        && SAVE_NOUNS.iter().any(|noun| words[2].starts_with(noun))
+    {
+        words = &words[2..];
     }
     words
         .iter()
@@ -917,6 +938,8 @@ const ALERT_NOUNS: &[&str] = &[
     "발표알림",
     "결과알림",
     "마감일알림",
+    "마감안내",
+    "마감일안내",
 ];
 const PARTICLES: &[&str] = &["", "을", "를", "은", "는", "도", "만", "까지"];
 const ALERT_ON_VERBS: &[&str] = &[
@@ -1019,6 +1042,8 @@ const ALERT_OFF_VERBS: &[&str] = &[
     "그만해줘",
     "안오게해줘",
     "안오게해주세요",
+    "안받게해줘",
+    "안받게해주세요",
     "안오게막아줘",
     "안오게해줄래",
     "오지않게해줘",
@@ -1265,7 +1290,15 @@ const SAVE_LIST_VERBS: &[&str] = &[
     "넣어둬",
 ];
 const SAVE_OUT_LISTS: &[&str] = &["관심목록에서", "관심혜택에서", "저장목록에서", "찜목록에서"];
-const SAVE_OUT_VERBS: &[&str] = &["빼줘", "빼주세요", "삭제해줘", "지워줘", "빼고"];
+const SAVE_OUT_VERBS: &[&str] = &[
+    "빼줘",
+    "빼주세요",
+    "빼줄래",
+    "빼줄래요",
+    "삭제해줘",
+    "지워줘",
+    "빼고",
+];
 
 static SAVE_ON: LazyLock<HashSet<String>> = LazyLock::new(|| {
     let mut set = product(SAVE_NOUNS, &["", "도", "을", "를", "만"], SAVE_ON_VERBS);
@@ -2132,6 +2165,18 @@ pub(crate) fn merge_requested(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_program_commands_ask_for_a_card_only_for_an_explicit_action() {
+        assert_eq!(bookmark("이 지원사업 일단 찜해 둬"), Some(true));
+        assert_eq!(bookmark("방금 보던 거 관심 목록에서 빼 줄래"), Some(false));
+        assert_eq!(bookmark("지금 본 혜택은 나중에 보게 저장해 놔"), Some(true));
+        assert_eq!(alert("이거 마감 안내 이제 안 받게 해 줘"), Some(false));
+        assert_eq!(bookmark("어제 본 혜택은 나중에 저장해 줘"), None);
+        assert_eq!(bookmark("다른 사람이 보던 거 관심 목록에서 빼 줄래"), None);
+        assert_eq!(alert("마감 안내 안 받게 하는 방법 알려 줘"), None);
+        assert_eq!(bookmark("이 사업 찜해 둬 아니 취소"), None);
+    }
 
     #[test]
     fn alert_forms() {

@@ -45,8 +45,20 @@ pub const FSS_FINLIFE: ExternalInfo = ExternalInfo {
 /// benefit: the card is the answer (마지미 UI 검토안 19).
 pub const PRODUCT_ANSWER: &str = "예·적금 금리와 가입 조건은 아래에서 비교할 수 있어요.";
 
+/// Public practice material. No claim about a user's test, price or award.
+pub const ETS_TOEIC_SAMPLE: ExternalInfo = ExternalInfo {
+    key: "ets_toeic_sample",
+    category_label: "공식 학습 자료",
+    title: "토익 듣기·읽기 샘플 문제",
+    description: "교재를 사기 전에 ETS에서 공개한 샘플 문제로 취약한 유형을 확인해 보세요.",
+    institution: "ETS",
+    button_label: "ETS 토익 샘플 문제",
+    assistant_button: "샘플 문제 열기 (PDF)",
+    url: "https://www.ets.org/pdfs/toeic/toeic-listening-reading-sample-test.pdf",
+};
+
 /// Every page a card may open.
-pub const APPROVED: &[ExternalInfo] = &[FSS_FINLIFE];
+pub const APPROVED: &[ExternalInfo] = &[FSS_FINLIFE, ETS_TOEIC_SAMPLE];
 
 /// The approved page with this key.
 pub fn by_key(key: &str) -> Option<&'static ExternalInfo> {
