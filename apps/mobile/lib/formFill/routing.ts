@@ -41,7 +41,9 @@ export function verifiedFile(resource: ApplicationResource, now = Date.now()) {
 // A resolver URL can change without a checklist revision, so bind both.
 export function selectFormTool(plan: ApplicationPreparation, intent: FormIntent, now = Date.now()): FormRoute {
   if (!plan.policy.can_prepare || plan.policy.workflow.no_application_required || plan.form_route === 'unavailable') return 'unavailable';
-  if (plan.progress_reset || !plan.form_route || plan.form_route === 'review') return 'review';
+  if (plan.progress_reset || !plan.form_route || plan.form_route === 'review'
+      || ['restricted','referral','automatic','unavailable'].includes(plan.assistance?.mode ?? '')
+      || (plan.assistance?.mode === 'redeem' && plan.form_route === 'guided')) return 'review';
   const file = (plan.form_route === 'file' || plan.form_route === 'choice')
     && plan.policy.resources?.templates.some(t => verifiedFile(t, now));
   const web = !!webTarget(plan);

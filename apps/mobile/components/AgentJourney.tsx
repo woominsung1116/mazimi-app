@@ -7,6 +7,7 @@ import Text from './Text';
 import { eligibilityLabels } from '@/lib/assistantTypes';
 import { JOURNEY_GOALS, type Journey } from '@/lib/agent';
 import { documentReadiness, readinessLabels, readinessNote, readinessSummary, type ReadinessRow } from '@/lib/documentReadiness';
+import ApplicationGuideCard from './ApplicationGuideCard';
 import { useVaultDocuments } from '@/lib/vault';
 
 /** Opens an issuer's official home page (HTTPS, fixed catalogue) outside the app. */
@@ -31,6 +32,7 @@ export default function AgentJourney({ journey, busy, onGoal, onLogin }: {
   const rows = documentReadiness(journey.tasks, vault);
   const summary = readinessSummary(rows);
   const held = journey.pendingCards > 0;
+  const guideOnly = ['restricted','referral','redeem','automatic','unavailable'].includes(journey.assistanceMode ?? '');
   const formLabel = journey.formRoute === 'choice' ? '파일 또는 웹에서 작성하기'
     : journey.formRoute === 'web' ? '기관 사이트에서 신청서 작성하기'
     : journey.formRoute === 'review' ? '변경된 접수 방식 확인하기'
@@ -44,8 +46,9 @@ export default function AgentJourney({ journey, busy, onGoal, onLogin }: {
     <Text style={s.cardTitle}>신청 준비</Text>
     {step(1, '조건 확인', <Text style={s.note}>{journey.verdict ? eligibilityLabels[journey.verdict] : '조건 확인 결과가 없어요.'}</Text>)}
     {journey.scheduleNote && <Text style={s.note}>{journey.scheduleNote}</Text>}
-    {journey.canPrepare === false ? <Pressable accessibilityRole="button" style={s.outline} onPress={() => router.push(`/programs/${journey.programId}`)}>
-      <Text style={s.outlineText}>공고에서 접수 기간과 신청 방법 확인</Text>
+    {journey.assistanceMode && <ApplicationGuideCard programId={journey.programId} busy={busy || held} />}
+    {journey.canPrepare === false || guideOnly ? <Pressable accessibilityRole="button" style={s.outline} onPress={() => router.push(`/programs/${journey.programId}`)}>
+      <Text style={s.outlineText}>{guideOnly ? '혜택 상세 보기' : '공고에서 접수 기간과 신청 방법 확인'}</Text>
     </Pressable> : <>
     {step(2, '준비 서류', rows.length ? <View style={{ gap: 8 }}>
       <Text style={s.note}>보관함 대조 {summary.have}/{summary.total}</Text>

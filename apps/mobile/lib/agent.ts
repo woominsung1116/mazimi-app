@@ -387,6 +387,7 @@ export interface Journey {
   canPrepare?: boolean;
   hasTemplate?: boolean;
   formRoute?: string;
+  assistanceMode?: string;
   officialHandoff?: boolean;
   scheduleNote?: string;
   programId: string;
@@ -411,6 +412,7 @@ export function journeyOf(run: AgentRun | null): Journey | null {
       && {login:step}),
     ...(typeof anchor.data.schedule_note === 'string' && {scheduleNote:anchor.data.schedule_note}),
     ...(typeof anchor.data.can_prepare === 'boolean' && {canPrepare:anchor.data.can_prepare}),
+    ...(typeof anchor.data.assistance_mode === 'string' && {assistanceMode:anchor.data.assistance_mode}),
     ...(typeof anchor.data.form_route === 'string' && {formRoute:anchor.data.form_route}),
     ...(typeof anchor.data.has_template === 'boolean' && {hasTemplate:anchor.data.has_template}),
     ...(typeof anchor.data.official_handoff === 'boolean' && {officialHandoff:anchor.data.official_handoff}),

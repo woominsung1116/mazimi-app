@@ -9,22 +9,22 @@ import { fig } from '@/constants/theme';
 import { locateApplication, pageOrigin, readStage, stages, type WebStage } from '@/lib/applicationWeb';
 import { countOutboundClick, openApplyUrl } from '@/lib/openExternalUrl';
 
-type Props = {url: string; login?: string; programId: string; source?: 'assistant' | 'apply_assistant'; onClose: () => void;
+type Props = {url: string; login?: string; information?: boolean; programId: string; source?: 'assistant' | 'apply_assistant'; onClose: () => void;
   loadRows?: () => Promise<GuidedRow[]>; onReceipt?: () => void};
 
 /** Only mounted after approval or the user's explicit selection of a refreshed agency URL.
  * No deep link, client session, login cookies or model-provided address. */
-export default function ApplicationBrowser({url, login, programId, source = 'assistant', onClose, loadRows, onReceipt}: Props) {
+export default function ApplicationBrowser({url, login, information = false, programId, source = 'assistant', onClose, loadRows, onReceipt}: Props) {
   const origin = pageOrigin(url);
   const web = useRef<WebView>(null);
   const counted = useRef(false);
   // The login flow belongs to the user from the very first load. Switching
   // documents keeps the same WebView. Never inspect an authenticated page.
-  const handover = useRef(!!login);
+  const handover = useRef(!!login || information);
   const [atLogin, setAtLogin] = useState(!!login);
   const inspecting = useRef(false);
   const [stage, setStage] = useState<WebStage>('looking');
-  const [manual, setManual] = useState(!!login);
+  const [manual, setManual] = useState(!!login || information);
   const safeArea = useSafeAreaInsets();
   const [tools, setTools] = useState<'closed'|'draft'|'review'>('closed');
   const [rows, setRows] = useState<GuidedRow[] | null>(null);
@@ -34,7 +34,7 @@ export default function ApplicationBrowser({url, login, programId, source = 'ass
     setTools('draft');
     if (!rows && loadRows) void loadRows().then(r => setRows(r.filter(x => !x.sensitive && x.value))).catch(() => setRows([]));
   }
-  const outbound = {source, linkKind:'apply', programId} as const;
+  const outbound = {source, linkKind:information ? 'official' : 'apply', programId} as const;
   useEffect(() => {
     if (stage !== 'looking' || manual) return;
     const timer = setTimeout(() => { inspecting.current = false; setStage('manual'); }, 10000);
@@ -54,10 +54,10 @@ export default function ApplicationBrowser({url, login, programId, source = 'ass
     <View style={[s.page,{paddingTop:safeArea.top,paddingBottom:safeArea.bottom}]}>
       <View style={s.bar}>
         <Text style={s.host} numberOfLines={2}>{origin}</Text>
-        <Pressable accessibilityRole="button" onPress={onClose} hitSlop={10}><Text style={s.link}>비서로 돌아가기</Text></Pressable>
+        <Pressable accessibilityRole="button" onPress={onClose} hitSlop={10}><Text style={s.link}>{information ? '안내 닫기' : '비서로 돌아가기'}</Text></Pressable>
       </View>
       <View style={s.panel}>
-        <Text accessibilityLiveRegion="polite" style={s.note}>{stage === 'outside' || !manual ? stages[stage] : atLogin ? '기관에서 직접 로그인한 후 신청 화면으로 이동해 주세요.' : '직접 진행 중이에요. 마지미는 인증·결제·제출 결과를 자동 기록하지 않아요.'}</Text>
+        <Text accessibilityLiveRegion="polite" style={s.note}>{stage === 'outside' || !manual ? stages[stage] : information ? '선택한 혜택의 공식 안내예요. 접수 여부와 이용 방법을 확인해 주세요.' : atLogin ? '기관에서 직접 로그인한 후 신청 화면으로 이동해 주세요.' : '직접 진행 중이에요. 마지미는 인증·결제·제출 결과를 자동 기록하지 않아요.'}</Text>
         {atLogin && stage !== 'outside' && <Pressable accessibilityRole="button" onPress={() => setAtLogin(false)} style={s.action}>
           <Text style={s.button}>로그인 후 신청 화면으로</Text>
         </Pressable>}

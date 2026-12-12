@@ -179,3 +179,48 @@ test('isolated agency page progresses through user identity, review and a matchi
     assert.equal(page.url(),target);
   } finally {await b.close()}
 });
+
+const G=require('../lib/applicationGuide.ts');
+const records=[
+ ['gov24','AB123','https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=21&bnefType=all&svcId=AB123'],
+ ['gov24','AB123','https://www.gov.kr/portal/rcvfvrSvc/dtlEx/AB123'],
+ ['bokjiro_local','WLF00000001','https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000001&wlfareInfoReldBztpCd=02'],
+ ['bokjiro_national','WLF00000001','https://www.bokjiro.go.kr/ssis-tbu/twataa/wlfareInfo/moveTWAT52011M.do?wlfareInfoId=WLF00000001&wlfareInfoReldBztpCd=01'],
+ ['youth','123','https://www.youthcenter.go.kr/youthPolicy/ythPlcyTotalSearch/ythPlcyDetail/123'],
+];
+function cataloguePlan([site,id,url]=records[0]) {
+  return {title:'생활 지원',revision:'r1',selected_channel:'visit',progress_reset:false,form_route:'guided',
+    tasks:[{kind:'document',title:'재학증명서'},{kind:'eligibility',title:'조건 확인'}],
+    assistance:{mode:'choose',channels:['visit','online'],period:'상시',office:'주민센터',inquiry:'문의처',instructions:['신청 안내'],record:{site,id,fingerprint:'f'.repeat(64)}},
+    policy:{can_prepare:true,can_submit:false,can_autofill:false,notice_destination:{url,origin:new URL(url).origin,kind:'information',evidence:'link_resolver'}}};
+}
+test('public information records require exact site, path, ID, evidence and a new matching plan',()=>{
+  for(const r of records){
+    const p=cataloguePlan(r);
+    assert.equal(G.refreshedRecord(p,p),r[2]);
+    assert.equal(guidedApplication(p),null);
+    for(const bad of [r[2]+'2',r[2]+'#test',r[2]+'&next=auth',r[2]+'&svcId='+r[1],r[2].replace('https://','https://foo@'),r[2].replace('.kr/','.kr.elsewhere.org/')])
+      assert.equal(G.recordAddress(cataloguePlan([r[0],r[1],bad])),null,bad);
+    for(const patch of [{revision:'r2'},{selected_channel:'phone'},{progress_reset:true},{assistance:{...p.assistance,record:null}},
+      {policy:{...p.policy,can_autofill:true}},{policy:{...p.policy,can_submit:true}},
+      {assistance:{...p.assistance,mode:'restricted'}},{assistance:{...p.assistance,record:{...p.assistance.record,fingerprint:'c'.repeat(64)}}}])
+      assert.equal(G.refreshedRecord(p,{...p,...patch}),null);
+  }
+});
+test('a public preparation note follows the selected channel and never copies profile or task detail',()=>{
+  const p=cataloguePlan();
+  p.profile={phone:'not-public'};p.tasks[0].detail='not-public';
+  assert.equal(G.activeMode(p),'visit');
+  const n=G.guideNote(p);
+  assert.match(n.checklist,/주민센터/);assert.match(n.checklist,/재학증명서/);
+  assert.doesNotMatch(n.checklist+n.message,/not-public/);
+  assert.match(n.message,/방문/);
+  p.selected_channel='online';assert.match(G.guideNote(p).message,/첨부파일/);
+  p.selected_channel='postal';assert.equal(G.activeMode(p),'choose');
+  for(const mode of ['automatic','redeem','unavailable','restricted']){
+    p.assistance.mode=mode;
+    assert.doesNotMatch(G.guideNote(p).checklist,/재학증명서/);
+  }
+  for(const s of ['대신 신청해줘','신청 준비 좀 해줘','이거 신청해줘','이 혜택 신청 도와주세요'])assert.equal(G.asksToPrepare(s),true,s);
+  for(const s of ['신청하지마','신청 방법은?','이름 홍길동 신청해줘','신청 완료했어','대신 결제해줘','신청하고 서명해줘']) assert.equal(G.asksToPrepare(s),false,s);
+});

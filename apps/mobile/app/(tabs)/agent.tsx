@@ -10,6 +10,7 @@ import { fig } from '@/constants/theme';
 import { AssistantAnswer, ConfirmationCard, ExternalInfoCards, ResultCard, RunTimeline } from '@/components/AgentCards';
 import AgentJourney from '@/components/AgentJourney';
 import { api, type ApplicationPreparation } from '@/lib/api';
+import { asksToPrepare } from '@/lib/applicationGuide';
 import { formIntent, sameFormPlan, selectFormTool, webTarget, type FormIntent } from '@/lib/formFill/routing';
 import { prepareBlank, loadRemembered } from '@/lib/formFill/device';
 import { templateSource } from '@/lib/formFill/pdf';
@@ -266,6 +267,15 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
     const trimmed = text.trim();
     if (!trimmed || busy) return;
     setChooseForm([]); setOptions(null);
+    if (!chip && !programId && !pickedProgram && asksToPrepare(trimmed)) {
+      const choices = formChoices(entries[entries.length - 1]?.run);
+      if (choices.length) {
+        if (pendingCards(entries.map(e => e.run))) { setNotice('먼저 위의 승인 카드를 확인해 주세요.'); return; }
+        setGoal(''); setFormRequest(trimmed); setChooseForm(choices);
+        setNotice('어떤 혜택의 신청을 준비할까요?');
+        return;
+      }
+    }
     if (asksForForm(trimmed) && (!chip || trimmed === FORM_GOAL)) {
       if (pendingCards(entries.map(e => e.run))) {
         setNotice('먼저 위의 승인 카드를 확인해 주세요.');
@@ -451,8 +461,14 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         </Tappable>
       </View> : null}
       {chooseForm.map(row => <Tappable key={row.programId} accessibilityRole="button" disabled={!!busy}
-        style={s.chip} onPress={() => void prepareForm(row.programId,formRequest,formIntent(formRequest) ?? 'auto')}>
-        <Text style={s.followText}>{row.title} · 서류 작성 도우미</Text>
+        style={s.chip} onPress={() => {
+          if (asksToPrepare(formRequest)) {
+            if (!sameUser() || busy || pendingCards(entries.map(e => e.run))) return;
+            setChooseForm([]); setNotice('');
+            void sendToServer('이 혜택 신청 준비 도와줘',row.programId,[],formRequest);
+          } else void prepareForm(row.programId,formRequest,formIntent(formRequest) ?? 'auto');
+        }}>
+        <Text style={s.followText}>{row.title} · {asksToPrepare(formRequest) ? '신청 준비' : '서류 작성 도우미'}</Text>
       </Tappable>)}
       {error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}
     </ScrollView>

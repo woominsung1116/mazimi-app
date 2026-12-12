@@ -33,3 +33,20 @@ MAZIMI_TEST_CHROME=/path/to/chromium node scripts/check-application-web.cjs
 ```
 
 브라우저 시험에는 Playwright가 필요하다. `MAZIMI_MOCK_OUTPUT`을 지정하면 지정한 로컬 폴더에 가상 기관의 인증 대기, 제출 전 검토, 접수증 화면을 기록한다.
+
+## 전체 혜택의 신청 지원 점검
+
+공개 중인 전체 목록은 금융성 항목까지 포함한다. 추천용 위키는 금융성 항목을 제외하므로 분모가 다를 수 있다.
+
+1. 읽기 전용 연결로 `scripts/ai/application_inventory.sql`과 `scripts/ai/application_files.sql`을 같은 스냅샷에서 실행한다. psql의 `-X -qAt`로 각 결과를 JSONL로 저장한다. 입력에는 기관 자료와 링크가 있어 외부 배포하지 않는다.
+2. 아래 명령으로 해당 연도에 맞춰 점검한다. 원본 링크는 방문하지 않는다. 두 자료의 후보 수가 달라지면 새 스냅샷으로 다시 실행한다.
+
+```sh
+cargo run --quiet -p api --example application_inventory < input.jsonl > routes.jsonl
+python3 scripts/ai/application_summary.py routes.jsonl files.jsonl 2026
+```
+
+- `record`는 정부24·복지로·온통청년의 서비스 식별자, 경로와 선택된 안내 주소의 일치 여부다. 경로 일치만으로는 현재 페이지가 열리는지, 신청 가능한지 알 수 없다. 앱은 안내를 열기 직전에 다시 확인한다. 로그인, 신청 상태 기록, 폼 자동 입력을 호출하지 않는다.
+- `mode`는 사용자 선택 전의 안내 유형이다. `hints`는 공고의 상세 신청 방법에만 있는 단서이며 채널을 추가하거나 온라인 접수 권한을 부여하지 않는다. 저장된 접수 방식은 기기에서 최신 준비 정보를 읽은 후 반영한다. 실제 신청 경로는 항상 사용자별 신청 준비 API를 따른다.
+- `review_live`가 참이면 검증 자원이 존재하므로 해당 혜택의 신청 준비 API에서 현재 자원의 만료, 회차, 승인 상태를 따로 대조한다. 일괄 점검은 선택된 원본 안내 주소를 기준으로 하며 실시간 보정으로 바뀐 주소를 직접 열지 않는다.
+- 파일명 분류는 검토 우선순위를 정한다. 이름에 신청서가 포함되어도 사업·회차·대상 확인과 다운로드 권한 및 파일 해시 검증을 거쳐야 한다. 부속 서류를 본 신청서로 자동 등록하지 않는다.

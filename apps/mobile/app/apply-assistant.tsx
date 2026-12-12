@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Text from '@/components/Text';
 import { CheckMark, EmptyState, LinkLabel, ScreenHeader, ui } from '@/components/FigmaUI';
 import ApplicationBrowser from '@/components/ApplicationBrowser';
+import ApplicationGuideCard from '@/components/ApplicationGuideCard';
 import { guidedApplication, pageOrigin } from '@/lib/applicationWeb';
 import ApplicationJourneyCard from '@/components/ApplicationJourneyCard';
 import ApplicationResourcesCard from '@/components/ApplicationResourcesCard';
@@ -99,6 +100,7 @@ export default function ApplyAssistant() {
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
         <Text style={styles.eyebrow}>나의 신청 준비</Text><Text style={styles.title}>{plan.data.title}</Text>
         {plan.data.schedule_note && <Text style={styles.detail}>{plan.data.schedule_note}</Text>}
+        <ApplicationGuideCard programId={programId} supplied={plan.data} busy={starting || save.isPending} />
         <ApplicationResourcesCard programId={programId} policy={plan.data.policy} />
         <View style={styles.progress}><View style={[styles.progressFill, { width: `${plan.data.completed_tasks.length / plan.data.tasks.length * 100}%` }]} /></View>
         <Text style={ui.muted}>{plan.data.completed_tasks.length} / {plan.data.tasks.length}개 확인</Text>

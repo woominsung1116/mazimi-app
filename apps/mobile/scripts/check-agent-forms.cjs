@@ -277,6 +277,11 @@ test('channel requests, mixed application, disabled and changed evidence fail cl
     assert.equal(webTarget({...p,...patch}),null);
   for (const patch of [{access:'login_required'},{kind:'notice'},{valid_until:'2001-01-01'},{content_hash:'x'},{url:'http://agency.example.go.kr/f'}])
     assert.equal(selectFormTool({...p,policy:{...p.policy,resources:{templates:[{...p.policy.resources.templates[0],...patch}]}}},'auto'),'review');
+  for(const mode of ['restricted','referral','automatic','unavailable']) {
+    assert.equal(selectFormTool({...p,assistance:{mode}},'auto'),'review');
+    assert.equal(selectFormTool({...p,assistance:{mode}},'file'),'review');
+  }
+  assert.equal(selectFormTool({...p,form_route:'guided',assistance:{mode:'redeem'}},'auto'),'review');
   assert.equal(sameFormPlan(p,{...p,revision:'v2'}),false);
   assert.equal(sameFormPlan(p,{...p,policy:{...p.policy,destination:{...p.policy.destination,url:p.policy.destination.url+'2'}}}),false);
 });
