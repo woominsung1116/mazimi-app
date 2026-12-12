@@ -828,13 +828,25 @@ async fn manual_corporate_hold(
 /// nothing is shown. Idempotent; at most `RELABEL_LIMIT` sources a run.
 pub async fn relabel_unreadable_manual_holds(pool: &PgPool) -> Result<u64> {
     const RELABEL_LIMIT: i64 = 200;
-    let candidates: Vec<Uuid> = sqlx::query_scalar(
+    // The hold (aliased `hold`) is one of a live manual corporate monitor:
+    // a hold left on a retired monitor is no one's to rename. The same
+    // test selects the source and renames its holds.
+    const OF_LIVE_MANUAL_MONITOR: &str = "EXISTS (
+        SELECT 1 FROM program_source_monitors held_monitor
+        JOIN programs held_program ON held_program.id = held_monitor.program_id
+        WHERE held_monitor.program_id = hold.program_id
+          AND held_monitor.candidate_id = hold.candidate_id
+          AND held_monitor.verification_state <> 'retired'
+          AND held_monitor.verification_mode = 'human'
+          AND held_program.program_type = 'corporate_benefit')";
+    let candidates: Vec<Uuid> = sqlx::query_scalar(&format!(
         // Only sources every live monitor of which is a manual corporate
         // one (`manual_corporate_hold`'s own condition), so overdue holds of
         // other kinds cannot fill the limit (review A-L2).
         "SELECT DISTINCT hold.candidate_id FROM program_source_holds hold
          WHERE hold.resolved_at IS NULL AND hold.hold_reason <> 'access_revoked'
            AND hold.hold_reason <> ALL($2)
+           AND {OF_LIVE_MANUAL_MONITOR}
            AND NOT EXISTS (
                SELECT 1 FROM program_source_monitors monitor
                JOIN programs program ON program.id = monitor.program_id
@@ -842,8 +854,8 @@ pub async fn relabel_unreadable_manual_holds(pool: &PgPool) -> Result<u64> {
                  AND monitor.verification_state <> 'retired'
                  AND NOT (monitor.verification_mode = 'human'
                           AND program.program_type = 'corporate_benefit'))
-         ORDER BY hold.candidate_id LIMIT $1",
-    )
+         ORDER BY hold.candidate_id LIMIT $1"
+    ))
     .bind(RELABEL_LIMIT)
     .bind(crate::corporate_auto::reverify::ONLY_OWN_FLOW_LIFTS)
     .fetch_all(pool)
@@ -857,23 +869,24 @@ pub async fn relabel_unreadable_manual_holds(pool: &PgPool) -> Result<u64> {
             tx.rollback().await?;
             continue;
         };
-        sqlx::query(
-            "UPDATE program_source_holds SET hold_reason = 'access_revoked', blocked_at = now()
-             WHERE candidate_id = $1 AND resolved_at IS NULL AND hold_reason <> 'access_revoked'
-               AND hold_reason <> ALL($2)
-               AND EXISTS (
-                   SELECT 1 FROM program_source_monitors monitor
-                   JOIN programs program ON program.id = monitor.program_id
-                   WHERE monitor.program_id = program_source_holds.program_id
-                     AND monitor.candidate_id = program_source_holds.candidate_id
-                     AND monitor.verification_state <> 'retired'
-                     AND monitor.verification_mode = 'human'
-                     AND program.program_type = 'corporate_benefit')",
-        )
+        let renamed = sqlx::query(&format!(
+            "UPDATE program_source_holds hold
+             SET hold_reason = 'access_revoked', blocked_at = now()
+             WHERE hold.candidate_id = $1 AND hold.resolved_at IS NULL
+               AND hold.hold_reason <> 'access_revoked' AND hold.hold_reason <> ALL($2)
+               AND {OF_LIVE_MANUAL_MONITOR}"
+        ))
         .bind(candidate_id)
         .bind(crate::corporate_auto::reverify::ONLY_OWN_FLOW_LIFTS)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+        // Nothing renamed (the hold changed since it was selected): the
+        // source's reason and its incident stay as they are.
+        if renamed == 0 {
+            tx.rollback().await?;
+            continue;
+        }
         sqlx::query(
             "UPDATE benefit_source_candidates SET last_error = $2, updated_at = now() WHERE id = $1",
         )
@@ -1708,6 +1721,116 @@ mod tests {
         assert_eq!(status, "resolved", "nothing for anyone to act on");
         sqlx::query("DELETE FROM corporate_census_runs WHERE id = $1")
             .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        cleanup_fixture(&pool, fixture).await;
+        pool.close().await;
+    }
+    /// A hold left on a retired monitor is no one's to rename: the source
+    /// is not picked (it would hold a slot of the limit on every run), its
+    /// reason is not overwritten and its incident stays open.
+    #[tokio::test]
+    async fn a_hold_on_a_retired_monitor_is_not_relabelled() {
+        let pool = test_pool().await;
+        let fixture = manual_review_fixture(&pool, -4).await;
+        hold_overdue_sources(&pool, Duration::hours(72), 1_000)
+            .await
+            .unwrap();
+        // The same source also served a programme whose monitor is retired;
+        // the open hold is that programme's.
+        let other: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs (program_type, source_type, source_id, title, summary, provider_name,
+                                   official_url, program_status, is_active, provider_kind, company_name,
+                                   benefit_category, source_health)
+             SELECT program_type, source_type, source_id || '#retired', title, summary, provider_name,
+                    official_url, 'review_required', false, provider_kind, company_name,
+                    benefit_category, 'review_due'
+             FROM programs WHERE id = $1 RETURNING id",
+        )
+        .bind(fixture.1)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO program_source_monitors (program_id, candidate_id, verification_state, verified_at,
+                                                  review_due_at, recheck_interval_seconds)
+             VALUES ($1, $2, 'retired', now() - interval '60 days', now() - interval '30 days', 2592000)",
+        )
+        .bind(other)
+        .bind(fixture.2)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE program_source_holds SET program_id = $2 WHERE program_id = $1 AND resolved_at IS NULL",
+        )
+        .bind(fixture.1)
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let run: Uuid = sqlx::query_scalar(
+            "INSERT INTO corporate_census_runs(status, started_at, finished_at) VALUES('completed', now(), now()) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO corporate_census_entries(run_id,subject_kind,domain_id,candidate_id,program_id,url,lane,reason,probed,robots_state,tos_signal)
+             VALUES($1,'monitor',$2,$3,$4,'https://x.example/','snippet','robots_disallow',false,'ok','none')",
+        )
+        .bind(run)
+        .bind(fixture.0)
+        .bind(fixture.2)
+        .bind(fixture.1)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let before: Option<String> =
+            sqlx::query_scalar("SELECT last_error FROM benefit_source_candidates WHERE id = $1")
+                .bind(fixture.2)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(relabel_unreadable_manual_holds(&pool).await.unwrap(), 0);
+        let (reason, blocked_at): (String, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as(
+            "SELECT hold_reason, blocked_at FROM program_source_holds WHERE program_id = $1 AND resolved_at IS NULL",
+        )
+        .bind(other)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (reason.as_str(), blocked_at),
+            ("verification_overdue", None)
+        );
+        let after: Option<String> =
+            sqlx::query_scalar("SELECT last_error FROM benefit_source_candidates WHERE id = $1")
+                .bind(fixture.2)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(after, before, "the source's reason is not overwritten");
+        let (status, _) = event(&pool, &format!("source_review:{}", fixture.2)).await;
+        assert_ne!(status, "resolved", "the incident stays open");
+        sqlx::query("DELETE FROM corporate_census_runs WHERE id = $1")
+            .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM program_source_holds WHERE program_id = $1")
+            .bind(other)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM program_source_monitors WHERE program_id = $1")
+            .bind(other)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id = $1")
+            .bind(other)
             .execute(&pool)
             .await
             .unwrap();
