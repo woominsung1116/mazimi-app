@@ -72,9 +72,8 @@ pub struct StructuralCheck {
 
 /// `normalized_payload.scope_note` of a housing notice whose `regions` are
 /// where the homes are (마이홈 모집공고). Written by the 마이홈 collector
-/// (`mazimi_worker::regions::NOTE_HOUSING_SUPPLY_LOCATION`); until that
-/// collector is merged no row carries it and only
-/// [`NOTE_USAGE_AREA_NOT_RESIDENCE`] takes effect.
+/// (`mazimi_worker::regions::NOTE_HOUSING_SUPPLY_LOCATION`), which is off
+/// unless `MYHOME_NOTICES_ENABLED` is set.
 pub const NOTE_HOUSING_SUPPLY_LOCATION: &str = "housing_supply_location";
 
 /// `normalized_payload.scope_note` of a row whose `regions` are where the
