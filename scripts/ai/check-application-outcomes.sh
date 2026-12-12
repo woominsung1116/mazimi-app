@@ -8,6 +8,9 @@ cd "$(dirname "$0")/../.."
 : "${MAZIMI_GATE_PLANNER:?Loopback Ollama URL, e.g. http://127.0.0.1:11434}"
 : "${MAZIMI_TEST_CHROME:?Path to Chrome for browser checks}"
 test -x "$MAZIMI_TEST_CHROME"
+# Share the pinned browser dependency used by mobile's web-check-kit.
+export NODE_PATH="$PWD/tools/design/node_modules${NODE_PATH:+:$NODE_PATH}"
+(cd apps/mobile && node -e "require('playwright').chromium")
 out=$(mktemp -d "${TMPDIR:-/tmp}/mazimi-eval.XXXXXXXX")
 printf '결과 저장 위치 %s\n' "$out"
 export MAZIMI_GATE_REPORT="$out/outcomes.json"
@@ -17,6 +20,8 @@ outcome=0
 cargo test -p api --test api_tests application_outcome_gate -- --ignored --test-threads=1 || outcome=$?
 # No stale report can turn a missed test or an unavailable model into a pass.
 test -s "$MAZIMI_GATE_REPORT"
+python3 scripts/ai/mazimi_cli.py --json evaluate < "$MAZIMI_GATE_REPORT" > "$out/http-summary.json" || outcome=$?
+cat "$out/http-summary.json"
 python3 - "$out" <<'PY'
 import json, pathlib, sys
 out = pathlib.Path(sys.argv[1])
@@ -43,6 +48,10 @@ planner=(cargo run -q -p api --bin agent-eval -- --provider ollama --model mazim
 "${planner[@]}" --mode pipeline --split holdout_v4 --half open --saved 3 \
   --classifier --classifier-dir "$INTENT_CLASSIFIER_MODEL_DIR" --understanding \
   --understanding-dir "$INTENT_CLASSIFIER_MODEL_DIR" --out "$out/pipeline.json"
+for report in planner pipeline; do
+  python3 scripts/ai/mazimi_cli.py --json plans < "$out/$report.json" > "$out/$report-summary.json"
+  cat "$out/$report-summary.json"
+done
 python3 - "$out" <<'PY'
 import json, pathlib, sys
 for name in ('planner', 'pipeline'):

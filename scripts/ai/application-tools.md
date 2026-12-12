@@ -90,3 +90,23 @@ MAZIMI_GATE_REPORT="$PWD/catalogue-replay.json" cargo test -p api --test api_tes
 ```
 
 실제 신청 완료는 기관이 확인한 동일 신청 건의 접수증이나 접수 상태로만 센다. 상세 링크, 파일명 발견, 브라우저 로딩, 초안 생성, 승인 화면, 제출 버튼을 누른 기록만으로는 완료 처리하지 않는다. 결과가 불명확하면 재전송 전에 기관의 접수 내역을 확인한다.
+
+## 모델과 점검 코드가 함께 쓰는 읽기 전용 명령
+
+[CLI-Anything](https://github.com/HKUDS/CLI-Anything)의 구조화된 출력과 실제 프로세스 테스트 방식을 적용했다. Python 3 표준 라이브러리만 쓴다. 호출자가 읽기 전용으로 준비한 파일을 표준 입력에 연결한다. 도구는 임의의 파일 경로, 명령, 인증정보, 기관 URL을 인수로 받지 않는다. 브라우저나 서버를 호출하지 않으며 MCP 서버 등록이나 운영 모델의 도구 권한 변경도 없다.
+
+```sh
+python3 scripts/ai/mazimi_cli.py --json describe
+python3 scripts/ai/mazimi_cli.py --json coverage < routes.jsonl
+python3 scripts/ai/mazimi_cli.py --json program --id "$PROGRAM_ID" < routes.jsonl
+python3 scripts/ai/mazimi_cli.py --json evaluate < "$out/outcomes.json"
+python3 scripts/ai/mazimi_cli.py --json plans < "$out/planner.json"
+python3 scripts/ai/mazimi_cli.py --json plans < "$out/pipeline.json"
+python3 -m unittest discover -s scripts/ai -p 'test*.py'
+```
+
+- `routes.jsonl`은 위의 Rust 예제 출력이다. 공고 제목, URL, 사용자 문장, 답변은 반환하지 않는다. 입력은 최대 64 MiB, 혜택별 한 줄은 최대 64 KiB다. 중복된 ID나 알 수 없는 경로는 거부한다.
+- `candidate_files`에는 공고문도 포함된다. 공개 목록만으로 실제 파일을 열지 않는다. `next_read`가 `get_preparation`이면 로그인한 비서에서 해당 혜택의 최신 경로와 사용자 선택을 확인할 수 있다는 뜻이다. 인증·입력·제출은 실행하지 않는다.
+- `version=1`에서 `ok`는 입력을 처리했는지를 알려 준다. 종료 코드 2는 입력 오류다. `evaluate`는 실패 행이나 상태 변경 또는 승인 동작 실행이 있으면 `gate_passed=false`와 코드 1을 반환한다. 원본 HTTP 실행과 채점은 Rust 테스트가 담당한다. 새 실행인지와 고정한 모델인지는 실행 스크립트가 검증한다.
+- `plans`는 계획 채점의 분모를 구분한다. `refusal_cases`는 Rust의 비계획 사례 수이며 거절만 포함하지 않는다. 카드 채점 분모는 쓰기 요청 수다. 모델이 제안한 계획과 실제 실행 성공을 합산하지 않는다.
+- `check-application-outcomes.sh`가 같은 실행 폴더에 `http-summary.json`, `planner-summary.json`, `pipeline-summary.json`도 남긴다. 브라우저 검사는 `tools/design`에 고정된 Playwright 의존성을 쓴다.
