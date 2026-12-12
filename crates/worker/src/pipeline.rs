@@ -1261,8 +1261,43 @@ async fn process_source<S: DataSource>(
             retired, "programmes replaced by a listed correction retired"
         );
     }
+    // An original whose correction is not an active programme (rejected,
+    // quarantined, failed) is still listed by the provider: it counts as
+    // seen, so reconciliation never closes it as source_removed.
+    let kept_originals = active_source_ids(
+        pool,
+        source_name,
+        superseded.iter().map(|s| s.source_id.clone()).collect(),
+    )
+    .await?;
+    if !kept_originals.is_empty() {
+        warn!(
+            source = source_name,
+            originals = kept_originals.len(),
+            "listed corrections are not active programmes; their originals stay shown"
+        );
+        stats.seen_source_ids.extend(kept_originals);
+    }
 
     Ok(stats)
+}
+
+/// The ids among `ids` that are active programmes of the source.
+async fn active_source_ids(
+    pool: &PgPool,
+    source_name: &str,
+    ids: Vec<String>,
+) -> Result<Vec<String>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT source_id FROM programs WHERE source_type = $1 AND is_active AND source_id = ANY($2)",
+    )
+    .bind(source_name)
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Retires each stored programme the provider replaced by another listed one
@@ -6275,6 +6310,9 @@ async fn upsert_program<'e, E: sqlx::PgExecutor<'e>>(
              normalized_payload    = EXCLUDED.normalized_payload || CASE \
                  WHEN programs.retirement_reason = 'duplicate' AND programs.normalized_payload ? 'duplicate_of' \
                  THEN jsonb_build_object('duplicate_of', programs.normalized_payload->'duplicate_of') \
+                 ELSE '{}'::jsonb END || CASE \
+                 WHEN programs.retirement_reason = 'provider_withdrawn' AND programs.normalized_payload ? 'superseded_by' \
+                 THEN jsonb_build_object('superseded_by', programs.normalized_payload->'superseded_by') \
                  ELSE '{}'::jsonb END, \
              search_tsv            = EXCLUDED.search_tsv, \
              application_method    = EXCLUDED.application_method, \

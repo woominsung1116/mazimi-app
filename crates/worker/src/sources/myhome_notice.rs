@@ -265,15 +265,20 @@ fn group_notices(rows: Vec<Map<String, Value>>, complete: bool) -> SourceFetch {
             None => set_aside += 1,
         }
     }
-    // Replaced id → the notice replacing it (the smallest, when several do).
-    let mut replaced_by: BTreeMap<String, String> = BTreeMap::new();
+    // Replaced id → the notice naming it as `beforePblancId` (the smallest,
+    // when several do).
+    let mut named_by: BTreeMap<String, String> = BTreeMap::new();
     for (id, rows) in &by_notice {
         for old in rows.iter().filter_map(|row| text(row, "beforePblancId")) {
             if &old != id {
-                replaced_by.entry(old).or_insert_with(|| id.clone());
+                named_by.entry(old).or_insert_with(|| id.clone());
             }
         }
     }
+    let replaced_by: BTreeMap<String, String> = named_by
+        .keys()
+        .filter_map(|id| final_replacement(id, &named_by).map(|by| (id.clone(), by)))
+        .collect();
 
     let mut records = Vec::new();
     let mut filtered_out = Vec::new();
@@ -334,6 +339,21 @@ fn group_notices(rows: Vec<Map<String, Value>>, complete: bool) -> SourceFetch {
         set_aside_ids: Vec::new(),
         superseded,
     }
+}
+
+/// The notice a chain of corrections from `id` ends at (A ← B ← C: C), or
+/// `None` when the chain runs into a cycle: then no notice of it has a final
+/// replacement and every one is kept.
+fn final_replacement(id: &str, named_by: &BTreeMap<String, String>) -> Option<String> {
+    let mut visited = BTreeSet::from([id.to_string()]);
+    let mut current = named_by.get(id)?;
+    while let Some(next) = named_by.get(current) {
+        if !visited.insert(current.clone()) {
+            return None;
+        }
+        current = next;
+    }
+    (!visited.contains(current)).then(|| current.clone())
 }
 
 /// The fetch a recorded response page makes, without the network.
@@ -723,6 +743,57 @@ mod tests {
         );
         assert_eq!(fetch.parts[0].set_aside, 1);
         assert_eq!(fetch.parts[0].kept, 4);
+    }
+
+    fn notice_row(id: &str, before: &str) -> Map<String, Value> {
+        json!({"pblancId": id, "beforePblancId": before, "pblancNm": "공고",
+               "suplyTyNm": "행복주택", "brtcNm": "서울특별시"})
+        .as_object()
+        .unwrap()
+        .clone()
+    }
+
+    /// A ← B ← C: both A and B are replaced by C, the notice that is kept.
+    #[test]
+    fn chained_corrections_resolve_to_the_final_notice() {
+        let fetch = group_notices(
+            vec![
+                notice_row("1", ""),
+                notice_row("2", "1"),
+                notice_row("3", "2"),
+            ],
+            true,
+        );
+        let ids: Vec<&str> = fetch.records.iter().map(|r| r.source_id.as_str()).collect();
+        assert_eq!(ids, ["myhome_3"]);
+        let superseded = |old: &str, by: &str| Superseded {
+            source_id: old.into(),
+            by: by.into(),
+        };
+        assert_eq!(
+            fetch.superseded,
+            [
+                superseded("myhome_1", "myhome_3"),
+                superseded("myhome_2", "myhome_3")
+            ]
+        );
+    }
+
+    /// Notices naming each other (A ← B ← A) have no final notice: neither
+    /// replaces the other and both are kept.
+    #[test]
+    fn a_correction_cycle_keeps_every_notice() {
+        let fetch = group_notices(
+            vec![
+                notice_row("1", "2"),
+                notice_row("2", "1"),
+                notice_row("3", ""),
+            ],
+            true,
+        );
+        let ids: Vec<&str> = fetch.records.iter().map(|r| r.source_id.as_str()).collect();
+        assert_eq!(ids, ["myhome_1", "myhome_2", "myhome_3"]);
+        assert!(fetch.superseded.is_empty());
     }
 
     /// One 영구임대 site of a mixed notice drops that site, not the notice.

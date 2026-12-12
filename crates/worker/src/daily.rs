@@ -733,7 +733,7 @@ mod tests {
                         normalized_payload->'housing', normalized_payload->>'scope_note', \
                         field_category, min_age \
                  FROM programs WHERE source_type = 'myhome_notice' AND is_active \
-                 ORDER BY source_id",
+                   AND source_id LIKE 'myhome_21%' ORDER BY source_id",
         )
         .fetch_all(&pool)
         .await
@@ -838,6 +838,86 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(open_alerts, 0);
+
+        // Listed again alone with a changed payload, the retired original is
+        // updated (upserted) but keeps the notice that replaced it.
+        let mut edited = original.clone();
+        edited[0]["refrnc"] = json!("LH 콜센터 1600-1004 (변경)");
+        let edited_page = json!({"response": {"header": {"resultCode": "00"},
+            "body": {"totalCount": 1, "item": edited}}})
+        .to_string();
+        let alone = crate::sources::myhome_notice::fetch_from_page(&edited_page).unwrap();
+        pipeline::run_ingestion(&pool, &FixtureFetch("myhome_notice", alone))
+            .await
+            .unwrap();
+        assert_eq!(
+            state().await,
+            (
+                false,
+                Some("provider_withdrawn".into()),
+                Some("myhome_21401".into())
+            )
+        );
+    }
+
+    /// A correction the pipeline rejects never becomes an active programme,
+    /// so the original it names stays shown and counts as listed: it is not
+    /// counted missing and cannot close as `source_removed`.
+    #[tokio::test]
+    async fn a_rejected_correction_keeps_its_original_listed() {
+        let pool = test_pool().await;
+        let page: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/myhome_notice_page.json"))
+                .unwrap();
+        // Ids of this run only, so rows other tests stored never interfere.
+        let tag = 700_000 + (Uuid::new_v4().as_u128() % 90_000) as u32;
+        let (original_id, correction_id) = (format!("{tag}0"), format!("{tag}1"));
+        let rows = |with_correction: bool| -> Vec<Value> {
+            page["response"]["body"]["item"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|row| {
+                    let mut row = row.clone();
+                    match row["pblancId"].as_str().unwrap() {
+                        "21393" => row["pblancId"] = json!(original_id),
+                        "21401" if with_correction => {
+                            row["pblancId"] = json!(correction_id);
+                            row["beforePblancId"] = json!(original_id);
+                            // Inverted window: the pipeline rejects the record.
+                            row["beginDe"] = json!("20261021");
+                            row["endDe"] = json!("20261019");
+                        }
+                        "21401" => return None,
+                        _ => {}
+                    }
+                    Some(row)
+                })
+                .collect()
+        };
+        let fetch = |with_correction: bool| {
+            let items = rows(with_correction);
+            let body = json!({"response": {"header": {"resultCode": "00"},
+                "body": {"totalCount": items.len(), "item": items}}});
+            crate::sources::myhome_notice::fetch_from_page(&body.to_string()).unwrap()
+        };
+        pipeline::run_ingestion(&pool, &FixtureFetch("myhome_notice", fetch(false)))
+            .await
+            .unwrap();
+        let second = fetch(true);
+        assert_eq!(second.superseded.len(), 1);
+        pipeline::run_ingestion(&pool, &FixtureFetch("myhome_notice", second))
+            .await
+            .unwrap();
+        let (active, missing): (bool, i32) = sqlx::query_as(
+            "SELECT is_active, source_missing_runs FROM programs \
+             WHERE source_type = 'myhome_notice' AND source_id = $1",
+        )
+        .bind(format!("myhome_{original_id}"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!((active, missing), (true, 0));
     }
 
     /// A fetch refused on its second page stores nothing and closes nothing:

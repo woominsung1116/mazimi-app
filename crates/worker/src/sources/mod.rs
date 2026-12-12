@@ -58,9 +58,10 @@ pub struct SourceFetch {
     /// provider, not kept by us, like `filtered_out`.
     pub set_aside_ids: Vec<String>,
     /// Listed records the provider itself replaced by another listed record
-    /// (a 정정공고 naming the notice it corrects). Not kept, not reported as
-    /// filtered out: the pipeline retires the stored programme at once, once
-    /// its replacement is an active programme of the same run.
+    /// (a 정정공고 naming the notice it corrects; a chain resolved to its last
+    /// notice). Not kept, not reported as filtered out: the pipeline retires
+    /// the stored programme at once when its replacement is an active
+    /// programme, and otherwise counts it as listed.
     pub superseded: Vec<Superseded>,
 }
 
