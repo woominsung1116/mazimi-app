@@ -24,6 +24,7 @@ import NonMemberState from '@/components/NonMemberState';
 import AssistantBriefingCard from '@/components/AssistantBriefingCard';
 import { useAiTrainingConsentPrompt } from '@/components/AiTrainingConsentDialog';
 import { isTrustedGovHost, openApplyUrl } from '@/lib/openExternalUrl';
+import {receiptScreen} from '@/lib/formFill/receipt';
 import ApplicationBrowser from '@/components/ApplicationBrowser';
 import { loginAfterRefresh, pageOrigin, type BrowserStep } from '@/lib/applicationWeb';
 import { invalidateAfterApproval } from '@/lib/writeEffects';
@@ -91,7 +92,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const [browser, setBrowser] = useState<{ url: string; programId: string; login?: string } | null>(null);
+  const [browser, setBrowser] = useState<{ url: string; programId: string; login?: string; plan?: ApplicationPreparation } | null>(null);
   // 누른 추천
   const [chooseForm, setChooseForm] = useState<BenefitRow[]>([]);
   const [formRequest, setFormRequest] = useState(FORM_GOAL);
@@ -117,9 +118,10 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
     setBusy('login');
     setNotice('');
     try {
-      const target = loginAfterRefresh(step, await api.getPreparation(id));
+      const plan = await api.getPreparation(id);
+      const target = loginAfterRefresh(step, plan);
       if (!sameUser()) return;
-      if (target) setBrowser({...target, programId:id});
+      if (target) setBrowser({...target, plan, programId:id});
       else setNotice('신청 정보가 바뀌었어요. 접수 방식과 공식 안내를 다시 확인해 주세요.');
     } catch {
       if (sameUser()) setNotice('신청처를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.');
@@ -228,6 +230,14 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         router.push(`/apply-assistant?programId=${id}`);
         return;
       }
+      if (intent==='local' && route==='guided') {
+        if(Platform.OS==='web')setNotice('빈 PDF를 불러오려면 마지미 앱에서 같은 혜택의 서류도우미를 열어 주세요.');
+        else {
+          setNotice('');
+          router.push({pathname:'/form-fill',params:{programId:id,from:'assistant'}});
+        }
+        return;
+      }
       if (route === 'choice' || route === 'web') {
         if (route === 'choice' || !previous) {
           const target = webTarget(plan);
@@ -240,7 +250,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         if (!target) throw new Error();
         setNotice('');
         if (Platform.OS === 'web') openApplyUrl(target.url, {source:'assistant',linkKind:'apply',programId:id});
-        else setBrowser({...target,programId:id});
+        else setBrowser({...target,plan,programId:id});
         return;
       }
       const files = plan.policy.resources?.templates ?? [];
@@ -492,7 +502,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
     }} onReceipt={() => {
       if (!sameUser()) return;
       setBrowser(null);
-      router.push('/document-vault?receipt=1');
+      router.push(receiptScreen(userId,browser.programId,browser.plan?.title));
     }} onClose={() => {
       setBrowser(null);
       setNotice('기관 화면을 닫았어요. 신청을 마쳤다면 접수 결과를 확인한 후 기록해 주세요.');

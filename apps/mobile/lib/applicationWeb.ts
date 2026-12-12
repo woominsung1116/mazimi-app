@@ -1,7 +1,7 @@
 import type { ApplicationPreparation } from './api';
 
 export interface BrowserStep {
-  site: 'gg24' | 'ggcare';
+  site: keyof typeof sites;
   origin: string;
   fingerprint: string;
   can_submit: false;
@@ -14,6 +14,14 @@ const sites = {
     application: 'https://gg24.gg.go.kr/svcreqst/selectSvcReqst.do?svc_seq=850',
     login: 'https://gg24.gg.go.kr/login/login.do',
   },
+  naju_suit: {
+    application:'https://www.naju.go.kr/najuyouth/policy/index?mode=apply&idx=3',
+    login:'https://www.naju.go.kr/www/support/member_login?return_url=/',
+  },
+  naju_photo: {
+    application:'https://www.naju.go.kr/najuyouth/policy/index?mode=apply&idx=4',
+    login:'https://www.naju.go.kr/www/support/member_login?return_url=/',
+  },
   ggcare: {
     application: 'https://www.gg.go.kr/ggcare/hmpg/srap/appl/srapInfoForm.do',
     login: 'https://www.gg.go.kr/ggcare/hmpg/user/logi/login.do',
@@ -22,7 +30,7 @@ const sites = {
 
 export function browserStep(value: unknown): BrowserStep | null {
   const s = value as Partial<BrowserStep> | null;
-  if (!s || (s.site !== 'gg24' && s.site !== 'ggcare') || s.can_submit !== false
+  if (!s || typeof s.site!=='string' || !Object.prototype.hasOwnProperty.call(sites,s.site) || s.can_submit !== false
       || typeof s.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(s.fingerprint)
       || s.origin !== new URL(sites[s.site].login).origin) return null;
   return {site:s.site, origin:s.origin, fingerprint:s.fingerprint, can_submit:false};

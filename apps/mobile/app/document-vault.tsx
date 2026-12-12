@@ -66,6 +66,7 @@ import { addVaultEntry, inVaultTab, loadVaultDocuments, missingVaultFiles, remov
 import { daysUntilExpiry, displayVaultDate, expiresAtIso, issuedAtIso, todayVaultDate, VAULT_DATE_MESSAGES, VAULT_EXPIRY_YEARS_AHEAD, VAULT_MIN_YEAR, vaultDateOf, vaultDateProblem } from "@/lib/vaultDates";
 import { syncVaultReminders } from "@/lib/vaultReminders";
 import { requestPermissions } from "@/lib/notifications";
+import {receiptName} from '@/lib/formFill/receipt';
 import { cleanDocumentName } from "@/lib/documentName";
 import DateSelect from "@/components/DateSelect";
 import { DOCUMENT_CATALOG } from "@/lib/documentReadiness";
@@ -778,7 +779,7 @@ interface AddDocModalProps {
   onEdit: (id: string, patch: VaultEntryPatch) => Promise<void>;
   /** 서류 발급하기: a new entry of this type, dated today with the type's suggested 유효기간. */
   preset?: DocumentType | null;
-  receipt?: boolean;
+  receipt?: string;
 }
 
 /** A picked file, or the PDF the sheet built from several scanned pages. */
@@ -794,7 +795,7 @@ type PickedFile = {
   extension: string;
 };
 
-function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, receipt = false }: AddDocModalProps) {
+function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, receipt = "" }: AddDocModalProps) {
   const { user } = useAuthStore();
   const hasHealthInsuranceConsent = useConsentStore((s) => s.hasHealthInsuranceConsent());
   const agreeHealthInsurance = useConsentStore((s) => s.agreeHealthInsurance);
@@ -802,7 +803,7 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
   // edited entry, or from a blank 등본 dated today, without a frame of old values.
   const initialType = editing?.type ?? preset ?? "resident_register";
   const [selectedType, setSelectedType] = useState<DocumentType>(initialType);
-  const [name, setName] = useState<string>(editing?.name ?? (receipt ? "신청 접수증" : DOC_TYPE_CONFIG[initialType].label));
+  const [name, setName] = useState<string>(editing?.name ?? (receipt || DOC_TYPE_CONFIG[initialType].label));
   const [issuedDate, setIssuedDate] = useState<string>(() => editing ? vaultDateOf(editing.issuedAt) : todayVaultDate());
   const [expiresDate, setExpiresDate] = useState<string>(() => editing ? vaultDateOf(editing.expiresAt) : "");
   const [showDateError, setShowDateError] = useState(false);
@@ -1038,6 +1039,10 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
   }
 
   async function handleSave() {
+    if (receipt && !pickedFile) {
+      notify("접수증을 첨부해 주세요", "기관에서 받은 접수증 PDF나 사진을 선택해 주세요.");
+      return;
+    }
     // C: RRN 마스킹 확인 체크박스 미체크 시 업로드(파일 저장) 불가
     if (requiresMaskingConfirm && !maskingConfirmed) {
       notify(
@@ -1196,6 +1201,7 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
                 style={modalStyles.nameInput}
               />
               <Text style={modalStyles.fieldHint}>연락처나 주민등록번호는 적지 마세요.</Text>
+              {!!receipt && <Text style={modalStyles.fieldHint}>접수번호가 보이는 파일이나 사진을 첨부해 주세요. 이 기기에 암호화해 보관하며 신청 상태는 바꾸지 않아요.</Text>}
 
               <Text style={modalStyles.fieldLabel}>발급일</Text>
               <DateSelect
@@ -1575,15 +1581,15 @@ export default function DocumentVaultScreen({ embedded = false }: { embedded?: b
  const router=useRouter();const {user}=useAuthStore();const client=useQueryClient();
  const [documents,setDocuments]=useState<StoredDocument[]>([]);const [isLoading,setIsLoading]=useState(true);const [showAddModal,setShowAddModal]=useState(false);const [editing,setEditing]=useState<StoredDocument|null>(null);
  // Each opening remounts the sheet (key) so it starts from the entry it edits.
- const [sheetKey,setSheetKey]=useState(0);const [preset,setPreset]=useState<DocumentType|null>(null);const [isReceipt,setIsReceipt]=useState(false);const openSheet=(doc:StoredDocument|null,type:DocumentType|null=null,receipt=false)=>{setIsReceipt(receipt);setEditing(doc);setPreset(doc?null:type);setSheetKey(k=>k+1);setShowAddModal(true)};const [category,setCategory]=useState("");const [error,setError]=useState("");
+ const [sheetKey,setSheetKey]=useState(0);const [preset,setPreset]=useState<DocumentType|null>(null);const [isReceipt,setIsReceipt]=useState("");const openSheet=(doc:StoredDocument|null,type:DocumentType|null=null,receipt="")=>{setIsReceipt(receipt);setEditing(doc);setPreset(doc?null:type);setSheetKey(k=>k+1);setShowAddModal(true)};const [category,setCategory]=useState("");const [error,setError]=useState("");
  // Entries whose file is not on this device (the list came back from another device's backup).
  const [missing,setMissing]=useState<Set<string>>(new Set());
  // 34060:4256 header search: filters the saved documents by name on this device.
  const [showSearch,setShowSearch]=useState(false);const [search,setSearch]=useState("");const confirm=useConfirmDialog();
  useEffect(()=>{setDocuments([]);setMissing(new Set());setIsLoading(true);if(!user?.id)setIsLoading(false)},[user?.id]);
  // 서류 발급하기 from a benefit's document list (/document-vault?issue=<type>): the add sheet for that type, once.
- const {issue,receipt}=useLocalSearchParams<{issue?:string;receipt?:string}>();
- useEffect(()=>{if(receipt!=="1"||issue||!user?.id)return;router.setParams({receipt:undefined});openSheet(null,"other",true)},[receipt,issue,user?.id]);
+ const {issue,receipt,receiptProgram}=useLocalSearchParams<{issue?:string;receipt?:string;receiptProgram?:string}>();
+ useEffect(()=>{if(receipt!=="1"||issue||!user?.id)return;router.setParams({receipt:undefined,receiptProgram:undefined});openSheet(null,"other",receiptName(user.id,receiptProgram))},[receipt,receiptProgram,issue,user?.id]);
  useEffect(()=>{const type=issueParam(issue);if(!type||!user?.id)return;router.setParams({issue:undefined});openSheet(null,type)},[issue,user?.id]);
  // Shows a list that was just read or written, if the same account is still signed in, and
  // re-plans the 유효기간 reminders from it.

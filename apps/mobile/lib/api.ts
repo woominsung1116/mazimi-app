@@ -123,6 +123,7 @@ export interface ApplicationDestination {
 }
 
 export interface ApplicationPreparation {
+  attachment_hints?: string[];
   assistance?: import('./applicationGuide').Assistance;
   form_route?: import('./formFill/routing').FormRoute;
   browser_step?: import('./applicationWeb').BrowserStep;

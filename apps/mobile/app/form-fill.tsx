@@ -12,6 +12,9 @@ import GuidedSheet from '@/components/formFill/GuidedSheet';
 import PdfRenderer, { type RenderJob, type RenderedPage } from '@/components/formFill/PdfRenderer';
 import { PageWithFields, maskSensitive } from '@/components/formFill/PageView';
 import { api, resolveApplyUrl, type ApiProgram, type ApplicationResource } from '@/lib/api';
+import { pickBlank } from '@/lib/formFill/pickBlank';
+import { placeField, safeCopy, tools, toolName, type LocalBlank, type Tool } from '@/lib/formFill/localBlank';
+import {fig} from '@/constants/theme';
 import { currentResource } from '@/lib/applicationResources';
 import { useAuthStore } from '@/store/auth';
 import {
@@ -57,6 +60,10 @@ export default function FormFill() {
   const [program, setProgram] = useState<ApiProgram | null>(null);
   const [resource, setResource] = useState<ApplicationResource | null>(null);
   const [template, setTemplate] = useState<FormTemplate | null>(null);
+  const local=template?.source==='device';
+  const importing=useRef<LocalBlank|null>(null);
+  const [tool,setTool]=useState<Tool|null>(null);
+  const [allowLocal,setAllowLocal]=useState(false);
   const [aspects, setAspects] = useState<number[]>([]);
   const [state, setState] = useState<FormState>({});
   const [ctx, setCtx] = useState<SuggestionContext>({ profile: null, remembered: {}, today: new Date() });
@@ -94,6 +101,8 @@ export default function FormFill() {
   const prog = useMemo(() => progress(fields, state), [fields, state]);
   const problemIds = useMemo(() => new Set(Object.keys(problems)), [problems]);
 
+  const readyToFinish=prog.canFinish && (!local || (!rendererDown && fields.some(f=>state[f.id]?.status==='confirmed' && hasValue(state[f.id]))));
+  const readyToExport=acknowledged && (!local || (!rendererDown && !!reviewPages && reviewPages.length===template?.page_count));
   const jobKind = useRef<'template' | 'review'>('template');
   const render = useCallback((bytes: Uint8Array, kind: 'template' | 'review' = 'template') => { jobSeq.current += 1; jobKind.current = kind; setJob({ id: jobSeq.current, base64: bytesToBase64(bytes) }); }, []);
 
@@ -101,6 +110,10 @@ export default function FormFill() {
   const load = useCallback(async () => {
     // Overlapping runs (account restored mid-load, 다시 시도) never overwrite a newer one.
     const seq = ++loadSeq.current;
+    setAllowLocal(false); setAcknowledged(false);setExportUnconfirmed(false);setVaultOffer("none");setBusy(false);setTemplate(null);setResource(null);setProgram(null);setReviewPages(null);setProblems({});setDraftSummary(null);setHasRemembered(false);setRemember(false);
+    importing.current=null; setTool(null); setJob(null); setPages(null);
+    setState({});setCtx({profile:null,remembered:{},today:new Date()});setSheet(false);
+    templateBytes.current?.fill(0);templateBytes.current=null;dropFilledBytes();dropVaultBytes();
     const live = () => seq === loadSeq.current;
     const show = (p: Phase) => { if (live()) setPhase(p); };
     show({ kind: 'loading', message: '공식 양식을 확인하고 있어요' }); setError('');
@@ -111,7 +124,10 @@ export default function FormFill() {
       if (!live()) return;
       if (latest.program_type === 'financial_product') throw new Error('금융상품 신청서는 서류 작성 도우미를 지원하지 않아요. 기관 안내에 따라 작성해 주세요.');
       if (!resourceId) {
-        // No form the app can fill: the copy sheet and the official page.
+        const plan = userId && Platform.OS!=='web' ? await api.getPreparation(programId).catch(()=>null) : null;
+        if (!live()) return;
+        setAllowLocal(!!plan?.policy.can_prepare && !plan.progress_reset && !plan.policy.workflow.no_application_required
+          && !!plan.assistance && !['automatic','redeem','referral','restricted','unavailable'].includes(plan.assistance.mode));
         setProgram(latest); setResource(null); setTemplate(null);
         const [profile, remembered] = await Promise.all([
           userId ? api.getProfile().then(r => r.profile).catch(() => null) : Promise.resolve(null),
@@ -120,7 +136,7 @@ export default function FormFill() {
         if (!live()) return;
         context = { profile, remembered, today: new Date() };
         setCtx(context); setHasRemembered(Object.keys(remembered).length > 0);
-        show({ kind: 'guided', reason: '앱에서 채울 수 있는 서식이 아직 없어요. 아래 내용을 공식 신청처의 양식에 옮겨 적어 주세요.', rows: guidedRows(context) });
+        show({ kind: 'guided', reason: '공고에서 신청서와 모집 회차를 확인해 주세요. 아래 정보를 복사해 원본에 옮길 수도 있어요.', rows: guidedRows(context) });
         return;
       }
       const listed = latest.application_policy?.resources?.templates.find(r => r.id === resourceId);
@@ -185,7 +201,7 @@ export default function FormFill() {
   // router.push keeps this screen mounted: moving on to another screen drops the kept PDF too.
   useFocusEffect(useCallback(() => () => { if (vaultBytes.current) { dropVaultBytes(); setVaultOffer('none'); } }, []));
   // Leaving the screen drops every value from memory and removes cached files.
-  useEffect(() => () => { templateBytes.current = null; dropFilledBytes(); dropVaultBytes(); void clearFormFillCache(); }, []);
+  useEffect(() => () => { ++loadSeq.current; importing.current=null; templateBytes.current?.fill(0); templateBytes.current = null; dropFilledBytes(); dropVaultBytes(); void clearFormFillCache(); }, []);
   // 주민등록번호·계좌번호 may be on screen: no screenshots, recordings or app-switcher snapshots here.
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -197,12 +213,58 @@ export default function FormFill() {
     };
   }, []);
 
+  async function chooseBlank() {
+    if (busy || !allowLocal || !userId || userId!==useAuthStore.getState().user?.id) return;
+    const seq=loadSeq.current;
+    setBusy(true); setError('');
+    try {
+      const picked=await pickBlank();
+      if (picked && seq===loadSeq.current && userId===useAuthStore.getState().user?.id) {
+        importing.current=picked.blank;
+        setJob({id:++jobSeq.current,base64:picked.base64});
+        setPhase({kind:'loading',message:'선택한 PDF의 입력 칸과 쪽 크기를 확인하고 있어요'});
+      }
+    } catch { if(seq===loadSeq.current) setError('10쪽 이하, 8MB 이내의 암호 없는 PDF를 골라 주세요. 회전된 문서와 전용 양식은 지원하지 않아요.'); }
+    finally { if(seq===loadSeq.current) setBusy(false); }
+  }
+  async function loadCopy(blank:LocalBlank, rendered:RenderedPage[]) {
+    const seq=loadSeq.current;
+    try {
+      const copy=await safeCopy(blank,rendered);
+      if(seq!==loadSeq.current || !userId || userId!==useAuthStore.getState().user?.id) {copy.fill(0);return;}
+      templateBytes.current=copy;
+      setAspects(blank.sizes.map(p=>p.width/p.height));setPages(rendered);setJob(null);
+      setTemplate(blank.template);setView('document');setActive(-1);setRendererDown(false);
+      setState(buildDraft(blank.template.fields,ctx).state);
+      setPhase({kind:'fill'});
+    } catch {if (seq===loadSeq.current) setPhase({kind:'error',message:'문서 미리보기를 만들지 못했어요. 다른 PDF를 선택해 주세요.'});}
+  }
+  function place(page:number,x:number,y:number) {
+    if (!tool || !template || !local || busy) return;
+    const field=placeField(template,tool,page,x,y);
+    if(!field) {setError('입력 칸이 겹치거나 개수 제한에 도달했어요. 위치를 다시 확인해 주세요.');return;}
+    setTool(null);setError('');setTemplate({...template,fields:[...template.fields,field]});
+    update({...state,...buildDraft([field],ctx).state});
+    setActive(readingOrder([...fields,field]).findIndex(f=>f.id===field.id));setSheet(true);
+  }
+  function undoPlace() {
+    const last=template?.fields.at(-1);
+    if (!template || !local || busy || !last?.id.startsWith('local-')) return;
+    const next={...state};delete next[last.id];update(next);
+    setTemplate({...template,fields:template.fields.slice(0,-1)});setActive(-1);setTool(null);setError('');
+  }
   function onPages(id: number, rendered: RenderedPage[]) {
     if (id !== jobSeq.current) return;
+    if(importing.current) {
+      const blank=importing.current; importing.current=null;void loadCopy(blank,rendered);return;
+    }
     if (jobKind.current === 'review') setReviewPages(rendered); else setPages(rendered);
   }
   function onRenderError(id: number) {
     if (id !== -1 && id !== jobSeq.current) return;
+    if(importing.current || local) {
+      importing.current=null;setJob(null);setPhase({kind:'error',message:'모든 쪽을 확인할 수 없어 작성을 중단했어요. PDF를 다시 골라 주세요.'});return;
+    }
     setRendererDown(true); setView('list');
   }
 
@@ -251,10 +313,12 @@ export default function FormFill() {
   };
 
   async function finish() {
-    if (!template || !templateBytes.current || !prog.canFinish || busy) return;
+    if (!template || !templateBytes.current || !readyToFinish || busy || userId!==useAuthStore.getState().user?.id) return;
+    const seq=loadSeq.current;
     setBusy(true); setError('');
     try {
       const out = await flattenForm(templateBytes.current, template, state, await loadFormFont());
+      if(seq!==loadSeq.current || userId!==useAuthStore.getState().user?.id){out.fill(0);return;}
       dropFilledBytes(); filledBytes.current = out;
       setReviewPages(null); setPhase({ kind: 'review' }); setAcknowledged(false); setExportUnconfirmed(false);
       if (!rendererDown) render(out, 'review');
@@ -273,7 +337,7 @@ export default function FormFill() {
    * sheet leaves everything as it was, the values and the filled PDF included.
    */
   async function exportPdf() {
-    if (!filledBytes.current || !acknowledged || busy || !program || !resource || !template) return;
+    if (!filledBytes.current || !readyToExport || busy || !program || (!resource && !local) || !template || userId!==useAuthStore.getState().user?.id) return;
     setBusy(true); setError('');
     try {
       const outcome = await shareFilledPdf(filledBytes.current, programFormName(program));
@@ -289,8 +353,13 @@ export default function FormFill() {
     try { await completeExport(); } finally { setBusy(false); }
   }
   async function completeExport() {
-    if (!filledBytes.current || !program || !resource || !template) return;
-    if (user) {
+    if (!filledBytes.current || !program || (!resource && !local) || !template || userId!==useAuthStore.getState().user?.id) return;
+    if (local) {
+      dropFilledBytes(); setPages(null);setReviewPages(null);setJob(null);setState({});setExportUnconfirmed(false);
+      templateBytes.current?.fill(0);templateBytes.current=null;
+      setPhase({kind:'done',cleared:[],records:[]});return;
+    }
+    if (user && resource) {
       if (remember) await saveRemembered(user.id, rememberable(fields, state)).catch(() => {});
       await addRecord(user.id, { program_id: program.id, program_title: program.title, resource_label: resource.label, template_hash: template.content_hash, filled_fields: progress(fields, state).completed }).catch(() => {});
     }
@@ -331,7 +400,7 @@ export default function FormFill() {
     <Pressable accessibilityRole="button" disabled={busy} style={ui.outlineButton} onPress={() => router.back()}>
       <Text style={ui.outlineButtonText}>비서로 돌아가 신청 이어가기</Text>
     </Pressable> : null;
-  const renderer = <PdfRenderer job={job} width={pageWidth} onPages={onPages} onError={onRenderError} />;
+  const renderer = <PdfRenderer job={job} width={importing.current || local ? 700 : pageWidth} onPages={onPages} onError={onRenderError} />;
 
   if (phase.kind === 'loading' || phase.kind === 'error') return <View style={ui.screen}>{renderer}<ScreenHeader title={title} back />
     <EmptyState loading={phase.kind === 'loading'} title={phase.kind === 'loading' ? phase.message : '양식을 준비하지 못했어요'} description={phase.kind === 'error' ? phase.message : '파일은 이 기기에서만 처리돼요.'} action={phase.kind === 'error' ? '다시 시도' : undefined} onAction={() => void load()} />
@@ -342,6 +411,11 @@ export default function FormFill() {
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 + insets.bottom }}>
       <Header program={program} resource={resource} derived={false} />
       {backToAssistant}
+      {allowLocal && <View style={styles.card}>
+        <Text style={styles.cardTitle}>내려받은 신청서 작성</Text>
+        <Text style={ui.muted}>이 기기에서 빈 PDF를 열어 입력 칸을 찾아요. 한글 파일은 PDF로 저장한 뒤 가져오세요. 이미지로 만든 사본을 제출해도 되는지 기관에 확인해 주세요.</Text>
+        <Pressable accessibilityRole="button" disabled={busy || rendererDown} onPress={()=>void chooseBlank()} style={ui.primaryButton}><Text style={ui.primaryButtonText}>{rendererDown?'이 기기에서 PDF를 표시할 수 없어요':busy?'파일을 확인하고 있어요':'빈 PDF 가져오기'}</Text></Pressable>
+      </View>}
       <GuidedSheet reason={phase.reason} rows={phase.rows} busy={busy} onOpenOriginal={() => void openOriginal()} openLabel={resource ? undefined : '공식 신청 페이지 열기'} />
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     </ScrollView>
@@ -360,7 +434,7 @@ export default function FormFill() {
       {vaultOffer === 'ready' && <Text style={ui.muted}>작성본은 이 기기에 암호화해 보관해요.</Text>}
       {vaultOffer === 'saved' && <Text accessibilityLiveRegion="polite" style={ui.muted}>보관함에 저장했어요. 서류 보관함의 기타에서 볼 수 있어요.</Text>}
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-      <Pressable accessibilityRole="button" disabled={busy} onPress={() => { dropVaultBytes(); setVaultOffer('none'); setError(''); setPhase({ kind: 'fill' }); setAcknowledged(false); if (templateBytes.current && !pages && !rendererDown) render(templateBytes.current); }} style={ui.outlineButton}><Text style={ui.outlineButtonText}>다시 수정해서 만들기</Text></Pressable>
+      {!local && <Pressable accessibilityRole="button" disabled={busy} onPress={() => { dropVaultBytes(); setVaultOffer('none'); setError(''); setPhase({ kind: 'fill' }); setAcknowledged(false); if (templateBytes.current && !pages && !rendererDown) render(templateBytes.current); }} style={ui.outlineButton}><Text style={ui.outlineButtonText}>다시 수정해서 만들기</Text></Pressable>}
       <Text style={ui.sectionTitle}>다음 단계</Text>
       {backToAssistant}
       <Pressable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${programId}`)} style={ui.primaryButton}><Text style={ui.primaryButtonText}>공식 신청 페이지로 가기</Text></Pressable>
@@ -372,7 +446,7 @@ export default function FormFill() {
 
   if (phase.kind === 'review') return <View style={ui.screen}>{renderer}<ScreenHeader title="작성본 확인" back />
     <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 24 }}>
-      <Text style={styles.body}>기관에 내기 전에 모든 쪽을 확인해 주세요.</Text>
+      <Text style={styles.body}>{local?'직접 고른 PDF의 이미지 사본이에요. 원본 양식과 모든 쪽의 입력 위치를 확인해 주세요.':'기관에 내기 전에 모든 쪽을 확인해 주세요.'}</Text>
       {!rendererDown && (reviewPages ? reviewPages.map((p, i) => <Image key={i} accessibilityLabel={`작성본 ${i + 1}쪽`} source={{ uri: p.uri }} style={{ width: pageWidth, height: pageWidth * p.height / p.width, marginVertical: 6, borderWidth: 1, borderColor: '#F1F1F1' }} />)
         : <View style={{ paddingVertical: 32 }}><ActivityIndicator color="#34BB84" /></View>)}
       <View style={styles.card}>
@@ -388,7 +462,7 @@ export default function FormFill() {
     </ScrollView>
     <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
       <Pressable accessibilityRole="button" disabled={busy} onPress={() => { dropFilledBytes(); setReviewPages(null); setExportUnconfirmed(false); setPhase({ kind: 'fill' }); if (!pages && templateBytes.current && !rendererDown) render(templateBytes.current); }} style={[ui.outlineButton, { flex: 1 }]}><Text style={ui.outlineButtonText}>수정하기</Text></Pressable>
-      <Pressable accessibilityRole="button" disabled={!acknowledged || busy} onPress={() => void exportPdf()} style={[exportUnconfirmed ? ui.outlineButton : ui.primaryButton, { flex: exportUnconfirmed ? 1.4 : 2, paddingHorizontal: 8 }, (!acknowledged || busy) && { opacity: 0.4 }]}><Text style={exportUnconfirmed ? ui.outlineButtonText : ui.primaryButtonText}>{busy ? '준비 중…' : '파일로 저장·공유'}</Text></Pressable>
+      <Pressable accessibilityRole="button" disabled={!readyToExport || busy} onPress={() => void exportPdf()} style={[exportUnconfirmed ? ui.outlineButton : ui.primaryButton, { flex: exportUnconfirmed ? 1.4 : 2, paddingHorizontal: 8 }, (!readyToExport || busy) && { opacity: 0.4 }]}><Text style={exportUnconfirmed ? ui.outlineButtonText : ui.primaryButtonText}>{busy ? '준비 중…' : '파일로 저장·공유'}</Text></Pressable>
       {exportUnconfirmed && <Pressable accessibilityRole="button" disabled={busy} onPress={() => void confirmExport()} style={[ui.primaryButton, { flex: 1.4, paddingHorizontal: 8 }, busy && { opacity: 0.4 }]}><Text style={ui.primaryButtonText}>내보냈어요</Text></Pressable>}
     </View>
   </View>;
@@ -398,24 +472,31 @@ export default function FormFill() {
   return <View style={ui.screen}>{renderer}<ScreenHeader title={title} back />
     <View style={styles.status}>
       <View style={styles.progress}><View style={[styles.progressFill, { width: `${prog.total ? prog.completed / prog.total * 100 : 0}%` }]} /></View>
-      <Text style={styles.statusText}>{prog.requiredRemaining ? `필수 항목 ${prog.requiredRemaining}개 남음` : '필수 항목 완료'}{prog.unconfirmed ? ` · 확인 필요 ${prog.unconfirmed}개` : ''}</Text>
+      <Text style={styles.statusText}>{local && !fields.length ? '빈 양식 · 입력 칸을 추가해 주세요' : prog.requiredRemaining ? `필수 항목 ${prog.requiredRemaining}개 남음` : '필수 항목 완료'}{prog.unconfirmed ? ` · 확인 필요 ${prog.unconfirmed}개` : ''}</Text>
       {/* Above the scroll view, so an error never ends up under the footer. */}
       {!!error && <Text accessibilityRole="alert" style={styles.fieldError}>{error}</Text>}
+      {local && view==='document' && <View>
+        <Text style={ui.muted}>{tool?toolName(tool)+' 칸을 놓을 곳의 가운데를 누르세요.':'기존 칸을 누르거나 항목을 골라 빈 곳에 추가하세요.'}</Text>
+        <ScrollView horizontal keyboardShouldPersistTaps="handled">
+          {template?.fields.at(-1)?.id.startsWith('local-') && <Pressable accessibilityRole="button" style={{padding:12}} onPress={undoPlace}><Text style={styles.fieldError}>마지막 칸 삭제</Text></Pressable>}
+          {tools.map(t=><Pressable key={t} disabled={busy} accessibilityRole="button" accessibilityState={{selected:tool===t}} onPress={()=>setTool(tool===t?null:t)} style={{padding:12,borderRadius:12,backgroundColor:tool===t?fig.color.primary2:fig.color.white}}><Text style={styles.body}>{toolName(t)}</Text></Pressable>)}
+        </ScrollView>
+      </View>}
       {!rendererDown && <View style={styles.toggle}>{(['document', 'list'] as const).map(v => <Pressable key={v} accessibilityRole="tab" accessibilityState={{ selected: view === v }} onPress={() => setView(v)} style={[styles.toggleItem, view === v && styles.toggleOn]}><Text style={[styles.toggleText, view === v && { color: '#fff' }]}>{v === 'document' ? '문서' : '목록'}</Text></Pressable>)}</View>}
     </View>
     <ScrollView ref={scroll} contentContainerStyle={{ padding: 16, paddingBottom: 24 }}>
-      <Header program={program} resource={resource} derived={!!template?.derived} />
+      {local ? <Text style={styles.title}>직접 선택한 PDF · {program?.title}</Text> : <Header program={program} resource={resource} derived={!!template?.derived} />}
       <Text style={styles.legal}>본인 작성 보조 · 입력 내용은 이 기기에서만 처리되고 서버로 보내지 않아요. 제출은 기관에 직접 해 주세요.</Text>
       {draftSummary && <Text accessibilityLiveRegion="polite" style={styles.draft}>{draftNote(draftSummary)}</Text>}
       {rendererDown && <Text style={ui.muted}>문서 미리보기를 불러오지 못해 목록으로 보여드려요. 작성본은 그대로 만들 수 있어요.</Text>}
-      {view === 'document' && !rendererDown ? aspects.map((aspect, page) => <PageWithFields key={page} page={page} image={pages?.[page]} aspect={aspect} width={pageWidth} fields={byPage(page)} state={state} active={active} problems={problemIds} onPress={focus} onLayout={y => { pageY.current[page] = y; }} />)
+      {view === 'document' && !rendererDown ? aspects.map((aspect, page) => <PageWithFields key={page} page={page} image={pages?.[page]} aspect={aspect} width={pageWidth} fields={byPage(page)} state={state} active={active} problems={problemIds} onPress={focus} onPlace={local && tool ? (x,y)=>place(page,x,y):undefined} onLayout={y => { pageY.current[page] = y; }} />)
         : fields.map((f, index) => { const s = state[f.id]; const group = f.group && f.group !== fields[index - 1]?.group ? template?.groups?.find(g => g.id === f.group) : undefined; return <React.Fragment key={f.id}>
           {group && <Text accessibilityRole="header" style={[styles.listLabel, { marginTop: 8 }]}>{groupHint(group)}</Text>}
           <Pressable accessibilityRole="button" onPress={() => focus(index)} style={styles.listRow}>
           <View style={{ flex: 1 }}><Text style={styles.listLabel}>{f.label}{f.required ? ' *' : ''} <Text style={ui.muted}>· {f.page + 1}쪽</Text></Text>
             <Text style={[ui.muted, s?.status === 'suggested' && { color: '#0095FF' }, !!problems[f.id] && { color: '#F75B2B' }]}>{s?.status === 'suggested' ? `확인 필요: ${summaryOf(f, s, '')}` : summaryOf(f, s, '비어 있음')}</Text></View>
           <FigmaIcon name="arrow" size={16} color="#E8E8E8" /></Pressable></React.Fragment>; })}
-      {user && <View style={styles.card}>
+      {user && !local && <View style={styles.card}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           <Text style={[styles.body, { flex: 1 }]}>이름·연락처·주소·이메일을 이 기기에 암호화해 기억하기</Text>
           <FigmaToggle accessibilityLabel="연락처 정보 기억하기" value={remember} onValueChange={setRemember} />
@@ -427,7 +508,7 @@ export default function FormFill() {
     <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
       <Pressable accessibilityRole="button" onPress={goPrev} style={[ui.outlineButton, { flex: 1, paddingHorizontal: 8 }]}><Text style={ui.outlineButtonText}>이전</Text></Pressable>
       <Pressable accessibilityRole="button" onPress={goNext} style={[ui.outlineButton, { flex: 1, paddingHorizontal: 8 }]}><Text style={ui.outlineButtonText}>다음 항목</Text></Pressable>
-      <Pressable accessibilityRole="button" disabled={!prog.canFinish || busy} onPress={() => void finish()} style={[ui.primaryButton, { flex: 1.4 }, (!prog.canFinish || busy) && { opacity: 0.4 }]}><Text style={ui.primaryButtonText}>{busy ? '만드는 중…' : '작성 완료'}</Text></Pressable>
+      <Pressable accessibilityRole="button" disabled={!readyToFinish || busy} onPress={() => void finish()} style={[ui.primaryButton, { flex: 1.4 }, (!readyToFinish || busy) && { opacity: 0.4 }]}><Text style={ui.primaryButtonText}>{busy ? '만드는 중…' : '작성 완료'}</Text></Pressable>
     </View>
     {sheet && activeField && <FieldSheet key={activeField.id} field={activeField} state={state[activeField.id]} hint={hintFor(activeField, ctx)} position={`${active + 1} / ${fields.length}`}
       group={template?.groups?.find(g => g.id === activeField.group)} problem={problems[activeField.id]}

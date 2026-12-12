@@ -64,7 +64,7 @@ export type GroupMode = 'single' | 'multi';
 export interface FieldGroup { id: string; mode: GroupMode; label: string }
 export const MAX_GROUPS = 100;
 export interface FormTemplate {
-  version: 1; content_hash: string; page_count: number; source: 'admin' | 'acroform'; fields: TemplateField[];
+  version: 1; content_hash: string; page_count: number; source: 'admin' | 'acroform' | 'device'; fields: TemplateField[];
   /** Absent when the template has none (servers never send an empty list). */
   groups?: FieldGroup[];
   /** Official file is HWP/HWPX: content_hash is the PDF Mazimi converted from the file hashing to source_sha256. */

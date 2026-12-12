@@ -1,11 +1,12 @@
 import type { ApplicationPreparation, ApplicationResource } from '../api';
 import { browserStep, guidedApplication, loginAfterRefresh } from '../applicationWeb';
 
-export type FormIntent = 'auto' | 'file' | 'web';
+export type FormIntent = 'auto' | 'file' | 'web' | 'local';
 export type FormRoute = 'file' | 'web' | 'choice' | 'guided' | 'review' | 'unavailable';
 
 export function formIntent(text: string): FormIntent | null {
   const request = text.replace(/\s/g, '').replace(/^(?:이혜택|이거|여기)의?/, '');
+  if (/^(?:내가)?(?:직접)?(?:내려받은|다운받은|받아둔|다운로드한|저장한|가지고있는|받은|내)(?:신청서|양식)?pdf(?:파일)?(?:로|를|에)?(?:신청서|양식)?(?:를|을)?(?:좀)?(?:작성해|열어|채워|작성도와|가져와)(?:줘요?|주세요)[.!?]?$/i.test(request)) return 'local';
   const form = /^(?:신청서류|서류|서식|신청서|지원서|양식)[을를]?/;
   const first = form.test(request);
   const body = request.replace(form, '');
@@ -44,6 +45,7 @@ export function selectFormTool(plan: ApplicationPreparation, intent: FormIntent,
   if (plan.progress_reset || !plan.form_route || plan.form_route === 'review'
       || ['restricted','referral','automatic','unavailable'].includes(plan.assistance?.mode ?? '')
       || (plan.assistance?.mode === 'redeem' && plan.form_route === 'guided')) return 'review';
+  if(intent==='local')return plan.assistance && ['file','web','choice','guided'].includes(plan.form_route) && plan.assistance.mode!=='redeem'?'guided':'review';
   const file = (plan.form_route === 'file' || plan.form_route === 'choice')
     && plan.policy.resources?.templates.some(t => verifiedFile(t, now));
   const web = !!webTarget(plan);

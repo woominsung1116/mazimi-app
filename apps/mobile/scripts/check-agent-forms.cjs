@@ -259,6 +259,10 @@ const fullForm = {
 };
 test('channel requests, mixed application, disabled and changed evidence fail closed', () => {
   const p=fullForm;
+  for (const q of ['내려받은 PDF로 작성해줘','이 혜택 받은 PDF 열어줘','내가 직접 다운받은 신청서 PDF를 채워 주세요']) assert.equal(formIntent(q),'local',q);
+  assert.equal(formIntent('내 PDF로 작성하고 바로 제출해줘'),null);
+  assert.equal(selectFormTool({...p,assistance:{mode:'visit'}},'local'),'guided');
+  assert.equal(selectFormTool({...p,assistance:{mode:'restricted'}},'local'),'review');
   assert.equal(formIntent('웹에서 신청서 작성해줘'),'web');
   assert.equal(formIntent('PDF로 양식 채워줘'),'file');
   assert.equal(formIntent('신청서를 온라인으로 작성해 주세요'),'web');

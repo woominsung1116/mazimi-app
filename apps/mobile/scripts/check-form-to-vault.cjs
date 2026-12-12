@@ -324,7 +324,8 @@ test('form helper: sensitive fields are still cleared at export, and the kept PD
   // I1: every other drop of the filled PDF zeroes it first; the only bare null is the move to the vault offer.
   assert.match(fill, /function dropFilledBytes\(\) \{ if \(filledBytes\.current && filledBytes\.current !== vaultBytes\.current\) filledBytes\.current\.fill\(0\); filledBytes\.current = null; \}/);
   assert.deepEqual([...fill.matchAll(/filledBytes\.current = null/g)].length, 2, 'the move and the helper itself');
-  assert.match(fill, /useEffect\(\(\) => \(\) => \{ templateBytes\.current = null; dropFilledBytes\(\); dropVaultBytes\(\);/);
+  assert.match(fill, /useEffect\(\(\) => \(\) => \{ \+\+loadSeq\.current; importing\.current=null; templateBytes\.current\?\.fill\(0\); templateBytes\.current = null; dropFilledBytes\(\); dropVaultBytes\(\);/);
+  assert.match(exportBody, /if \(local\) \{\s*dropFilledBytes\(\); setPages\(null\);setReviewPages\(null\);setJob\(null\);setState\(\{\}\);[\s\S]*?templateBytes\.current\?\.fill\(0\)/, 'local copy and field values are cleared without a verified resource');
   assert.match(fill, /dropFilledBytes\(\); filledBytes\.current = out;/);
   assert.match(fill, /onPress=\{\(\) => \{ dropFilledBytes\(\); setReviewPages\(null\); setExportUnconfirmed\(false\); setPhase\(\{ kind: 'fill' \}\);/, '수정하기 zeroes it');
 

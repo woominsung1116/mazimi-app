@@ -63,7 +63,7 @@ export default function AgentJourney({ journey, busy, onGoal, onLogin }: {
       <Text style={s.note}>제출은 공식 신청처에서 직접 해요.</Text>
       {journey.login && onLogin ? <Pressable accessibilityRole="button" disabled={busy || held} onPress={onLogin}
         style={[s.outline, (busy || held) && s.disabled]}>
-        <Text style={s.outlineText}>비서에서 온라인 로그인 · {journey.login.site === 'gg24' ? '경기민원24' : '누구나돌봄'}</Text>
+        <Text style={s.outlineText}>비서에서 온라인 로그인 · {journey.login.site === 'gg24' ? '경기민원24' : journey.login.site === 'ggcare' ? '누구나돌봄' : '나주시청'}</Text>
       </Pressable> : null}
       <Pressable accessibilityRole="button" disabled={busy || held} onPress={() => journey.officialHandoff ? onGoal(JOURNEY_GOALS.official) : router.push(`/apply-assistant?programId=${journey.programId}`)} style={[s.outline, (busy || held) && s.disabled]}><Text style={s.outlineText}>{journey.officialHandoff ? '공식 신청 페이지로 가기' : '접수 방식과 공식 안내 확인'}</Text></Pressable>
     </View>)}

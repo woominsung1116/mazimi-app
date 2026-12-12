@@ -20,11 +20,12 @@ export function maskSensitive(field: TemplateField, value: string): string {
 }
 
 /** One page image with tappable input boxes on top of it (Modusign-style in-place filling). */
-export function PageWithFields({ page, image, aspect, width, fields, state, active, problems, onPress, onLayout }: {
+export function PageWithFields({ page, image, aspect, width, fields, state, active, problems, onPress, onLayout, onPlace }: {
   page: number; image: RenderedPage | undefined; aspect: number; width: number;
   fields: { field: TemplateField; index: number }[]; state: FormState; active: number;
   /** Fields 작성 완료 could not draw: shown in the required (error) tone until changed. */
   problems?: ReadonlySet<string>;
+  onPlace?: (x:number,y:number)=>void;
   onPress?: (index: number) => void; onLayout?: (y: number) => void;
 }) {
   const height = width / aspect;
@@ -34,6 +35,7 @@ export function PageWithFields({ page, image, aspect, width, fields, state, acti
     <View style={[styles.page, { width, height }]}>
       {image ? <Image accessibilityIgnoresInvertColors source={{ uri: image.uri }} style={{ width, height }} resizeMode="stretch" />
         : <View style={[styles.placeholder, { width, height }]}><ActivityIndicator color="#34BB84" /></View>}
+      {image && onPlace && <Pressable style={StyleSheet.absoluteFill} accessibilityLabel={`${page+1}쪽에 입력 칸 놓기`} onPress={e=>onPlace(e.nativeEvent.locationX/width,e.nativeEvent.locationY/height)} />}
       {fields.map(({ field, index }, i) => {
         const s = state[field.id];
         const tone = problems?.has(field.id) ? COLORS.required : s?.status === 'suggested' ? COLORS.suggested : s?.status === 'confirmed' && s.value ? COLORS.confirmed : s?.status === 'na' ? COLORS.na : field.required ? COLORS.required : COLORS.optional;

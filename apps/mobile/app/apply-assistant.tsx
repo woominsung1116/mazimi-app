@@ -5,13 +5,17 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Text from '@/components/Text';
 import { CheckMark, EmptyState, LinkLabel, ScreenHeader, ui } from '@/components/FigmaUI';
+import {receiptScreen} from '@/lib/formFill/receipt';
 import ApplicationBrowser from '@/components/ApplicationBrowser';
 import ApplicationGuideCard from '@/components/ApplicationGuideCard';
 import { guidedApplication, pageOrigin } from '@/lib/applicationWeb';
 import ApplicationJourneyCard from '@/components/ApplicationJourneyCard';
 import ApplicationResourcesCard from '@/components/ApplicationResourcesCard';
 import { destinationForChannel, handoffLabel } from '@/lib/applicationResources';
-import { api } from '@/lib/api';
+import { api, type ApplicationPreparation } from '@/lib/api';
+import { guidedRows } from '@/lib/formFill/fields';
+import { loadRemembered } from '@/lib/formFill/device';
+import { webTarget } from '@/lib/formFill/routing';
 import { invalidateAfterWrite } from '@/lib/writeEffects';
 import { NOT_FOUND_PROGRAM, apiErrorText } from '@/lib/errorCopy';
 import { useAuthStore } from '@/store/auth';
@@ -52,7 +56,7 @@ export default function ApplyAssistant() {
     onSuccess: data => { client.setQueryData(key, data); void invalidateAfterWrite(client, 'toggle_checklist_item', { userId: user?.id, programId }); setError(''); },
     onError: (e: Error) => { setError(apiErrorText(e)); void plan.refetch(); } });
   const guided = Platform.OS === 'web' ? null : guidedApplication(plan.data);
-  const [browser, setBrowser] = useState<{url: string; owner: string; program: string} | null>(null);
+  const [browser, setBrowser] = useState<{url: string; owner: string; program: string; plan:ApplicationPreparation; login?:string} | null>(null);
   useEffect(() => { setBrowser(null); }, [user?.id, programId]);
   async function openOfficial(informationOnly = false, guide = false) {
     if (!user || !plan.data?.policy.can_prepare || starting || (guide && !guided)) return;
@@ -84,7 +88,7 @@ export default function ApplyAssistant() {
         const parsed = new URL(url);
         if (parsed.protocol !== 'https:' || parsed.origin !== destination?.origin) throw new Error('공식 신청 주소를 다시 확인해 주세요.');
         if (guide) {
-          if (user.id === useAuthStore.getState().user?.id) setBrowser({url, owner:user.id, program:programId});
+          if (user.id === useAuthStore.getState().user?.id) setBrowser({url, owner:user.id, program:programId,plan:fresh,login:webTarget(fresh)?.login});
           return;
         }
         await openExternal(url, { source: 'apply_assistant', linkKind: infoOnly ? 'official' : 'apply', programId }, popup);
@@ -142,7 +146,15 @@ export default function ApplyAssistant() {
         {journey.isError && <Text style={ui.muted}>이전에 저장한 접수 기록을 불러오지 못했어요. 새로 신청하기 전에 신청 이력을 확인해 주세요.</Text>}
         {!!error && <Text accessibilityRole="alert" style={{ color: '#070428', marginTop: 12 }}>{error}</Text>}
       </ScrollView><View style={{ padding: 16, paddingBottom: Math.max(insets.bottom, 16), borderTopWidth: 1, borderColor: '#F1F1F1' }}><Pressable accessibilityRole="button" disabled={!plan.data.policy.can_prepare || starting || (!plan.data.policy.workflow.no_application_required && !plan.data.selected_channel) || journey.isError || (plan.data.policy.workflow.no_application_required && !plan.data.policy.destination)} onPress={() => journey.data?.journey?.outcome==='reported_applied' ? router.push(`/application/${programId}`) : void openOfficial()} style={[ui.primaryButton, !plan.data.policy.can_prepare && { opacity: 0.4 }]}><Text style={ui.primaryButtonText}>{starting ? '준비 저장 중…' : journey.data?.journey?.outcome==='reported_applied' ? '기록된 신청 확인' : plan.data.policy.workflow.no_application_required ? (plan.data.policy.destination ? '이용 안내 확인' : '별도 신청이 없는 혜택') : handoffLabel(plan.data.policy, plan.data.selected_channel)}</Text></Pressable></View>
-      {browser && browser.owner === user.id && browser.program === programId && <ApplicationBrowser url={browser.url} programId={programId} source="apply_assistant" onClose={() => setBrowser(null)} />}
+      {browser && browser.owner === user.id && browser.program === programId && <ApplicationBrowser url={browser.url} programId={programId} source="apply_assistant" plan={browser.plan} login={browser.login}
+        loadRows={async()=>{
+          const [profile,remembered]=await Promise.all([api.getProfile().then(r=>r.profile).catch(()=>null),loadRemembered(user.id)]);
+          return useAuthStore.getState().user?.id===user.id?guidedRows({profile,remembered,today:new Date()}):[];
+        }}
+        onReceipt={()=>{
+          if(useAuthStore.getState().user?.id!==user.id)return;
+          setBrowser(null);router.push(receiptScreen(user.id,programId,browser.plan.title));
+        }} onClose={() => setBrowser(null)} />}
     </>}
   </View>;
 }

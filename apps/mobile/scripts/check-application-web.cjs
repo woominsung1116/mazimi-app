@@ -27,6 +27,8 @@ test('only current agency applications on the selected channel permit device gui
 test('same WebView login requires the refreshed exact agency step and an online choice', () => {
   for(const [site,url,login] of [
     ['gg24','https://gg24.gg.go.kr/svcreqst/selectSvcReqst.do?svc_seq=850','https://gg24.gg.go.kr/login/login.do'],
+    ['naju_photo','https://www.naju.go.kr/najuyouth/policy/index?mode=apply&idx=4','https://www.naju.go.kr/www/support/member_login?return_url=/'],
+    ['naju_suit','https://www.naju.go.kr/najuyouth/policy/index?mode=apply&idx=3','https://www.naju.go.kr/www/support/member_login?return_url=/'],
     ['ggcare','https://www.gg.go.kr/ggcare/hmpg/srap/appl/srapInfoForm.do','https://www.gg.go.kr/ggcare/hmpg/user/logi/login.do']
   ]) {
     const origin = new URL(url).origin;
@@ -88,11 +90,11 @@ function mockAgency() {
   const review={...intake,...draft,version:'v1',expires:Date.now()+60000};
   let submits=0, auth=false, requests=0, received=false;
   return {
-    canAutofill:true,canSubmit:true,current:async()=>intake,
+    fields:Object.keys(draft),canAutofill:true,canSubmit:true,current:async()=>intake,
     requestIdentity:async()=>{requests++},authenticated:async()=>auth,
     approvePhone:()=>{auth=true},prepare:async()=>{},readReview:async()=>({...review}),
     submit:async()=>{submits++;received=true},
-    receipt:async()=>received?{...intake,version:'v1',reference:'TEST-123'}:null,
+    receipt:async attempt=>received?{...intake,attempt,version:'v1',reference:'TEST-123'}:null,
     counts:()=>({submits,requests}),review,
   };
 }
@@ -168,7 +170,7 @@ test('isolated agency page progresses through user identity, review and a matchi
       assert.deepEqual(await p.readReview(),expected);assert.equal(page.url(),target);
       await page.click('#finish');
     };
-    p.receipt=async()=>{const ref=(await page.textContent('#receipt')).match(/TEST-\d+/);return ref?{...intake,version:'v1',reference:ref[0]}:null};
+    p.receipt=async attempt=>{const ref=(await page.textContent('#receipt')).match(/TEST-\d+/);return ref?{...intake,attempt,version:'v1',reference:ref[0]}:null};
     const flow=webSession(p,intake,'browser-test');
     await flow.requestIdentity(identity,true);await snap('모의신청-인증');
     assert.equal(await flow.resume(),false);
@@ -223,4 +225,91 @@ test('a public preparation note follows the selected channel and never copies pr
   }
   for(const s of ['대신 신청해줘','신청 준비 좀 해줘','이거 신청해줘','이 혜택 신청 도와주세요'])assert.equal(G.asksToPrepare(s),true,s);
   for(const s of ['신청하지마','신청 방법은?','이름 홍길동 신청해줘','신청 완료했어','대신 결제해줘','신청하고 서명해줘']) assert.equal(G.asksToPrepare(s),false,s);
+});
+
+const {insertFocused,findSection}=require('../lib/formFill/agency.ts');
+const {receiptName,receiptScreen}=require('../lib/formFill/receipt.ts');
+const entry='https://gg24.gg.go.kr/svcreqst/selectSvcReqst.do?svc_seq=850';
+const application={...cataloguePlan(),form_route:'web',selected_channel:'online',page_guidance:true,
+  policy:{can_prepare:true,can_submit:false,can_autofill:false,workflow:{channels:[{id:'online'}],no_application_required:false},
+    destination:{url:entry,origin:new URL(entry).origin,kind:'application',evidence:'link_resolver'}}};
+const selected={kind:'name',label:'성명',sensitive:false,value:'가상예제'};
+test('a direct insertion binds the reviewed beneficiary, route and field, never an identity or consent',()=>{
+  const give=(p,row=selected,ok=true,url=entry)=>insertFocused(application,p,url,row,ok);
+  assert.ok(give(application));
+  assert.equal(give(application,selected,false),null);
+  for(const change of [{revision:'new'},{title:'different'},{selected_channel:'visit'},{progress_reset:true},
+    {policy:{...application.policy,can_submit:true}},{form_route:'guided'}]) assert.equal(give({...application,...change}),null);
+  for(const patch of [{sensitive:true},{kind:'rrn'},{kind:'birth_date'},{kind:'account'},{kind:'signature'},
+    {kind:'constructor'},{value:'<script>'},{value:'otp-1234'}])assert.equal(give(application,{...selected,...patch}),null);
+  assert.equal(give(application,selected,true,entry+'&next=login'),null);
+  for(const row of records){
+    const p=cataloguePlan(row);
+    assert.ok(findSection(p,'method'));assert.ok(findSection(p,'files'));
+    assert.equal(findSection({...p,progress_reset:true},'method'),null);
+    assert.equal(findSection(p,'submit'),null);
+  }
+});
+test('receipt titles are local, cleaned, single use and account bound',()=>{
+  assert.equal(JSON.stringify(receiptScreen('a','p','우리 장학금')).includes('장학금'),false);
+  assert.equal(receiptName('b','p'),'신청 접수증');
+  receiptScreen('a','p','우리\n장학금');
+  assert.equal(receiptName('a','p'),'우리 장학금 · 접수증');
+  assert.equal(receiptName('a','p'),'신청 접수증');
+  receiptScreen('a','p','우리 장학금');
+  assert.equal(receiptName('a','different'),'신청 접수증');
+});
+test('only the focused empty applicant field is changed, no auth, submit, extra fields or request',
+ {skip:!process.env.MAZIMI_TEST_CHROME},async()=>{
+ const browser=await require('playwright').chromium.launch({executablePath:process.env.MAZIMI_TEST_CHROME,headless:true});
+ try{
+   const page=await browser.newPage();let outgoing=0;
+   await page.route('**/*',route=>{
+     if(route.request().url()!==entry){outgoing++;return route.abort()}
+     return route.fulfill({contentType:'text/html; charset=utf-8',body:
+       '<form method="post" action="/save"><label for="a">신청인 성명</label><input id="a"><input id="b"><button>최종 제출</button></form>'});
+   });
+   await page.goto(entry);
+   const script=insertFocused(application,application,entry,selected,true);
+   const html=await page.evaluate(()=>document.body.innerHTML);
+   await page.evaluate(()=>{window.clicks=0;window.submits=0;document.addEventListener('click',()=>clicks++);document.addEventListener('submit',e=>{e.preventDefault();submits++});});
+   for(const [content,expected] of [
+     [html,'가상예제'],[html.replace('신청인','보호자'),''],[html.replace('신청인 성명','인증번호'),''],
+     [html+'<input type="password">',''],[html+'<input autocomplete="cc-number">',''],
+     [html.replace('id="a"','id="a" value="기존"'),'기존'],[html.replace('/save','https://other.invalid/save'),''],
+     [html.replace('id="a"','id="a" readonly'),''],[html.replace('id="a"','id="a" name="otp"'),''],
+     [html.replace('method="post"','method="get"'),'']]){
+     await page.evaluate(body=>{document.body.innerHTML=body;document.querySelector('#a').focus()},content);
+     await page.evaluate(script);
+     assert.deepEqual(await page.evaluate(()=>[a.value,b.value,clicks,submits]),[expected,'',0,0]);
+   }
+   await page.evaluate(body=>{document.body.innerHTML=body;history.replaceState(null,'','/login');document.querySelector('#a').focus()},html);
+   await page.evaluate(script);assert.equal(await page.inputValue('#a'),'');assert.equal(outgoing,0);
+ }finally{await browser.close()}
+});
+
+test('different agency schemas bind every reviewed value and refuse extra fields, changed information and unrelated receipts',async()=>{
+  for(const fields of [{school:'테스트대',semester:'2',grade:'3'},{exam:'모의 어학 시험',examDate:'2026-12-11'},{event:'청년 문화행사',venue:'테스트관'}]){
+    const p=mockAgency();p.fields=Object.keys(fields);
+    const record={...intake,program:Object.keys(fields)[0]};
+    p.current=async()=>record;
+    const snapshot={...record,...fields,version:'rev',expires:Date.now()+30000};
+    p.readReview=async()=>({...snapshot});
+    p.receipt=async()=>({...record,attempt:'other',reference:'test',version:'rev'});
+    const start=async()=>{
+      const flow=webSession(p,record,'attempt');
+      await flow.requestIdentity(identity,true);p.approvePhone();await flow.resume();return flow;
+    };
+    const bad=await start();
+    await assert.rejects(bad.draft({...fields,otp:'no'}));
+    const flow=await start();
+    const review=await flow.draft(fields);
+    snapshot[p.fields[0]]='변경됨';
+    await assert.rejects(flow.confirm(review,true));assert.equal(p.counts().submits,0);
+    Object.assign(snapshot,fields);
+    const next=await start();const fresh=await next.draft(fields);
+    assert.equal(await next.confirm(fresh,true),null);assert.equal(next.stage(),'unknown');
+    p.receipt=async attempt=>({...record,attempt,reference:'test',version:'rev'});
+    assert.equal((await next.receipt()).attempt,'attempt');assert.equal(p.counts().submits,1);
+  }
 });

@@ -527,3 +527,54 @@ test('a two-digit year typed into a 4-digit birth year box takes the past centur
   assert.equal(F.suggest(field('b', '생년월일(6자리)'), withDate).value, '990409');
   assert.equal(F.dateFormatOf({ label: '생년월일(yyyymmdd)' }), 'YYYYMMDD');
 });
+
+const local=require('../lib/formFill/localBlank.ts');
+test('user-chosen flat blanks, embedded fields and manual placements stay distinct from published templates',async()=>{
+  const doc=await PDFDocument.create(),page=doc.addPage([400,600]);
+  const flat=await local.inspectBlank(await doc.save(),'a'.repeat(64));
+  assert.equal(flat.template.source,'device');
+  assert.equal(flat.template.fields.length,0);
+  const first=local.placeField(flat.template,'name',0,.4,.4);
+  assert.ok(first);
+  assert.equal(F.initialState([first],ctx())[first.id].status,'suggested');
+  flat.template.fields.push(first);
+  assert.throws(()=>F.parseTemplate(flat.template,'a'.repeat(64),'pdf'));
+  assert.equal(local.placeField(flat.template,'name',0,.4,.4),null);
+  assert.equal(local.placeField(flat.template,'rrn',0,.1,.1),null);
+  assert.equal(local.placeField(flat.template,'name',1,.2,.3),null);
+  assert.equal(local.placeField(flat.template,'text',0,NaN,.3),null);
+  const sig=local.placeField(flat.template,'signature',0,.99,.99);
+  assert.ok(sig.rect.x+sig.rect.w<=1 && sig.rect.y+sig.rect.h<=1);
+  doc.getForm().createTextField('school').addToPage(page,{x:40,y:250,width:90,height:32});
+  const embedded=await local.inspectBlank(await doc.save(),'b'.repeat(64));
+  assert.equal(embedded.template.fields[0].mapping,'school');
+  await assert.rejects(local.inspectBlank(Buffer.from('not a pdf'),''));
+  await assert.rejects(local.safeCopy(embedded,[]));
+  page.setRotation(degrees(90));await assert.rejects(local.inspectBlank(await doc.save(),''));
+  const long=await PDFDocument.create();
+  for(let i=0;i<11;i++)long.addPage();
+  await assert.rejects(local.inspectBlank(await long.save(),''));
+});
+test('the locally generated PDF contains only page images and confirmed text, no original actions or embedded forms',
+  {skip:!process.env.MAZIMI_TEST_CHROME},async()=>{
+    const browser=await require('playwright').chromium.launch({executablePath:process.env.MAZIMI_TEST_CHROME,headless:true});
+    try{
+      const doc=await PDFDocument.create();doc.addPage([400,600]);doc.addJavaScript('example','void 0');
+      const blank=await local.inspectBlank(await doc.save(),'d'.repeat(64));
+      const page=await browser.newPage();
+      const uri=await page.evaluate(()=>{
+        const c=document.createElement('canvas');c.width=400;c.height=600;
+        const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,400,600);return c.toDataURL('image/jpeg');
+      });
+      const bytes=await local.safeCopy(blank,[{uri,width:400,height:600}]);
+      const f=local.placeField(blank.template,'name',0,.5,.25);
+      blank.template.fields.push(f);
+      const state=F.confirmSuggestion(F.initialState([f],ctx()),f,[f]);
+      const output=await P.flattenForm(bytes,blank.template,state,FONT);
+      const pdf=await PDFDocument.load(output);
+      assert.equal(pdf.catalog.has(PDFName.of('Names')),false);
+      assert.equal(pdf.catalog.has(PDFName.of('OpenAction')),false);
+      assert.equal(pdf.getPageCount(),1);assert.equal(pdf.getPage(0).getHeight(),600);
+      assert.equal(pdf.getForm().getFields().length,0);
+    }finally{await browser.close()}
+});
