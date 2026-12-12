@@ -1120,3 +1120,150 @@ async fn an_unread_membership_moves_to_a_page_that_states_it_and_intake_gives_it
     assert!(state(&pool, &w).await.0);
     cleanup(&pool, &w).await;
 }
+
+/// A membership moved to a page that intake then keeps refusing is on an
+/// open page, so no search round counts it closed. It is retired after
+/// three refused days two weeks apart, with the reason.
+#[tokio::test]
+async fn a_moved_membership_intake_keeps_refusing_is_retired_with_the_reason() {
+    use crate::corporate_auto::{intake, publish};
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, open, open_base) = two_hosts(page("<p>준비 중입니다.</p>")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        false,
+        5,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    let brand: String = sqlx::query_scalar("SELECT name FROM brands WHERE id = $1")
+        .bind(w.brand)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE programs SET benefit_category = 'membership' WHERE id = $1")
+        .bind(w.program)
+        .execute(&pool)
+        .await
+        .unwrap();
+    open.html(
+        "/membership/student",
+        page(&format!("<section><h2>멤버십 포인트 안내</h2><p>{brand} 매장에서 결제 금액의 0.5%가 포인트로 적립됩니다.</p></section>")),
+    );
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "alternate_sighted"
+    );
+    sqlx::query("UPDATE corporate_alternate_pages SET matched_since = now() - interval '25 hours' WHERE program_id = $1 AND outcome = 'match'")
+        .bind(w.program).execute(&pool).await.unwrap();
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "switched");
+    let new_candidate: Uuid =
+        sqlx::query_scalar("SELECT id FROM benefit_source_candidates WHERE url = $1")
+            .bind(format!("{open_base}/membership/student"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // The page no longer states the membership: intake refuses it.
+    open.html(
+        "/membership/student",
+        page("<p>멤버십 안내를 준비하고 있습니다.</p>"),
+    );
+    let http = LoopbackHttp::new(UA);
+    let refuse = |days_ago: i32| {
+        let pool = pool.clone();
+        let http = &http;
+        async move {
+            sqlx::query(
+                "UPDATE corporate_intake_state SET next_attempt_at = now() WHERE candidate_id = $1",
+            )
+            .bind(new_candidate)
+            .execute(&pool)
+            .await
+            .unwrap();
+            intake::run_with(
+                &pool,
+                intake::Mode::Live,
+                false,
+                http,
+                Some(vec![new_candidate]),
+                20,
+                Some(SPACING),
+                loopback,
+                publish::PAGE_ENDING_SCAN,
+            )
+            .await
+            .unwrap();
+            // The newest decision, made `days_ago` days ago.
+            let outcome: String = sqlx::query_scalar(
+                "UPDATE corporate_intake_decisions SET decided_at = now() - make_interval(days => $2)
+                 WHERE id = (SELECT id FROM corporate_intake_decisions WHERE candidate_id = $1 ORDER BY decided_at DESC, id LIMIT 1)
+                 RETURNING outcome",
+            )
+            .bind(new_candidate).bind(days_ago).fetch_one(&pool).await.unwrap();
+            outcome
+        }
+    };
+    let retire_round = |mode: Mode| {
+        let pool = pool.clone();
+        let http = &http;
+        let program = w.program;
+        async move {
+            run_with(
+                &pool,
+                mode,
+                false,
+                http,
+                Some(vec![program]),
+                Some(SPACING),
+                loopback,
+            )
+            .await
+            .unwrap()
+            .outcomes
+        }
+    };
+    // The move itself is three weeks old.
+    sqlx::query("UPDATE corporate_alternate_searches SET settled_at = now() - interval '22 days' WHERE program_id = $1")
+        .bind(w.program).execute(&pool).await.unwrap();
+    assert_eq!(refuse(14).await, "no_membership_offer");
+    assert_eq!(refuse(7).await, "no_membership_offer");
+    // Two refused days: not yet.
+    assert!(retire_round(Mode::Live).await.is_empty());
+    // A transient failure is not a refusal.
+    sqlx::query("INSERT INTO corporate_intake_decisions (mode, candidate_id, outcome, gate) VALUES ('live', $1, 'page_unreachable', 'transient')")
+        .bind(new_candidate).execute(&pool).await.unwrap();
+    assert!(retire_round(Mode::Live).await.is_empty());
+    assert_eq!(refuse(0).await, "no_membership_offer");
+    // Shadow says so and changes nothing.
+    assert_eq!(
+        retire_round(Mode::Shadow).await,
+        BTreeMap::from([("would_retire", 1)])
+    );
+    assert_eq!(state(&pool, &w).await.1, None);
+    assert_eq!(
+        retire_round(Mode::Live).await,
+        BTreeMap::from([("retired", 1)])
+    );
+    assert_eq!(
+        state(&pool, &w).await,
+        (false, Some(RETIREMENT_REASON.into()), vec![], vec![])
+    );
+    let note: String = sqlx::query_scalar(
+        "SELECT resolution_note FROM program_source_holds WHERE program_id = $1 AND candidate_id = $2",
+    )
+    .bind(w.program).bind(new_candidate).fetch_one(&pool).await.unwrap();
+    assert!(
+        note.contains("intake refused that page on 3 days, last as no_membership_offer"),
+        "{note}"
+    );
+    assert_eq!(search_row(&pool, &w).await.0, "retired");
+    assert!(retire_round(Mode::Live).await.is_empty());
+    cleanup(&pool, &w).await;
+}

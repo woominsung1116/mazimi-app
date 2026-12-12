@@ -356,6 +356,9 @@ pub(crate) async fn run_with(
     if mode == Mode::Off {
         return Ok(summary);
     }
+    for outcome in settle_refused(pool, mode, only.as_deref()).await? {
+        *summary.outcomes.entry(outcome.as_str()).or_default() += 1;
+    }
     let blocked = select_blocked(pool, only).await?;
     summary.programmes = blocked.len();
     if blocked.is_empty() {
@@ -459,6 +462,78 @@ pub(crate) async fn run_with(
         *summary.outcomes.entry(outcome.as_str()).or_default() += 1;
     }
     Ok(summary)
+}
+
+/// The other way a membership can stay hidden for good: its source was
+/// moved to a page ([`switch_source`]) that intake then keeps refusing (the
+/// page changed, a condition can no longer be carried). The page is open,
+/// so no search round ever counts it closed. Such a programme, still
+/// hidden on its person's source with no fact, is retired once intake
+/// refused the page on [`MIN_ROUNDS`] different days, the first at least
+/// [`MIN_ROUNDS`]` - 1` weekly retries ago. A transient failure and the
+/// day's wait for stability are not refusals.
+async fn settle_refused(pool: &PgPool, mode: Mode, only: Option<&[Uuid]>) -> Result<Vec<Outcome>> {
+    let stuck: Vec<(Uuid, String, i64, String)> = sqlx::query_as(
+        "SELECT s.program_id, c.url, refused.days, refused.last_outcome
+         FROM corporate_alternate_searches s
+         JOIN programs p ON p.id = s.program_id
+         JOIN benefit_source_candidates c ON c.id = s.adopted_candidate_id
+         JOIN program_source_monitors m ON m.program_id = s.program_id AND m.candidate_id = c.id
+         JOIN LATERAL (
+             SELECT count(DISTINCT d.decided_at::date) AS days, min(d.decided_at) AS first_at,
+                    (array_agg(d.outcome ORDER BY d.decided_at DESC))[1] AS last_outcome
+             FROM corporate_intake_decisions d
+             WHERE d.candidate_id = c.id AND d.decided_at > s.settled_at
+               AND d.gate <> 'transient' AND d.outcome NOT IN ('published', 'awaiting_stability')
+         ) refused ON true
+         WHERE s.state = 'adopted' AND c.read_scope = 'membership'
+           AND p.program_type = 'corporate_benefit' AND p.retirement_reason IS NULL AND NOT p.is_active
+           AND m.verification_state <> 'retired' AND m.verification_mode = 'human'
+           AND NOT EXISTS (SELECT 1 FROM corporate_offer_facts f
+                           WHERE f.program_id = p.id AND f.status <> 'retired')
+           AND NOT EXISTS (SELECT 1 FROM program_source_holds o
+                           WHERE o.program_id = p.id AND o.resolved_at IS NULL AND o.hold_reason = ANY($3))
+           AND refused.days >= $1
+           AND refused.first_at <= now() - make_interval(secs => $2)
+           AND ($4::uuid[] IS NULL OR s.program_id = ANY($4))
+         ORDER BY s.program_id",
+    )
+    .bind(MIN_ROUNDS as i64)
+    .bind((SEARCH_EVERY * (MIN_ROUNDS - 1)).num_seconds() as f64)
+    .bind(reverify::ONLY_OWN_FLOW_LIFTS)
+    .bind(only)
+    .fetch_all(pool)
+    .await
+    .context("failed to select moved memberships intake keeps refusing")?;
+    let mut outcomes = Vec::new();
+    for (program_id, url, days, last_outcome) in stuck {
+        let detail = format!(
+            "moved to {url}; intake refused that page on {days} days, last as {last_outcome}"
+        );
+        let outcome = if mode == Mode::Live {
+            let mut tx = pool.begin().await?;
+            retire(&mut tx, program_id, &detail).await?;
+            sqlx::query(
+                "UPDATE corporate_alternate_searches
+                 SET state = 'retired', last_outcome = $2, last_detail = $3, settled_at = now(),
+                     last_round_at = now(), updated_at = now()
+                 WHERE program_id = $1",
+            )
+            .bind(program_id)
+            .bind(Outcome::Retired.as_str())
+            .bind(detail.chars().take(300).collect::<String>())
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Outcome::Retired
+        } else {
+            Outcome::WouldRetire
+        };
+        info!(event = "corporate_alt_sources.settled", %program_id, mode = mode.as_str(),
+              outcome = outcome.as_str(), "moved membership intake keeps refusing");
+        outcomes.push(outcome);
+    }
+    Ok(outcomes)
 }
 
 /// Corporate programmes hidden with every live source under an open
