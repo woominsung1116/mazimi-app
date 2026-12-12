@@ -6692,6 +6692,9 @@ pub struct NormalizedProgram {
     /// `eligibility_rules` by [`sync_source_rule`], not stored here.
     #[serde(skip)]
     pub source_rule_conditions: Vec<serde_json::Value>,
+    /// The housing facts of a 공공주택 모집공고 (`normalized_payload.housing`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub housing: Option<crate::sources::myhome_notice::HousingNotice>,
 }
 
 /// The `program_status` a normalized record is stored with, when it stores
@@ -7143,6 +7146,9 @@ fn normalize(
         "fss_financial" => crate::sources::financial::normalize_financial(payload),
         "national_welfare" => crate::sources::national_welfare::normalize_national_welfare(payload),
         "local_welfare" => crate::sources::local_welfare::normalize_local_welfare(payload),
+        crate::sources::myhome_notice::SOURCE => {
+            crate::sources::myhome_notice::normalize_myhome_notice(payload)
+        }
         _ => NormalizedProgram {
             program_type: "benefit".into(),
             title: payload["title"].as_str().unwrap_or("Unknown").to_string(),

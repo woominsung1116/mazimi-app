@@ -540,6 +540,11 @@ pub async fn run_due(pool: &PgPool) -> Result<()> {
     optional_source!("daily:financial", FssFinancialSource::from_env());
     optional_source!("daily:national_welfare", NationalWelfareSource::from_env());
     optional_source!("daily:local_welfare", LocalWelfareSource::from_env());
+    // 마이홈 공공임대주택 모집공고: off unless MYHOME_NOTICES_ENABLED.
+    optional_source!(
+        "daily:myhome_notice",
+        crate::sources::myhome_notice::MyHomeNoticeSource::from_env()
+    );
     job(pool, "daily:brand_catalog", || async {
         match FtcBrandCatalogSource::from_env() {
             Ok(s) => {
@@ -691,6 +696,66 @@ mod tests {
             .connect(&database_url)
             .await
             .expect("isolated test database is required")
+    }
+
+    /// A recorded 마이홈 모집공고 page goes through the whole ingestion: one
+    /// housing programme per notice, the housing facts in
+    /// `normalized_payload.housing`, the supply location as its scope, the
+    /// 주거 tab, and no eligibility claim (no age, no rule, no review).
+    #[tokio::test]
+    async fn myhome_notice_page_ingests_one_housing_programme_per_notice() {
+        let pool = test_pool().await;
+        let fetch = crate::sources::myhome_notice::fetch_from_page(include_str!(
+            "../tests/fixtures/myhome_notice_page.json"
+        ))
+        .unwrap();
+        for _ in 0..2 {
+            pipeline::run_ingestion(&pool, &FixtureFetch("myhome_notice", fetch.clone()))
+                .await
+                .unwrap();
+        }
+        #[allow(clippy::type_complexity)]
+        let rows: Vec<(
+            String,
+            String,
+            Vec<String>,
+            Option<Vec<String>>,
+            Option<Value>,
+            Option<String>,
+            Option<String>,
+            Option<i32>,
+        )> = sqlx::query_as(
+            "SELECT source_id, program_type, regions, region_districts, \
+                        normalized_payload->'housing', normalized_payload->>'scope_note', \
+                        field_category, min_age \
+                 FROM programs WHERE source_type = 'myhome_notice' ORDER BY source_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let ids: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(ids, ["myhome_21370", "myhome_21394", "myhome_21401"]);
+        let happy = &rows[2];
+        assert_eq!(happy.1, "housing");
+        assert_eq!(happy.2, ["gyeongnam"]);
+        assert!(happy.3.as_ref().unwrap().contains(&"48740".to_string()));
+        let housing = happy.4.as_ref().unwrap();
+        assert_eq!(housing["scheme"], "행복주택");
+        assert_eq!(housing["min_deposit_won"], 12_900_000);
+        assert_eq!(housing["sites"][0]["complex_name"], "창녕영산 1BL");
+        assert_eq!(happy.5.as_deref(), Some("housing_supply_location"));
+        assert_eq!(happy.6.as_deref(), Some("housing"));
+        assert_eq!(happy.7, None);
+        let claims: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM eligibility_rules r JOIN programs p ON p.id = r.program_id \
+                      WHERE p.source_type = 'myhome_notice') \
+                  + (SELECT count(*) FROM program_condition_reviews \
+                      WHERE source_type = 'myhome_notice')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(claims, 0, "no eligibility is stated from this source");
     }
 
     const YOUTH_TYPO_ID: &str = "20260422005400212868";

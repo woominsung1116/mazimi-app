@@ -5,6 +5,7 @@ pub mod gov_benefits;
 pub(crate) mod http;
 pub mod live_page;
 pub mod local_welfare;
+pub mod myhome_notice;
 pub mod national_welfare;
 pub mod official_seeds;
 pub mod scholarship;
