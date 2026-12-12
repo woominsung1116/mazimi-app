@@ -142,7 +142,7 @@ pub async fn load_facts(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Optio
 }
 
 /// Move every per-user row of `loser` to `winner` (SQL
-/// `merge_program_user_data`, migration 20261209960002): nothing is
+/// `merge_program_user_data`, migration 20261212100002): nothing is
 /// dropped without an archived copy; idempotent.
 pub async fn merge_user_data(
     conn: &mut PgConnection,
