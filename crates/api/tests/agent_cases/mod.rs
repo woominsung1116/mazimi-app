@@ -1709,6 +1709,7 @@ async fn apply_journey_runs_without_a_model_and_gates_the_form_draft() {
     let view = goal(&base, &token, conv, api::agent::compose::FORM_GOAL).await;
     assert_eq!(view["status"], "awaiting_confirmation", "{view}");
     let form = &view["results"][0];
+    assert_eq!(form["data"]["form_route"], "file", "{form}");
     assert_eq!(
         (form["tool"].as_str(), form["status"].as_str()),
         (Some("open_form_fill"), Some("awaiting_confirmation"))

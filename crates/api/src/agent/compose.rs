@@ -477,7 +477,12 @@ fn sentence(result: &ToolResult) -> Option<String> {
             if let Some(message) = result.data["card_message"].as_str() {
                 message.to_owned()
             } else if forms == 0 {
-                format!("‘{title}’: 이 혜택은 아직 신청서 미리 채우기를 지원하지 않아요. 복사용 안내와 공식 신청처의 양식을 확인해 주세요.")
+                match result.data["form_route"].as_str() {
+                    Some("web") => format!("‘{title}’은 기관 사이트에서 신청해요. 신청 화면에서 입력란을 확인할 수 있어요."),
+                    Some("review") => "공고가 달라졌어요. 신청 방법과 준비 서류를 다시 확인해 주세요.".into(),
+                    Some("unavailable") => "지금은 신청서 작성을 시작할 수 없어요. 공고에서 신청 대상과 기간을 확인해 주세요.".into(),
+                    _ => format!("‘{title}’ · 이 혜택은 아직 신청서 미리 채우기를 지원하지 않아요. 복사용 안내와 공식 신청처의 양식을 확인해 주세요."),
+                }
             } else {
                 // What approval fills is the card's (its 승인하면 cell): the
                 // answer says only what the card does not, once.

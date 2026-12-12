@@ -497,6 +497,7 @@ pub async fn get_preparation(
             "can_prepare": plan.policy.can_prepare && !plan.policy.workflow.no_application_required,
             "official_handoff": plan.policy.reviewed_application().is_some(),
             "browser_step": plan.browser_step,
+            "form_route": plan.form_route,
             "schedule_note": plan.schedule_note,
             "has_template": !plan.policy.resources.templates.is_empty(),
         }),
@@ -620,6 +621,13 @@ pub async fn open_form_fill(
         .resources
         .templates
         .iter()
+        .filter(|_| {
+            matches!(
+                plan.form_route,
+                application_preparation::FormRoute::File
+                    | application_preparation::FormRoute::Choice
+            )
+        })
         .map(|t| {
             json!({
                 "resource_id": t.id,
@@ -631,11 +639,14 @@ pub async fn open_form_fill(
         })
         .collect();
     Ok(Outcome {
-        summary: json!({"forms": forms.len()}),
+        summary: json!({"forms": forms.len(), "form_route": plan.form_route}),
         data: json!({
             "program_id": program,
             "title": plan.title,
             "forms": forms,
+            "form_route": plan.form_route,
+            "revision": plan.revision,
+            "web_origin": plan.policy.destination.as_ref().map(|d| &d.origin),
             "can_autofill": plan.policy.can_autofill,
         }),
         evidence: Vec::new(),

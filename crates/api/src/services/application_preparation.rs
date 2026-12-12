@@ -36,10 +36,61 @@ pub struct Plan {
     /// On-device page guidance only after the user selects the online channel.
     /// Never authorizes a model handoff or changes the preparation revision.
     pub page_guidance: bool,
+    /// Proposed next step only. No permission to send data or submit.
+    pub form_route: FormRoute,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser_step: Option<BrowserStep>,
     pub schedule_note: Option<&'static str>,
 }
+/// Resolve capabilities from the current intake and the user's channel before
+/// choosing a device tool. A notice or an online keyword alone cannot open a form.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FormRoute {
+    Unavailable,
+    Review,
+    File,
+    Web,
+    Choice,
+    Guided,
+}
+
+fn form_route(
+    policy: &application_policy::ApplicationPolicy,
+    page_guidance: bool,
+    channel: Option<&str>,
+    reset: bool,
+) -> FormRoute {
+    if !policy.can_prepare || policy.workflow.no_application_required {
+        return FormRoute::Unavailable;
+    }
+    if reset {
+        return FormRoute::Review;
+    }
+    // These templates have already passed select_at (round, hash and expiry).
+    let file = !policy.resources.templates.is_empty();
+    let web = page_guidance
+        && !policy.can_submit
+        && matches!(channel, None | Some("online"))
+        && policy.workflow.channels.iter().any(|c| c.id == "online")
+        && policy.destination.as_ref().is_some_and(|d| {
+            let Some(host) = d.origin.strip_prefix("https://") else {
+                return false;
+            };
+            host == "gov.kr"
+                || host.ends_with(".go.kr")
+                || host.ends_with(".gov.kr")
+                || (d.evidence == "reviewed_application"
+                    && (host.ends_with(".ac.kr") || host.ends_with(".or.kr")))
+        });
+    match (file, web) {
+        (true, true) => FormRoute::Choice,
+        (true, false) => FormRoute::File,
+        (false, true) => FormRoute::Web,
+        (false, false) => FormRoute::Guided,
+    }
+}
+
 /// The chat receives a display origin and a fingerprint, never a URL for
 /// the model to open. The device requests the current plan again on tap.
 /// This describes a proposed navigation, not a grant or a login result.
@@ -292,6 +343,7 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
         false
     };
     Ok(Plan {
+        form_route: form_route(&policy, page_guidance, selected_channel.as_deref(), false),
         browser_step: browser_step(id, &revision, &policy, page_guidance),
         page_guidance,
         schedule_note: super::program_content::schedule_note(&p),
@@ -316,6 +368,12 @@ pub(crate) async fn load_on(
         .bind(user_id).bind(id).fetch_optional(&mut *connection).await.map_err(crate::errors::internal_error)? {
         if revision==plan.revision { plan.completed_tasks=completed; plan.selected_channel=selected.or(plan.selected_channel); } else { plan.progress_reset=true; }
     }
+    plan.form_route = form_route(
+        &plan.policy,
+        plan.page_guidance,
+        plan.selected_channel.as_deref(),
+        plan.progress_reset,
+    );
     Ok(plan)
 }
 pub(crate) async fn save(
@@ -383,6 +441,12 @@ pub(crate) async fn save_on(
          ON CONFLICT(user_id,program_id) DO UPDATE SET plan_revision=$3,completed_tasks=$4,selected_channel=$5,updated_at=now()")
         .bind(user_id).bind(id).bind(&plan.revision).bind(&completed).bind(&plan.selected_channel).execute(&mut *connection).await.map_err(crate::errors::internal_error)?;
     plan.completed_tasks = completed;
+    plan.form_route = form_route(
+        &plan.policy,
+        plan.page_guidance,
+        plan.selected_channel.as_deref(),
+        false,
+    );
     Ok(plan)
 }
 

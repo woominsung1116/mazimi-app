@@ -143,6 +143,7 @@ async fn the_selected_link_replaces_the_official_url_with_a_server_chosen_label(
     // A changed selection does not reset the checklist but invalidates the
     // assistant's previous navigation. Only exact public entries qualify.
     assert!(after.get("browser_step").is_none());
+    assert_eq!(after["form_route"], "web");
     let mut fingerprints = vec![];
     for (url, site) in [
         (
@@ -169,6 +170,7 @@ async fn the_selected_link_replaces_the_official_url_with_a_server_chosen_label(
             .json()
             .await
             .unwrap();
+        assert_eq!(plan["form_route"], "web");
         if site.is_empty() {
             assert!(plan.get("browser_step").is_none());
         } else {
@@ -187,6 +189,86 @@ async fn the_selected_link_replaces_the_official_url_with_a_server_chosen_label(
     let policy = &program(&base, id).await["application_policy"];
     assert!(policy["destination"].is_null(), "{policy}");
     assert!(policy["notice_destination"].is_null());
+    sqlx::query("DELETE FROM programs WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn form_tool_tracks_file_expiry_channel_and_loss_of_web_evidence() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let (_, admin) = create_test_admin(&base).await;
+    let (user, token, _) = create_test_user(&base).await;
+    let (id, rid) =
+        super::form_template_cases::verified_template(&pool, &base, &admin, "pdf", &"b".repeat(64))
+            .await;
+    sqlx::query("UPDATE programs SET application_method='온라인신청 또는 방문신청' WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let c = candidate(
+        &pool,
+        id,
+        "aplyUrlAddr",
+        "https://apply.example.go.kr/apply",
+        "application",
+        "direct",
+    )
+    .await;
+    select(&pool, id, "selected", Some(c), None).await;
+    let get = || async {
+        Client::new()
+            .get(format!("{base}/api/v1/programs/{id}/preparation"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let both = get().await;
+    assert_eq!(both["form_route"], "choice", "{both}");
+    let offline = both["policy"]["workflow"]["channels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] != "online")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    sqlx::query("INSERT INTO application_preparations (user_id,program_id,plan_revision,completed_tasks,selected_channel) VALUES ($1,$2,$3,'{}',$4)")
+        .bind(user).bind(id).bind(both["revision"].as_str().unwrap()).bind(offline).execute(&pool).await.unwrap();
+    assert_eq!(get().await["form_route"], "file");
+    sqlx::query("UPDATE application_preparations SET plan_revision=$1 WHERE program_id=$2")
+        .bind("f".repeat(64))
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(get().await["form_route"], "review");
+    sqlx::query("DELETE FROM application_preparations WHERE program_id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE program_application_resources SET valid_until=now()-interval '1 minute',verified_at=now()-interval '2 minutes' WHERE id=$1").bind(rid).execute(&pool).await.unwrap();
+    assert_eq!(get().await["form_route"], "web");
+    sqlx::query("UPDATE program_link_candidates SET check_status='soft_fail' WHERE id=$1")
+        .bind(c)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(get().await["form_route"], "guided");
     sqlx::query("DELETE FROM programs WHERE id=$1")
         .bind(id)
         .execute(&pool)
