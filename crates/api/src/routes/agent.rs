@@ -194,6 +194,42 @@ pub async fn get_run(
         .map(Json)
 }
 
+/// An owner may flag an existing reply even when generation is disabled.
+/// The request needs only its id. Never accept a client-supplied transcript.
+pub async fn report_answer(
+    user: AuthUser,
+    State(app): State<AppState>,
+    Path(id): Path<Uuid>,
+    body: Bytes,
+) -> Result<Json<Value>, Error> {
+    if !body.is_empty() {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "unexpected_body",
+            "답변을 선택해 신고해 주세요.",
+        ));
+    }
+    // A concurrent second request rechecks reported_at after acquiring
+    // the row lock, and never creates another report or moves its date.
+    let updated=sqlx::query(
+        "UPDATE assistant_runs r SET reported_at=now()
+          WHERE r.id=$1 AND r.user_id=$2 AND r.reported_at IS NULL
+            AND EXISTS(SELECT 1 FROM assistant_messages m WHERE m.run_id=r.id AND m.role='assistant')"
+    ).bind(id).bind(user.id).execute(&app.pool).await.map_err(store::db)?;
+    if updated.rows_affected() == 0 {
+        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM assistant_runs WHERE id=$1 AND user_id=$2 AND reported_at IS NOT NULL)")
+            .bind(id).bind(user.id).fetch_one(&app.pool).await.map_err(store::db)?;
+        if !exists {
+            return Err(error(
+                StatusCode::NOT_FOUND,
+                "answer_not_found",
+                "신고할 답변을 찾을 수 없어요.",
+            ));
+        }
+    }
+    Ok(Json(json!({"reported":true})))
+}
+
 fn line(event: &Value) -> Bytes {
     let mut text = event.to_string();
     text.push('\n');
@@ -401,6 +437,8 @@ pub async fn put_proactive(
 #[serde(deny_unknown_fields)]
 pub struct AuditQuery {
     #[serde(default)]
+    reported_only: bool,
+    #[serde(default)]
     limit: Option<i64>,
 }
 
@@ -412,16 +450,19 @@ pub async fn admin_runs(
     Query(query): Query<AuditQuery>,
 ) -> Result<Json<Value>, Error> {
     let limit = query.limit.unwrap_or(50).clamp(1, 200);
-    let rows = sqlx::query_as::<_, (Uuid, String, Option<String>, Option<String>, Option<String>, Option<i32>, Option<String>, chrono::DateTime<chrono::Utc>, Value, i64, i64)>(
+    let rows = sqlx::query_as::<_, (Uuid, String, Option<String>, Option<String>, Option<String>, Option<i32>, Option<String>, chrono::DateTime<chrono::Utc>, Value, i64, i64, Option<chrono::DateTime<chrono::Utc>>)>(
         "SELECT r.id, r.status, r.planner, r.goal_kind, r.model, r.latency_ms, r.error_code, r.created_at,
            COALESCE((SELECT jsonb_agg(jsonb_build_object('seq',t.seq,'tool',t.tool_name,'permission',t.permission,
                'status',t.status,'latency_ms',t.latency_ms,'error_code',t.error_code) ORDER BY t.seq)
              FROM assistant_tool_calls t WHERE t.run_id=r.id), '[]'::jsonb),
            (SELECT count(*) FROM assistant_confirmations c WHERE c.run_id=r.id),
-           (SELECT count(*) FROM assistant_confirmations c WHERE c.run_id=r.id AND c.status='executed')
-         FROM assistant_runs r ORDER BY r.created_at DESC LIMIT $1",
+           (SELECT count(*) FROM assistant_confirmations c WHERE c.run_id=r.id AND c.status='executed'),
+           r.reported_at
+         FROM assistant_runs r
+         WHERE NOT $2 OR r.reported_at IS NOT NULL
+         ORDER BY CASE WHEN $2 THEN r.reported_at ELSE r.created_at END DESC, r.id LIMIT $1",
     )
-    .bind(limit)
+    .bind(limit).bind(query.reported_only)
     .fetch_all(&app.pool)
     .await
     .map_err(store::db)?;
@@ -432,10 +473,10 @@ pub async fn admin_runs(
     .await
     .map_err(store::db)?;
     Ok(Json(json!({
-        "items": rows.into_iter().map(|(id, status, planner, goal_kind, model, latency_ms, error_code, created_at, tools, confirmations, executed)| json!({
+        "items": rows.into_iter().map(|(id, status, planner, goal_kind, model, latency_ms, error_code, created_at, tools, confirmations, executed,reported_at)| json!({
             "id": id, "status": status, "planner": planner, "goal_kind": goal_kind, "model": model,
             "latency_ms": latency_ms, "error_code": error_code, "created_at": created_at,
-            "tools": tools, "confirmations": confirmations, "executed": executed,
+            "tools": tools, "confirmations": confirmations, "executed": executed, "reported_at":reported_at,
         })).collect::<Vec<_>>(),
         "last_7_days": totals.into_iter().map(|(s, n)| json!({"status": s, "count": n})).collect::<Vec<_>>(),
     })))

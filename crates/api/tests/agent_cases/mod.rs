@@ -2551,3 +2551,113 @@ async fn delegation_prepares_only_the_owners_current_program_and_never_submits()
     assert!(picked["confirmations"].as_array().unwrap().is_empty());
     cleanup(&pool, &[user, other], &[id]).await;
 }
+
+#[tokio::test]
+async fn reporting_an_answer_is_owner_only_idempotent_and_excludes_training() {
+    let base = agent_server(None, AgentConfig::enabled()).await;
+    let pool = pool().await;
+    let (owner, token, _) = create_test_user(&base).await;
+    let (other, other_token, _) = create_test_user(&base).await;
+    let (admin, admin_token) = create_test_admin(&base).await;
+    sqlx::query("INSERT INTO assistant_training_consents(user_id,status,text_version,source,granted_at) VALUES($1,'granted',assistant_training_consent_version(),'settings',now()) ON CONFLICT(user_id) DO UPDATE SET status='granted',text_version=assistant_training_consent_version(),granted_at=now(),deferred_at=NULL")
+        .bind(owner).execute(&pool).await.unwrap();
+    let conv = conversation(&base, &token, None).await;
+    let question = "이번 주 마감 정리해줘";
+    let view = goal(&base, &token, conv, question).await;
+    let id = view["id"].as_str().unwrap().parse::<Uuid>().unwrap();
+    let client = Client::new();
+    let url = format!("{base}/api/v1/assistant/runs/{id}/report");
+    let audit = format!("{base}/api/v1/admin/assistant/runs?reported_only=true");
+    let query = "SELECT EXISTS(SELECT 1 FROM assistant_training_runs WHERE id=$1)";
+    assert!(sqlx::query_scalar::<_, bool>(query)
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap());
+    assert_eq!(
+        client
+            .post(&url)
+            .bearer_auth(&other_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    assert_eq!(
+        client
+            .post(&url)
+            .bearer_auth(&token)
+            .json(&json!({"text":"not accepted"}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert!(!client
+        .get(&audit)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .is_success());
+    let mut first = None;
+    for _ in 0..2 {
+        let response = client.post(&url).bearer_auth(&token).send().await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"reported":true})
+        );
+        let at: chrono::DateTime<chrono::Utc> =
+            sqlx::query_scalar("SELECT reported_at FROM assistant_runs WHERE id=$1")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(*first.get_or_insert(at), at);
+    }
+    assert!(!sqlx::query_scalar::<_, bool>(query)
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap());
+    let data: Value = client
+        .get(audit)
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(data["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == json!(id) && r["reported_at"].is_string()));
+    assert!(!data.to_string().contains(question) && !data.to_string().contains(&owner.to_string()));
+    assert_eq!(
+        client
+            .delete(format!("{base}/api/v1/assistant/conversations/{conv}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
+    assert_eq!(
+        client
+            .post(&url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    cleanup(&pool, &[owner, other, admin], &[]).await;
+}

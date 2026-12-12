@@ -770,6 +770,10 @@ fn build_app_with_options(
         )
         .route("/api/v1/assistant/runs/{id}", get(routes::agent::get_run))
         .route(
+            "/api/v1/assistant/runs/{id}/report",
+            post(routes::agent::report_answer),
+        )
+        .route(
             "/api/v1/assistant/runs/{id}/events",
             get(routes::agent::run_events),
         )
