@@ -64,6 +64,67 @@ async fn select(
 }
 
 #[tokio::test]
+async fn record_guidance_binds_the_catalogue_id_and_loses_access_on_a_failed_check() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let id = Uuid::new_v4();
+    let key = id.simple().to_string();
+    let url = format!("https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=21&bnefType=all&svcId={key}");
+    sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,is_active,application_method,raw_payload) VALUES($1,'benefit','gov_benefits',$2,'생활 지원','active',true,'방문신청',$3)")
+        .bind(id).bind(&key).bind(json!({"신청기한":"상시","접수기관":"주민센터","전화문의":"담당 부서","detail":{"신청방법":"방문 신청 후 서류 확인"}}))
+        .execute(&pool).await.unwrap();
+    let n = candidate(&pool, id, "notice", &url, "information", "direct").await;
+    select(&pool, id, "selected", Some(n), Some(n)).await;
+    let (_, token, _) = create_test_user(&base).await;
+    let get = || async {
+        Client::new()
+            .get(format!("{base}/api/v1/programs/{id}/preparation"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()
+    };
+    let a = get().await;
+    let guide = &a["assistance"];
+    assert_eq!(guide["mode"], "visit", "{a}");
+    assert_eq!(guide["office"], "주민센터");
+    assert_eq!(guide["period"], "상시");
+    assert_eq!(guide["record"]["id"], key);
+    assert_eq!(guide["record"]["site"], "gov24");
+    assert!(guide["record"].get("url").is_none());
+    assert_eq!(a["page_guidance"], false);
+    assert_eq!(a["form_route"], "guided");
+    assert_eq!(a["policy"]["can_submit"], false);
+    for (url, status) in [
+        (&url, "blocked"),
+        (&format!("{url}&next=https://example.org"), "ok"),
+        (&format!("{url}2"), "ok"),
+    ] {
+        sqlx::query("UPDATE program_link_candidates SET check_status=$1,url=$2 WHERE id=$3")
+            .bind(status)
+            .bind(url)
+            .bind(n)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(get().await["assistance"]["record"].is_null());
+    }
+    sqlx::query("DELETE FROM programs WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn the_selected_link_replaces_the_official_url_with_a_server_chosen_label() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
     let base = start_test_server().await;

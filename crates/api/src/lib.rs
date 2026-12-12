@@ -35,6 +35,8 @@ mod services;
 /// Sign in with Apple settings, for [`build_app_with_apple`] in tests.
 pub use routes::auth::{AppleConfig, AppleSigningKey};
 pub mod training_export;
+/// Same route selection for the read-only catalogue inventory example.
+pub use services::application_assistance::inventory;
 /// The search relevance reranker (flag, batch job, cache), for the eval harness.
 pub use services::relevance;
 

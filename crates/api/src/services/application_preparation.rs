@@ -1,5 +1,5 @@
 //! Shared versioned workflow used by HTTP handlers and the benefit assistant.
-use super::application_policy;
+use super::{application_assistance, application_policy};
 use axum::{http::StatusCode, Json};
 use mazimi_core::{models::Program, source_policy::canonicalize_public_https_url};
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,7 @@ pub struct Plan {
     pub page_guidance: bool,
     /// Proposed next step only. No permission to send data or submit.
     pub form_route: FormRoute,
+    pub assistance: application_assistance::Assistance,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub browser_step: Option<BrowserStep>,
     pub schedule_note: Option<&'static str>,
@@ -55,7 +56,7 @@ pub enum FormRoute {
     Guided,
 }
 
-fn form_route(
+pub(super) fn form_route(
     policy: &application_policy::ApplicationPolicy,
     page_guidance: bool,
     channel: Option<&str>,
@@ -342,7 +343,23 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
     } else {
         false
     };
+    // Only the same catalogue record the resolver selected, and only
+    // while its evidence is intact. A skipped catalogue page is never
+    // evidence that an application is open or its forms can be filled.
+    let mut record = application_assistance::record(&p, &policy, &revision);
+    if let (Some(_), Some(d)) = (&record, &policy.notice_destination) {
+        let allowed=sqlx::query_scalar::<_,bool>(
+            "SELECT EXISTS (SELECT 1 FROM program_link_selections s
+             JOIN program_link_candidates n ON n.id=s.notice_id AND n.program_id=s.program_id
+             WHERE s.program_id=$1 AND s.state='selected' AND n.url=$2 AND n.kind='information'
+             AND n.check_status IN ('ok','skipped') AND NOT n.free_text AND NOT n.demoted AND n.origin<>'rejected')"
+        ).bind(id).bind(&d.url).fetch_one(&mut *connection).await.map_err(crate::errors::internal_error)?;
+        if !allowed {
+            record = None;
+        }
+    }
     Ok(Plan {
+        assistance: application_assistance::derive(&p, &policy, record),
         form_route: form_route(&policy, page_guidance, selected_channel.as_deref(), false),
         browser_step: browser_step(id, &revision, &policy, page_guidance),
         page_guidance,

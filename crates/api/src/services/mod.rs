@@ -4,6 +4,7 @@ pub mod source_reviews;
 
 pub mod ai_extraction;
 pub(crate) mod applicant_reviews;
+pub mod application_assistance;
 pub mod application_destination;
 pub mod application_policy;
 pub mod application_preparation;
