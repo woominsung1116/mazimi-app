@@ -534,43 +534,33 @@ const SIDO_LABELS: [&str; 20] = [
 ];
 
 /// The districts of a local body (지방공기업, 지방출자·출연기관) whose name
-/// starts with its sido's full name, read from what follows the sido:
-/// - a 시·군·구 of that sido ("서울특별시중구시설관리공단", with or without
-///   a space) is that district;
-/// - anything that reads as a 구 or 군 the code table does not know (a
-///   district created after the table, "…서해구시설관리공단") is not
-///   determined: `None`;
-/// - otherwise the body is the sido's own ("경기도의료원",
-///   "경상북도문화관광공사"), which the source registers for the whole sido:
-///   collected and sido-wide, an empty list.
-///
-/// `None` as well when the name does not start with one sido's full name.
-fn sido_body_districts(provider: &str) -> Option<Vec<String>> {
-    use crate::district_codes::DISTRICTS;
-    static UNLISTED_DISTRICT: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new("^[가-힣]{1,4}[구군]").unwrap());
-    let provider = provider.trim();
-    let sido = SIDO_LABELS
+/// starts with a sido's full name (`regions`, read from that name), from
+/// its 보조금24 `소관기관코드`: a local body carries its parent government's
+/// code ([`crate::agency_codes`]), so the code says whose body it is where
+/// the name cannot ("경기도수원문화재단" is 수원시's, "경기도의료원" 경기도's).
+/// - the code of the sido in the name: the sido's own body, registered for
+///   the whole sido: collected and sido-wide, an empty list;
+/// - the code of a 시·군·구 of that sido: that district (a 시 with its 구),
+///   never one outside `regions`;
+/// - no code, a code the table does not know, or a code of a government
+///   outside the sido the name resolved to (also inside the code block 광주
+///   and 전남 share): not determined, `None`. The name alone is never read
+///   for a district.
+fn sido_body_districts(code: &str, regions: &[String]) -> Option<Vec<String>> {
+    let (_, government) = crate::agency_codes::LOCAL_GOVERNMENTS
         .iter()
-        .find(|name| provider.starts_with(**name))?;
-    let block = sido_block(sido)?;
-    let rest: String = provider[sido.len()..]
-        .chars()
-        .filter(|c| !c.is_whitespace())
-        .collect();
-    // The longest district name the rest starts with ("수원시영통구" before
-    // "수원시").
-    let named = DISTRICTS
-        .iter()
-        .filter(|(code, _, name)| {
-            code.starts_with(block) && rest.starts_with(&name.replace(' ', ""))
-        })
-        .max_by_key(|(_, _, name)| name.chars().count());
-    match named {
-        Some((code, ..)) => Some(with_aliases(with_children(code))),
-        None if UNLISTED_DISTRICT.is_match(&rest) => None,
-        None => Some(Vec::new()),
+        .find(|(c, _)| *c == code)?;
+    let governed = province_label(government, None);
+    if governed == [UNKNOWN] || !regions.iter().all(|region| governed.contains(region)) {
+        return None;
     }
+    if government.split_whitespace().nth(1).is_none() {
+        return Some(Vec::new());
+    }
+    // One government's districts all lie in its own sido, which the check
+    // above holds to the sido of the name: none is outside `regions`, also
+    // in the code block 광주 and 전남 share.
+    provider_districts(government)
 }
 
 /// Residence scope of a 복지로 지자체 record from `ctpvNm` and `sggNm`
@@ -648,10 +638,10 @@ pub fn government_scope(payload: &Value) -> Scope {
             let districts = (regions != [UNKNOWN])
                 .then(|| {
                     provider_districts(provider).or_else(|| {
-                        // A corporation named by its sido alone is the
-                        // sido's; a 시군구 office never is.
+                        // A corporation is its parent government's; a
+                        // 시군구 office with no district named is not read.
                         (kind == "지방공기업")
-                            .then(|| sido_body_districts(provider))
+                            .then(|| sido_body_districts(code, &regions))
                             .flatten()
                     })
                 })
@@ -680,10 +670,11 @@ pub fn government_scope(payload: &Value) -> Scope {
             if regions == [UNKNOWN] {
                 local_body_scope(provider, code)
             } else {
+                let districts =
+                    provider_districts(provider).or_else(|| sido_body_districts(code, &regions));
                 Scope {
                     regions,
-                    districts: provider_districts(provider)
-                        .or_else(|| sido_body_districts(provider)),
+                    districts,
                     note: None,
                 }
             }
@@ -990,39 +981,92 @@ mod tests {
             (vec!["gyeonggi".to_owned()], wide.clone())
         );
 
-        let body = |kind: &str, name: &str| {
-            let scope = government_scope(&json!({"소관기관유형": kind, "소관기관명": name}));
+        // A local body is its parent government's (소관기관코드), whatever
+        // its name goes on to say.
+        let body = |kind: &str, name: &str, code: &str| {
+            let scope = government_scope(
+                &json!({"소관기관유형": kind, "소관기관명": name, "소관기관코드": code}),
+            );
             (scope.regions.join(","), scope.districts)
         };
-        for (kind, name, region) in [
-            ("지방출자_출연기관", "경기도의료원", "gyeonggi"),
-            ("지방출자_출연기관", "충청남도천안의료원", "chungnam"),
-            ("지방출자_출연기관", "서울특별시50플러스재단", "seoul"),
-            ("지방공기업", "경상북도문화관광공사", "gyeongbuk"),
-            ("지방공기업", "대전광역시시설관리공단", "daejeon"),
-            ("지방공기업", "울산광역시도시공사", "ulsan"),
+        for (kind, name, code, region) in [
+            ("지방출자_출연기관", "경기도의료원", "6410000", "gyeonggi"),
+            (
+                "지방출자_출연기관",
+                "충청남도천안의료원",
+                "6440000",
+                "chungnam",
+            ),
+            (
+                "지방출자_출연기관",
+                "서울특별시50플러스재단",
+                "6110000",
+                "seoul",
+            ),
+            ("지방공기업", "경상북도문화관광공사", "6470000", "gyeongbuk"),
+            ("지방공기업", "대전광역시시설관리공단", "6300000", "daejeon"),
         ] {
             assert_eq!(
-                body(kind, name),
+                body(kind, name, code),
                 (region.to_owned(), wide.clone()),
                 "{name}"
             );
         }
+        // A 시's body named after the sido: the 시, never the whole 도.
         assert_eq!(
-            body("지방공기업", "서울특별시중구시설관리공단"),
+            body("지방출자_출연기관", "경기도수원문화재단", "3740000"),
+            ("gyeonggi".to_owned(), provider_districts("경기도 수원시"))
+        );
+        assert_eq!(
+            body("지방공기업", "서울특별시중구시설관리공단", "3010000"),
             ("seoul".to_owned(), provider_districts("서울특별시 중구"))
         );
         assert_eq!(
-            body("지방출자_출연기관", "부산광역시 수영구 장학재단"),
+            body("지방출자_출연기관", "부산광역시 수영구 장학재단", ""),
             ("busan".to_owned(), Some(vec!["26500".to_owned()]))
         );
-        // A 구 or 군 the table does not know, and a 시군구 office with no
-        // district named, are not the whole sido.
+        // No code, an unknown code, or another sido's code: not determined,
+        // whatever the name looks like.
+        for (name, code) in [
+            ("경기도수원문화재단", ""),
+            ("경기도부천문화재단", "9999999"),
+            ("충청남도천안의료원", ""),
+            ("경기도의료원", ""),
+            ("경기도의료원", "6110000"),
+            ("서울특별시중구시설관리공단", ""),
+        ] {
+            assert_eq!(
+                body("지방출자_출연기관", name, code).1,
+                None,
+                "{name} {code:?}"
+            );
+        }
         assert_eq!(
-            body("지방공기업", "서울특별시가나구시설관리공단"),
-            ("seoul".to_owned(), None)
+            body("시군구", "부산광역시", "6260000"),
+            ("busan".to_owned(), None)
         );
-        assert_eq!(body("시군구", "부산광역시"), ("busan".to_owned(), None));
+        // 광주 and 전남 share one code block: a district outside the sido
+        // the name resolved to is not kept.
+        assert_eq!(
+            body("지방공기업", "전라남도개발공사", "6130000"),
+            ("jeonnam".to_owned(), wide.clone())
+        );
+        let gwangsan = "5825000";
+        let (regions, districts) = body(
+            "지방공기업",
+            "전남광주통합특별시광산구시설관리공단",
+            gwangsan,
+        );
+        assert_eq!(regions, "gwangju");
+        assert!(districts.is_some_and(
+            |d| !d.is_empty() && d.iter().all(|c| district_region(c) == Some("gwangju"))
+        ));
+        assert_eq!(sido_body_districts(gwangsan, &["jeonnam".to_owned()]), None);
+        let in_gwangju = sido_body_districts(gwangsan, &["gwangju".to_owned()]).unwrap();
+        assert!(!in_gwangju.is_empty());
+        assert!(in_gwangju
+            .iter()
+            .all(|c| district_region(c) == Some("gwangju")));
     }
 
     /// Every region a source can resolve to is shown in Korean. A code added

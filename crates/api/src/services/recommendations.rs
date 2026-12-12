@@ -2992,20 +2992,23 @@ mod tests {
     }
 
     /// View counts drift every day. A drift that moves a row inside its
-    /// reach step rewrites nothing and leaves the catalogue generation (and
-    /// every cached list) as it was; a move across steps changes it.
+    /// reach step rewrites none of the stored rows the catalogue (and so
+    /// the cache generation) reads; a move across steps does. Only this
+    /// test's own rows are compared, so it holds beside other tests.
     #[tokio::test]
-    async fn a_view_count_drift_inside_a_reach_step_keeps_the_generation() {
+    async fn a_view_count_drift_inside_a_reach_step_rewrites_no_stored_reach() {
         let url = std::env::var("TEST_DATABASE_URL")
             .expect("isolated test database required (TEST_DATABASE_URL)");
         let pool = sqlx::PgPool::connect(&url).await.unwrap();
         let tag = format!("reach{}", Uuid::new_v4().simple());
+        // (youth_center, 세종): no other test of this crate stores a counted
+        // row there, so the ranks are this test's alone.
         sqlx::query(
             "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,
                  regions,region_districts,deadline_at,raw_payload)
-             SELECT 'policy','gov_benefits',$1 || '-' || n,'청년 ' || $1 || ' ' || n,'active',true,
-                 ARRAY['gangwon'],'{}',now()+interval '40 days',
-                 jsonb_build_object('지원대상','청년','사용자구분','개인','조회수',(n * 100)::text)
+             SELECT 'policy','youth_center',$1 || '-' || n,'청년 ' || $1 || ' ' || n,'active',true,
+                 ARRAY['sejong'],'{}',now()+interval '40 days',
+                 jsonb_build_object('inqCnt',(n * 100)::text)
              FROM generate_series(1, 30) n",
         )
         .bind(&tag)
@@ -3017,8 +3020,8 @@ mod tests {
             let tag = tag.clone();
             async move {
                 sqlx::query(
-                    "UPDATE programs SET raw_payload = jsonb_set(raw_payload, '{조회수}', to_jsonb($2::text))
-                     WHERE source_type='gov_benefits' AND source_id = $1",
+                    "UPDATE programs SET raw_payload = jsonb_set(raw_payload, '{inqCnt}', to_jsonb($2::text))
+                     WHERE source_type='youth_center' AND source_id = $1",
                 )
                 .bind(format!("{tag}-{n}"))
                 .bind(views)
@@ -3027,39 +3030,50 @@ mod tests {
                 .unwrap();
             }
         };
-        let refresh = || {
+        // The stored rows of this test: (n, percentile, when written).
+        let stored = || {
             let pool = pool.clone();
+            let tag = tag.clone();
             async move {
                 let mut connection = pool.acquire().await.unwrap();
-                let run = mazimi_core::usefulness::refresh_reach(&mut connection)
+                mazimi_core::usefulness::refresh_reach(&mut connection)
                     .await
                     .unwrap();
-                let generation = super::super::recommendation_cache::snapshot(&mut connection)
-                    .await
-                    .unwrap()
-                    .generation;
-                (run.written, generation)
+                sqlx::query_as::<_, (String, i16, DateTime<Utc>)>(
+                    "SELECT p.source_id, r.percentile, r.computed_at
+                     FROM programs p JOIN program_reach r ON r.program_id = p.id
+                     WHERE p.source_type='youth_center' AND p.source_id LIKE $1 || '-%'
+                     ORDER BY p.source_id",
+                )
+                .bind(&tag)
+                .fetch_all(&mut *connection)
+                .await
+                .unwrap()
             }
         };
-        let (_, before) = refresh().await;
+        let before = stored().await;
         // The third and fourth least viewed rows trade places: 7 and 10 as
         // exact percentiles, one step as stored.
         set_views(3, 450).await;
-        let (drift_written, after_drift) = refresh().await;
+        let after_drift = stored().await;
         // The least viewed row becomes the most viewed.
         set_views(1, 1_000_000).await;
-        let (jump_written, after_jump) = refresh().await;
+        let after_jump = stored().await;
         sqlx::query(
-            "DELETE FROM programs WHERE source_type='gov_benefits' AND source_id LIKE $1 || '-%'",
+            "DELETE FROM programs WHERE source_type='youth_center' AND source_id LIKE $1 || '-%'",
         )
         .bind(&tag)
         .execute(&pool)
         .await
         .unwrap();
         pool.close().await;
-        assert_eq!(drift_written, 0);
+        assert_eq!(before.len(), 30);
+        assert!(before
+            .iter()
+            .all(|(_, percentile, _)| i32::from(*percentile)
+                % mazimi_core::usefulness::REACH_STEP
+                == 0));
         assert_eq!(after_drift, before);
-        assert!(jump_written > 0);
         assert_ne!(after_jump, before);
     }
 

@@ -83,9 +83,10 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // "외국인근로자" is no longer read as 인근 (audit M9). A stated age
         // reference day is stored as age_basis and a birth-date range
         // becomes a birth_year rule (R-M1).
-        // v10: a local body named by its sido alone (지방공기업, 지방출자·
-        // 출연기관) is stored as collected and sido-wide, and one named with
-        // a 시·군·구 of its sido keeps that district even without a space.
+        // v10: a local body named with its sido (지방공기업, 지방출자·
+        // 출연기관) takes its districts from its parent government's
+        // 소관기관코드: collected and sido-wide under the sido's own code,
+        // the 시·군·구 under that district's code, undetermined otherwise.
         "gov_benefits" => 10,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
