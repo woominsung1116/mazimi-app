@@ -13,6 +13,12 @@
 //! - Region: no regions = nationwide (no check). `["unknown"]` = the source
 //!   scope is unresolved → `Unknown` with `unresolved_scope`. Otherwise the
 //!   saved region (canonicalised) must be listed.
+//! - Exposure only ([`region_is_exposure`]): the `regions` of some rows say
+//!   where the benefit is used or supplied, not where the applicant must
+//!   live. Their region and district checks still decide who the row is
+//!   shown to (`Fail` hides it) and carry `exposure_only`: a `Pass` is no
+//!   condition met, and no caller states it as a residence condition. An
+//!   undetermined district of such a row is no check at all.
 //! - School: `campus_benefit` only. The selected school must resolve in the
 //!   university catalogue and equal the programme's `university_id`; an
 //!   unresolved school on either side is `Unknown` with `unresolved_scope`.
@@ -58,6 +64,34 @@ pub struct StructuralCheck {
     /// `Unknown` because the programme or school scope is unresolved, not
     /// because the user left a field blank.
     pub unresolved_scope: bool,
+    /// The check decides only who the row is shown to
+    /// ([`region_is_exposure`]): the programme states no such condition, so
+    /// a `Pass` is never counted or stated as a condition met.
+    pub exposure_only: bool,
+}
+
+/// `normalized_payload.scope_note` of a housing notice whose `regions` are
+/// where the homes are (마이홈 모집공고).
+pub const NOTE_HOUSING_SUPPLY_LOCATION: &str = "housing_supply_location";
+
+/// `normalized_payload.scope_note` of a row whose `regions` are where the
+/// benefit is used, with no residence requirement.
+pub const NOTE_USAGE_AREA_NOT_RESIDENCE: &str = "usage_area_not_residence";
+
+/// The scope notes under which `regions` are not a residence condition.
+pub const EXPOSURE_SCOPE_NOTES: [&str; 2] =
+    [NOTE_HOUSING_SUPPLY_LOCATION, NOTE_USAGE_AREA_NOT_RESIDENCE];
+
+/// Whether the programme's `regions` (and districts) say where the benefit
+/// is used or supplied rather than where the applicant must live
+/// ([`EXPOSURE_SCOPE_NOTES`]).
+pub fn region_is_exposure(program: &Program) -> bool {
+    program
+        .normalized_payload
+        .as_ref()
+        .and_then(|payload| payload.get("scope_note"))
+        .and_then(Value::as_str)
+        .is_some_and(|note| EXPOSURE_SCOPE_NOTES.contains(&note))
 }
 
 /// The profile facts structural checks read. `university_id` is the catalogue
@@ -497,6 +531,7 @@ fn check(kind: CheckKind, status: RuleVerdict) -> StructuralCheck {
         status,
         missing_field: None,
         unresolved_scope: false,
+        exposure_only: false,
     }
 }
 
@@ -546,6 +581,7 @@ pub fn structural_checks_at(
     today: chrono::NaiveDate,
 ) -> Vec<StructuralCheck> {
     let mut checks = Vec::new();
+    let exposure = region_is_exposure(program);
     if program.min_age.is_some() || program.max_age.is_some() {
         let mut c = check(CheckKind::Age, RuleVerdict::Unknown);
         match profile.birth_year {
@@ -572,6 +608,7 @@ pub fn structural_checks_at(
     }
     if let Some(regions) = program.regions.as_ref().filter(|r| !r.is_empty()) {
         let mut c = check(CheckKind::Region, RuleVerdict::Unknown);
+        c.exposure_only = exposure;
         if regions.iter().any(|r| r == "unknown") {
             c.unresolved_scope = true;
         } else {
@@ -615,8 +652,13 @@ pub fn structural_checks_at(
         }
         checks.push(c);
     }
-    if let (Some(c), _) = district_check(program, profile) {
-        checks.push(c);
+    if let (Some(mut c), _) = district_check(program, profile) {
+        c.exposure_only = exposure;
+        // Where a benefit is used or supplied is nothing to confirm with
+        // the user: only a district that is not theirs is kept (it hides).
+        if !exposure || c.status != RuleVerdict::Unknown {
+            checks.push(c);
+        }
     }
     checks
 }
@@ -1000,6 +1042,53 @@ mod tests {
         // Every sido listed is nationwide.
         p.regions = Some(vec!["busan".into(); SIDO_COUNT]);
         assert_eq!(district(&p, "busan", Some("26410")), None);
+    }
+
+    /// A row whose regions say where the benefit is used or supplied: the
+    /// region and district still hide it from other areas, a match is
+    /// marked exposure-only, and an undetermined district is no check.
+    #[test]
+    fn a_supply_or_usage_region_is_exposure_only() {
+        let profile = |region: &'static str, city: Option<&'static str>| StructuralProfile {
+            region_code: Some(region),
+            city_code: city,
+            ..Default::default()
+        };
+        for note in EXPOSURE_SCOPE_NOTES {
+            let mut p = test_program("policy");
+            p.regions = Some(vec!["busan".into()]);
+            p.normalized_payload = Some(json!({ "scope_note": note }));
+            assert!(region_is_exposure(&p));
+            // Not collected, or no city saved: nothing to confirm.
+            for (districts, city) in [
+                (None, Some("26410")),
+                (Some(vec!["26410".to_owned()]), None),
+            ] {
+                p.region_districts = districts;
+                let checks = structural_checks(&p, None, &profile("busan", city));
+                assert_eq!(checks.len(), 1, "{note}: {checks:?}");
+                assert_eq!(checks[0].kind, CheckKind::Region);
+                assert_eq!(checks[0].status, RuleVerdict::Pass);
+                assert!(checks[0].exposure_only);
+            }
+            // Another district, another sido: hidden as before.
+            p.region_districts = Some(vec!["26350".into()]);
+            let other_gu = structural_checks(&p, None, &profile("busan", Some("26410")));
+            assert_eq!(exclusion(&other_gu), Some(ExclusionReason::Region));
+            assert!(other_gu.iter().all(|c| c.exposure_only));
+            let other_sido = structural_checks(&p, None, &profile("seoul", None));
+            assert_eq!(exclusion(&other_sido), Some(ExclusionReason::Region));
+        }
+        // Any other note, or none, is a residence condition.
+        let mut p = test_program("policy");
+        p.regions = Some(vec!["busan".into()]);
+        p.region_districts = Some(vec![]);
+        for payload in [None, Some(json!({"scope_note": "provider_name_prefix"}))] {
+            p.normalized_payload = payload;
+            assert!(!region_is_exposure(&p));
+            let checks = structural_checks(&p, None, &profile("busan", None));
+            assert!(checks.iter().all(|c| !c.exposure_only), "{checks:?}");
+        }
     }
 
     /// The list filter of a 금정구 (26410) user: a 해운대구-only row is

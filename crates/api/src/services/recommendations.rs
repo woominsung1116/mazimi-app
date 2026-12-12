@@ -1099,6 +1099,7 @@ pub(crate) fn decision_columns() -> &'static str {
              jsonb_build_object('enrollment_statuses', normalized_payload->'enrollment_statuses', \
                                 'audience_scope', normalized_payload->'audience_scope', \
                                 'display', normalized_payload->'display', \
+                                'scope_note', normalized_payload->'scope_note', \
                                 {income_keys}, \
                                 'income_status_text', {status_text}, \
                                 'income_bound_text', {bound_text}) \
@@ -1441,7 +1442,12 @@ pub(crate) fn evaluate_assumed(
     // `None` = the programme states no such condition: nothing to claim.
     // A bare birth year leaves the 만나이 ambiguous by one year; the boundary
     // cohort stays visible as unknown and is asked to confirm the birth date.
-    let status_of = |kind| checks.iter().find(|c| c.kind == kind).map(|c| c.status);
+    let status_of = |kind| {
+        checks
+            .iter()
+            .find(|c| c.kind == kind && !c.exposure_only)
+            .map(|c| c.status)
+    };
     let shown = Shown {
         age: status_of(CheckKind::Age),
         region: status_of(CheckKind::Region),
@@ -1765,7 +1771,8 @@ fn condition_counts(
         Some(_) => {}
         None => conditions.push((key, verdict)),
     };
-    for check in checks {
+    // A check that only decides who sees the row is no condition of it.
+    for check in checks.iter().filter(|check| !check.exposure_only) {
         add(ConditionKey::of_check(check.kind), check.status);
     }
     if let Some(verdict) = income {
@@ -2946,6 +2953,42 @@ mod tests {
         // The sido government's own row is for the whole sido.
         uncollected.provider_name = Some("부산광역시 청년산학국 청년정책과".into());
         assert_eq!(status(&uncollected).as_deref(), Ok("pass"));
+    }
+
+    /// A 경남 user and a housing notice whose homes are in 경남, or a pass
+    /// used in 경남: listed, with no "거주 조건에 맞아요" and no condition
+    /// counted as met, since the row states no residence condition. The
+    /// same row with a residence region says and counts it.
+    #[test]
+    fn a_supply_location_is_not_a_residence_condition_met() {
+        let i = input("gyeongnam", None);
+        let residence_reason = |item: &RecommendationItem| {
+            item.reasons
+                .iter()
+                .any(|reason| reason.contains(mazimi_core::RESIDENCE_REASON_STEM))
+        };
+        for note in structural::EXPOSURE_SCOPE_NOTES {
+            let mut p = program(
+                "행복주택 입주자 모집",
+                Some(vec!["gyeongnam"]),
+                (None, None),
+            );
+            p.normalized_payload = Some(json!({ "scope_note": note }));
+            let (_, item) = evaluate(&p, None, &i, None, None).expect("listed");
+            assert!(!residence_reason(&item), "{note}: {:?}", item.reasons);
+            assert_eq!(item.conditions.conditions_met, 0, "{note}");
+            assert_eq!(item.conditions.conditions_total, 0, "{note}");
+            // Still only for its area.
+            assert_eq!(
+                evaluate(&p, None, &input("seoul", None), None, None).map(|_| ()),
+                Err(ExclusionReason::Region)
+            );
+        }
+        let resident = program("경남 청년 지원", Some(vec!["gyeongnam"]), (None, None));
+        let (_, item) = evaluate(&resident, None, &i, None, None).expect("listed");
+        assert!(residence_reason(&item), "{:?}", item.reasons);
+        assert_eq!(item.conditions.conditions_met, 1);
+        assert!(decision_columns().contains("'scope_note', normalized_payload->'scope_note'"));
     }
 
     /// The owner's report: a suicide-attempt treatment subsidy led a general

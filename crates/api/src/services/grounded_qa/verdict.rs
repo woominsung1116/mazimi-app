@@ -176,7 +176,10 @@ pub fn verdict(
     if !topics.contains(&Topic::Eligibility) {
         return None;
     }
-    let checks = structural::structural_checks(program, program_university_id, facts);
+    let mut checks = structural::structural_checks(program, program_university_id, facts);
+    // A region the row is only shown by is no registered condition to
+    // report as met.
+    checks.retain(|c| !(c.exposure_only && c.status == RuleVerdict::Pass));
     let overridden = |kind: CheckKind| {
         overall
             .overridden

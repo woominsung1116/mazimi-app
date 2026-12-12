@@ -87,6 +87,11 @@ pub const NOTE_PROVIDER_AGENCY_CODE: &str = "provider_agency_code";
 /// place and no vicinity: nationwide.
 pub const NOTE_NATIONAL_PUBLIC_INSTITUTION: &str = "national_public_institution";
 
+/// The scope is where a housing notice's homes are (마이홈 모집공고), not a
+/// residence condition the notice states: it keeps the notice to users of
+/// that area, and says nothing about who may apply.
+pub const NOTE_HOUSING_SUPPLY_LOCATION: &str = "housing_supply_location";
+
 /// A record lists a 시·군·구 code the current table does not know and no
 /// listed successor resolves: the code is kept as an unresolved entry of its
 /// sido, never read as the whole sido (audit M8) and never as unknown scope
@@ -860,6 +865,15 @@ pub fn scholarship_scope(payload: &Value) -> Scope {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The note the collector writes is the one the structural check reads.
+    #[test]
+    fn the_supply_location_note_is_the_one_core_reads() {
+        assert_eq!(
+            NOTE_HOUSING_SUPPLY_LOCATION,
+            mazimi_core::structural::NOTE_HOUSING_SUPPLY_LOCATION
+        );
+    }
 
     /// Every region a source can resolve to is shown in Korean. A code added
     /// here without a label in mazimi_core fails this test.

@@ -367,6 +367,8 @@ pub fn assess_with_overrides(
                 .iter()
                 .any(|o| o.structural_kind() == Some(c.kind))
         })
+        // A region the row is only shown by is no condition to cite as met.
+        .filter(|c| !(c.exposure_only && c.status == RuleVerdict::Pass))
     {
         if let Some(field) = check.missing_field {
             missing.insert(field.to_owned());

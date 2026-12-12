@@ -831,6 +831,7 @@ pub fn membership(
             missing_field: (profile.holdings.verdict(holder) == RuleVerdict::Unknown)
                 .then_some(holder.field.name()),
             unresolved_scope: false,
+            exposure_only: false,
         });
     }
     if audience.holder_unreadable {
@@ -839,6 +840,7 @@ pub fn membership(
             status: RuleVerdict::Unknown,
             missing_field: None,
             unresolved_scope: true,
+            exposure_only: false,
         });
     }
     Membership { checks }
@@ -873,6 +875,7 @@ fn group_checks(parts: &[Vec<(Group, bool)>], profile: &AudienceProfile) -> Vec<
         status,
         missing_field,
         unresolved_scope: false,
+        exposure_only: false,
     };
     let checks = if verdicts.contains(&RuleVerdict::Fail) {
         vec![check(RuleVerdict::Fail, None)]

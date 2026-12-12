@@ -248,6 +248,7 @@ fn pass_check(kind: CheckKind) -> StructuralCheck {
         status: RuleVerdict::Pass,
         missing_field: None,
         unresolved_scope: false,
+        exposure_only: false,
     }
 }
 
@@ -448,6 +449,7 @@ fn verified_only_when_every_clause_holds() {
         status: RuleVerdict::Unknown,
         missing_field: Some("birth_year"),
         unresolved_scope: false,
+        exposure_only: false,
     };
     not_verified(boundary, "profile");
 
