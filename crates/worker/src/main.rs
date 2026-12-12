@@ -990,6 +990,20 @@ async fn main() -> anyhow::Result<()> {
         })?)
         .await?;
     sched
+        .add(Job::new_async("0 10 19 * * *", {
+            let pool = pool.clone();
+            move |_uuid, _l| {
+                let pool = pool.clone();
+                Box::pin(async move {
+                    // 04:10 KST. Offers whose every source is closed to our
+                    // reader: another official page, or retirement. Returns
+                    // at once while CORPORATE_ALT_SOURCES_MODE is off.
+                    mazimi_worker::corporate_auto::alt_sources::run_scheduled(&pool).await;
+                })
+            }
+        })?)
+        .await?;
+    sched
         .add(Job::new_async("0 50 14 * * *", {
             let pool = pool.clone();
             move |_uuid, _l| {

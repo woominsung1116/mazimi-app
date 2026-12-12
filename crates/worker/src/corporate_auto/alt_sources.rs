@@ -1,0 +1,1249 @@
+//! Alternate official sources: what happens to a corporate offer once every
+//! page it rests on is closed to our reader (robots disallows it, a wall
+//! answers our agent, the page shows its text only in a browser).
+//!
+//! Such an offer is hidden by an `access_revoked` hold on each of its
+//! sources, and nothing lifted that hold unless the same page opened again.
+//! This job gives the hold two exits, both without a person:
+//!
+//! 1. **Another official page confirms the offer.** A programme may rest on
+//!    more than one source (`program_source_monitors`). For a programme
+//!    with stored quotes, the job looks on its official hosts for a page our
+//!    reader may read on which every stored quote reads verbatim with its
+//!    stored values ([`evidence::evaluate_fact`] against the fact's own
+//!    baseline: the reading the evidence job already uses). Two such reads
+//!    of one page at least [`STABLE_AFTER`] apart make the page the
+//!    programme's source ([`switch_source`]): a new `evidence_auto` monitor,
+//!    the closed one retired, the hold replaced by `evidence_failed`. The
+//!    offer is shown again only when the evidence job confirms it there, by
+//!    its own rules.
+//! 2. **No official page our reader may read states it.** A programme
+//!    closed for [`RETIRE_AFTER`] whose sources were proven still closed in
+//!    [`MIN_ROUNDS`] searches is retired as `source_unreadable`
+//!    ([`retire`]). It was already hidden; retired, it no longer blocks
+//!    intake's dedup gate, so the brand's offer is derived afresh from
+//!    whichever page opens first.
+//!
+//! **Official hosts** are data, never code: the verified source domains
+//! that pass [`policy::DOMAIN_POLICY_SQL`] and belong to the programme's
+//! own sources or to one of its brands (`benefit_source_domains.brand_id`,
+//! `benefit_source_domain_brands`). The job registers no host.
+//!
+//! **Where pages come from**: each host's sitemaps
+//! ([`evidence::sitemap_urls`]) and the same-host links of its front page,
+//! two links deep ([`intake::same_host_links`]); closest path to the closed
+//! page first. Every request goes through the polite [`DomainSession`]:
+//! robots for our agent per path, the opt-out before every request, the
+//! shared per-domain slot, at most [`FETCHES_PER_HOST`] pages a host a run.
+//! A page counts only when the census's own rule rates it direct HTML
+//! ([`policy::rate_lane`]).
+//!
+//! A programme with no stored quote (a person's review was all it rested
+//! on) has nothing a page could confirm: a fact counts as confirmed only
+//! from an official page, so no page is read for it and only exit 2 applies.
+//!
+//! `CORPORATE_ALT_SOURCES_MODE` (`off` | `shadow` | `live`, default off).
+//! Shadow reads and records (`corporate_alternate_searches`,
+//! `corporate_alternate_pages`) and changes no programme. Live also needs
+//! the evidence job in live.
+
+use anyhow::{bail, Context, Result};
+use chrono::{DateTime, Duration, Utc};
+use reqwest::Url;
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use super::bootstrap::{self, CandidateRow};
+use super::evidence::{self, Ages, FactOutcome, PageEvidence};
+use super::http::PageHttp;
+use super::intake::{same_host_links, url_key};
+use super::policy::{self, DomainSession, Fetched, LiveOptOuts, OptOutCheck, PageState, TosSignal};
+use super::reverify;
+
+/// The kill switch: `off`, `shadow` or `live`.
+pub const MODE_FLAG: &str = "CORPORATE_ALT_SOURCES_MODE";
+/// Two matching reads of a page at least this far apart before it becomes
+/// a programme's source (the stability every automatic publish waits for).
+pub const STABLE_AFTER: Duration = Duration::hours(24);
+/// A closed programme is searched again this often: the pace at which the
+/// evidence job looks at a hidden blocked source.
+pub const SEARCH_EVERY: Duration = Duration::days(7);
+/// How long every source must have been closed before the programme is
+/// retired (a lost door's term, `doors::lifecycle::RETIRE_AFTER_DAYS`).
+pub const RETIRE_AFTER: Duration = Duration::days(30);
+/// Searches that proved every source still closed before a retirement.
+pub const MIN_ROUNDS: i32 = 3;
+/// A page that did not match is not read again for this long.
+pub const REST_AFTER_NO_MATCH: Duration = Duration::days(30);
+/// Programmes examined per run.
+pub const PROGRAMMES_PER_RUN: i64 = 20;
+/// Page requests per host per run (robots and sitemaps not counted).
+pub const FETCHES_PER_HOST: u32 = 6;
+/// Links followed from a host's front page.
+pub const MAX_LINK_DEPTH: usize = 2;
+/// `programs.retirement_reason` of exit 2.
+pub const RETIREMENT_REASON: &str = "source_unreadable";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Off,
+    Shadow,
+    Live,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Shadow => "shadow",
+            Self::Live => "live",
+        }
+    }
+}
+
+pub fn parse_mode(raw: &str) -> Result<Mode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "off" => Ok(Mode::Off),
+        "shadow" => Ok(Mode::Shadow),
+        "live" => Ok(Mode::Live),
+        other => bail!("{MODE_FLAG} must be off, shadow or live, got {other:?}"),
+    }
+}
+
+/// Live changes programmes only while the evidence job is live too: the
+/// job that confirms a switched source and shows the offer again.
+pub fn effective_mode(mode: Mode, evidence_live: bool) -> Mode {
+    match mode {
+        Mode::Live if !evidence_live => Mode::Shadow,
+        other => other,
+    }
+}
+
+/// What one round decided for a programme (`last_outcome`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Outcome {
+    /// A source the census has not looked at in its window, or rates direct
+    /// HTML: the evidence job or intake owns it. Not a round.
+    NotProvenClosed,
+    /// Every source is closed and no page matched.
+    NoAlternate,
+    /// A page matched; its second read is due after [`STABLE_AFTER`].
+    Sighted,
+    /// A page matched twice; shadow, so nothing moved.
+    WouldSwitch,
+    Switched,
+    /// Closed long enough with no page; shadow, so nothing was retired.
+    WouldRetire,
+    Retired,
+}
+
+impl Outcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotProvenClosed => "not_proven_closed",
+            Self::NoAlternate => "no_alternate",
+            Self::Sighted => "alternate_sighted",
+            Self::WouldSwitch => "would_switch",
+            Self::Switched => "switched",
+            Self::WouldRetire => "would_retire",
+            Self::Retired => "retired",
+        }
+    }
+}
+
+/// Whether a programme closed since `blocked_since`, searched `rounds`
+/// times with every source proven closed, is retired at `now`. Pure.
+pub fn retire_due(blocked_since: DateTime<Utc>, rounds: i32, now: DateTime<Utc>) -> bool {
+    rounds >= MIN_ROUNDS && now - blocked_since >= RETIRE_AFTER
+}
+
+/// One stored fact as a page must state it.
+#[derive(Debug, Clone, FromRow)]
+struct Fact {
+    program_id: Uuid,
+    quote: String,
+    window_signature: Option<String>,
+    min_age: Option<i32>,
+    max_age: Option<i32>,
+}
+
+/// Whether `page` states every fact as stored: each quote verbatim, the age
+/// it reads equal to the programme's, and the values around it equal to the
+/// fact's own baseline. A fact without a baseline of this reader was never
+/// confirmed by it, so no other page can stand in for its source. Pure.
+fn states_every_fact(page: &PageEvidence, facts: &[Fact]) -> bool {
+    !facts.is_empty()
+        && facts.iter().all(|fact| {
+            let Ok(Some(baseline)) = evidence::window_baseline(fact.window_signature.as_deref())
+            else {
+                return false;
+            };
+            matches!(
+                evidence::evaluate_fact(
+                    page,
+                    &fact.quote,
+                    Some(baseline),
+                    Ages {
+                        min: fact.min_age,
+                        max: fact.max_age,
+                    },
+                    false,
+                ),
+                FactOutcome::Confirmed { adopted: false, .. }
+            )
+        })
+}
+
+#[derive(Debug, FromRow)]
+struct Blocked {
+    program_id: Uuid,
+    blocked_since: DateTime<Utc>,
+    /// No live source was readable to the census in its window: its latest
+    /// verdict is other than direct HTML, or every census of the window
+    /// ended without one (a domain paused after a wall each week, a page
+    /// that never answered).
+    sources_closed: bool,
+    /// Every live monitor is the evidence job's.
+    evidence_owned: bool,
+    rounds: i32,
+    /// The URLs of its live sources.
+    source_urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+struct HostRow {
+    program_id: Uuid,
+    domain_id: Uuid,
+    domain: String,
+    organization_name: Option<String>,
+    compliance_status: Option<String>,
+    policy_notes: Option<String>,
+    allow_subdomains: Option<bool>,
+    verification_status: Option<String>,
+    gray_generic_tos: bool,
+    gray_robots_missing: bool,
+    gray_crawl_delay_min: bool,
+    min_request_interval_ms: i32,
+    feed_active: bool,
+    census_tos: Option<String>,
+    seeds: Vec<String>,
+    /// URLs no search reads: an issuer hub's list page, and pages another
+    /// programme's live monitor rests on.
+    never: Vec<String>,
+}
+
+impl HostRow {
+    fn row(&self, url: &str) -> CandidateRow {
+        CandidateRow {
+            id: String::new(),
+            url: url.to_string(),
+            domain_id: Some(self.domain_id.to_string()),
+            domain: self.domain.clone(),
+            organization_name: self.organization_name.clone(),
+            brand_id: None,
+            // The precheck asks only that a brand stands behind the read;
+            // the programme's own brands do.
+            brand_name: Some("brand".into()),
+            compliance_status: self.compliance_status.clone(),
+            policy_notes: self.policy_notes.clone(),
+            allow_subdomains: self.allow_subdomains,
+            verification_status: self.verification_status.clone(),
+            domain_active: Some(true),
+            page_title: None,
+            campus_programme: Some(false),
+            university_domain: Some(false),
+            scope: Default::default(),
+        }
+    }
+}
+
+/// One programme a host is searched for.
+struct Wanted<'a> {
+    program_id: Uuid,
+    facts: &'a [Fact],
+    /// Paths of its closed sources, for ranking.
+    closed_paths: Vec<String>,
+    /// URL keys read for it lately that did not match.
+    rested: HashSet<String>,
+    /// URL keys that matched and wait for their second read.
+    sighted: HashSet<String>,
+}
+
+/// What one page read found for one programme.
+#[derive(Debug, Clone, PartialEq)]
+struct PageRead {
+    program_id: Uuid,
+    domain_id: Uuid,
+    url: String,
+    via: &'static str,
+    outcome: &'static str,
+    detail: String,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Summary {
+    pub programmes: usize,
+    pub outcomes: BTreeMap<&'static str, usize>,
+    pub pages: usize,
+    pub requests: u32,
+}
+
+/// Production entry point.
+pub async fn run(
+    pool: &PgPool,
+    mode: Mode,
+    gray_generic_tos: bool,
+    http: &dyn PageHttp,
+) -> Result<Summary> {
+    run_with(
+        pool,
+        mode,
+        gray_generic_tos,
+        http,
+        None,
+        None,
+        bootstrap::precheck,
+    )
+    .await
+}
+
+/// `only` limits the run to these programmes; `test_spacing` replaces the
+/// 10 s floor and the shared slot; `check` is [`bootstrap::precheck`]
+/// outside tests (every URL read must pass it).
+pub(crate) async fn run_with(
+    pool: &PgPool,
+    mode: Mode,
+    gray_generic_tos: bool,
+    http: &dyn PageHttp,
+    only: Option<Vec<Uuid>>,
+    test_spacing: Option<std::time::Duration>,
+    check: fn(&CandidateRow) -> Result<Url, &'static str>,
+) -> Result<Summary> {
+    anyhow::ensure!(
+        http.user_agent().starts_with("MazimiBenefitBot/"),
+        "the alternate-source search only sends the MazimiBenefitBot user agent"
+    );
+    let mut summary = Summary::default();
+    if mode == Mode::Off {
+        return Ok(summary);
+    }
+    let blocked = select_blocked(pool, only).await?;
+    summary.programmes = blocked.len();
+    if blocked.is_empty() {
+        return Ok(summary);
+    }
+    let ids: Vec<Uuid> = blocked.iter().map(|b| b.program_id).collect();
+    let mut facts: HashMap<Uuid, Vec<Fact>> = HashMap::new();
+    for fact in sqlx::query_as::<_, Fact>(
+        "SELECT f.program_id, f.quote, f.window_signature, p.min_age, p.max_age
+         FROM corporate_offer_facts f JOIN programs p ON p.id = f.program_id
+         WHERE f.program_id = ANY($1) AND f.status <> 'retired'
+         ORDER BY f.program_id, f.id",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await
+    .context("failed to load the closed programmes' facts")?
+    {
+        facts.entry(fact.program_id).or_default().push(fact);
+    }
+    // A page can stand in only for a programme the evidence job owns, whose
+    // sources are proven closed and whose every fact has a baseline.
+    let searchable: Vec<&Blocked> = blocked
+        .iter()
+        .filter(|b| {
+            b.sources_closed
+                && b.evidence_owned
+                && facts.get(&b.program_id).is_some_and(|facts| {
+                    facts.iter().all(|f| {
+                        matches!(
+                            evidence::window_baseline(f.window_signature.as_deref()),
+                            Ok(Some(_))
+                        )
+                    })
+                })
+        })
+        .collect();
+    let mut reads: Vec<PageRead> = Vec::new();
+    if !searchable.is_empty() {
+        let search_ids: Vec<Uuid> = searchable.iter().map(|b| b.program_id).collect();
+        let hosts = select_hosts(pool, &search_ids).await?;
+        let memory = page_memory(pool, &search_ids).await?;
+        let mut by_domain: BTreeMap<Uuid, Vec<&HostRow>> = BTreeMap::new();
+        for host in &hosts {
+            by_domain.entry(host.domain_id).or_default().push(host);
+        }
+        for rows in by_domain.values() {
+            let host = rows[0];
+            let wanted: Vec<Wanted<'_>> = rows
+                .iter()
+                .filter_map(|row| {
+                    let programme = searchable.iter().find(|b| b.program_id == row.program_id)?;
+                    let (rested, sighted) =
+                        memory.get(&row.program_id).cloned().unwrap_or_default();
+                    Some(Wanted {
+                        program_id: row.program_id,
+                        facts: facts.get(&row.program_id)?,
+                        closed_paths: programme
+                            .source_urls
+                            .iter()
+                            .filter_map(|u| Url::parse(u).ok())
+                            .map(|u| u.path().to_string())
+                            .collect(),
+                        rested,
+                        sighted,
+                    })
+                })
+                .collect();
+            let (found, requests) = search_host(
+                pool,
+                http,
+                host,
+                &wanted,
+                gray_generic_tos,
+                test_spacing,
+                check,
+            )
+            .await;
+            summary.requests += requests;
+            reads.extend(found);
+        }
+    }
+    summary.pages = reads.len();
+    for programme in &blocked {
+        let mine: Vec<&PageRead> = reads
+            .iter()
+            .filter(|r| r.program_id == programme.program_id)
+            .collect();
+        let outcome = settle(pool, mode, programme, &mine).await?;
+        *summary.outcomes.entry(outcome.as_str()).or_default() += 1;
+    }
+    Ok(summary)
+}
+
+/// Corporate programmes hidden with every live source under an open
+/// `access_revoked` hold, due for a round. Left alone: a programme a door
+/// owns (the door job is its evidence), one under a publisher opt-out (its
+/// own flow), one whose source domain serves an authorised partner feed
+/// (the feed is its source), and one already retired.
+async fn select_blocked(pool: &PgPool, only: Option<Vec<Uuid>>) -> Result<Vec<Blocked>> {
+    sqlx::query_as::<_, Blocked>(&format!(
+        "SELECT p.id AS program_id,
+                (SELECT min(h.created_at) FROM program_source_holds h
+                 WHERE h.program_id = p.id AND h.resolved_at IS NULL
+                   AND h.hold_reason = 'access_revoked') AS blocked_since,
+                NOT EXISTS (
+                    SELECT 1 FROM program_source_monitors m
+                    WHERE m.program_id = p.id AND m.verification_state <> 'retired'
+                      AND NOT COALESCE(
+                          (SELECT NOT {direct} FROM ({verdicts}) entry
+                           WHERE entry.candidate_id = m.candidate_id),
+                          EXISTS (SELECT 1 FROM corporate_census_entries entry
+                                  JOIN corporate_census_runs run ON run.id = entry.run_id
+                                  WHERE entry.candidate_id = m.candidate_id
+                                    AND entry.subject_kind = 'monitor' AND run.status = 'completed'
+                                    AND run.finished_at > now() - make_interval(days => $2)))
+                ) AS sources_closed,
+                NOT EXISTS (
+                    SELECT 1 FROM program_source_monitors m
+                    WHERE m.program_id = p.id AND m.verification_state <> 'retired'
+                      AND m.verification_mode <> 'evidence_auto'
+                ) AS evidence_owned,
+                CASE WHEN s.blocked_since = (SELECT min(h.created_at) FROM program_source_holds h
+                                             WHERE h.program_id = p.id AND h.resolved_at IS NULL
+                                               AND h.hold_reason = 'access_revoked')
+                     THEN s.rounds ELSE 0 END AS rounds,
+                ARRAY(SELECT c.url FROM program_source_monitors m
+                      JOIN benefit_source_candidates c ON c.id = m.candidate_id
+                      WHERE m.program_id = p.id AND m.verification_state <> 'retired'
+                      ORDER BY c.id) AS source_urls
+         FROM programs p
+         LEFT JOIN corporate_alternate_searches s ON s.program_id = p.id
+         WHERE p.program_type = 'corporate_benefit' AND p.retirement_reason IS NULL AND NOT p.is_active
+           AND EXISTS (SELECT 1 FROM program_source_monitors m
+                       WHERE m.program_id = p.id AND m.verification_state <> 'retired')
+           AND NOT EXISTS (
+               SELECT 1 FROM program_source_monitors m
+               JOIN benefit_source_candidates c ON c.id = m.candidate_id
+               WHERE m.program_id = p.id AND m.verification_state <> 'retired'
+                 AND (m.verification_mode = 'door'
+                      OR NOT EXISTS (SELECT 1 FROM program_source_holds h
+                                     WHERE h.program_id = p.id AND h.candidate_id = m.candidate_id
+                                       AND h.resolved_at IS NULL AND h.hold_reason = 'access_revoked')
+                      OR EXISTS (SELECT 1 FROM benefit_feeds feed
+                                 WHERE feed.domain_id = c.domain_id AND feed.is_active
+                                   AND feed.authorized_until > now())))
+           AND NOT EXISTS (SELECT 1 FROM program_source_holds o
+                           WHERE o.program_id = p.id AND o.resolved_at IS NULL
+                             AND o.hold_reason = ANY($3))
+           AND (s.program_id IS NULL OR (s.state <> 'retired' AND s.next_round_at <= now()))
+           AND ($4::uuid[] IS NULL OR p.id = ANY($4))
+         ORDER BY s.next_round_at NULLS FIRST, p.id
+         LIMIT $1",
+        verdicts = policy::census_verdicts_sql("$2"),
+        direct = policy::CENSUS_DIRECT_SQL,
+    ))
+    .bind(PROGRAMMES_PER_RUN)
+    .bind(evidence::CENSUS_MAX_AGE_DAYS as i32)
+    .bind(reverify::ONLY_OWN_FLOW_LIFTS)
+    .bind(only)
+    .fetch_all(pool)
+    .await
+    .context("failed to select programmes whose sources are closed")
+}
+
+/// The official hosts of each programme: one row per (programme, domain).
+async fn select_hosts(pool: &PgPool, programmes: &[Uuid]) -> Result<Vec<HostRow>> {
+    sqlx::query_as::<_, HostRow>(&format!(
+        "SELECT p.id AS program_id, d.id AS domain_id, d.domain, d.organization_name,
+                d.compliance_status, d.policy_notes, d.allow_subdomains, d.verification_status,
+                d.gray_generic_tos, d.gray_robots_missing, d.gray_crawl_delay_min,
+                d.min_request_interval_ms,
+                EXISTS (SELECT 1 FROM benefit_feeds feed WHERE feed.domain_id = d.id AND feed.is_active
+                        AND feed.authorized_until > now()) AS feed_active,
+                (SELECT domain_entry.tos_signal FROM corporate_census_entries domain_entry
+                 JOIN corporate_census_runs run ON run.id = domain_entry.run_id
+                 WHERE domain_entry.domain_id = d.id AND domain_entry.subject_kind = 'domain'
+                   AND run.status = 'completed' AND run.finished_at > now() - make_interval(days => $2)
+                   AND domain_entry.tos_signal NOT IN ('unknown', 'unfetchable')
+                 ORDER BY run.finished_at DESC LIMIT 1) AS census_tos,
+                ARRAY(SELECT c.url FROM benefit_source_candidates c
+                      WHERE c.domain_id = d.id AND c.status <> 'rejected' AND NOT {hub}
+                      ORDER BY c.discovered_at, c.id LIMIT 3) AS seeds,
+                ARRAY(SELECT hd.entry_url FROM corporate_doors hd
+                      WHERE hd.domain_id = d.id AND hd.kind = 'hub_rows'
+                      UNION
+                      SELECT c.url FROM benefit_source_candidates c
+                      JOIN program_source_monitors m ON m.candidate_id = c.id
+                      WHERE c.domain_id = d.id AND m.verification_state <> 'retired'
+                        AND m.program_id <> p.id) AS never
+         FROM programs p
+         JOIN benefit_source_domains d ON {policy}
+          AND (EXISTS (SELECT 1 FROM program_source_monitors m
+                       JOIN benefit_source_candidates c ON c.id = m.candidate_id
+                       WHERE m.program_id = p.id AND c.domain_id = d.id)
+               OR EXISTS (SELECT 1 FROM program_brands pb
+                          WHERE pb.program_id = p.id
+                            AND (pb.brand_id = d.brand_id
+                                 OR EXISTS (SELECT 1 FROM benefit_source_domain_brands db
+                                            WHERE db.domain_id = d.id AND db.brand_id = pb.brand_id))))
+         WHERE p.id = ANY($1)
+         ORDER BY d.id, p.id",
+        hub = policy::hub_owned("c"),
+        policy = policy::DOMAIN_POLICY_SQL,
+    ))
+    .bind(programmes)
+    .bind(evidence::CENSUS_MAX_AGE_DAYS as i32)
+    .fetch_all(pool)
+    .await
+    .context("failed to select the closed programmes' official hosts")
+}
+
+/// Per programme: the URL keys that did not match lately (rested) and the
+/// ones that matched and wait for a second read (sighted).
+async fn page_memory(
+    pool: &PgPool,
+    programmes: &[Uuid],
+) -> Result<HashMap<Uuid, (HashSet<String>, HashSet<String>)>> {
+    let rows: Vec<(Uuid, String, bool)> = sqlx::query_as(
+        "SELECT program_id, url_key, outcome = 'match' FROM corporate_alternate_pages
+         WHERE program_id = ANY($1)
+           AND (outcome = 'match' OR last_seen_at > now() - make_interval(secs => $2))",
+    )
+    .bind(programmes)
+    .bind(REST_AFTER_NO_MATCH.num_seconds() as f64)
+    .fetch_all(pool)
+    .await
+    .context("failed to load the pages read before")?;
+    let mut memory: HashMap<Uuid, (HashSet<String>, HashSet<String>)> = HashMap::new();
+    for (program_id, key, matched) in rows {
+        let entry = memory.entry(program_id).or_default();
+        if matched {
+            entry.1.insert(key);
+        } else {
+            entry.0.insert(key);
+        }
+    }
+    Ok(memory)
+}
+
+/// A URL waiting to be read.
+struct Queued {
+    url: Url,
+    via: &'static str,
+    depth: usize,
+    rank: f64,
+}
+
+/// Reads first: a page that matched before (its second read), the front
+/// page (its links), then the path closest to a closed source.
+fn rank(url: &Url, depth: usize, wanted: &[Wanted<'_>]) -> f64 {
+    let key = url_key(url.as_str());
+    if wanted.iter().any(|w| w.sighted.contains(&key)) {
+        return 3.0;
+    }
+    if depth == 0 {
+        return 2.0;
+    }
+    wanted
+        .iter()
+        .flat_map(|w| w.closed_paths.iter())
+        .map(|path| super::resilience::similarity(path, url.path()))
+        .fold(0.0, f64::max)
+}
+
+/// Searches one host for every programme in `wanted`: the page reads and
+/// the requests sent.
+async fn search_host(
+    pool: &PgPool,
+    http: &dyn PageHttp,
+    host: &HostRow,
+    wanted: &[Wanted<'_>],
+    gray_generic_tos: bool,
+    test_spacing: Option<std::time::Duration>,
+    check: fn(&CandidateRow) -> Result<Url, &'static str>,
+) -> (Vec<PageRead>, u32) {
+    let shared_slot = test_spacing.is_none();
+    let mut session = DomainSession::new(
+        http,
+        shared_slot.then_some(pool),
+        shared_slot.then_some(host.domain_id),
+        host.gray_crawl_delay_min,
+        host.min_request_interval_ms as i64,
+        // Pages, their terms page once, robots and sitemaps per origin.
+        FETCHES_PER_HOST + 12,
+    );
+    if let Some(spacing) = test_spacing {
+        session = session.with_test_spacing(spacing);
+    }
+    let optouts = LiveOptOuts(pool);
+    let gray = host.gray_robots_missing;
+    let never: HashSet<String> = host.never.iter().map(|u| url_key(u)).collect();
+    let mut seen: HashSet<String> = never.clone();
+    let mut queue: Vec<Queued> = Vec::new();
+    let mut origins: Vec<Url> = Vec::new();
+    for raw in
+        std::iter::once(format!("https://{}/", host.domain)).chain(host.seeds.iter().cloned())
+    {
+        let Ok(mut origin) = check(&host.row(&raw)) else {
+            continue;
+        };
+        origin.set_path("/");
+        origin.set_query(None);
+        origin.set_fragment(None);
+        // The opt-out comes before every request, robots and sitemaps included.
+        if !origins.contains(&origin) && origins.len() < 2 && !optouts.covers(&origin).await {
+            origins.push(origin);
+        }
+    }
+    for origin in &origins {
+        if seen.insert(url_key(origin.as_str())) {
+            queue.push(Queued {
+                url: origin.clone(),
+                via: "link",
+                depth: 0,
+                rank: rank(origin, 0, wanted),
+            });
+        }
+        for url in evidence::sitemap_urls(&mut session, origin, gray).await {
+            if seen.insert(url_key(url.as_str())) {
+                queue.push(Queued {
+                    rank: rank(&url, 1, wanted),
+                    url,
+                    via: "sitemap",
+                    depth: 1,
+                });
+            }
+        }
+    }
+    let mut reads = Vec::new();
+    let mut fetches = 0u32;
+    let mut tos = host.census_tos.as_deref().and_then(tos_from_str);
+    while fetches < FETCHES_PER_HOST && session.stopped().is_none() {
+        let Some(best) = queue
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.rank.total_cmp(&b.1.rank).then(b.0.cmp(&a.0)))
+            .map(|(index, _)| index)
+        else {
+            break;
+        };
+        let Queued {
+            url, via, depth, ..
+        } = queue.swap_remove(best);
+        let key = url_key(url.as_str());
+        // Who still wants this page read: everyone for a front page (its
+        // links), otherwise whoever has not seen it fail to match lately.
+        let readers: Vec<&Wanted<'_>> = wanted
+            .iter()
+            .filter(|w| depth == 0 || !w.rested.contains(&key))
+            .collect();
+        if readers.is_empty() || check(&host.row(url.as_str())).is_err() {
+            continue;
+        }
+        if optouts.covers(&url).await {
+            continue;
+        }
+        // robots for this path first: a disallowed link costs no page request.
+        let robots = session.robots(&url).await;
+        let path_allowed = robots.allows(&policy::robots_target(&url), gray);
+        if path_allowed != Some(true) {
+            continue;
+        }
+        fetches += 1;
+        let resolved =
+            policy::fetch_resolving_same_host(&mut session, &url, gray, Some(&optouts)).await;
+        let (Fetched::Reply(reply), PageState::Html { .. }) = (&resolved.fetched, &resolved.state)
+        else {
+            continue;
+        };
+        let Ok(html) = crate::sources::benefit_pages::decode_page(&reply.body, &reply.content_type)
+        else {
+            continue;
+        };
+        let text = evidence::visible_text(&html);
+        let read_url = resolved.url.clone();
+        if never.contains(&url_key(read_url.as_str())) {
+            continue;
+        }
+        let signal = match tos {
+            Some(signal) => signal,
+            None => {
+                let signal =
+                    policy::terms_signal(&mut session, &html, &read_url, gray, &optouts).await;
+                tos = Some(signal);
+                signal
+            }
+        };
+        let robots = session.robots(&read_url).await;
+        let lane = policy::rate_lane(&policy::LaneInput {
+            opted_out: optouts.covers(&read_url).await,
+            feed_active: host.feed_active,
+            robots: &robots,
+            path_allowed: robots.allows(&policy::robots_target(&read_url), gray),
+            page: &PageState::Html {
+                text_chars: text.chars().count(),
+            },
+            tos: signal,
+            gray_generic_tos: gray_generic_tos && host.gray_generic_tos,
+            gray_robots_missing: gray,
+        });
+        let direct = lane == (policy::Lane::Direct, policy::LaneReason::DirectHtml);
+        let page = PageEvidence::from_visible_text(&text);
+        for reader in readers {
+            // A front page that stated nothing is read again next round for
+            // its links, so it is not written down as a page that failed.
+            let matched = direct && states_every_fact(&page, reader.facts);
+            if depth == 0 && !matched && !reader.sighted.contains(&key) {
+                continue;
+            }
+            reads.push(PageRead {
+                program_id: reader.program_id,
+                domain_id: host.domain_id,
+                url: read_url.to_string(),
+                via,
+                outcome: match (direct, matched) {
+                    (false, _) => "not_direct",
+                    (true, true) => "match",
+                    (true, false) => "no_match",
+                },
+                detail: if direct {
+                    String::new()
+                } else {
+                    format!("{}:{}", lane.0.as_str(), lane.1.as_str())
+                },
+            });
+        }
+        if direct && depth < MAX_LINK_DEPTH {
+            for link in same_host_links(&html, &read_url) {
+                if seen.insert(url_key(link.as_str())) {
+                    queue.push(Queued {
+                        rank: rank(&link, depth + 1, wanted),
+                        url: link,
+                        via: "link",
+                        depth: depth + 1,
+                    });
+                }
+            }
+        }
+    }
+    (reads, session.requests())
+}
+
+/// A stored terms signal ([`TosSignal::as_str`]).
+fn tos_from_str(raw: &str) -> Option<TosSignal> {
+    use TosSignal as T;
+    [
+        T::None,
+        T::LoginOnly,
+        T::GenericAutomated,
+        T::SpecificCollection,
+        T::Unfetchable,
+        T::NotFound,
+        T::Unknown,
+    ]
+    .into_iter()
+    .find(|signal| signal.as_str() == raw)
+}
+
+/// Writes one programme's round: its page reads, then the exit it takes.
+async fn settle(
+    pool: &PgPool,
+    mode: Mode,
+    programme: &Blocked,
+    reads: &[&PageRead],
+) -> Result<Outcome> {
+    let mut tx = pool.begin().await?;
+    // The page that matched twice, at least [`STABLE_AFTER`] apart.
+    let mut stable: Option<&PageRead> = None;
+    let mut sighted = false;
+    for read in reads {
+        let ripe: bool = sqlx::query_scalar(
+            "INSERT INTO corporate_alternate_pages (program_id, url_key, url, domain_id, via, outcome, detail, matched_since)
+             VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), CASE WHEN $6 = 'match' THEN now() END)
+             ON CONFLICT (program_id, url_key) DO UPDATE SET
+                 url = EXCLUDED.url, via = EXCLUDED.via, outcome = EXCLUDED.outcome, detail = EXCLUDED.detail,
+                 sightings = corporate_alternate_pages.sightings + 1, last_seen_at = now(),
+                 matched_since = CASE WHEN EXCLUDED.outcome = 'match'
+                                      THEN COALESCE(corporate_alternate_pages.matched_since, now()) END
+             RETURNING matched_since IS NOT NULL AND now() - matched_since >= make_interval(secs => $8)",
+        )
+        .bind(read.program_id)
+        .bind(url_key(&read.url))
+        .bind(&read.url)
+        .bind(read.domain_id)
+        .bind(read.via)
+        .bind(read.outcome)
+        .bind(read.detail.chars().take(300).collect::<String>())
+        .bind(STABLE_AFTER.num_seconds() as f64)
+        .fetch_one(&mut *tx)
+        .await?;
+        if read.outcome == "match" {
+            sighted = true;
+            if ripe && stable.is_none() {
+                stable = Some(read);
+            }
+        }
+    }
+    let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
+        .fetch_one(&mut *tx)
+        .await?;
+    let rounds = programme.rounds + i32::from(programme.sources_closed);
+    let mut detail = String::new();
+    let mut adopted: Option<Uuid> = None;
+    let outcome = if !programme.sources_closed {
+        Outcome::NotProvenClosed
+    } else if let Some(page) = stable {
+        detail = page.url.clone();
+        if mode == Mode::Live {
+            match switch_source(&mut tx, programme.program_id, page).await? {
+                Ok(candidate_id) => {
+                    adopted = Some(candidate_id);
+                    Outcome::Switched
+                }
+                Err(reason) => {
+                    detail = format!("{reason}: {}", page.url);
+                    Outcome::NoAlternate
+                }
+            }
+        } else {
+            Outcome::WouldSwitch
+        }
+    } else if sighted {
+        Outcome::Sighted
+    } else if retire_due(programme.blocked_since, rounds, now) {
+        detail = format!(
+            "every source closed to our reader since {}; {rounds} searches found no official page that states it",
+            programme.blocked_since.format("%Y-%m-%d")
+        );
+        if mode == Mode::Live {
+            retire(&mut tx, programme.program_id, &detail).await?;
+            Outcome::Retired
+        } else {
+            Outcome::WouldRetire
+        }
+    } else {
+        Outcome::NoAlternate
+    };
+    let next = match outcome {
+        // The second read of a sighted page comes as soon as it can count.
+        Outcome::Sighted => STABLE_AFTER,
+        _ => SEARCH_EVERY,
+    };
+    sqlx::query(
+        "INSERT INTO corporate_alternate_searches
+             (program_id, state, blocked_since, rounds, pages_read, next_round_at, last_round_at,
+              last_outcome, last_detail, adopted_candidate_id, settled_at)
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6), now(), $7, NULLIF($8, ''), $9,
+                 CASE WHEN $2 <> 'searching' THEN now() END)
+         ON CONFLICT (program_id) DO UPDATE SET
+             state = EXCLUDED.state, blocked_since = EXCLUDED.blocked_since, rounds = EXCLUDED.rounds,
+             pages_read = corporate_alternate_searches.pages_read + EXCLUDED.pages_read,
+             next_round_at = EXCLUDED.next_round_at, last_round_at = now(),
+             last_outcome = EXCLUDED.last_outcome, last_detail = EXCLUDED.last_detail,
+             adopted_candidate_id = EXCLUDED.adopted_candidate_id, settled_at = EXCLUDED.settled_at,
+             updated_at = now()",
+    )
+    .bind(programme.program_id)
+    .bind(match outcome {
+        Outcome::Switched => "adopted",
+        Outcome::Retired => "retired",
+        _ => "searching",
+    })
+    .bind(programme.blocked_since)
+    .bind(rounds)
+    .bind(reads.len() as i32)
+    .bind(next.num_seconds() as f64)
+    .bind(outcome.as_str())
+    .bind(detail.chars().take(300).collect::<String>())
+    .bind(adopted)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    info!(event = "corporate_alt_sources.settled", program_id = %programme.program_id,
+          mode = mode.as_str(), outcome = outcome.as_str(), rounds, pages = reads.len(),
+          "closed programme searched for another official source");
+    Ok(outcome)
+}
+
+/// Exit 1: `page` becomes the programme's source. The inner `Err` is a
+/// switch that must not happen (the programme changed meanwhile, or the
+/// page belongs to another programme); nothing was written then.
+///
+/// The closed source is kept, retired, with its hold resolved as
+/// `program_updated`; the programme stays hidden under a new
+/// `evidence_failed` hold on the new source, which the evidence job's first
+/// confirmation there lifts. Its facts lose their place on the old page
+/// (window, locators) and are adopted under the page the evidence job reads,
+/// as after a fresh-extraction publish.
+async fn switch_source(
+    tx: &mut Transaction<'_, Postgres>,
+    program_id: Uuid,
+    page: &PageRead,
+) -> Result<std::result::Result<Uuid, &'static str>> {
+    let live: Option<(bool, Option<String>)> = sqlx::query_as(
+        "SELECT is_active, official_url FROM programs
+         WHERE id = $1 AND retirement_reason IS NULL AND program_type = 'corporate_benefit' FOR UPDATE",
+    )
+    .bind(program_id)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((false, official_url)) = live else {
+        return Ok(Err("programme_changed"));
+    };
+    let optout: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM program_source_holds WHERE program_id = $1
+                        AND resolved_at IS NULL AND hold_reason = ANY($2))",
+    )
+    .bind(program_id)
+    .bind(reverify::ONLY_OWN_FLOW_LIFTS)
+    .fetch_one(&mut **tx)
+    .await?;
+    if optout {
+        return Ok(Err("publisher_optout"));
+    }
+    let mut canonical = Url::parse(&page.url)?;
+    canonical.set_fragment(None);
+    let canonical = canonical.to_string();
+    let closed: Vec<(Uuid, String, bool, String)> = sqlx::query_as(
+        "SELECT m.candidate_id, c.url,
+                COALESCE((SELECT bool_or(h.previous_is_active) FROM program_source_holds h
+                          WHERE h.program_id = m.program_id AND h.resolved_at IS NULL), false),
+                COALESCE((SELECT min(h.previous_program_status) FILTER (WHERE h.previous_is_active)
+                          FROM program_source_holds h
+                          WHERE h.program_id = m.program_id AND h.resolved_at IS NULL), 'always_open')
+         FROM program_source_monitors m JOIN benefit_source_candidates c ON c.id = m.candidate_id
+         WHERE m.program_id = $1 AND m.verification_state <> 'retired'
+         ORDER BY m.is_primary DESC, m.candidate_id",
+    )
+    .bind(program_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let Some((parent, _, was_active, was_status)) = closed.first().cloned() else {
+        return Ok(Err("programme_changed"));
+    };
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM benefit_source_candidates WHERE canonical_url = $1")
+            .bind(&canonical)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let candidate_id = match existing {
+        Some(id) => {
+            let owned: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM program_source_monitors
+                                WHERE candidate_id = $1 AND verification_state <> 'retired')
+                     OR EXISTS (SELECT 1 FROM corporate_doors WHERE candidate_id = $1)",
+            )
+            .bind(id)
+            .fetch_one(&mut **tx)
+            .await?;
+            if owned {
+                return Ok(Err("page_owned_by_another_programme"));
+            }
+            sqlx::query(
+                "UPDATE benefit_source_candidates
+                 SET status = 'approved', program_id = $2, next_check_at = now(), updated_at = now()
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(program_id)
+            .execute(&mut **tx)
+            .await?;
+            id
+        }
+        None => {
+            sqlx::query_scalar(
+                "INSERT INTO benefit_source_candidates
+                     (domain_id, url, canonical_url, discovered_via, status, candidate_kind,
+                      parent_candidate_id, program_id, next_check_at)
+                 VALUES ($1, $2, $3, $4, 'approved', 'detail', $5, $6, now())
+                 RETURNING id",
+            )
+            .bind(page.domain_id)
+            .bind(&page.url)
+            .bind(&canonical)
+            .bind(if page.via == "sitemap" {
+                "sitemap"
+            } else {
+                "official_page"
+            })
+            .bind(parent)
+            .bind(program_id)
+            .fetch_one(&mut **tx)
+            .await?
+        }
+    };
+    sqlx::query(
+        "INSERT INTO benefit_candidate_brands (candidate_id, brand_id)
+         SELECT $1, pb.brand_id FROM program_brands pb WHERE pb.program_id = $2
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(candidate_id)
+    .bind(program_id)
+    .execute(&mut **tx)
+    .await?;
+    let note = format!("source switched to an allowed official page: {}", page.url);
+    sqlx::query(
+        "UPDATE program_source_monitors
+         SET verification_state = 'retired', is_primary = false, last_error = $2, updated_at = now()
+         WHERE program_id = $1 AND verification_state <> 'retired'",
+    )
+    .bind(program_id)
+    .bind(note.chars().take(300).collect::<String>())
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO program_source_monitors
+             (program_id, candidate_id, is_primary, verification_state, verified_at, review_due_at, verification_mode)
+         VALUES ($1, $2, true, 'review_due', now(), now(), 'evidence_auto')
+         ON CONFLICT (program_id, candidate_id) DO UPDATE SET
+             is_primary = true, verification_state = 'review_due', verification_mode = 'evidence_auto',
+             review_due_at = now(), last_error = NULL, updated_at = now()",
+    )
+    .bind(program_id)
+    .bind(candidate_id)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE program_source_holds
+         SET resolved_at = now(), resolution = 'program_updated', resolution_note = $2
+         WHERE program_id = $1 AND resolved_at IS NULL",
+    )
+    .bind(program_id)
+    .bind(format!("Automatically moved: {note}"))
+    .execute(&mut **tx)
+    .await?;
+    // Hidden until the evidence job confirms on the new source; its restore
+    // lifts this hold and returns the publication state held before.
+    sqlx::query(
+        "INSERT INTO program_source_holds (program_id, candidate_id, hold_reason, previous_is_active, previous_program_status)
+         VALUES ($1, $2, 'evidence_failed', $3, $4)",
+    )
+    .bind(program_id)
+    .bind(candidate_id)
+    .bind(was_active)
+    .bind(was_status)
+    .execute(&mut **tx)
+    .await?;
+    // The programme's own link follows when it pointed at a closed source.
+    let closed_urls: Vec<String> = closed.iter().map(|(_, url, ..)| url.clone()).collect();
+    if official_url.is_some_and(|url| {
+        closed_urls
+            .iter()
+            .any(|c| c.trim_end_matches('/') == url.trim_end_matches('/'))
+    }) {
+        sqlx::query("UPDATE programs SET official_url = $2, updated_at = now() WHERE id = $1")
+            .bind(program_id)
+            .bind(&page.url)
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query(
+        "UPDATE corporate_offer_facts
+         SET window_signature = NULL, shadow_window_signature = NULL, anchors = '{}'::jsonb,
+             adopt_before = now() + make_interval(days => $2), last_outcome = NULL, updated_at = now()
+         WHERE program_id = $1 AND status <> 'retired'",
+    )
+    .bind(program_id)
+    .bind(super::intake::ADOPT_WITHIN_DAYS as i32)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO corporate_evidence_targets (candidate_id) VALUES ($1)
+         ON CONFLICT (candidate_id) DO UPDATE SET
+             next_check_at = now(), consecutive_failures = 0, first_gone_at = NULL,
+             last_outcome = NULL, schedule_class = NULL, reextract_requested_at = NULL,
+             reextract_reason = NULL, updated_at = now()",
+    )
+    .bind(candidate_id)
+    .execute(&mut **tx)
+    .await?;
+    crate::source_monitoring::refresh_program_health(tx, candidate_id).await?;
+    for (old, ..) in &closed {
+        close_source_events(tx, *old, &note).await?;
+    }
+    info!(event = "corporate_alt_sources.switched", %program_id, %candidate_id,
+          "closed source replaced by an allowed official page");
+    Ok(Ok(candidate_id))
+}
+
+/// Exit 2: the programme is retired as [`RETIREMENT_REASON`], its monitors
+/// and facts with it, its holds resolved as `retired` with the reason. It
+/// was hidden already, so nothing changes on any screen.
+async fn retire(tx: &mut Transaction<'_, Postgres>, program_id: Uuid, why: &str) -> Result<()> {
+    let retired = sqlx::query(
+        "UPDATE programs
+         SET is_active = false, program_status = 'closed', retired_at = COALESCE(retired_at, now()),
+             retirement_reason = $2, updated_at = now()
+         WHERE id = $1 AND retirement_reason IS NULL AND NOT is_active",
+    )
+    .bind(program_id)
+    .bind(RETIREMENT_REASON)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    anyhow::ensure!(
+        retired == 1,
+        "programme {program_id} changed while it was being retired"
+    );
+    let note = format!("Automatically retired: {why}");
+    let candidates: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE program_source_monitors
+         SET verification_state = 'retired', last_error = $2, updated_at = now()
+         WHERE program_id = $1 AND verification_state <> 'retired'
+         RETURNING candidate_id",
+    )
+    .bind(program_id)
+    .bind(note.chars().take(300).collect::<String>())
+    .fetch_all(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE program_source_holds SET resolved_at = now(), resolution = 'retired', resolution_note = $2
+         WHERE program_id = $1 AND resolved_at IS NULL",
+    )
+    .bind(program_id)
+    .bind(&note)
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE corporate_offer_facts SET status = 'retired', updated_at = now()
+         WHERE program_id = $1 AND status <> 'retired'",
+    )
+    .bind(program_id)
+    .execute(&mut **tx)
+    .await?;
+    for candidate_id in candidates {
+        crate::source_monitoring::refresh_program_health(tx, candidate_id).await?;
+        close_source_events(tx, candidate_id, &note).await?;
+    }
+    info!(event = "corporate_alt_sources.retired", %program_id, reason = RETIREMENT_REASON,
+          "closed programme retired: no official page our reader may read states it");
+    Ok(())
+}
+
+/// Resolves a source's review events once no shown programme rests on it.
+async fn close_source_events(
+    tx: &mut Transaction<'_, Postgres>,
+    candidate_id: Uuid,
+    note: &str,
+) -> Result<()> {
+    let still_watched: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM program_source_monitors
+                        WHERE candidate_id = $1 AND verification_state <> 'retired')",
+    )
+    .bind(candidate_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if still_watched {
+        return Ok(());
+    }
+    for fingerprint in [
+        format!("source_review:{candidate_id}"),
+        format!("source_review_upcoming:{candidate_id}"),
+    ] {
+        crate::operations::resolve_event_tx(tx, &fingerprint, None, Some(note)).await?;
+    }
+    Ok(())
+}
+
+/// Scheduler entry point: returns at once while the switch is off.
+pub async fn run_scheduled(pool: &PgPool) {
+    static RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let mode = match parse_mode(&std::env::var(MODE_FLAG).unwrap_or_default()) {
+        Ok(Mode::Off) => return,
+        Ok(mode) => mode,
+        Err(error) => {
+            warn!(event = "corporate_alt_sources.config_invalid", error = %error, "alternate-source search misconfigured");
+            return;
+        }
+    };
+    let flags = match super::Flags::from_env() {
+        Ok(flags) => flags,
+        Err(error) => {
+            warn!(event = "corporate_alt_sources.config_invalid", error = %error, "corporate flags misconfigured");
+            return;
+        }
+    };
+    let Some(user_agent) = flags.user_agent() else {
+        warn!(
+            event = "corporate_alt_sources.config_invalid",
+            "CORPORATE_BOT_CONTACT_URL is required for the alternate-source search"
+        );
+        return;
+    };
+    if RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    struct Release;
+    impl Drop for Release {
+        fn drop(&mut self) {
+            RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _release = Release;
+    let http = match super::http::PinnedHttp::new(user_agent, std::time::Duration::from_secs(20)) {
+        Ok(http) => http,
+        Err(error) => {
+            warn!(event = "corporate_alt_sources.config_invalid", error = %error, "alternate-source transport rejected");
+            return;
+        }
+    };
+    let mode = effective_mode(mode, evidence::live_enabled());
+    match run(pool, mode, flags.gray_generic_tos, &http).await {
+        Ok(summary) => {
+            info!(event = "corporate_alt_sources.run", mode = mode.as_str(), programmes = summary.programmes,
+                  pages = summary.pages, requests = summary.requests, outcomes = ?summary.outcomes,
+                  "alternate-source search complete");
+        }
+        Err(error) => {
+            warn!(event = "corporate_alt_sources.run_failed", error = %crate::error_safety::persisted_error(&error),
+                  "alternate-source search failed");
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "alt_sources_tests.rs"]
+mod tests;

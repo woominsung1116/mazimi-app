@@ -21,6 +21,8 @@
 //! - [`health`]: one self-reported metrics row per day plus WARN events.
 //! - [`optout`]: publisher opt-out intake (reversible hold) and the
 //!   `.well-known` proof that makes it permanent or lifts it.
+//! - [`alt_sources`]: an offer whose every source is closed to our reader
+//!   moves to another official page that states it, or is retired.
 //!
 //! Every network request goes through [`http`] and [`policy`]: an honest
 //! `MazimiBenefitBot` user agent with a contact URL, one request in flight
@@ -28,6 +30,7 @@
 //! 401/403/429/challenge, no redirects followed off the host, no proxy.
 //! Every flag defaults to off.
 
+pub mod alt_sources;
 pub mod bootstrap;
 pub mod census;
 pub mod doors;

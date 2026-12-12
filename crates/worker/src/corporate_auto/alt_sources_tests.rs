@@ -1,0 +1,954 @@
+use super::*;
+use crate::corporate_auto::http::LoopbackHttp;
+use crate::corporate_auto::VerifyMode;
+use std::sync::{Arc, Mutex};
+
+/// The database-backed tests share the census runs and the loopback host,
+/// so they run one at a time.
+static DB_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+const UA: &str = "MazimiBenefitBot/1.0 (+https://mazimi.example/crawler-policy)";
+const QUOTES: [&str; 2] = [
+    "학생 인증 후 10% 할인 혜택을 제공해 드립니다.",
+    "30일마다 인증 갱신 시, 할인 쿠폰이 재발급됩니다.",
+];
+const SPACING: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// A page long enough to rate as direct HTML, with no number in its filler.
+fn page(body: &str) -> String {
+    let filler =
+        "브랜드 멤버십 안내 페이지입니다. 자세한 이용 방법은 고객센터에서 확인하실 수 있습니다. "
+            .repeat(12);
+    format!(
+        "<html><head><title>t</title></head><body><main>{body}<p>{filler}</p></main></body></html>"
+    )
+}
+
+/// The offer as its closed page stated it: both quotes, `months` beside them.
+fn offer(percent: &str, months: &str) -> String {
+    page(&format!(
+        "<h2>학생 할인</h2><p>학생 인증 후 {percent}% 할인 혜택을 제공해 드립니다.</p>\
+         <p>30일마다 인증 갱신 시, 할인 쿠폰이 재발급됩니다.</p><p>대상 상품 최대 {months}개월</p>"
+    ))
+}
+
+fn fact(quote: &str, baseline: Option<&str>) -> Fact {
+    Fact {
+        program_id: Uuid::nil(),
+        quote: quote.into(),
+        window_signature: baseline.map(str::to_string),
+        min_age: None,
+        max_age: None,
+    }
+}
+
+/// The facts of [`offer`]`("10", "12")` with the baselines its page gives.
+fn stored_facts() -> Vec<Fact> {
+    let source = PageEvidence::from_html(&offer("10", "12"));
+    QUOTES
+        .iter()
+        .map(|quote| {
+            let window = source.window_signature(quote).unwrap();
+            fact(quote, Some(&evidence::stored_window(&window)))
+        })
+        .collect()
+}
+
+// ── pure ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn the_switch_is_off_by_default_and_refuses_unknown_values() {
+    for off in ["", "off", " OFF "] {
+        assert_eq!(parse_mode(off).unwrap(), Mode::Off, "{off:?}");
+    }
+    assert_eq!(parse_mode("shadow").unwrap(), Mode::Shadow);
+    assert_eq!(parse_mode("Live").unwrap(), Mode::Live);
+    for bad in ["on", "true", "1", "liv"] {
+        assert!(
+            parse_mode(bad).unwrap_err().to_string().contains(MODE_FLAG),
+            "{bad}"
+        );
+    }
+    // Live moves or retires nothing unless the evidence job is live too.
+    assert_eq!(effective_mode(Mode::Live, false), Mode::Shadow);
+    assert_eq!(effective_mode(Mode::Live, true), Mode::Live);
+    assert_eq!(effective_mode(Mode::Shadow, true), Mode::Shadow);
+    assert_eq!(effective_mode(Mode::Off, true), Mode::Off);
+}
+
+#[test]
+fn another_page_stands_in_only_when_it_states_every_fact_as_stored() {
+    let facts = stored_facts();
+    let states =
+        |html: &str, facts: &[Fact]| states_every_fact(&PageEvidence::from_html(html), facts);
+    assert!(states(&offer("10", "12"), &facts));
+    // The same sentences in another layout still state the offer.
+    assert!(states(
+        &page("<ul><li>학생 인증 후 10% 할인 혜택을 제공해 드립니다.</li><li>30일마다 인증 갱신 시, 할인 쿠폰이 재발급됩니다.</li><li>대상 상품 최대 12개월</li></ul>"),
+        &facts
+    ));
+    // Another value in the quote: the quote is not there.
+    assert!(!states(&offer("20", "12"), &facts));
+    // The quotes read the same but a value beside them changed.
+    assert!(!states(&offer("10", "6"), &facts));
+    // One of two quotes is not enough.
+    assert!(!states(
+        &page("<p>학생 인증 후 10% 할인 혜택을 제공해 드립니다.</p><p>대상 상품 최대 12개월</p>"),
+        &facts
+    ));
+    // A fact our reader never confirmed has no baseline to compare with.
+    assert!(!states(&offer("10", "12"), &[fact(QUOTES[0], None)]));
+    // A baseline another reader version wrote is not ours to compare with.
+    assert!(!states(
+        &offer("10", "12"),
+        &[fact(QUOTES[0], Some("w9:10%"))]
+    ));
+    // No fact at all: nothing a page could confirm.
+    assert!(!states(&offer("10", "12"), &[]));
+    // The age a quote states must be the programme's.
+    let source = PageEvidence::from_html(&page(
+        "<p>만 19세~34세 청년 고객에게 10% 할인 혜택을 제공합니다.</p>",
+    ));
+    let quote = "만 19세~34세 청년 고객에게 10% 할인 혜택을 제공합니다.";
+    let window = evidence::stored_window(&source.window_signature(quote).unwrap());
+    let aged = |min, max| Fact {
+        min_age: min,
+        max_age: max,
+        ..fact(quote, Some(&window))
+    };
+    assert!(states_every_fact(&source, &[aged(Some(19), Some(34))]));
+    assert!(!states_every_fact(&source, &[aged(Some(19), Some(29))]));
+}
+
+#[test]
+fn retirement_needs_thirty_days_closed_and_three_searches() {
+    let now = Utc::now();
+    assert!(retire_due(now - Duration::days(30), 3, now));
+    assert!(retire_due(now - Duration::days(80), 5, now));
+    assert!(!retire_due(
+        now - Duration::days(30) + Duration::minutes(1),
+        3,
+        now
+    ));
+    assert!(!retire_due(now - Duration::days(80), 2, now));
+    assert!(!retire_due(now, 0, now));
+}
+
+#[test]
+fn a_sighted_page_is_read_first_then_the_front_page_then_the_closest_path() {
+    let facts = stored_facts();
+    let wanted = [Wanted {
+        program_id: Uuid::nil(),
+        facts: &facts,
+        closed_paths: vec!["/benefit/membership/youth.html".into()],
+        rested: HashSet::new(),
+        sighted: HashSet::from([url_key("https://b.example/old/match")]),
+    }];
+    let rank_of = |url: &str, depth| rank(&Url::parse(url).unwrap(), depth, &wanted);
+    let sighted = rank_of("https://b.example/old/match", 2);
+    let front = rank_of("https://b.example/", 0);
+    let close = rank_of("https://b.example/benefit/membership/youth", 1);
+    let far = rank_of("https://b.example/company/history", 1);
+    assert!(
+        sighted > front && front > close && close > far,
+        "{sighted} {front} {close} {far}"
+    );
+}
+
+// ── database + mock official sites ────────────────────────────────────────
+
+/// (status, content type, body).
+type Answer = (u16, &'static str, String);
+
+#[derive(Clone, Default)]
+struct Site {
+    /// path → (status, content type, body); anything else answers 404.
+    routes: Arc<Mutex<HashMap<String, Answer>>>,
+    /// (path, user agent) of every request.
+    hits: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Site {
+    fn html(&self, path: &str, body: String) {
+        self.routes
+            .lock()
+            .unwrap()
+            .insert(path.into(), (200, "text/html; charset=utf-8", body));
+    }
+
+    fn robots(&self, body: &str) {
+        self.routes
+            .lock()
+            .unwrap()
+            .insert("/robots.txt".into(), (200, "text/plain", body.into()));
+    }
+
+    fn hits_of(&self, path: &str) -> usize {
+        self.hits
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p == path)
+            .count()
+    }
+
+    async fn serve(&self) -> String {
+        use axum::response::IntoResponse;
+        let site = self.clone();
+        let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let site = site.clone();
+            async move {
+                let path = request.uri().path().to_string();
+                let agent = request
+                    .headers()
+                    .get("user-agent")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                site.hits.lock().unwrap().push((path.clone(), agent));
+                let (status, content_type, body) =
+                    site.routes.lock().unwrap().get(&path).cloned().unwrap_or((
+                        404,
+                        "text/plain",
+                        "missing".into(),
+                    ));
+                (
+                    axum::http::StatusCode::from_u16(status).unwrap(),
+                    [("content-type", content_type)],
+                    body,
+                )
+                    .into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{address}")
+    }
+}
+
+/// The precheck of these tests: the loopback sites only, so the fixture
+/// domains' own names are never requested.
+fn loopback(row: &CandidateRow) -> std::result::Result<Url, &'static str> {
+    Url::parse(&row.url)
+        .ok()
+        .filter(|url| url.host_str() == Some("127.0.0.1"))
+        .ok_or("off_brand_domain")
+}
+
+async fn db() -> Option<PgPool> {
+    let url = std::env::var("TEST_DATABASE_URL").ok()?;
+    Some(
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect(&url)
+            .await
+            .unwrap(),
+    )
+}
+
+/// One brand with a closed host (the programme's source) and an open host.
+struct World {
+    brand: Uuid,
+    closed_domain: Uuid,
+    open_domain: Uuid,
+    closed_candidate: Uuid,
+    program: Uuid,
+    closed_url: String,
+}
+
+/// `facts`: the programme rests on the evidence job with stored quotes, or
+/// on a person's review with none. `closed_days`: the age of its hold.
+/// `verdict`: the census lane and reason of its source.
+async fn world(
+    pool: &PgPool,
+    closed_base: &str,
+    open_base: &str,
+    facts: bool,
+    closed_days: i32,
+    verdict: Option<(&str, &str)>,
+) -> World {
+    let w = World {
+        brand: Uuid::new_v4(),
+        closed_domain: Uuid::new_v4(),
+        open_domain: Uuid::new_v4(),
+        closed_candidate: Uuid::new_v4(),
+        program: Uuid::new_v4(),
+        closed_url: format!("{closed_base}/benefit/student"),
+    };
+    sqlx::query("INSERT INTO brands (id, name, normalized_name, source_type, source_id) VALUES ($1, $2, $2, 'fixture', $2)")
+        .bind(w.brand).bind(format!("alt{}", w.brand.simple())).execute(pool).await.unwrap();
+    for (id, seed) in [
+        (w.closed_domain, &w.closed_url),
+        (w.open_domain, &format!("{open_base}/company")),
+    ] {
+        sqlx::query("INSERT INTO benefit_source_domains (id, brand_id, organization_name, domain, source_role, verification_status, verification_reference, verified_at, compliance_status, collection_mode)
+                     VALUES ($1, $2, 'alt fixture', $3, 'brand_official', 'verified', 'fixture', now(), 'pending', 'manual_review')")
+            .bind(id).bind(w.brand).bind(format!("{}.alt.example", id.simple())).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO benefit_source_candidates (id, domain_id, url, canonical_url, discovered_via, status, candidate_kind)
+                     VALUES ($1, $2, $3, $3, 'manual', 'verification_due', 'detail')")
+            .bind(if id == w.closed_domain { w.closed_candidate } else { Uuid::new_v4() })
+            .bind(id).bind(seed).execute(pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO programs (id, program_type, source_type, source_id, title, summary, provider_name, official_url, program_status, provider_kind, benefit_category, is_active, source_health, regions)
+                 VALUES ($1, 'corporate_benefit', 'corporate_official', $2, '대체 출처 픽스처 학생 할인', '학생 10% 할인', '픽스처', $3, 'review_required', 'corporate', 'discount', false, 'review_due', ARRAY[]::text[])")
+        .bind(w.program).bind(format!("fixture:{}", w.program)).bind(&w.closed_url).execute(pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO program_brands (program_id, brand_id, is_primary) VALUES ($1, $2, true)",
+    )
+    .bind(w.program)
+    .bind(w.brand)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO program_source_monitors (program_id, candidate_id, verification_state, verified_at, review_due_at, verification_mode)
+                 VALUES ($1, $2, 'review_due', now() - interval '60 days', now() - interval '30 days', $3)")
+        .bind(w.program).bind(w.closed_candidate).bind(if facts { "evidence_auto" } else { "human" })
+        .execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO program_source_holds (program_id, candidate_id, hold_reason, previous_is_active, previous_program_status, created_at)
+                 VALUES ($1, $2, 'access_revoked', true, 'always_open', now() - make_interval(days => $3))")
+        .bind(w.program).bind(w.closed_candidate).bind(closed_days).execute(pool).await.unwrap();
+    if facts {
+        for (index, stored) in stored_facts().iter().enumerate() {
+            let (fact_type, value) = evidence::read_quote(&stored.quote);
+            sqlx::query("INSERT INTO corporate_offer_facts (program_id, fact_type, value, quote, quote_key, evidence_source, window_signature, last_confirmed_at)
+                         VALUES ($1, $2, $3, $4, $5, 'fixture', $6, now() - interval '40 days')")
+                .bind(w.program).bind(fact_type).bind(value).bind(&stored.quote)
+                .bind(format!("{:064x}", w.program.as_u128() ^ index as u128)).bind(&stored.window_signature)
+                .execute(pool).await.unwrap();
+        }
+    }
+    if let Some((lane, reason)) = verdict {
+        let run: Uuid = sqlx::query_scalar("INSERT INTO corporate_census_runs (status, finished_at) VALUES ('completed', now()) RETURNING id")
+            .fetch_one(pool).await.unwrap();
+        sqlx::query("INSERT INTO corporate_census_entries (run_id, subject_kind, domain_id, candidate_id, program_id, url, lane, reason, probed, robots_state, tos_signal)
+                     VALUES ($1, 'monitor', $2, $3, $4, $5, $6, $7, $8, 'ok', 'none')")
+            .bind(run).bind(w.closed_domain).bind(w.closed_candidate).bind(w.program).bind(&w.closed_url)
+            .bind(lane).bind(reason).bind(lane == "direct").execute(pool).await.unwrap();
+    }
+    w
+}
+
+async fn round(pool: &PgPool, w: &World, mode: Mode) -> Summary {
+    sqlx::query(
+        "UPDATE corporate_alternate_searches SET next_round_at = now() WHERE program_id = $1",
+    )
+    .bind(w.program)
+    .execute(pool)
+    .await
+    .unwrap();
+    let http = LoopbackHttp::new(UA);
+    run_with(
+        pool,
+        mode,
+        false,
+        &http,
+        Some(vec![w.program]),
+        Some(SPACING),
+        loopback,
+    )
+    .await
+    .unwrap()
+}
+
+fn only(summary: &Summary) -> &'static str {
+    assert_eq!(summary.outcomes.len(), 1, "{summary:?}");
+    summary.outcomes.keys().next().copied().unwrap()
+}
+
+/// (shown, retirement reason, live monitors, open holds by reason).
+async fn state(
+    pool: &PgPool,
+    w: &World,
+) -> (bool, Option<String>, Vec<(Uuid, String)>, Vec<String>) {
+    let (active, reason): (bool, Option<String>) =
+        sqlx::query_as("SELECT is_active, retirement_reason FROM programs WHERE id = $1")
+            .bind(w.program)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let monitors: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT candidate_id, verification_mode FROM program_source_monitors
+         WHERE program_id = $1 AND verification_state <> 'retired' ORDER BY candidate_id",
+    )
+    .bind(w.program)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let holds: Vec<String> = sqlx::query_scalar(
+        "SELECT hold_reason FROM program_source_holds WHERE program_id = $1 AND resolved_at IS NULL ORDER BY 1",
+    )
+    .bind(w.program).fetch_all(pool).await.unwrap();
+    (active, reason, monitors, holds)
+}
+
+async fn search_row(pool: &PgPool, w: &World) -> (String, i32, String) {
+    sqlx::query_as("SELECT state, rounds, last_outcome FROM corporate_alternate_searches WHERE program_id = $1")
+        .bind(w.program).fetch_one(pool).await.unwrap()
+}
+
+async fn cleanup(pool: &PgPool, w: &World) {
+    sqlx::query("DELETE FROM programs WHERE id = $1")
+        .bind(w.program)
+        .execute(pool)
+        .await
+        .unwrap();
+    for domain in [w.closed_domain, w.open_domain] {
+        sqlx::query("DELETE FROM corporate_census_runs WHERE id IN (SELECT run_id FROM corporate_census_entries WHERE domain_id = $1)")
+            .bind(domain).execute(pool).await.unwrap();
+        sqlx::query("DELETE FROM benefit_source_candidates WHERE domain_id = $1")
+            .bind(domain)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM benefit_source_domains WHERE id = $1")
+            .bind(domain)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(w.brand)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A closed host (robots refuses every path) and an open host of the same
+/// brand whose front page links to `/membership/student`.
+async fn two_hosts(student_page: String) -> (Site, String, Site, String) {
+    let closed = Site::default();
+    closed.robots("User-agent: *\nDisallow: /\n");
+    closed.html("/benefit/student", offer("10", "12"));
+    let open = Site::default();
+    open.robots("User-agent: *\nAllow: /\n");
+    open.html(
+        "/",
+        page("<a href=\"/membership/student\">멤버십</a> <a href=\"/company\">회사 소개</a>"),
+    );
+    open.html("/company", page("<p>회사 소개 페이지입니다.</p>"));
+    open.html("/membership/student", student_page);
+    let closed_base = closed.serve().await;
+    let open_base = open.serve().await;
+    (closed, closed_base, open, open_base)
+}
+
+#[tokio::test]
+async fn a_closed_source_moves_to_another_official_host_and_the_evidence_job_shows_the_offer_again()
+{
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (closed, closed_base, open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        5,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    let http = LoopbackHttp::new(UA);
+
+    // Before this job: the evidence job alone leaves the offer held, with
+    // no request to the closed page.
+    evidence::run_with(
+        &pool,
+        VerifyMode::Live,
+        &http,
+        Some(vec![w.closed_candidate]),
+        Some(SPACING),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        state(&pool, &w).await,
+        (
+            false,
+            None,
+            vec![(w.closed_candidate, "evidence_auto".into())],
+            vec!["access_revoked".into()]
+        )
+    );
+
+    // First read: the open host's page states every quote. Nothing moves.
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "alternate_sighted"
+    );
+    assert_eq!(
+        state(&pool, &w).await.2,
+        vec![(w.closed_candidate, "evidence_auto".into())]
+    );
+    assert_eq!(
+        closed.hits_of("/benefit/student"),
+        0,
+        "the closed page is never requested"
+    );
+    // A second read before 24 h is still a sighting.
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "alternate_sighted"
+    );
+
+    // Shadow, a day later: it would move, and does not.
+    sqlx::query("UPDATE corporate_alternate_pages SET matched_since = now() - interval '25 hours' WHERE program_id = $1 AND outcome = 'match'")
+        .bind(w.program).execute(&pool).await.unwrap();
+    assert_eq!(only(&round(&pool, &w, Mode::Shadow).await), "would_switch");
+    assert_eq!(
+        state(&pool, &w).await.2,
+        vec![(w.closed_candidate, "evidence_auto".into())]
+    );
+
+    // Live, a day after the first read: the page becomes the source.
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "switched");
+    let new_url = format!("{open_base}/membership/student");
+    let (new_candidate, domain, via, parent): (Uuid, Uuid, String, Option<Uuid>) = sqlx::query_as(
+        "SELECT id, domain_id, discovered_via, parent_candidate_id FROM benefit_source_candidates WHERE url = $1",
+    )
+    .bind(&new_url).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        (domain, via.as_str(), parent),
+        (w.open_domain, "official_page", Some(w.closed_candidate))
+    );
+    // Still hidden: the new source's hold waits for the evidence job.
+    assert_eq!(
+        state(&pool, &w).await,
+        (
+            false,
+            None,
+            vec![(new_candidate, "evidence_auto".into())],
+            vec!["evidence_failed".into()]
+        )
+    );
+    let old_hold: (String, String) = sqlx::query_as(
+        "SELECT resolution, resolution_note FROM program_source_holds WHERE program_id = $1 AND candidate_id = $2",
+    )
+    .bind(w.program).bind(w.closed_candidate).fetch_one(&pool).await.unwrap();
+    assert_eq!(old_hold.0, "program_updated");
+    assert!(old_hold.1.contains(&new_url), "{}", old_hold.1);
+    let official: String = sqlx::query_scalar("SELECT official_url FROM programs WHERE id = $1")
+        .bind(w.program)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(official, new_url);
+    assert_eq!(search_row(&pool, &w).await.0, "adopted");
+    // The brand stands behind the new source too.
+    let branded: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM benefit_candidate_brands WHERE candidate_id = $1 AND brand_id = $2)")
+        .bind(new_candidate).bind(w.brand).fetch_one(&pool).await.unwrap();
+    assert!(branded);
+
+    // The evidence job confirms the quotes on the new source and shows the offer.
+    evidence::run_with(
+        &pool,
+        VerifyMode::Live,
+        &http,
+        Some(vec![new_candidate]),
+        Some(SPACING),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        state(&pool, &w).await,
+        (
+            true,
+            None,
+            vec![(new_candidate, "evidence_auto".into())],
+            vec![]
+        )
+    );
+    // An offer that is shown is no longer this job's.
+    assert_eq!(round(&pool, &w, Mode::Live).await.programmes, 0);
+    // Every request carried our own user agent.
+    for site in [&closed, &open] {
+        assert!(site
+            .hits
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(_, agent)| agent == UA));
+    }
+    cleanup(&pool, &w).await;
+}
+
+#[tokio::test]
+async fn a_page_that_states_the_offer_differently_never_becomes_the_source_and_is_not_read_again() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    // The quotes read the same; a value beside them does not.
+    let (_closed, closed_base, open, open_base) = two_hosts(offer("10", "6")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        5,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    let outcomes: Vec<(String, String)> = sqlx::query_as(
+        "SELECT regexp_replace(url, '^https?://[^/]+', ''), outcome FROM corporate_alternate_pages WHERE program_id = $1 ORDER BY 1",
+    )
+    .bind(w.program).fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        outcomes,
+        vec![
+            ("/company".into(), "no_match".into()),
+            ("/membership/student".into(), "no_match".into())
+        ]
+    );
+    assert_eq!(state(&pool, &w).await.3, vec!["access_revoked".to_string()]);
+    // The next round reads the front page for new links, not those pages.
+    let before = (open.hits_of("/membership/student"), open.hits_of("/"));
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    assert_eq!(
+        (open.hits_of("/membership/student"), open.hits_of("/")),
+        (before.0, before.1 + 1)
+    );
+    // A match that stops matching starts over: one sighting never counts twice.
+    open.html("/membership/new", offer("10", "12"));
+    open.html("/", page("<a href=\"/membership/new\">새 멤버십</a>"));
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "alternate_sighted"
+    );
+    sqlx::query("UPDATE corporate_alternate_pages SET matched_since = now() - interval '25 hours' WHERE program_id = $1 AND outcome = 'match'")
+        .bind(w.program).execute(&pool).await.unwrap();
+    open.html("/membership/new", offer("15", "12"));
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    open.html("/membership/new", offer("10", "12"));
+    sqlx::query("UPDATE corporate_alternate_pages SET last_seen_at = now() - interval '31 days' WHERE program_id = $1")
+        .bind(w.program).execute(&pool).await.unwrap();
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "alternate_sighted"
+    );
+    assert_eq!(
+        state(&pool, &w).await.2,
+        vec![(w.closed_candidate, "evidence_auto".into())]
+    );
+    cleanup(&pool, &w).await;
+}
+
+#[tokio::test]
+async fn robots_an_opt_out_and_another_programmes_page_are_respected() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        5,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+
+    // robots closes the page that states the offer: it is not requested.
+    open.robots("User-agent: *\nDisallow: /membership/\n");
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    assert_eq!(open.hits_of("/membership/student"), 0);
+
+    // A file that names only other agents refuses us on every path.
+    open.robots("User-agent: Googlebot\nAllow: /\n");
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    assert_eq!(
+        (open.hits_of("/membership/student"), open.hits_of("/")),
+        (0, 1)
+    );
+
+    // The page belongs to another programme's live monitor: left alone.
+    open.robots("User-agent: *\nAllow: /\n");
+    let other_program = Uuid::new_v4();
+    let other_candidate = Uuid::new_v4();
+    let student = format!("{open_base}/membership/student");
+    sqlx::query("INSERT INTO benefit_source_candidates (id, domain_id, url, canonical_url, discovered_via, status, candidate_kind) VALUES ($1, $2, $3, $3, 'manual', 'approved', 'detail')")
+        .bind(other_candidate).bind(w.open_domain).bind(&student).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO programs (id, program_type, source_type, source_id, title, provider_name, official_url, program_status, provider_kind, benefit_category, is_active, source_health, regions)
+                 VALUES ($1, 'corporate_benefit', 'corporate_official', $2, '다른 혜택', '픽스처', $3, 'always_open', 'corporate', 'discount', true, 'current', ARRAY[]::text[])")
+        .bind(other_program).bind(format!("fixture:{other_program}")).bind(&student).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO program_source_monitors (program_id, candidate_id, verification_state, verified_at, review_due_at, verification_mode) VALUES ($1, $2, 'current', now(), now() + interval '14 days', 'evidence_auto')")
+        .bind(other_program).bind(other_candidate).execute(&pool).await.unwrap();
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    assert_eq!(open.hits_of("/membership/student"), 0);
+    sqlx::query("DELETE FROM programs WHERE id = $1")
+        .bind(other_program)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM benefit_source_candidates WHERE id = $1")
+        .bind(other_candidate)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // The publisher opted out of collection: nothing is requested, robots included.
+    let optout: Uuid = sqlx::query_scalar(
+        "INSERT INTO benefit_source_optouts (domain, scope, channel, effective_at) VALUES ('127.0.0.1', 'collection', 'web_form', now()) RETURNING id",
+    )
+    .fetch_one(&pool).await.unwrap();
+    let before = open.hits.lock().unwrap().len();
+    let summary = round(&pool, &w, Mode::Live).await;
+    assert_eq!((only(&summary), summary.requests), ("no_alternate", 0));
+    assert_eq!(open.hits.lock().unwrap().len(), before);
+    sqlx::query("DELETE FROM benefit_source_optouts WHERE id = $1")
+        .bind(optout)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    // A programme under a publisher opt-out hold is not this job's at all.
+    sqlx::query("INSERT INTO program_source_holds (program_id, candidate_id, hold_reason, previous_is_active, previous_program_status) SELECT $1, id, 'publisher_optout', false, 'review_required' FROM benefit_source_candidates WHERE domain_id = $2")
+        .bind(w.program).bind(w.open_domain).execute(&pool).await.unwrap();
+    assert_eq!(round(&pool, &w, Mode::Live).await.programmes, 0);
+    cleanup(&pool, &w).await;
+}
+
+#[tokio::test]
+async fn a_programme_no_page_can_confirm_is_retired_only_after_thirty_days_and_three_searches() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (closed, closed_base, open, open_base) = two_hosts(offer("10", "12")).await;
+    // A person's review was all it rested on: no quote a page could confirm.
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        false,
+        31,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    for expected_rounds in 1..=2 {
+        let summary = round(&pool, &w, Mode::Live).await;
+        assert_eq!((only(&summary), summary.requests), ("no_alternate", 0));
+        assert_eq!(
+            search_row(&pool, &w).await,
+            ("searching".into(), expected_rounds, "no_alternate".into())
+        );
+    }
+    // Shadow says what live would do and changes nothing.
+    assert_eq!(only(&round(&pool, &w, Mode::Shadow).await), "would_retire");
+    assert_eq!(
+        state(&pool, &w).await,
+        (
+            false,
+            None,
+            vec![(w.closed_candidate, "human".into())],
+            vec!["access_revoked".into()]
+        )
+    );
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "retired");
+    assert_eq!(
+        state(&pool, &w).await,
+        (false, Some(RETIREMENT_REASON.into()), vec![], vec![])
+    );
+    let (status, resolution, note): (String, String, String) = sqlx::query_as(
+        "SELECT p.program_status, h.resolution, h.resolution_note FROM programs p JOIN program_source_holds h ON h.program_id = p.id WHERE p.id = $1",
+    )
+    .bind(w.program).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        (status.as_str(), resolution.as_str()),
+        ("closed", "retired")
+    );
+    assert!(
+        note.starts_with("Automatically retired: every source closed to our reader since"),
+        "{note}"
+    );
+    assert_eq!(search_row(&pool, &w).await.0, "retired");
+    // Retired is final for this job, and no page was requested for it.
+    assert_eq!(round(&pool, &w, Mode::Live).await.programmes, 0);
+    assert!(closed.hits.lock().unwrap().is_empty() && open.hits.lock().unwrap().is_empty());
+    cleanup(&pool, &w).await;
+
+    // A domain paused after a wall at every census of the window never gets
+    // a verdict; a window with no readable census closes the source too.
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        false,
+        31,
+        Some(("impossible", "domain_paused")),
+    )
+    .await;
+    for expected in ["no_alternate", "no_alternate", "retired"] {
+        assert_eq!(only(&round(&pool, &w, Mode::Live).await), expected);
+    }
+    cleanup(&pool, &w).await;
+
+    // Closed for less than thirty days: searched, never retired.
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        false,
+        29,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    for _ in 0..4 {
+        assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    }
+    assert_eq!(state(&pool, &w).await.1, None);
+    cleanup(&pool, &w).await;
+}
+
+#[tokio::test]
+async fn a_source_not_proven_closed_is_never_a_round_and_never_retires() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    // No census verdict, then one that rates the source direct HTML: the
+    // evidence job or intake reads it; this job neither searches nor retires.
+    for verdict in [None, Some(("direct", "direct_html"))] {
+        let w = world(&pool, &closed_base, &open_base, true, 90, verdict).await;
+        for _ in 0..4 {
+            let summary = round(&pool, &w, Mode::Live).await;
+            assert_eq!(
+                (only(&summary), summary.requests),
+                ("not_proven_closed", 0),
+                "{verdict:?}"
+            );
+        }
+        assert_eq!(
+            search_row(&pool, &w).await,
+            ("searching".into(), 0, "not_proven_closed".into())
+        );
+        assert_eq!(
+            state(&pool, &w).await,
+            (
+                false,
+                None,
+                vec![(w.closed_candidate, "evidence_auto".into())],
+                vec!["access_revoked".into()]
+            )
+        );
+        cleanup(&pool, &w).await;
+    }
+    // A shown programme, and one held for another reason, are not selected.
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        90,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    sqlx::query(
+        "UPDATE program_source_holds SET hold_reason = 'evidence_failed' WHERE program_id = $1",
+    )
+    .bind(w.program)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(round(&pool, &w, Mode::Live).await.programmes, 0);
+    // Off sends nothing and reads nothing.
+    sqlx::query(
+        "UPDATE program_source_holds SET hold_reason = 'access_revoked' WHERE program_id = $1",
+    )
+    .bind(w.program)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(round(&pool, &w, Mode::Off).await, Summary::default());
+    cleanup(&pool, &w).await;
+}
+
+#[tokio::test]
+async fn an_evidence_programme_with_no_other_page_retires_after_the_same_wait() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    // The open host states another offer; the sitemap lists its pages.
+    let (_closed, closed_base, open, open_base) = two_hosts(offer("30", "12")).await;
+    open.routes.lock().unwrap().insert(
+        "/sitemap.xml".into(),
+        (200, "text/plain", format!("<urlset><url><loc>{open_base}/membership/student</loc></url><url><loc>{open_base}/news/1</loc></url></urlset>")),
+    );
+    open.html("/news/1", page("<p>새 매장을 열었습니다.</p>"));
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        45,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    for _ in 0..2 {
+        assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    }
+    let vias: Vec<(String, String)> = sqlx::query_as(
+        "SELECT regexp_replace(url, '^https?://[^/]+', ''), via FROM corporate_alternate_pages WHERE program_id = $1 ORDER BY 1",
+    )
+    .bind(w.program).fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        vias,
+        vec![
+            ("/company".into(), "link".into()),
+            ("/membership/student".into(), "sitemap".into()),
+            ("/news/1".into(), "sitemap".into()),
+        ]
+    );
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "retired");
+    let (reason, facts_left): (Option<String>, i64) = sqlx::query_as(
+        "SELECT p.retirement_reason, (SELECT count(*) FROM corporate_offer_facts f WHERE f.program_id = p.id AND f.status <> 'retired') FROM programs p WHERE p.id = $1",
+    )
+    .bind(w.program).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        (reason.as_deref(), facts_left),
+        (Some(RETIREMENT_REASON), 0)
+    );
+    cleanup(&pool, &w).await;
+}
+
+#[tokio::test]
+async fn the_new_tables_are_service_only() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    for table in ["corporate_alternate_searches", "corporate_alternate_pages"] {
+        let (enabled, forced): (bool, bool) = sqlx::query_as(
+            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = $1",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            enabled && forced,
+            "{table} must ENABLE and FORCE row level security"
+        );
+        let policies: Vec<String> =
+            sqlx::query_scalar("SELECT qual FROM pg_policies WHERE tablename = $1")
+                .bind(table)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(policies, vec!["is_service_role()".to_string()], "{table}");
+    }
+}
