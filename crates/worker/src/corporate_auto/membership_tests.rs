@@ -23,7 +23,13 @@ fn today() -> NaiveDate {
 }
 
 fn scope(names: &[&str]) -> Scope {
+    scope_among(names, &[])
+}
+
+/// `names` are the scope's brands; `others` every other brand we know.
+fn scope_among(names: &[&str], others: &[&str]) -> Scope {
     Scope::Membership(MembershipScope {
+        others: others.iter().map(|name| normalize(name)).collect(),
         brands: names
             .iter()
             .enumerate()
@@ -289,31 +295,201 @@ fn real_official_pages_are_read_and_still_held_to_every_existing_gate() {
             decide(&html, "https://brand.example/m", &scope).map(|c| c.title),
         )
     };
-    // H.Point's partner table: 현대백화점's line is read; a condition of its
-    // section cannot be carried word for word, so nothing is shown.
+    // H.Point's partner table: 현대백화점's own line states 0.1%, and the
+    // rows of other partners state 0.1% and 0.2% on lines that name no
+    // brand. Whose those are cannot be told from the line, so the page is
+    // several offers.
     let (facts, decision) = read(
         "h-point.co.kr_introduce_shopping.html",
         &["H.Point", "현대백화점", "교보문고"],
     );
-    assert_eq!(facts.unwrap(), [("accrual_percent", "\"0.1\"".to_string())]);
-    assert_eq!(
-        decision.unwrap_err(),
-        "reader_b:section:condition_not_carried"
-    );
-    // A newsroom article of 2025-03: the rate and the unit are read; the
-    // article also announces a promotion that ended, so the whole-page
-    // ending scan refuses it.
+    assert_eq!(facts.unwrap_err(), "multi_offer_page");
+    assert_eq!(decision.unwrap_err(), "reader_a:multi_offer_page");
+    // A newsroom article published 2025-03-11, more than a year ago: not
+    // read, whatever newer dates its sidebar shows for other articles.
     let (facts, decision) = read("cjnews.cj.net_emart24.html", &["이마트24"]);
-    assert_eq!(
-        facts.unwrap(),
-        [
-            ("accrual_percent", "\"0.1\"".to_string()),
-            ("point_use_unit", "10".to_string())
-        ]
-    );
-    assert_eq!(decision.unwrap_err(), "ending_scan:offer_ended_scan");
+    assert_eq!(facts.unwrap_err(), "stale_page");
+    assert_eq!(decision.unwrap_err(), "reader_a:stale_page");
     // A brand's own front page states a rate on a line that names no brand
     // of the scope: not read.
     let (facts, _) = read("nenechicken.com_index.html", &["네네치킨"]);
     assert_eq!(facts.unwrap_err(), "no_membership_offer");
+}
+
+/// Code review HIGH-1: a range states no one rate, so neither end is read.
+#[test]
+fn a_range_of_rates_is_not_a_rate() {
+    let mega = scope(&["메가MGC커피"]);
+    for line in [
+        "메가MGC커피 결제 금액의 0.1~0.5% 적립",
+        "메가MGC커피 결제 금액의 0.1%~0.5% 적립",
+        "메가MGC커피 결제 금액의 0.1 ~ 0.5% 적립",
+        "메가MGC커피 결제 금액의 0.1%-0.5% 적립",
+        "메가MGC커피 결제 금액의 0.1∼0.5%가 포인트로 적립됩니다.",
+        "메가MGC커피 보유 포인트는 10~100P 단위로 사용 가능합니다.",
+        "메가MGC커피에서 1,000~5,000P 이상 보유 시 사용 가능합니다.",
+    ] {
+        assert_eq!(
+            kinds(&section(&[line]), &mega).unwrap_err(),
+            "no_membership_offer",
+            "{line}"
+        );
+    }
+    // A range beside the rate is not the rate's: the rate is still read.
+    assert_eq!(
+        kinds(
+            &section(&["메가MGC커피 만 14~18세 회원도 결제 금액의 0.5% 적립"]),
+            &mega
+        )
+        .unwrap(),
+        [("accrual_percent", "\"0.5\"".to_string())]
+    );
+}
+
+/// Code review HIGH-2: a brand is named by its whole name only, and a line
+/// that names any other brand we know is not the scope's brand's alone.
+#[test]
+fn a_brand_is_named_by_its_whole_name_and_alone() {
+    let rate = |who: &str| format!("{who} 결제 금액의 0.1%가 포인트로 적립됩니다.");
+    // 이마트24 is another brand: its line is never 이마트's.
+    let emart = scope_among(&["이마트"], &["이마트24"]);
+    assert_eq!(
+        kinds(&section(&[&rate("이마트24 매장에서")]), &emart).unwrap_err(),
+        "no_membership_offer"
+    );
+    assert_eq!(
+        kinds(&section(&[&rate("이마트 매장에서")]), &emart).unwrap(),
+        [("accrual_percent", "\"0.1\"".to_string())]
+    );
+    // A Latin name inside a word names no one.
+    let cu = scope(&["CU"]);
+    for word in [
+        "Focus 멤버십",
+        "Discussion 회원",
+        "customer 등급",
+        "SCU 매장",
+    ] {
+        assert_eq!(
+            kinds(&section(&[&rate(word)]), &cu).unwrap_err(),
+            "no_membership_offer",
+            "{word}"
+        );
+    }
+    for named in ["CU에서", "CU 매장에서", "편의점 CU의"] {
+        assert_eq!(
+            kinds(&section(&[&rate(named)]), &cu).unwrap(),
+            [("accrual_percent", "\"0.1\"".to_string())],
+            "{named}"
+        );
+    }
+    // A line that also names a brand outside the scope binds no one.
+    let mega = scope_among(&["메가MGC커피"], &["스타벅스", "이마트24"]);
+    assert_eq!(
+        kinds(&section(&[&rate("메가MGC커피와 스타벅스에서")]), &mega).unwrap_err(),
+        "no_membership_offer"
+    );
+    // Another brand's own line is neither read nor counted against ours.
+    assert_eq!(
+        kinds(
+            &section(&[
+                EARN,
+                "이마트24 매장에서 결제 금액의 0.1%가 포인트로 적립됩니다."
+            ]),
+            &mega
+        )
+        .unwrap(),
+        [("accrual_percent", "\"0.5\"".to_string())]
+    );
+}
+
+/// Code review HIGH-3: the page's declared publication date dates it; a
+/// sidebar's dates of other articles never make an old article current.
+#[test]
+fn a_declared_publication_date_wins_over_dates_in_the_markup() {
+    let mega = scope(&["메가MGC커피"]);
+    let sidebar = "<aside><ul><li><a href=\"/n/9\">다른 소식</a><div class=\"entry-pop-date\">2026.12.10</div></li></ul><article><time datetime=\"2026-12-09\">2026.12.09</time></article></aside>";
+    let body = section(&[EARN, SPEND]).replace("</main>", &format!("{sidebar}</main>"));
+    let declared = |head: &str| body.replace("<head>", &format!("<head>{head}"));
+    for head in [
+        "<meta property=\"article:published_time\" content=\"2025-03-11T10:57:32+09:00\">",
+        "<script type=\"application/ld+json\">{\"@type\":\"NewsArticle\",\"datePublished\":\"2025-03-11T10:57:32+09:00\"}</script>",
+    ] {
+        assert_eq!(
+            kinds(&declared(head), &mega).unwrap_err(),
+            "stale_page",
+            "{head}"
+        );
+    }
+    let byline = body.replace("<section>", "<p>게시일 2025.03.11</p><section>");
+    assert_eq!(kinds(&byline, &mega).unwrap_err(), "stale_page");
+    // A declared modification still counts: an article kept up to date is current.
+    let kept = declared(
+        "<meta property=\"article:published_time\" content=\"2025-03-11T10:57:32+09:00\"><meta property=\"article:modified_time\" content=\"2026-11-01T09:00:00+09:00\">",
+    );
+    assert!(kinds(&kept, &mega).is_ok());
+    // A page that declares nothing is dated by its markup, as before.
+    assert_eq!(
+        bootstrap::page_dates(&body).0,
+        vec![
+            NaiveDate::from_ymd_opt(2026, 12, 9).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 12, 10).unwrap()
+        ]
+    );
+    let old_markup = body
+        .replace("2026.12.10", "2025.01.10")
+        .replace("2026-12-09", "2025-01-09");
+    assert_eq!(kinds(&old_markup, &mega).unwrap_err(), "stale_page");
+}
+
+/// Code review MEDIUM-1: a tier table is several offers even when only one
+/// of its lines names the brand, or its other rate sits in a parenthesis.
+#[test]
+fn rates_on_lines_that_name_no_brand_and_in_parentheses_are_tiers() {
+    let mega = scope_among(&["메가MGC커피"], &["이마트24"]);
+    for lines in [
+        vec![EARN, "우수 회원은 결제 금액의 1% 적립"],
+        vec!["메가MGC커피 결제 금액의 0.5% (우수 회원 1%) 적립"],
+        vec!["메가MGC커피 결제 금액의 0.5% 적립 (앱 결제 시 1% 적립)"],
+    ] {
+        assert_eq!(
+            kinds(&section(&lines), &mega).unwrap_err(),
+            "multi_offer_page",
+            "{lines:?}"
+        );
+    }
+    // The same rate said again is one rate.
+    assert_eq!(
+        kinds(
+            &section(&[EARN, "결제 금액의 0.5% 적립 (결제 금액의 0.5%)"]),
+            &mega
+        )
+        .unwrap(),
+        [("accrual_percent", "\"0.5\"".to_string())]
+    );
+}
+
+/// Code review MEDIUM-4: a membership page that states a period is a
+/// promotion: a period without its year refuses, and one with a year must
+/// pass the article check every dated offer passes.
+#[test]
+fn a_rate_of_a_period_is_a_promotion_held_to_the_dated_checks() {
+    let mega = scope(&["메가MGC커피"]);
+    assert_eq!(
+        kinds(&section(&[EARN, "행사 기간: 12월 1일 ~ 12월 31일"]), &mega).unwrap_err(),
+        "period_without_year"
+    );
+    let dated = section(&[EARN, "행사 기간: 2026.12.01 ~ 2026.12.31"]);
+    assert_eq!(kinds(&dated, &mega).unwrap_err(), "article_undated");
+    let published = |date: &str| {
+        dated.replace(
+            "<head>",
+            &format!("<head><meta property=\"article:published_time\" content=\"{date}T09:00:00+09:00\">"),
+        )
+    };
+    assert_eq!(
+        kinds(&published("2026-06-01"), &mega).unwrap_err(),
+        "article_too_old"
+    );
+    let offer = extract_offer_scoped(&published("2026-12-01"), today(), &mega).unwrap();
+    assert_eq!(offer.end_date, NaiveDate::from_ymd_opt(2026, 12, 31));
 }

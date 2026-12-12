@@ -80,6 +80,17 @@ impl Registry {
     /// longest name of any registry brand covering a span wins, and only an
     /// issuer's binds ("토스뱅크", "카카오 T 멤버십" bind no one).
     pub fn issuers_in(&self, sentence: &str) -> Vec<&Brand> {
+        self.brands_in(sentence)
+            .into_iter()
+            .filter(|brand| brand.holder.is_some())
+            .collect()
+    }
+
+    /// Every registry brand `sentence` names, issuer or not, by the rule of
+    /// [`Self::issuers_in`]: whole tokens only, the longest name covering a
+    /// span ("이마트24" names 이마트24, never 이마트; "discussion" names no
+    /// "CU").
+    pub fn brands_in(&self, sentence: &str) -> Vec<&Brand> {
         // Normalised characters, each with whether a space preceded it.
         let mut text: Vec<char> = Vec::new();
         let mut spaced: Vec<bool> = Vec::new();
@@ -142,7 +153,7 @@ impl Registry {
                 continue;
             }
             covered_to = end;
-            if brand.holder.is_some() && !out.iter().any(|b| b.brand_id == brand.brand_id) {
+            if !out.iter().any(|b| b.brand_id == brand.brand_id) {
                 out.push(brand);
             }
         }

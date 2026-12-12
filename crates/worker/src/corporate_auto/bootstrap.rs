@@ -118,6 +118,11 @@ pub struct MembershipScope {
     /// The brands of the source's programme: display name and normalised
     /// names ([`super::doors::registry::normalize`]). Data, never code.
     pub brands: Vec<MembershipBrand>,
+    /// Normalised names of every other brand we know (code review HIGH-2):
+    /// a line that names one of them is not this scope's brand's alone,
+    /// and "이마트24" is never read as 이마트.
+    #[serde(default)]
+    pub others: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -128,18 +133,50 @@ pub struct MembershipBrand {
 }
 
 impl MembershipScope {
-    /// The one brand of the scope `text` names, by its longest name; `None`
-    /// when it names none or more than one.
-    fn named_in(&self, text: &str) -> Option<&MembershipBrand> {
-        let text = super::doors::registry::normalize(text);
-        let mut named = self.brands.iter().filter(|brand| {
-            brand
-                .names
+    /// The scope's brands first, then every other known name as a brand
+    /// of its own (nil id): one registry, so names bind by one rule
+    /// ([`super::doors::registry::Registry::brands_in`]).
+    fn registry(&self) -> super::doors::registry::Registry {
+        let brand = |brand_id, names: Vec<String>| super::doors::registry::Brand {
+            brand_id,
+            name: String::new(),
+            names,
+            must_have: false,
+            holder: None,
+        };
+        let own: BTreeSet<&String> = self.brands.iter().flat_map(|b| &b.names).collect();
+        super::doors::registry::Registry::new(
+            self.brands
                 .iter()
-                .any(|name| !name.is_empty() && text.contains(name.as_str()))
-        });
-        let first = named.next()?;
-        named.next().is_none().then_some(first)
+                .map(|b| brand(b.brand_id, b.names.clone()))
+                .chain(std::iter::once(brand(
+                    uuid::Uuid::nil(),
+                    self.others
+                        .iter()
+                        .filter(|name| !own.contains(name))
+                        .cloned()
+                        .collect(),
+                )))
+                .collect(),
+        )
+    }
+
+    /// The ids of the brands `text` names as whole tokens, the longest name
+    /// over a span winning; nil stands for any brand outside the scope.
+    fn names(&self, text: &str) -> BTreeSet<uuid::Uuid> {
+        self.registry()
+            .brands_in(text)
+            .into_iter()
+            .map(|brand| brand.brand_id)
+            .collect()
+    }
+
+    /// The one brand `text` names, when it is a brand of the scope; `None`
+    /// when the text names none, more than one, or any other known brand.
+    fn named_in(&self, text: &str) -> Option<&MembershipBrand> {
+        let named = self.names(text);
+        let only = named.first().filter(|_| named.len() == 1)?;
+        self.brands.iter().find(|brand| brand.brand_id == *only)
     }
 }
 
@@ -1354,15 +1391,30 @@ static USE_UNIT_AFTER: LazyLock<Regex> =
 static USE_MIN_AFTER: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*이상\s*보유"));
 /// A multiple of the usual rate (`최대 100배 적립`) is a promotion, never the rate.
 static MULTIPLE: LazyLock<Regex> = LazyLock::new(|| re(r"\d\s*배"));
+/// One end of a range (`0.1~0.5% 적립`, `0.1%~0.5%`, `10 - 100P`): a range
+/// states no one value, so neither end is read (code review HIGH-1).
+static RANGE_BEFORE: LazyLock<Regex> = LazyLock::new(|| re(r"\d\s*%?\s*[~∼〜～\-–—]\s*$"));
+static RANGE_AFTER: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*[~∼〜～\-–—]"));
+/// A percent inside a parenthesis of a rate's sentence (`0.5% (VIP 1%) 적립`).
+static PARENTHESIS: LazyLock<Regex> = LazyLock::new(|| re(r"\(([^)]*)\)"));
 
 /// Membership scope's reader of one line that names exactly one brand of
 /// the scope: the rate a purchase earns (a percent bound to 적립, no upper
 /// bound, no multiple, no discount in its clause), the unit points are
 /// spent in and the balance spending needs, each outside link text.
 fn membership_line_facts(line: &Line, scope: &MembershipScope) -> LineRead {
+    if !POINTS_CUE.is_match(&line.text) || scope.named_in(&line.without_links()).is_none() {
+        return LineRead::default();
+    }
+    membership_statements(line)
+}
+
+/// What a line states about points, whoever's they are: the reading of
+/// [`membership_line_facts`] before its brand binding.
+fn membership_statements(line: &Line) -> LineRead {
     let mut read = LineRead::default();
     let text = line.text.as_str();
-    if !POINTS_CUE.is_match(text) || scope.named_in(&line.without_links()).is_none() {
+    if !POINTS_CUE.is_match(text) {
         return read;
     }
     for (start, end) in sentence_spans(text) {
@@ -1379,6 +1431,9 @@ fn membership_line_facts(line: &Line, scope: &MembershipScope) -> LineRead {
                 // The cue is read on in the sentence: a parenthesis between
                 // the rate and its cue ends the clause, not the statement.
                 let after = &sentence[offset + e..];
+                if RANGE_BEFORE.is_match(&sentence[..offset + s]) || RANGE_AFTER.is_match(after) {
+                    continue;
+                }
                 let number = token.trim_end_matches(|c: char| !c.is_ascii_digit());
                 let (kind, value, cue) = if token.ends_with('%') {
                     let Some(cue) = ACCRUAL_AFTER.find(after) else {
@@ -1763,6 +1818,41 @@ pub fn extract_offer_scoped(
         if named.len() != 1 || MEMBERSHIP_KINDS.iter().any(|kind| per_kind(kind) > 1) {
             return Err("multi_offer_page");
         }
+        // Code review MEDIUM-1: a tier table states its other rates on
+        // lines that name no brand ("VIP 회원 1% 적립") or in a parenthesis
+        // ("0.5% (VIP 1%) 적립"). Every rate the page states on a line that
+        // names no other brand is this membership's: two are two offers.
+        let rates: BTreeSet<String> = segments
+            .iter()
+            .filter(|line| {
+                brands
+                    .names(&line.without_links())
+                    .iter()
+                    .all(|id| named.contains(id))
+            })
+            .flat_map(|line| {
+                let stated = membership_statements(line);
+                let accrual = |f: &&Fact| f.kind == "accrual_percent";
+                let inside: Vec<String> = stated
+                    .facts
+                    .iter()
+                    .filter(accrual)
+                    .flat_map(|f| PARENTHESIS.captures_iter(&f.quote))
+                    .flat_map(|c| super::values::value_spans(&c[1]))
+                    .filter_map(|(_, _, token)| token.strip_suffix('%').map(str::to_string))
+                    .collect();
+                stated
+                    .facts
+                    .iter()
+                    .filter(accrual)
+                    .filter_map(|f| f.value.as_str().map(str::to_string))
+                    .chain(inside)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        if rates.len() > 1 {
+            return Err("multi_offer_page");
+        }
         membership_brand = brands
             .brands
             .iter()
@@ -1804,8 +1894,18 @@ pub fn extract_offer_scoped(
                 }
             }
         }
+    }
+    // Whether the offer is one of a period: a door's article is, and a
+    // membership whose page states a period is a promotion, never the
+    // rate a purchase always earns (code review MEDIUM-4).
+    let dated = match scope {
+        Scope::Audience => None,
+        Scope::Brand(brand) => Some(brand.dated),
+        Scope::Membership(_) => Some(end_date.is_some()),
+    };
+    if let Some(dated) = dated {
         // Code review H-6: a period without its year ("10월 1일 ~ 10월 31일")
-        // never gives an end date, so it refuses on every brand-scope page.
+        // never gives an end date, so it refuses on every such page.
         for line in lines
             .iter()
             .filter(|l| PERIOD_CUE.is_match(l) || offer_lines.iter().any(|o| o == *l))
@@ -1814,7 +1914,7 @@ pub fn extract_offer_scoped(
                 return Err("period_without_year");
             }
         }
-        if brand.dated {
+        if dated {
             dated_article(html, end_date, today)?;
         }
     }
@@ -1884,11 +1984,17 @@ fn written_date(text: &str) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(year, month, day)
 }
 
-/// The page's own dates: when it was published (JSON-LD `datePublished`,
-/// `article:published_time`, a `<time datetime>` in an article or header,
-/// a byline element whose class names a date and whose whole text is one)
-/// and when it was last modified (JSON-LD `dateModified`,
-/// `article:modified_time`, `og:updated_time`).
+/// The page's own dates: when it was published and when it was last
+/// modified (JSON-LD `dateModified`, `article:modified_time`,
+/// `og:updated_time`).
+///
+/// Publication is what the page declares about itself: JSON-LD
+/// `datePublished` of an article, `article:published_time`, a labelled
+/// byline (`게시일 2023.05.01`). Only a page that declares none is dated by
+/// its markup (a `<time datetime>` in an article or header, an element
+/// whose class names a date and whose whole text is one): those elements
+/// also date a sidebar's other articles, which must never make an old
+/// article read as new (code review HIGH-3).
 pub fn page_dates(html: &str) -> (Vec<NaiveDate>, Vec<NaiveDate>) {
     static LD: LazyLock<Regex> =
         LazyLock::new(|| re(r#""date(Published|Modified)"\s*:\s*"([^"]{8,40})""#));
@@ -1898,6 +2004,8 @@ pub fn page_dates(html: &str) -> (Vec<NaiveDate>, Vec<NaiveDate>) {
         )
     });
     let mut published = Vec::new();
+    // Dates read from markup: used only when the page declares none.
+    let mut marked = Vec::new();
     let mut modified = Vec::new();
     // Structured data dates an article; a web page's own CMS dates do not.
     let article = ARTICLE.is_match(html);
@@ -1935,7 +2043,7 @@ pub fn page_dates(html: &str) -> (Vec<NaiveDate>, Vec<NaiveDate>) {
         "article time[datetime], header time[datetime], time[pubdate], time[itemprop=datePublished]",
     )) {
         if let Some(date) = time.value().attr("datetime").and_then(written_date) {
-            published.push(date);
+            marked.push(date);
         }
     }
     for element in document.select(&select("[class]")) {
@@ -1954,7 +2062,7 @@ pub fn page_dates(html: &str) -> (Vec<NaiveDate>, Vec<NaiveDate>) {
             .join(" ");
         if text.chars().count() <= 40 {
             if let Some(date) = written_date(&text) {
-                published.push(date);
+                marked.push(date);
             }
         }
     }
@@ -1974,6 +2082,9 @@ pub fn page_dates(html: &str) -> (Vec<NaiveDate>, Vec<NaiveDate>) {
         } else if let Some(date) = UPDATED.captures(&line).and_then(|c| written_date(&c[1])) {
             modified.push(date);
         }
+    }
+    if published.is_empty() {
+        published = marked;
     }
     (published, modified)
 }

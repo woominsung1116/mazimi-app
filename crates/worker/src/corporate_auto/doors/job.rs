@@ -920,7 +920,7 @@ async fn membership_scopes(
     .bind(candidates)
     .fetch_all(pool)
     .await?;
-    Ok(membership_scopes_from(rows))
+    membership_scopes_from(pool, rows).await
 }
 
 /// Every name of brand `b`: its own and its discovery target's.
@@ -943,15 +943,20 @@ pub(crate) async fn membership_scopes_of_programs(
     .bind(programs)
     .fetch_all(pool)
     .await?;
-    Ok(membership_scopes_from(rows))
+    membership_scopes_from(pool, rows).await
 }
 
-/// Rows of (key, brand id, brand name, names) as one scope per key.
-fn membership_scopes_from(
+/// Rows of (key, brand id, brand name, names) as one scope per key, each
+/// with the names of every other active brand (a line that names one of
+/// them is not the scope's brand's alone).
+async fn membership_scopes_from(
+    pool: &PgPool,
     rows: Vec<(Uuid, Uuid, String, Vec<String>)>,
-) -> std::collections::HashMap<Uuid, Scope> {
-    let mut scopes: std::collections::HashMap<Uuid, MembershipScope> = Default::default();
-    for (candidate, brand_id, name, names) in rows {
+) -> Result<std::collections::HashMap<Uuid, Scope>> {
+    if rows.is_empty() {
+        return Ok(Default::default());
+    }
+    let normalized = |names: &[String]| {
         let mut names: Vec<String> = names
             .iter()
             .map(|n| super::registry::normalize(n))
@@ -959,9 +964,22 @@ fn membership_scopes_from(
             .collect();
         names.sort();
         names.dedup();
+        names
+    };
+    let known: Vec<(Uuid, Vec<String>)> = sqlx::query_as(&format!(
+        "SELECT b.id, {BRAND_NAMES_SQL} FROM brands b WHERE b.is_active ORDER BY b.id"
+    ))
+    .fetch_all(pool)
+    .await?;
+    let mut scopes: std::collections::HashMap<Uuid, MembershipScope> = Default::default();
+    for (candidate, brand_id, name, names) in rows {
+        let names = normalized(&names);
         scopes
             .entry(candidate)
-            .or_insert_with(|| MembershipScope { brands: Vec::new() })
+            .or_insert_with(|| MembershipScope {
+                brands: Vec::new(),
+                others: Vec::new(),
+            })
             .brands
             .push(MembershipBrand {
                 brand_id,
@@ -969,8 +987,18 @@ fn membership_scopes_from(
                 names,
             });
     }
-    scopes
+    Ok(scopes
         .into_iter()
-        .map(|(candidate, scope)| (candidate, Scope::Membership(scope)))
-        .collect()
+        .map(|(candidate, mut scope)| {
+            let mut others: Vec<String> = known
+                .iter()
+                .filter(|(id, _)| !scope.brands.iter().any(|b| b.brand_id == *id))
+                .flat_map(|(_, names)| normalized(names))
+                .collect();
+            others.sort();
+            others.dedup();
+            scope.others = others;
+            (candidate, Scope::Membership(scope))
+        })
+        .collect())
 }
