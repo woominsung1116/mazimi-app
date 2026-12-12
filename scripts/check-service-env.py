@@ -92,6 +92,9 @@ API_UNREACHABLE_WORKER_FILES = {
     "crates/worker/src/ai_extraction/job.rs",  # config_from_env: run_from_env / queue (worker); api uses current_source, PROGRAM_TEXT_COLUMNS
     "crates/worker/src/ai_extraction/auto.rs",  # AutoApplyConfig::from_env: job.rs
     "crates/worker/src/corporate_auto/mod.rs",  # Flags::from_env: worker main, census, evidence, health, reextract, weekly audit, optout::run_scheduled
+    # Worker main runs alternate searches. Daily health computes their
+    # health_block. The API only reads the stored corporate_pipeline_daily row.
+    "crates/worker/src/corporate_auto/alt_sources.rs",
     "crates/worker/src/corporate_auto/reextract.rs",  # flag: reextract job (worker)
     "crates/worker/src/notifications/",  # KakaoClient/FCM from_env: notification dispatch (worker)
     "crates/worker/src/assistant_agent.rs",  # proactive + retention purge (worker)
@@ -100,6 +103,7 @@ API_UNREACHABLE_WORKER_FILES = {
     "crates/worker/src/application_resources/",  # Job::from_env (worker); live_page uses fetch helpers only
     "crates/worker/src/link_resolver/",  # Job::from_env: worker main, daily link metrics
     "crates/worker/src/sources/benefit_pages.rs",  # BenefitPageFetcher::from_env: worker main, daily, bin; api calls preflight_robots
+    "crates/worker/src/sources/myhome_notice.rs",  # from_env in daily.rs only. Pipeline uses the pure normalizer.
     "crates/worker/src/sources/national_welfare.rs",  # daily only
     "crates/worker/src/sources/local_welfare.rs",  # daily only
     "crates/worker/src/sources/financial.rs",  # daily only
