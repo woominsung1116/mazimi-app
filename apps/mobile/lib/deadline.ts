@@ -36,6 +36,12 @@ export function daysLeft(value: string, now = Date.now()): number {
   return kstDay(end - 1) - kstDay(now);
 }
 
+/** The week a deadline falls in, counted from today in KST (0 = within 6 days, 1 = 7–13, …); undated or unreadable last. 마감 빠른 순 orders by it. */
+export function deadlineWeek(value: string | null | undefined, now = Date.now()): number {
+  const days = value ? daysLeft(value, now) : NaN;
+  return Number.isFinite(days) ? Math.floor(Math.max(days, 0) / 7) : Infinity;
+}
+
 /** The server's `deadline_date` or `effective_deadline`, else the earliest of the three end dates. */
 export function effectiveDeadline(program: DeadlineFields): string | null {
   if (program.deadline_date && DATE_ONLY.test(program.deadline_date)) return program.deadline_date;

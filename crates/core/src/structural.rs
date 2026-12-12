@@ -18,12 +18,15 @@
 //!   unresolved school on either side is `Unknown` with `unresolved_scope`.
 //! - Enrollment: any programme type whose normalized payload lists
 //!   `enrollment_statuses` (non-empty array) requires one of them.
-//! - District ([`district_check`]): only when the programme carries
-//!   `region_districts`. `None` (not collected) adds nothing. A sido in
-//!   `regions` with no listed district of that sido is sido-wide. Otherwise
-//!   the user's `city_code` must be covered by a listed district of their
-//!   sido (`Fail` if not); a missing, or coarser (시 for a 구 programme),
-//!   `city_code` is `Unknown` with "시·군·구 확인 필요".
+//! - District ([`district_check`]): a regional programme is for the whole
+//!   sido only when that was collected (an empty `region_districts`, or no
+//!   listed district of the user's sido) or its provider is the sido
+//!   government. With listed districts the user's `city_code` must be covered
+//!   by one of their sido (`Fail` if not); a missing, or coarser (시 for a 구
+//!   programme), `city_code` is `Unknown` with "시·군·구 확인 필요". With no
+//!   collected districts (`None`) the scope inside the sido is undetermined:
+//!   `Unknown`, listed but never confirmed. A catalogue list filtered to one
+//!   district hides exactly the `Fail` rows ([`DistrictFilter`]).
 //!
 //! Listing policy ([`listable`]): a recommendation hides `Fail` and any
 //! unresolved scope (a university-only or region-unresolved offer is not a
@@ -118,6 +121,10 @@ pub fn district_region(code: &str) -> Option<&'static str> {
 pub fn is_known_district(code: &str) -> bool {
     crate::districts::CITY_CODES.binary_search(&code).is_ok()
 }
+
+/// Number of canonical sido keys: a programme listing all of them is
+/// nationwide, not regional.
+pub const SIDO_COUNT: usize = 17;
 
 /// How the programme's district scope matched the user, for ranking.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -264,16 +271,16 @@ pub fn programme_districts(listed: &[String]) -> ProgrammeDistricts {
 }
 
 /// The district condition of one programme for one user, and how it matched.
-/// No check when `region_districts` is not collected or no listed district
-/// limits the user's sido. An unresolved entry that may lie in the user's
-/// sido turns a mismatch into `Unknown` (shown, never confirmed, no
-/// ranking bonus): the programme may cover the user.
+/// No check when no listed district limits the user's sido. An unresolved
+/// entry that may lie in the user's sido turns a mismatch into `Unknown`
+/// (shown, never confirmed, no ranking bonus): the programme may cover the
+/// user. Districts that were not collected are [`uncollected_district`].
 pub fn district_check(
     program: &Program,
     profile: &StructuralProfile,
 ) -> (Option<StructuralCheck>, Option<DistrictMatch>) {
     let Some(listed) = program.region_districts.as_ref() else {
-        return (None, None);
+        return uncollected_district(program, profile);
     };
     let user_region = profile.region_code.and_then(crate::canonical_region_code);
     let sido_listed = user_region.is_some_and(|region| {
@@ -338,6 +345,141 @@ pub fn district_check(
     } else {
         c.status = RuleVerdict::Fail;
         (Some(c), None)
+    }
+}
+
+/// [`district_check`] of a programme whose districts were not collected
+/// (`region_districts` is `None`). A nationwide row, one whose region scope
+/// is unresolved, and one outside the user's sido have no district
+/// question (the region check decides them). A regional row of the user's
+/// sido is sido-wide only when its provider is that sido's government
+/// ([`sido_wide_provider`]); any other provider (a 구's foundation, a public
+/// corporation) leaves the scope inside the sido undetermined: `Unknown`
+/// with no field to ask for, since no answer of the user settles it.
+fn uncollected_district(
+    program: &Program,
+    profile: &StructuralProfile,
+) -> (Option<StructuralCheck>, Option<DistrictMatch>) {
+    let Some(regions) = program
+        .regions
+        .as_ref()
+        .filter(|r| !r.is_empty() && r.len() < SIDO_COUNT)
+    else {
+        return (None, None);
+    };
+    let Some(region) = profile.region_code.and_then(crate::canonical_region_code) else {
+        return (None, None);
+    };
+    if !regions.iter().any(|r| r == region) {
+        return (None, None);
+    }
+    let sido_government = regions.len() == 1
+        && program
+            .provider_name
+            .as_deref()
+            .is_some_and(|provider| sido_wide_provider(provider, region));
+    if sido_government {
+        return (None, Some(DistrictMatch::SidoWide));
+    }
+    (Some(check(CheckKind::District, RuleVerdict::Unknown)), None)
+}
+
+/// Every spelling [`current_district`] reads as the current district
+/// `code`: the code, its retired province prefix (강원 42, 전북 45) and the
+/// official numbering's alias.
+fn spellings(code: &str) -> Vec<String> {
+    let mut out = vec![code.to_owned()];
+    match &code[..2] {
+        "51" => out.push(format!("42{}", &code[2..])),
+        "52" => out.push(format!("45{}", &code[2..])),
+        _ => {}
+    }
+    out.extend(
+        crate::districts::CODE_ALIASES
+            .iter()
+            .filter(|(_, current)| *current == code)
+            .map(|(official, _)| (*official).to_owned()),
+    );
+    out
+}
+
+/// Every spelling of every current district.
+fn known_spellings() -> &'static [String] {
+    static KNOWN: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+        crate::districts::CITY_CODES
+            .iter()
+            .flat_map(|code| spellings(code))
+            .collect()
+    });
+    &KNOWN
+}
+
+/// A catalogue list narrowed to one user's 시·군·구: the rows
+/// [`district_check`] fails for that user are hidden, every other row
+/// (sido-wide, covering, undetermined, unresolved) stays. The same decision
+/// as two set tests a database can run ([`Self::hidden_sql`]); a listed
+/// value in a spelling outside [`known_spellings`] keeps its row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DistrictFilter {
+    /// Every spelling of every current district of the user's sido.
+    pub sido: Vec<String>,
+    /// Every spelling of the districts that cover the user's (itself, its
+    /// 시) or that it covers (its 구: cannot tell).
+    pub near: Vec<String>,
+}
+
+impl DistrictFilter {
+    /// The filter of a user in `region_code` living in `city_code`. `None`
+    /// when the district is not a current 시·군·구 of that sido: it reads as
+    /// absent, as in [`district_check`].
+    pub fn of(region_code: &str, city_code: &str) -> Option<Self> {
+        let region = crate::canonical_region_code(region_code)?;
+        let Current::Current(user) = current_district(city_code) else {
+            return None;
+        };
+        if district_region(&user) != Some(region) {
+            return None;
+        }
+        let codes = crate::districts::CITY_CODES;
+        let sido = codes
+            .iter()
+            .filter(|code| district_region(code) == Some(region))
+            .flat_map(|code| spellings(code))
+            .collect();
+        let near = codes
+            .iter()
+            .filter(|code| covers(code, &user) != Cover::No)
+            .flat_map(|code| spellings(code))
+            .collect();
+        Some(Self { sido, near })
+    }
+
+    /// Every spelling of every current district: the third bind of
+    /// [`Self::hidden_sql`].
+    pub fn known() -> &'static [String] {
+        known_spellings()
+    }
+
+    /// Whether the list hides a row of the user's sido listing `districts`
+    /// (`None` = not collected): every entry is a current district, one of
+    /// them lies in the user's sido and none is near the user's.
+    pub fn hides(&self, districts: Option<&[String]>) -> bool {
+        let Some(listed) = districts else {
+            return false;
+        };
+        let any_in = |set: &[String]| listed.iter().any(|entry| set.contains(entry));
+        listed.iter().all(|entry| known_spellings().contains(entry))
+            && any_in(&self.sido)
+            && !any_in(&self.near)
+    }
+
+    /// [`Self::hides`] as a SQL predicate over the `text[]` expression
+    /// `column`, with [`Self::known`], [`Self::sido`] and [`Self::near`]
+    /// bound as `text[]` at the three named parameters.
+    pub fn hidden_sql(column: &str, known: &str, sido: &str, near: &str) -> String {
+        format!(
+            "({column} IS NOT NULL AND {column} <@ {known}::text[]               AND {column} && {sido}::text[] AND NOT {column} && {near}::text[])"
+        )
     }
 }
 
@@ -624,6 +766,8 @@ mod tests {
     fn region_is_canonicalised_and_missing_region_asks_for_it() {
         let mut p = test_program("policy");
         p.regions = Some(vec!["busan".into()]);
+        // Collected as the whole sido: the region is the only condition.
+        p.region_districts = Some(vec![]);
         let pass = structural_checks(
             &p,
             None,
@@ -783,10 +927,10 @@ mod tests {
     }
 
     #[test]
-    fn uncollected_or_sido_wide_districts_add_no_check() {
+    fn nationwide_or_sido_wide_districts_add_no_check() {
         let mut p = test_program("policy");
-        p.regions = Some(vec!["busan".into()]);
         assert_eq!(district(&p, "busan", Some("26410")), None);
+        p.regions = Some(vec!["busan".into()]);
         p.region_districts = Some(vec![]);
         assert_eq!(district(&p, "busan", None), None);
         assert_eq!(
@@ -800,6 +944,136 @@ mod tests {
             .1,
             Some(DistrictMatch::SidoWide)
         );
+    }
+
+    /// Districts that were not collected: a regional row of the user's sido
+    /// is listed as unknown (never confirmed, never hidden) unless the sido
+    /// government itself provides it.
+    #[test]
+    fn uncollected_districts_of_the_users_sido_are_undetermined() {
+        let mut p = test_program("policy");
+        p.regions = Some(vec!["busan".into()]);
+        for provider in [None, Some("수영구장학재단"), Some("부산시설공단")] {
+            p.provider_name = provider.map(str::to_owned);
+            let checks = structural_checks(
+                &p,
+                None,
+                &StructuralProfile {
+                    region_code: Some("busan"),
+                    city_code: Some("26410"),
+                    ..Default::default()
+                },
+            );
+            let c = checks
+                .iter()
+                .find(|c| c.kind == CheckKind::District)
+                .unwrap_or_else(|| panic!("{provider:?}: a district check"));
+            assert_eq!(
+                (c.status, c.missing_field, c.unresolved_scope),
+                (RuleVerdict::Unknown, None, false),
+                "{provider:?}"
+            );
+            assert!(listable(&checks), "{provider:?}: listed");
+            assert_eq!(combined(&checks), RuleVerdict::Unknown, "{provider:?}");
+        }
+        // The sido government's own row is for the whole sido.
+        p.provider_name = Some("부산광역시 청년산학국 청년정책과".into());
+        let busan = StructuralProfile {
+            region_code: Some("busan"),
+            city_code: Some("26410"),
+            ..Default::default()
+        };
+        assert_eq!(
+            district_check(&p, &busan),
+            (None, Some(DistrictMatch::SidoWide))
+        );
+        // Outside the sido the region check decides; no district question.
+        p.provider_name = None;
+        assert_eq!(district(&p, "seoul", Some("11620")), None);
+        // Two sidos listed: no one government covers both.
+        p.regions = Some(vec!["busan".into(), "ulsan".into()]);
+        p.provider_name = Some("부산광역시".into());
+        assert_eq!(
+            district(&p, "busan", Some("26410")).map(|c| c.status),
+            Some(RuleVerdict::Unknown)
+        );
+        // Every sido listed is nationwide.
+        p.regions = Some(vec!["busan".into(); SIDO_COUNT]);
+        assert_eq!(district(&p, "busan", Some("26410")), None);
+    }
+
+    /// The list filter of a 금정구 (26410) user: a 해운대구-only row is
+    /// hidden; sido-wide, covering, uncollected and unresolved rows stay.
+    #[test]
+    fn the_district_filter_hides_only_other_districts_rows() {
+        let filter = DistrictFilter::of("busan", "26410").expect("금정구");
+        let list = |codes: &[&str]| -> Vec<String> { codes.iter().map(|c| (*c).into()).collect() };
+        assert!(filter.hides(Some(&list(&["26350"]))), "해운대구 only");
+        assert!(filter.hides(Some(&list(&["26350", "26500"]))));
+        assert!(!filter.hides(Some(&list(&["26410"]))), "금정구");
+        assert!(!filter.hides(Some(&list(&["26350", "26410"]))));
+        assert!(!filter.hides(Some(&[])), "collected sido-wide");
+        assert!(!filter.hides(None), "not collected");
+        assert!(!filter.hides(Some(&list(&["수영구"]))), "unresolved");
+        assert!(!filter.hides(Some(&list(&["26350", "수영구"]))));
+        assert!(!filter.hides(Some(&list(&["11620"]))), "another sido only");
+        // A 시 covers its 구, and a 구 of the user's 시 cannot be told apart.
+        let suwon_gu = DistrictFilter::of("gyeonggi", "41117").expect("영통구");
+        assert!(!suwon_gu.hides(Some(&list(&["41110"]))));
+        assert!(suwon_gu.hides(Some(&list(&["41460"]))));
+        let suwon = DistrictFilter::of("gyeonggi", "41110").expect("수원시");
+        assert!(!suwon.hides(Some(&list(&["41117"]))));
+        // A district outside the sido, retired or unreadable reads as absent.
+        assert_eq!(DistrictFilter::of("busan", "11620"), None);
+        assert_eq!(DistrictFilter::of("incheon", "28110"), None);
+        assert_eq!(DistrictFilter::of("busan", "금정구"), None);
+        // Both spellings of a renumbered province are one district.
+        let chuncheon = DistrictFilter::of("gangwon", "42110").expect("춘천시");
+        assert!(!chuncheon.hides(Some(&list(&["51110"]))));
+        assert!(!chuncheon.hides(Some(&list(&["42110"]))));
+        assert!(chuncheon.hides(Some(&list(&["42130"]))));
+    }
+
+    /// The list filter and the structural check are one decision: over
+    /// every current district as the user and every one- and two-entry
+    /// list of that sido (with an unresolved or foreign entry mixed in), the
+    /// filter hides a row exactly when the check fails.
+    #[test]
+    fn the_district_filter_hides_exactly_the_failed_checks() {
+        let codes = crate::districts::CITY_CODES;
+        let mut p = test_program("policy");
+        let mut compared = 0;
+        for user in codes.iter().step_by(7) {
+            let region = district_region(user).expect("a sido");
+            let filter = DistrictFilter::of(region, user).expect("a current district");
+            let same: Vec<&str> = codes
+                .iter()
+                .copied()
+                .filter(|c| district_region(c) == Some(region))
+                .collect();
+            let mut lists: Vec<Option<Vec<String>>> = vec![None, Some(vec![])];
+            for a in &same {
+                lists.push(Some(vec![(*a).into()]));
+                lists.push(Some(vec![(*a).into(), "수영구".into()]));
+                lists.push(Some(vec![(*a).into(), "28110".into()]));
+                lists.push(Some(vec![(*a).into(), "11110".into()]));
+                lists.push(Some(vec![(*a).into(), same[0].into()]));
+            }
+            p.regions = Some(vec![region.into()]);
+            p.provider_name = None;
+            for listed in lists {
+                p.region_districts = listed.clone();
+                let failed =
+                    district(&p, region, Some(user)).is_some_and(|c| c.status == RuleVerdict::Fail);
+                assert_eq!(
+                    filter.hides(listed.as_deref()),
+                    failed,
+                    "user {user}, listed {listed:?}"
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared > 1000, "{compared}");
     }
 
     #[test]

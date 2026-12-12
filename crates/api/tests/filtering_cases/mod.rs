@@ -15,7 +15,7 @@ async fn pool() -> sqlx::PgPool {
 /// category so assertions never depend on the seeded catalogue.
 async fn program(pool: &sqlx::PgPool, category: &str, title: &str) -> Uuid {
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,is_active,benefit_amount_monthly) VALUES($1,$2,'manual',$1::text,$3,'active',ARRAY['busan'],true,300000)")
+    sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,region_districts,is_active,benefit_amount_monthly) VALUES($1,$2,'manual',$1::text,$3,'active',ARRAY['busan'],'{}',true,300000)")
         .bind(id).bind(category).bind(title).execute(pool).await.unwrap();
     id
 }
@@ -458,7 +458,7 @@ async fn an_auto_published_corporate_offer_is_never_conditions_verified_in_the_l
         ("자동 게시 기업 혜택", json!({"display": "verbatim"})),
     ] {
         let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,is_active,provider_kind,benefit_category,normalized_payload) VALUES($1,'corporate_benefit','manual',$1::text,$2,'always_open',ARRAY['busan'],true,'corporate','discount',$3)")
+        sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,region_districts,is_active,provider_kind,benefit_category,normalized_payload) VALUES($1,'corporate_benefit','manual',$1::text,$2,'always_open',ARRAY['busan'],'{}',true,'corporate','discount',$3)")
             .bind(id).bind(title).bind(&payload).execute(&pool).await.unwrap();
         let busan = json!({"field":"region_code","op":"eq","value":"busan"});
         sqlx::query("INSERT INTO eligibility_rules(program_id,rule_json,hard_filter_json,version,compiled_at,created_by) VALUES($1,$2,$2,1,now(),'review:fixture')")

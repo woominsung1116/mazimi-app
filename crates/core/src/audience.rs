@@ -738,14 +738,27 @@ fn tier_group(tier: crate::youth_fit::Tier) -> Option<Group> {
     }
 }
 
-/// The profile field that answers a group, in [`crate::rule_engine::FIELDS`].
+/// The groups a profile flag answers, with the flag's field in
+/// [`crate::rule_engine::FIELDS`].
+const GROUP_FIELDS: [(Group, &str); 3] = [
+    (Group::Disability, "has_disability"),
+    (Group::Veteran, "veteran_family"),
+    (Group::Multicultural, "is_multicultural_family"),
+];
+
+/// The profile field that answers a group.
 fn group_field(group: Group) -> Option<&'static str> {
-    match group {
-        Group::Disability => Some("has_disability"),
-        Group::Veteran => Some("veteran_family"),
-        Group::Multicultural => Some("is_multicultural_family"),
-        _ => None,
-    }
+    GROUP_FIELDS
+        .iter()
+        .find(|(g, _)| *g == group)
+        .map(|(_, field)| *field)
+}
+
+/// Whether `field` is a profile flag that declares membership of a group
+/// ([`GROUP_FIELDS`]): left unanswered on a row that asks it, the row is
+/// for a group the user has not declared.
+pub fn is_group_field(field: &str) -> bool {
+    GROUP_FIELDS.iter().any(|(_, f)| *f == field)
 }
 
 /// Whether a user may belong to who a programme is reserved for: the

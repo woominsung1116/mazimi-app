@@ -1551,6 +1551,11 @@ pub struct RankWeights {
     pub region_other: f64,
     /// Cap of the relevance points ([`RankSignals::relevance`]).
     pub relevance_max: f64,
+    /// Points of a full [`crate::usefulness::score`], added to the ranking
+    /// score of a listed row ([`Self::usefulness_points`]). Not part of the
+    /// shown `match_score`: how widely a row is used says nothing about how
+    /// well it fits the user.
+    pub usefulness: f64,
 }
 
 impl Default for RankWeights {
@@ -1563,6 +1568,7 @@ impl Default for RankWeights {
             region_confirmed: 10.0,
             region_other: 5.0,
             relevance_max: 10.0,
+            usefulness: 30.0,
         }
     }
 }
@@ -1570,6 +1576,11 @@ impl Default for RankWeights {
 impl RankWeights {
     /// Name of the override variable.
     pub const ENV: &'static str = "RECOMMENDATION_WEIGHTS";
+
+    /// The ranking points of a row's [`crate::usefulness::score`].
+    pub fn usefulness_points(&self, score: i32) -> f64 {
+        self.usefulness * f64::from(score) / f64::from(crate::usefulness::MAX_SCORE)
+    }
 
     /// `raw` read over the defaults: `None` when it does not parse or holds
     /// a negative or non-finite value.
@@ -1581,6 +1592,7 @@ impl RankWeights {
             weights.region_confirmed,
             weights.region_other,
             weights.relevance_max,
+            weights.usefulness,
         ]
         .into_iter()
         .chain(weights.benefit)

@@ -39,6 +39,7 @@ mod holder_cases;
 mod link_resolver_cases;
 mod profile_scope_cases;
 mod terms_consent_cases;
+mod usefulness_cases;
 mod v1_feedback_cases;
 mod youth_fit_cases;
 

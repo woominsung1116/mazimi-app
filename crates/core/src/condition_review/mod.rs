@@ -464,6 +464,23 @@ pub mod labels {
     /// A row reserved for a group the profile cannot confirm
     /// ([`crate::audience::membership`]).
     pub const TARGET: &str = "지원 대상 확인이 필요해요";
+    /// The kind of the [`TARGET`] check.
+    pub const TARGET_KIND: &str = "target";
+}
+
+/// Whether `checks` leave open that the row is for a group the profile has
+/// not declared: "지원 대상" to confirm ([`labels::TARGET_KIND`]: a group no
+/// answer models, from the audience membership or a source's `target_group`
+/// codes) or an unanswered group flag ([`crate::audience::is_group_field`]).
+/// The lists order such rows after the ones open to the user as they are.
+pub fn reserved_for_undeclared_group(checks: &[RemainingCheck]) -> bool {
+    checks.iter().any(|check| {
+        check.kind == labels::TARGET_KIND
+            || check
+                .question_id
+                .as_deref()
+                .is_some_and(crate::audience::is_group_field)
+    })
 }
 
 /// One thing left to check before a row can be "조건 확인됨". `label` is a
@@ -538,7 +555,7 @@ pub fn profile_label(field: &str) -> String {
 /// is asked for it.
 fn unanswered_check(field: &str) -> Option<(&'static str, &'static str)> {
     match field {
-        "target_group" => Some(("target", labels::TARGET)),
+        "target_group" => Some((labels::TARGET_KIND, labels::TARGET)),
         "gender" => CHECK_KINDS
             .iter()
             .find(|(kind, _)| *kind == "gender")
@@ -996,7 +1013,7 @@ fn remaining(
         _ => {}
     }
     if has(&Blocker::TargetUnconfirmed) {
-        out.push(RemainingCheck::new("target", labels::TARGET));
+        out.push(RemainingCheck::new(labels::TARGET_KIND, labels::TARGET));
     }
     if usable.is_some() && (has(&Blocker::WindowUnverified) || has(&Blocker::WindowNotOpen)) {
         out.push(RemainingCheck::new("window", labels::WINDOW));

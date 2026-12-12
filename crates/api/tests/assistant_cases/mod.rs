@@ -15,7 +15,7 @@ async fn setup() -> (String, sqlx::PgPool, Uuid, String) {
 
 async fn program(pool: &sqlx::PgPool) -> Uuid {
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,summary,program_status,regions,official_url,application_method,deadline_at,is_active) VALUES($1,'policy','manual',$2,'도우미 테스트 공고','검증된 자료 요약','active',ARRAY['busan'],'https://example.org/benefit','공식 홈페이지에서 온라인 신청',now()+interval '10 days',true)")
+    sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,summary,program_status,regions,region_districts,official_url,application_method,deadline_at,is_active) VALUES($1,'policy','manual',$2,'도우미 테스트 공고','검증된 자료 요약','active',ARRAY['busan'],'{}','https://example.org/benefit','공식 홈페이지에서 온라인 신청',now()+interval '10 days',true)")
         .bind(id).bind(id.to_string()).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO program_documents(program_id,document_name,description,is_required,sort_order) VALUES($1,'재학증명서','발급일과 기관의 제출 형식을 확인하세요.',true,1)")
         .bind(id).execute(pool).await.unwrap();

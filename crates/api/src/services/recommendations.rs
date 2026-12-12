@@ -421,6 +421,7 @@ fn evaluate_snapshot(
             Err(_) => HIDDEN_NONE,
         });
         if let Ok(mut item) = decision {
+            item.0 = ranking_score(item.0, row.reach, row.categories.field_category.as_deref());
             item.1.categories = row.categories.clone().into();
             if applicant == Some(ReviewEffect::Demote) {
                 // A reviewed row may already carry the note from its
@@ -439,6 +440,15 @@ fn evaluate_snapshot(
         statuses,
         section_enabled,
     }
+}
+
+/// The score a listed row is ranked by: how it fits this user (`fit`, the
+/// rule score the card shows as `match_score`) plus how useful it is to
+/// anyone ([`mazimi_core::usefulness::score`] of its stored reach and
+/// field). Ranking only: the shown score and the status are unchanged.
+fn ranking_score(fit: f64, reach: Option<i16>, field: Option<&str>) -> f64 {
+    fit + rule_engine::RankWeights::current()
+        .usefulness_points(mazimi_core::usefulness::score(reach, field))
 }
 
 /// Put each item's display text and citations on it, read once per row of
@@ -536,7 +546,12 @@ pub(crate) fn verified_section_enabled() -> bool {
 /// rule passed with one left open, a pass on the source's codes alone, then
 /// rows unchecked or left unknown; within a
 /// tier rows a person applies for directly before reviewed
-/// `indirect` rows, then by score. The sort is stable, so ties keep the
+/// `indirect` rows, then rows open to the user as they are before rows for
+/// a group the profile has not declared
+/// ([`condition_review::reserved_for_undeclared_group`]: a row for single
+/// parents, patients or veterans never leads a general profile's list, and
+/// leads the list of a user who declared that group), then by score (fit
+/// and [`mazimi_core::usefulness`]). The sort is stable, so ties keep the
 /// catalogue's deadline order.
 pub(crate) fn rank_items(
     items: &mut [(f64, RecommendationItem)],
@@ -549,6 +564,9 @@ pub(crate) fn rank_items(
             .iter()
             .any(|check| check.kind == overrides::EXCEPTION_KIND)
     };
+    let undeclared = |item: &RecommendationItem| {
+        condition_review::reserved_for_undeclared_group(&item.remaining_checks)
+    };
     items.sort_by(|a, b| {
         exception(&a.1)
             .cmp(&exception(&b.1))
@@ -559,6 +577,7 @@ pub(crate) fn rank_items(
                     .contains(&a.1.program_id)
                     .cmp(&indirect.contains(&b.1.program_id))
             })
+            .then_with(|| undeclared(&a.1).cmp(&undeclared(&b.1)))
             .then(b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
     });
 }
@@ -1051,33 +1070,11 @@ impl Relevance {
     }
 }
 
-/// Number of canonical sido keys; a programme listing all of them is
-/// nationwide, not regional.
-const SIDO_COUNT: usize = 17;
-
-/// A sido-only programme for a user of that sido, recognised before
-/// `region_districts` is collected: the only listed region is the user's and
-/// the provider is the sido government, not one of its 시·군·구.
-fn sido_government_programme(prog: &Program, input: &ProfileInput) -> bool {
-    let Some(region) = mazimi_core::canonical_region_code(&input.region_code) else {
-        return false;
-    };
-    prog.region_districts.is_none()
-        && prog
-            .regions
-            .as_ref()
-            .is_some_and(|regions| regions.len() == 1 && regions[0] == region)
-        && prog
-            .provider_name
-            .as_deref()
-            .is_some_and(|provider| structural::sido_wide_provider(provider, region))
-}
-
 /// Whether `regions` limits the programme to part of the country.
 fn regional(prog: &Program) -> bool {
     prog.regions
         .as_ref()
-        .is_some_and(|regions| !regions.is_empty() && regions.len() < SIDO_COUNT)
+        .is_some_and(|regions| !regions.is_empty() && regions.len() < structural::SIDO_COUNT)
 }
 
 /// The `Program` columns a list decision and its ranking read. Display-only
@@ -1138,18 +1135,21 @@ pub(crate) struct CatalogueRow {
     pub gate: GateColumns,
     #[sqlx(flatten)]
     pub categories: mazimi_core::categories::CategoryRow,
+    /// The stored view-count percentile ([`mazimi_core::usefulness`]).
+    pub reach: Option<i16>,
 }
 
 /// The columns of a [`CatalogueRow`], read from `current_programs`: the
 /// decision columns, the youth_center age and window fields the evidence
-/// reads, the campus scope, the audience text, the youth_fit tier and the
-/// category columns. Whether a row is open is decided at request time
+/// reads, the campus scope, the audience text, the youth_fit tier, the
+/// category columns and the reach percentile. Whether a row is open is decided at request time
 /// ([`Program::is_currently_available`]).
 pub(crate) fn catalogue_columns() -> &'static str {
     static COLUMNS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COLUMNS.get_or_init(|| {
         format!(
-            "{decision}, {raw} AS raw_payload, university_id, {AUDIENCE_COLUMNS},              {YOUTH_FIT_COLUMNS}, {categories}",
+            "{decision}, {raw} AS raw_payload, university_id, {AUDIENCE_COLUMNS},              {YOUTH_FIT_COLUMNS}, {categories}, {reach} AS reach",
+            reach = mazimi_core::usefulness::reach_sql("current_programs.id"),
             decision = decision_columns(),
             raw = super::evidence::LIST_RAW_PAYLOAD_SQL,
             categories = mazimi_core::categories::columns_sql("current_programs"),
@@ -1448,7 +1448,7 @@ pub(crate) fn evaluate_assumed(
     };
     let district = structural::district_check(prog, &profile).1;
     let signals = RankSignals {
-        region_confirmed: district.is_some() || sido_government_programme(prog, input),
+        region_confirmed: district.is_some(),
         relevance: relevance.points(district),
     };
     // A coded income condition against the user's 기준 중위소득 band
@@ -2175,7 +2175,11 @@ mod tests {
         ages: (Option<i32>, Option<i32>),
     ) -> Program {
         let now = Utc::now();
+        // A regional fixture is collected as the whole sido unless a test
+        // sets its districts (or `None`, not collected).
+        let districts = regions.as_ref().map(|_| Vec::<String>::new());
         serde_json::from_value(json!({
+            "region_districts": districts,
             "id": Uuid::new_v4(), "program_type": "benefit", "source_type": "gov_benefits",
             "source_id": null, "title": title, "summary": null, "provider_name": null,
             "official_url": null, "program_status": "active", "application_start_at": null,
@@ -2875,7 +2879,9 @@ mod tests {
     fn district_match_ranks_above_an_unconfirmed_sido_match() {
         let mut district = program("청년 지원", Some(vec!["busan"]), (None, None));
         district.region_districts = Some(vec!["26410".into()]);
-        let sido = program("청년 지원", Some(vec!["busan"]), (None, None));
+        // Districts not collected: an unconfirmed sido-level match.
+        let mut sido = program("청년 지원", Some(vec!["busan"]), (None, None));
+        sido.region_districts = None;
         let nationwide = program("청년 지원", None, (None, None));
         let i = input("busan", Some("26410"));
         let score = |p: &Program| evaluate(p, None, &i, None, None).unwrap().0;
@@ -2890,10 +2896,198 @@ mod tests {
         // the city government's own programme does.
         let mut leaked = program("청년 자격증 응시료", Some(vec!["busan"]), (None, None));
         leaked.provider_name = Some("부산광역시 수영구".into());
+        leaked.region_districts = None;
         let mut city = program("청년 자격증 응시료", Some(vec!["busan"]), (None, None));
         city.provider_name = Some("부산광역시".into());
+        city.region_districts = None;
         assert_eq!(score(&leaked), score(&nationwide));
         assert_eq!(score(&city), score(&nationwide) + 5.0);
+    }
+
+    /// 부산 금정구 (26410): nationwide rows, rows for all of 부산 and rows
+    /// for 금정구 are listed; a 해운대구-only row is hidden; a 부산 row whose
+    /// districts were never collected is listed as 확인 필요, never `pass`.
+    #[test]
+    fn a_geumjeong_user_sees_no_other_districts_row_and_no_unconfirmed_pass() {
+        let i = input("busan", Some("26410"));
+        let rule = passing_rule();
+        let busan = |districts: Option<Vec<&str>>| {
+            let mut p = program("청년 지원", Some(vec!["busan"]), (None, None));
+            p.region_districts = districts.map(|d| d.into_iter().map(String::from).collect());
+            p
+        };
+        let status = |p: &Program| {
+            evaluate(p, None, &i, None, Some(&rule)).map(|(_, item)| item.eligibility_status)
+        };
+        let nationwide = program("청년 지원", None, (None, None));
+        assert_eq!(status(&nationwide).as_deref(), Ok("pass"));
+        assert_eq!(status(&busan(Some(vec![]))).as_deref(), Ok("pass"));
+        assert_eq!(status(&busan(Some(vec!["26410"]))).as_deref(), Ok("pass"));
+        assert_eq!(
+            status(&busan(Some(vec!["26350"]))),
+            Err(ExclusionReason::Region),
+            "해운대구 only"
+        );
+        assert_eq!(
+            status(&busan(Some(vec!["26350", "26500"]))),
+            Err(ExclusionReason::Region)
+        );
+        // Not collected: listed, the district scope left open.
+        let mut uncollected = busan(None);
+        uncollected.provider_name = Some("기장군도시관리공단".into());
+        let (_, item) = evaluate(&uncollected, None, &i, None, Some(&rule)).expect("listed");
+        assert_eq!(item.eligibility_status, "unknown");
+        assert!(!item.conditions_verified && !item.verified);
+        assert!(
+            matches!(item.conditions.status(), ConditionStatus::Partial { .. }),
+            "{:?}",
+            item.conditions
+        );
+        // The sido government's own row is for the whole sido.
+        uncollected.provider_name = Some("부산광역시 청년산학국 청년정책과".into());
+        assert_eq!(status(&uncollected).as_deref(), Ok("pass"));
+    }
+
+    /// The owner's report: a suicide-attempt treatment subsidy led a general
+    /// 부산 profile's list. By fit alone it does (its own city, a youth
+    /// title); ranked with usefulness, the benefits most people use lead.
+    #[test]
+    fn a_crisis_specific_row_does_not_lead_a_general_profiles_list() {
+        let i = input("busan", Some("26410"));
+        // (title, regions with districts, stored reach percentile, field).
+        let rows: [(&str, Option<Vec<&str>>, i16, &str); 3] = [
+            (
+                "부산 청년층 자살시도자 치료비 지원사업",
+                Some(vec!["26410", "26350"]),
+                45,
+                "welfare",
+            ),
+            ("청년월세 지원", None, 92, "housing"),
+            ("국민취업지원제도", None, 100, "employment"),
+        ];
+        let listed: Vec<(f64, RecommendationItem, i16, &str)> = rows
+            .into_iter()
+            .map(|(title, districts, reach, field)| {
+                let mut p = program(
+                    title,
+                    districts.as_ref().map(|_| vec!["busan"]),
+                    (None, None),
+                );
+                p.region_districts = districts.map(|d| d.into_iter().map(String::from).collect());
+                let (fit, item) = evaluate_ranked(
+                    &p,
+                    None,
+                    &i,
+                    None,
+                    None,
+                    &unreserved(),
+                    Relevance {
+                        youth: true,
+                        youth_title: audience::youth_title(title),
+                        persona: false,
+                    },
+                    ReviewContext::none(Utc::now()),
+                )
+                .expect("listed");
+                (fit, item, reach, field)
+            })
+            .collect();
+        let first = |ranked: Vec<(f64, RecommendationItem)>| {
+            let mut ranked = ranked;
+            rank_items(&mut ranked, &HashSet::new(), false);
+            ranked
+                .iter()
+                .map(|(_, item)| item.title.clone())
+                .collect::<Vec<_>>()
+        };
+        let by_fit = first(
+            listed
+                .iter()
+                .map(|(fit, item, ..)| (*fit, item.clone()))
+                .collect(),
+        );
+        assert_eq!(
+            by_fit[0], "부산 청년층 자살시도자 치료비 지원사업",
+            "what the list did before"
+        );
+        let ranked = first(
+            listed
+                .iter()
+                .map(|(fit, item, reach, field)| {
+                    (ranking_score(*fit, Some(*reach), Some(field)), item.clone())
+                })
+                .collect(),
+        );
+        assert_eq!(
+            ranked,
+            [
+                "청년월세 지원",
+                "국민취업지원제도",
+                "부산 청년층 자살시도자 치료비 지원사업"
+            ]
+        );
+        // The card's score is the fit, whatever the usefulness.
+        for (fit, item, ..) in &listed {
+            assert_eq!(item.match_score, fit.round() as i32);
+        }
+    }
+
+    /// A row for a group the profile has not declared (a source's
+    /// `target_group` code, an unanswered group flag) ranks after the rows
+    /// open to the user as they are, however it scores; once the user
+    /// declares the group, it ranks by its score.
+    #[test]
+    fn a_row_for_an_undeclared_group_ranks_after_the_open_rows() {
+        let single_parent = json!({"all": [
+            {"field": "region_code", "op": "eq", "value": "busan"},
+            {"field": "target_group", "op": "in",
+             "value": ["single_parent_or_grandparent"], "severity": "label"}
+        ]});
+        let mut coded = passing_rule();
+        coded.rule_json = single_parent.clone();
+        coded.hard_filter_json = Some(single_parent);
+        let general = input("busan", None);
+        let reserved = program("한부모가족 아동양육비 지원", None, (None, None));
+        let open = program("생활 지원", None, (None, None));
+        let rank = |i: &ProfileInput, rule: &EligibilityRule, reserved_title: &str| {
+            let reserved = program(reserved_title, None, (None, None));
+            let mut items = vec![
+                // The reserved row scores far above the open one.
+                (
+                    90.0,
+                    evaluate(&reserved, None, i, None, Some(rule)).unwrap().1,
+                ),
+                (10.0, evaluate(&open, None, i, None, None).unwrap().1),
+            ];
+            rank_items(&mut items, &HashSet::new(), false);
+            items
+                .into_iter()
+                .map(|(_, item)| item.title)
+                .collect::<Vec<_>>()
+        };
+        let (_, item) = evaluate(&reserved, None, &general, None, Some(&coded)).unwrap();
+        assert!(condition_review::reserved_for_undeclared_group(
+            &item.remaining_checks
+        ));
+        assert_eq!(
+            rank(&general, &coded, &reserved.title),
+            ["생활 지원", "한부모가족 아동양육비 지원"]
+        );
+        // An unanswered group flag is the same; an answered one is not.
+        let flag = json!({"field": "has_disability", "op": "eq", "value": true});
+        let mut flagged = passing_rule();
+        flagged.rule_json = flag.clone();
+        flagged.hard_filter_json = Some(flag);
+        assert_eq!(
+            rank(&general, &flagged, "활동 지원"),
+            ["생활 지원", "활동 지원"]
+        );
+        let mut declared = input("busan", None);
+        declared.has_disability = Some(true);
+        assert_eq!(
+            rank(&declared, &flagged, "활동 지원"),
+            ["활동 지원", "생활 지원"]
+        );
     }
 
     #[test]
@@ -3459,8 +3653,8 @@ mod tests {
         let id = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,is_active,
-                 regions,deadline_at,application_start_at)
-             VALUES($1,'policy','manual',$2,'청년 생활 지원','active',true,ARRAY['busan'],
+                 regions,region_districts,deadline_at,application_start_at)
+             VALUES($1,'policy','manual',$2,'청년 생활 지원','active',true,ARRAY['busan'],'{}',
                  now()+interval '20 days', now()-interval '1 day')",
         )
         .bind(id)
@@ -3624,9 +3818,9 @@ mod tests {
             let get = |k: &str| columns.get(k).cloned().unwrap_or(Value::Null);
             sqlx::query(
                 "INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,is_active,
-                     regions,deadline_at,max_age,university_id,normalized_payload,raw_payload,application_start_at)
+                     regions,region_districts,deadline_at,max_age,university_id,normalized_payload,raw_payload,application_start_at)
                  VALUES($1,COALESCE($2,'policy'),COALESCE($3,'manual'),$4,COALESCE($5,'청년 생활 지원'),'active',true,
-                     $6,
+                     $6,'{}',
                      COALESCE($7::timestamptz, now()+interval '20 days'),$8,$9,$10,$11,
                      now() + make_interval(days => $12))",
             )
@@ -3892,8 +4086,8 @@ mod tests {
             async move {
                 sqlx::query_scalar::<_, Uuid>(
                     "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,
-                         regions,deadline_at,application_start_at,raw_payload)
-                     VALUES('policy','gov_benefits',$1,$2,'active',true,$3,now()+interval '40 days',
+                         regions,region_districts,deadline_at,application_start_at,raw_payload)
+                     VALUES('policy','gov_benefits',$1,$2,'active',true,$3,'{}',now()+interval '40 days',
                          now()+make_interval(days => $4),'{\"지원대상\": \"청년\", \"사용자구분\": \"개인\"}'::jsonb)
                      RETURNING id",
                 )

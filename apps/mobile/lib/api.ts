@@ -725,6 +725,8 @@ export const api = {
   getPrograms: (params?: {
     program_type?: string;
     region?: string;
+    /** With `region`: the viewer's 시·군·구 code; rows limited to other districts of that sido are left out. Older servers ignore it. */
+    district?: string;
     q?: string;
     status?: string;
     sort?: string;
@@ -854,7 +856,7 @@ export const api = {
     }),
 
   /** 기업혜택 chips: visible programmes per category (mazimi_core::corporate_categories) under the list's q/status/region; empty ones left out. */
-  getCorporateCategories: (filters: { q?: string; status?: string; region?: string; income_band?: string } = {}): Promise<CorporateCategoryCounts> => {
+  getCorporateCategories: (filters: { q?: string; status?: string; region?: string; district?: string; income_band?: string } = {}): Promise<CorporateCategoryCounts> => {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(filters)) if (value) query.set(key, value);
     const qs = query.toString();

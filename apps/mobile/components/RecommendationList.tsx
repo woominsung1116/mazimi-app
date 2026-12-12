@@ -16,6 +16,7 @@ import { useMemberAction } from "./MemberAction";
 import { GUEST_RECOMMEND_REASON } from "@/lib/displayCopy";
 import { useAuthStore } from "@/store/auth";
 import { cardStatus, verifiedSections } from "@/lib/verifiedSections";
+import { deadlineWeek } from "@/lib/deadline";
 
 const SORTS = [{ label: "추천 순", value: "rank" }, { label: "마감 빠른 순", value: "deadline" }];
 
@@ -41,12 +42,12 @@ export default function RecommendationList({ category, query: search }: { catego
   const sections = query.data ? verifiedSections(query.data, filtered) : null;
   const sectionEnabled = !!sections;
   // 34065:5283 count row: 조건 확인됨만 보기 keeps only rows the server verified (cardStatus "verified");
-  // 마감 빠른 순 orders by deadline, undated last. The recommended order keeps the sections.
+  // 마감 빠른 순 orders by the week of the deadline (this week, next week, …), undated last; within a week the server's recommended order stays (the sort is stable). The recommended order keeps the sections.
   const ranked = sections ? [...sections.verified, ...sections.needsCheck] : filtered;
   // Only offered while the server sorts verified rows; with the section off nothing is ever "verified".
   const onlyVerified = verifiedOnly && sectionEnabled;
   const shown = onlyVerified ? ranked.filter(item => cardStatus(item, sectionEnabled) === "verified") : ranked;
-  const items = sort === "deadline" ? [...shown].sort((a, b) => (a.deadline ? Date.parse(a.deadline) : Infinity) - (b.deadline ? Date.parse(b.deadline) : Infinity)) : shown;
+  const items = sort === "deadline" ? [...shown].sort((a, b) => { const [x, y] = [deadlineWeek(a.deadline), deadlineWeek(b.deadline)]; return x === y ? 0 : x < y ? -1 : 1; }) : shown;
   const sectionStart = new Map<string, string>();
   if (sections && sort === "rank" && !onlyVerified) {
     if (sections.verified[0]) sectionStart.set(sections.verified[0].program_id, `조건 확인됨 ${sections.verified.length}건`);

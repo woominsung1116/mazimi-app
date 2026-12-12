@@ -74,7 +74,7 @@ export default function ExploreScreen() {
   useEffect(() => { if (!school.showCampus && category === CAMPUS_TAB) setCategory(ALL_TAB); }, [school.showCampus, category]);
   useEffect(() => { const timer = setTimeout(() => { setQuery(search.trim()); }, 300); return () => clearTimeout(timer); }, [search]);
   const changeCategory = (value: CategoryTab) => { setCategory(value); setCorporateCategory(""); };
-  const filters = { ...tabQuery(activeCategory, categories !== false), q: query || undefined, status: status || undefined, income_band: incomeBand || undefined, region: localOnly ? profile?.region_code : undefined, corporate_category: chipQuery(corporateCategory, corporate, categories), sort, per_page: 20 };
+  const filters = { ...tabQuery(activeCategory, categories !== false), q: query || undefined, status: status || undefined, income_band: incomeBand || undefined, region: localOnly ? profile?.region_code : undefined, district: localOnly ? profile?.city_code || undefined : undefined, corporate_category: chipQuery(corporateCategory, corporate, categories), sort, per_page: 20 };
   // Keep a selected local filter closed while the profile is restoring.
   // Falling back to an unfiltered request would show other cities as "내 지역".
   // 필터나 검색어가 바뀌면 query key가 바뀌어 첫 페이지부터 다시 불러온다

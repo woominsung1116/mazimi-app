@@ -76,6 +76,24 @@ test("deadline_date (KST) wins over timestamps", () => {
   assert.equal(deadline.effectiveDeadline({ deadline_date: "bad", effective_deadline: "2026-11-30T14:59:59Z" }), "2026-11-30T14:59:59Z");
 });
 
+test("추천 목록 마감 빠른 순: by the week of the deadline, the recommended order inside a week, undated last", () => {
+  // NOW is 2026-10-23 KST: D-2, D-6 are this week; D-7 next week.
+  assert.deepEqual(["2026-10-25", "2026-10-29", "2026-10-30", "2026-11-13", null, "bad"].map(d => deadline.deadlineWeek(d, NOW)), [0, 0, 1, 3, Infinity, Infinity]);
+  assert.equal(deadline.deadlineWeek("2026-10-01", NOW), 0, "a passed deadline is not after the open ones");
+  const list = read("components/RecommendationList.tsx");
+  assert.match(list, /deadlineWeek\(a\.deadline\), deadlineWeek\(b\.deadline\)/);
+  assert.doesNotMatch(list, /Date\.parse\(a\.deadline\)/, "the exact date no longer overrides the recommended order inside a week");
+  // The recommended order of rows closing the same week survives the sort (Array.prototype.sort is stable).
+  const ranked = [{ id: "useful", deadline: "2026-10-28" }, { id: "narrow", deadline: "2026-10-24" }, { id: "later", deadline: "2026-11-05" }, { id: "rolling", deadline: null }, { id: "soon-low", deadline: "2026-10-23" }];
+  const sorted = [...ranked].sort((a, b) => { const [x, y] = [deadline.deadlineWeek(a.deadline, NOW), deadline.deadlineWeek(b.deadline, NOW)]; return x === y ? 0 : x < y ? -1 : 1; });
+  assert.deepEqual(sorted.map(r => r.id), ["useful", "narrow", "soon-low", "later", "rolling"]);
+});
+
+test("explore 내 지역: the list and the chip counts carry the saved 시·군·구 with the region", () => {
+  const explore = read("app/(tabs)/explore.tsx");
+  assert.match(explore, /region: localOnly \? profile\?\.region_code : undefined, district: localOnly \? profile\?\.city_code \|\| undefined : undefined/);
+});
+
 test("home cards never repeat a benefit 마감 임박 already shows", () => {
   const { notShown } = deadline;
   const items = ["a", "b", "c", "d", "e", "f"].map(program_id => ({ program_id }));

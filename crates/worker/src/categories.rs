@@ -165,6 +165,31 @@ pub async fn refresh_browse_scheduled(
     }
 }
 
+/// The reach percentiles the catalogue sorts and the recommendation ranking
+/// read ([`mazimi_core::usefulness::refresh_reach`]): one statement over the
+/// current catalogue, writing only rows whose percentile changed. Runs at
+/// worker start and hourly; the counts change only when a source is
+/// ingested. A failure is logged and the next tick retries; stored
+/// percentiles stay, and a row without one ranks in the middle.
+pub async fn refresh_reach_scheduled(
+    pool: &PgPool,
+) -> Option<mazimi_core::usefulness::ReachRefresh> {
+    let run = async {
+        let mut connection = pool.acquire().await?;
+        mazimi_core::usefulness::refresh_reach(&mut connection).await
+    };
+    match run.await {
+        Ok(summary) => Some(summary),
+        Err(error) => {
+            tracing::error!(
+                error = %crate::error_safety::persisted_error(&error),
+                "programme reach refresh failed; stored percentiles kept"
+            );
+            None
+        }
+    }
+}
+
 /// The browse-chip refresh at worker start, so the chips are not empty for
 /// the first five minutes after migration 20261026000301 adds the column.
 /// Guarded: when no 기업혜택 row lacks a chip (every start after the first)

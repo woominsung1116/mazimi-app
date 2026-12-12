@@ -879,7 +879,10 @@ mod tests {
         ages: (Option<i32>, Option<i32>),
     ) -> Program {
         let now = chrono::Utc::now();
+        // A regional fixture is collected as the whole sido.
+        let districts = regions.as_ref().map(|_| Vec::<String>::new());
         serde_json::from_value(json!({
+            "region_districts": districts,
             "id": uuid::Uuid::new_v4(), "program_type": program_type, "source_type": "manual",
             "source_id": null, "title": "property", "summary": null, "provider_name": null,
             "official_url": null, "program_status": "active", "application_start_at": null,

@@ -6,6 +6,7 @@ use axum::{
 use mazimi_core::categories::{self, Categories, CategoryRow};
 use mazimi_core::corporate_categories;
 use mazimi_core::models::Program;
+use mazimi_core::structural::DistrictFilter;
 use mazimi_core::youth_fit;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -33,11 +34,19 @@ pub struct ProgramQuery {
     pub brand_id: Option<Uuid>,
     /// Filter by region (matched against regions TEXT[])
     pub region: Option<String>,
+    /// With `region`: the viewer's 시·군·구 code. Rows limited to other
+    /// districts of that sido are left out
+    /// ([`mazimi_core::structural::DistrictFilter`]); sido-wide rows and rows
+    /// whose districts are unknown stay. A value that is no current
+    /// district of `region` filters nothing.
+    pub district: Option<String>,
     /// Filter by program_status: active | upcoming | open (anything else
     /// is a 400).
     pub status: Option<String>,
-    /// Sort order: deadline_asc (default) | deadline (rolling rows last) |
-    /// benefit_desc | relevance
+    /// Sort order: deadline_asc (default) | deadline (rolling rows last,
+    /// then by the week the row closes in) | benefit_desc | relevance.
+    /// Within a week of `deadline` and within an amount of `benefit_desc`
+    /// the more useful row is first ([`mazimi_core::usefulness`]).
     pub sort: Option<String>,
     /// Only rows whose deadline's Korean date is within this many days of
     /// today (D-0 … D-N, 0–31).
@@ -508,6 +517,7 @@ pub(crate) enum Bind {
     Static(&'static str),
     Uuid(Uuid),
     Int(i32),
+    Texts(Vec<String>),
 }
 
 /// Bind `binds` in order to a sqlx query (`query`, `query_as` or
@@ -521,6 +531,7 @@ macro_rules! bind_all {
                 Bind::Static(v) => q.bind(*v),
                 Bind::Uuid(v) => q.bind(*v),
                 Bind::Int(v) => q.bind(*v),
+                Bind::Texts(v) => q.bind(v.clone()),
             };
         }
         q
@@ -761,6 +772,26 @@ pub(crate) fn list_filter(
         conditions.push(format!(
             "(regions IS NULL OR cardinality(regions) = 0 OR ${p} = ANY(regions))"
         ));
+        // The viewer's 시·군·구: a row of this sido limited to other
+        // districts is not theirs (the structural district check fails).
+        let district = params
+            .district
+            .as_deref()
+            .and_then(|code| DistrictFilter::of(v, code));
+        if let Some(filter) = district {
+            let known = bind(Bind::Texts(DistrictFilter::known().to_vec()));
+            let sido = bind(Bind::Texts(filter.sido));
+            let near = bind(Bind::Texts(filter.near));
+            conditions.push(format!(
+                "NOT (${p} = ANY(regions) AND {})",
+                DistrictFilter::hidden_sql(
+                    "region_districts",
+                    &format!("${known}"),
+                    &format!("${sido}"),
+                    &format!("${near}")
+                )
+            ));
+        }
     }
     // status → program_status. `active` and `open` are rows open now: their
     // start has come, as on the default list (audit L2).
@@ -821,6 +852,35 @@ pub(crate) fn list_filter(
     })
 }
 
+/// `sort=benefit_desc`: the larger support amount first (a corporate offer
+/// states none); rows of one amount by usefulness, then the earlier
+/// deadline.
+static BENEFIT_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "(CASE WHEN program_type = 'corporate_benefit' THEN 0 ELSE COALESCE(benefit_amount_monthly, 0) + COALESCE(benefit_amount_semester, 0) END) DESC NULLS LAST, \
+         {usefulness} DESC, \
+         LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
+        usefulness = mazimi_core::usefulness::row_score_sql("programs")
+    )
+});
+
+/// `sort=deadline`: rolling (상시) rows last (no deadline, or always open);
+/// dated rows by the week they close in (days 0–6 from today in Korea, 7–13,
+/// …), rows of one week by usefulness, then the earlier deadline. So the
+/// order is still about deadlines, and what leads a week is what most
+/// people can use.
+static DEADLINE_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "(LEAST(deadline_at, application_end_at, benefit_valid_until) IS NULL OR program_status = 'always_open') ASC, \
+         ({deadline_date} - {today}) / 7 ASC NULLS LAST, \
+         {usefulness} DESC, \
+         LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
+        deadline_date = mazimi_core::deadline_date_sql(""),
+        today = mazimi_core::SEOUL_TODAY_SQL,
+        usefulness = mazimi_core::usefulness::row_score_sql("programs")
+    )
+});
+
 /// The relevance sort of a search bound at `$1`.
 static RELEVANCE_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
@@ -854,15 +914,10 @@ pub async fn list_programs(
     // "relevance" is only meaningful when a FTS query is present; fall back to
     // deadline_asc otherwise to keep results deterministic.
     let order_clause = match params.sort.as_deref() {
-        Some("benefit_desc") => {
-            "(CASE WHEN program_type = 'corporate_benefit' THEN 0 ELSE COALESCE(benefit_amount_monthly, 0) + COALESCE(benefit_amount_semester, 0) END) DESC NULLS LAST, LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC"
-        }
+        Some("benefit_desc") => &*BENEFIT_ORDER,
         // Title matches first; the word index only breaks ties.
         Some("relevance") if has_fts => &*RELEVANCE_ORDER,
-        // Rolling (상시) rows last: no deadline, or always open.
-        Some("deadline") => {
-            "(LEAST(deadline_at, application_end_at, benefit_valid_until) IS NULL OR program_status = 'always_open') ASC, LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC"
-        }
+        Some("deadline") => &*DEADLINE_ORDER,
         // deadline_asc is the default
         _ => "LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
     };

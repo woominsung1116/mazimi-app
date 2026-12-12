@@ -215,6 +215,12 @@ mod tests {
         } else {
             Value::Object(normalized)
         };
+        // A regional fixture is collected as the whole sido unless it lists
+        // its districts.
+        let districts = match (get("region_districts"), get("regions")) {
+            (Value::Null, Value::Array(_)) => json!([]),
+            (listed, _) => listed,
+        };
         serde_json::from_value(json!({
             "id": id, "program_type": get("program_type"), "source_type": "youth_center",
             "source_id": get("source_id"), "title": get("title").as_str().unwrap_or("검증 사업"), "summary": null,
@@ -224,7 +230,7 @@ mod tests {
             "benefit_amount_once": null, "region_scope": null, "school_scope": null, "tags": null,
             "raw_payload": null, "normalized_payload": normalized,
             "min_age": get("min_age"), "max_age": get("max_age"), "regions": get("regions"),
-            "region_districts": get("region_districts"), "deadline_at": null, "is_active": true,
+            "region_districts": districts, "deadline_at": null, "is_active": true,
             "last_synced_at": null, "created_at": now, "updated_at": now, "company_name": null,
             "company_logo_url": null, "benefit_category": null, "provider_kind": null,
             "application_steps": null, "application_method": null,

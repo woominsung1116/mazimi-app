@@ -594,6 +594,27 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    // Reach percentiles (migration 20261212000001): at start, spawned so
+    // startup never waits on it, then hourly. Ordering only.
+    let refresh_reach = |pool: sqlx::PgPool| async move {
+        if let Some(run) = mazimi_worker::categories::refresh_reach_scheduled(&pool).await {
+            if run.written > 0 || run.removed > 0 {
+                tracing::info!(
+                    written = run.written,
+                    removed = run.removed,
+                    "programme reach percentiles refreshed"
+                );
+            }
+        }
+    };
+    tokio::spawn(refresh_reach(pool.clone()));
+    sched
+        .add(Job::new_async("20 17 * * * *", {
+            let pool = pool.clone();
+            move |_uuid, _l| Box::pin(refresh_reach(pool.clone()))
+        })?)
+        .await?;
+
     // 기업혜택 browse chips (migration 20261026000301): the sweep for rows
     // the write paths did not store, the post-migration backfill and rule
     // changes. Every five minutes, never on the startup path.

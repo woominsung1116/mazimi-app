@@ -76,6 +76,7 @@ test("a chip the fresh counts no longer show is dropped", () => {
 test("counts share the list's search, status and region, nothing else", () => {
   assert.deepEqual(countFilters({ q: "스타벅스", status: "open", region: "busan", sort: "deadline", provider: "corporate", corporate_category: "food", per_page: 20 }), { q: "스타벅스", status: "open", region: "busan" });
   assert.deepEqual(countFilters({ status: "open", income_band: "51-75", sort: "deadline" }), { status: "open", income_band: "51-75" }, "소득 구간 narrows the counts like the list");
+  assert.deepEqual(countFilters({ region: "busan", district: "26410", sort: "deadline" }), { region: "busan", district: "26410" }, "시·군·구 narrows the counts like the list");
   assert.deepEqual(countFilters({ q: undefined, status: "", region: undefined }), {});
 });
 

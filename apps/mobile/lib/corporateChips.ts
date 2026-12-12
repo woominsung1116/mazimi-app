@@ -5,14 +5,15 @@ import type { CorporateCategoryCounts } from "./api";
 export interface CorporateChip { code: string; label: string; count: number }
 
 /** The list filters the counts must share so a chip's number is its list's total. */
-export interface ChipFilters { q?: string; status?: string; region?: string; income_band?: string }
+export interface ChipFilters { q?: string; status?: string; region?: string; district?: string; income_band?: string }
 
-/** Same q, status, region and 소득 구간 as the list; the counts endpoint keeps to the corporate tab itself. */
+/** Same q, status, region (with its 시·군·구) and 소득 구간 as the list; the counts endpoint keeps to the corporate tab itself. */
 export function countFilters(filters: ChipFilters): ChipFilters {
   const out: ChipFilters = {};
   if (filters.q) out.q = filters.q;
   if (filters.status) out.status = filters.status;
   if (filters.region) out.region = filters.region;
+  if (filters.district) out.district = filters.district;
   if (filters.income_band) out.income_band = filters.income_band;
   return out;
 }
