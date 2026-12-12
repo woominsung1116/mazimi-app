@@ -415,6 +415,42 @@ pub fn gate_of(outcome: &str) -> &'static str {
     }
 }
 
+/// A decision row aliased `d` that refused its page: for what the page
+/// states (a reader, the ending scan, the dedup gate, the display check, a
+/// publish the page failed) or for what we may read (a policy refusal).
+/// Only a live decision
+/// counts: a shadow run refuses nothing it would have published. The one
+/// list the exit rule of held programmes reads
+/// ([`super::alt_sources::select_unrestorable`]).
+pub const REFUSED_DECISION_SQL: &str =
+    "(d.mode = 'live' AND NOT (d.outcome = 'domain_paused') AND (
+    d.gate IN ('reader_a', 'reader_b', 'ending_scan', 'dedup', 'display', 'policy')
+    OR (d.gate = 'publish' AND d.outcome IN ('post_check_failed', 'publish_refused'))))";
+
+/// A decision row aliased `d` that is neither a refusal nor a step
+/// forward: the attempt waits for a transient failure to pass, a paused
+/// domain to open, or the next run's publish cap.
+pub const WAITING_DECISION_SQL: &str =
+    "(d.gate = 'transient' OR d.outcome IN ('domain_paused', 'publish_cap'))";
+
+/// A decision row aliased `d` whose page passed every gate: published,
+/// waiting a day for its second sighting, or what a shadow run would
+/// publish.
+pub const PASSED_DECISION_SQL: &str = "(d.gate IN ('publish', 'stability')
+    AND d.outcome NOT IN ('post_check_failed', 'publish_refused'))";
+
+/// Whether intake publishes: its switch is live and so is the evidence
+/// job. A seeded run publishes its reviewed seeds only, so it is not live
+/// for a source another job hands it.
+pub fn live_enabled() -> bool {
+    let Ok(mode) = parse_mode(&std::env::var(MODE_FLAG).unwrap_or_default()) else {
+        return false;
+    };
+    super::Flags::from_env().is_ok_and(|flags| {
+        flags.verify_enabled && effective_mode(mode, flags.verify_mode) == Mode::Live
+    })
+}
+
 // ── the job ───────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, FromRow)]

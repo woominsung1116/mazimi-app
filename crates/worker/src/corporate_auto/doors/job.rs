@@ -908,6 +908,7 @@ async fn membership_scopes(
     let rows: Vec<(Uuid, Uuid, String, Vec<String>)> = sqlx::query_as(&format!(
         "SELECT DISTINCT m.candidate_id, b.id, b.name, {BRAND_NAMES_SQL}
          FROM benefit_source_candidates c
+         JOIN benefit_source_domains d ON d.id = c.domain_id
          JOIN program_source_monitors m ON m.candidate_id = c.id
          JOIN programs p ON p.id = m.program_id
          JOIN program_brands pb ON pb.program_id = p.id
@@ -915,13 +916,23 @@ async fn membership_scopes(
          WHERE c.id = ANY($1) AND c.read_scope = 'membership'
            AND m.verification_state <> 'retired'
            AND p.program_type = 'corporate_benefit' AND p.retirement_reason IS NULL
-         ORDER BY m.candidate_id, b.id"
+           -- A membership is read from its brand's own domain only.
+           AND {owner}
+         ORDER BY m.candidate_id, b.id",
+        owner = BRAND_OWNS_DOMAIN_SQL,
     ))
     .bind(candidates)
     .fetch_all(pool)
     .await?;
     membership_scopes_from(pool, rows).await
 }
+
+/// Domain `d` is brand `b`'s own: registered to it, or shared with it
+/// (`benefit_source_domain_brands`). A group's newsroom or an issuer's hub
+/// that merely mentions the brand is not.
+pub(crate) const BRAND_OWNS_DOMAIN_SQL: &str = "(d.brand_id = b.id
+    OR EXISTS (SELECT 1 FROM benefit_source_domain_brands owner_link
+               WHERE owner_link.domain_id = d.id AND owner_link.brand_id = b.id))";
 
 /// Every name of brand `b`: its own and its discovery target's.
 const BRAND_NAMES_SQL: &str = "ARRAY[b.name] || COALESCE((SELECT array_agg(DISTINCT name)

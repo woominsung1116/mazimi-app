@@ -1474,11 +1474,14 @@ pub(crate) async fn run_with_publish(
     Ok(summary)
 }
 
-/// `reextract_reason` of a held source with several programmes: no
-/// automatic exit, the door lifecycle or a person settles it.
+/// `reextract_reason` of a held source with several programmes: rereading
+/// cannot bring them back, so the door lifecycle settles a door's, and the
+/// exit rule of held programmes retires the others after its deadline
+/// ([`super::alt_sources::select_unrestorable`]).
 pub(crate) const MULTI_OFFER_SOURCE: &str = "multi_offer_source";
 /// `reextract_reason` of a held source that rereading republished
-/// [`VOLATILE_REPUBLISHES`] times in 30 days: it is not queued again.
+/// [`VOLATILE_REPUBLISHES`] times in 30 days: it is not queued again, and
+/// the exit rule of held programmes retires it after its deadline.
 pub(crate) const VOLATILE_PAGE: &str = "volatile_page";
 /// Republishes in 30 days after which a held source is volatile.
 pub(crate) const VOLATILE_REPUBLISHES: i64 = 3;

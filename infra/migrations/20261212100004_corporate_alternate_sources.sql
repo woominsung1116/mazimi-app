@@ -127,7 +127,8 @@ COMMENT ON COLUMN benefit_source_candidates.read_scope IS
 
 -- The sources of points-membership programmes no reader has read yet: a
 -- person's review is all they rest on, and the student/youth reader can
--- never read them. One rule over the rows, no brand named.
+-- never read them, on a domain that belongs to one of the programme's
+-- brands. One rule over the rows, no brand named.
 UPDATE benefit_source_candidates c
 SET read_scope = 'membership', updated_at = now()
 WHERE c.read_scope IS NULL
@@ -136,7 +137,15 @@ WHERE c.read_scope IS NULL
       WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'
         AND m.verification_mode = 'human'
         AND p.program_type = 'corporate_benefit' AND p.retirement_reason IS NULL
-        AND p.benefit_category = 'membership')
+        AND p.benefit_category = 'membership'
+        -- A membership is read from its brand's own domain only.
+        AND EXISTS (
+            SELECT 1 FROM benefit_source_domains d
+            JOIN program_brands pb ON pb.program_id = p.id
+            WHERE d.id = c.domain_id
+              AND (d.brand_id = pb.brand_id
+                   OR EXISTS (SELECT 1 FROM benefit_source_domain_brands db
+                              WHERE db.domain_id = d.id AND db.brand_id = pb.brand_id))))
   AND NOT EXISTS (
       SELECT 1 FROM program_source_monitors m JOIN programs p ON p.id = m.program_id
       WHERE m.candidate_id = c.id AND m.verification_state <> 'retired'

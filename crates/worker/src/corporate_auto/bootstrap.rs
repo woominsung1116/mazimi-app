@@ -133,6 +133,27 @@ pub struct MembershipBrand {
 }
 
 impl MembershipScope {
+    /// This scope for a page of a domain that belongs to `owners` only
+    /// (code review MEDIUM-2: a membership is read from its brand's own
+    /// domain). A brand of the scope that does not own the domain becomes
+    /// another brand: a line that names it binds to nobody. `None` when no
+    /// brand of the scope owns the domain.
+    pub(crate) fn owned_by(&self, owners: &[uuid::Uuid]) -> Option<Self> {
+        let (brands, rest): (Vec<_>, Vec<_>) = self
+            .brands
+            .iter()
+            .cloned()
+            .partition(|brand| owners.contains(&brand.brand_id));
+        if brands.is_empty() {
+            return None;
+        }
+        let mut others = self.others.clone();
+        others.extend(rest.into_iter().flat_map(|brand| brand.names));
+        others.sort();
+        others.dedup();
+        Some(Self { brands, others })
+    }
+
     /// The scope's brands first, then every other known name as a brand
     /// of its own (nil id): one registry, so names bind by one rule
     /// ([`super::doors::registry::Registry::brands_in`]).

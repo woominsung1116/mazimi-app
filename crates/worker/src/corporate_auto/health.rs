@@ -59,17 +59,22 @@ pub const REREAD_CYCLE_DECISIONS: i64 = 3;
 /// - `record_failed_24h`: intake decisions that could not be saved;
 /// - `no_path`: held programmes on neither schedule;
 /// - `cycling`: queued held sources whose last [`REREAD_CYCLE_DECISIONS`]
-///   intake decisions were all refusals (read, never restored).
+///   intake decisions were all refusals (read, never restored);
+/// - `no_exit`: held sources rereading cannot republish
+///   ([`super::evidence::MULTI_OFFER_SOURCE`], [`super::evidence::VOLATILE_PAGE`]):
+///   they wait for the exit rule of held programmes
+///   (`alt_sources::select_unrestorable`) and count until it retires them.
 ///
-/// `stalled + record_failed_24h + no_path + cycling > 0`, or an oldest
+/// `stalled + record_failed_24h + no_path + cycling + no_exit > 0`, or an oldest
 /// request older than [`REREAD_OLDEST_ALERT_HOURS`], raises
 /// `reread_stalled`: a queue that keeps cycling without restoring anything
 /// is as stuck as one that stopped.
 pub async fn reread_queue(pool: &PgPool) -> Result<Value> {
-    let (held, pending, oldest, record_failed, no_path, cycling): (
+    let (held, pending, oldest, record_failed, no_path, cycling, no_exit): (
         i64,
         i64,
         Option<f64>,
+        i64,
         i64,
         i64,
         i64,
@@ -101,10 +106,14 @@ pub async fn reread_queue(pool: &PgPool) -> Result<Value> {
                   AND (SELECT count(*) FILTER (WHERE last.outcome NOT IN ('published', 'awaiting_stability'))
                        FROM (SELECT d.outcome FROM corporate_intake_decisions d
                              WHERE d.candidate_id = t.candidate_id AND d.decided_at >= t.reextract_requested_at
-                             ORDER BY d.decided_at DESC, d.id DESC LIMIT $2) last) >= $2)",
+                             ORDER BY d.decided_at DESC, d.id DESC LIMIT $2) last) >= $2),
+               (SELECT count(*) FROM corporate_evidence_targets t
+                WHERE t.reextract_reason = ANY($3)
+                  AND t.candidate_id IN (SELECT candidate_id FROM held))",
         )
         .bind(super::intake::RECORD_FAILED)
         .bind(REREAD_CYCLE_DECISIONS)
+        .bind([super::evidence::MULTI_OFFER_SOURCE, super::evidence::VOLATILE_PAGE].as_slice())
         .fetch_one(pool)
         .await?;
     let stalled =
@@ -113,7 +122,7 @@ pub async fn reread_queue(pool: &PgPool) -> Result<Value> {
     Ok(json!({
         "held": held, "pending": pending, "oldest_pending_hours": oldest,
         "stalled": stalled, "record_failed_24h": record_failed, "no_path": no_path,
-        "cycling": cycling,
+        "cycling": cycling, "no_exit": no_exit,
     }))
 }
 
@@ -470,6 +479,7 @@ pub async fn collect(pool: &PgPool) -> Result<Value> {
         },
         "reader_backlog": reader_backlog.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "reread_queue": reread_queue(pool).await?,
+        "alt_sources": super::alt_sources::health_block(pool).await?,
         "open_source_events": open_source_events,
         "weekly_audit": weekly_audit,
         "doors": doors,
@@ -512,6 +522,9 @@ pub struct Alerts {
     pub section_changed_same_text: Option<i64>,
     /// Held offers whose way back is stalled or missing ([`reread_queue`]).
     pub reread_stalled: Option<i64>,
+    /// Closed offers the alternate-source job should have moved or retired
+    /// and did not ([`super::alt_sources::stalled`]).
+    pub alt_sources_stalled: Option<i64>,
 }
 
 /// Threshold evaluation. Pure; `previous` is yesterday's metrics.
@@ -571,12 +584,19 @@ pub fn evaluate(today: &Value, previous: Option<&Value>, census_enabled: bool) -
         .as_f64()
         .is_some_and(|hours| hours > REREAD_OLDEST_ALERT_HOURS);
     alerts.reread_stalled = positive(&json!(
-        ["stalled", "record_failed_24h", "no_path", "cycling"]
-            .iter()
-            .map(|key| queue[*key].as_i64().unwrap_or(0))
-            .sum::<i64>()
+        [
+            "stalled",
+            "record_failed_24h",
+            "no_path",
+            "cycling",
+            "no_exit"
+        ]
+        .iter()
+        .map(|key| queue[*key].as_i64().unwrap_or(0))
+        .sum::<i64>()
             + i64::from(old_request)
     ));
+    alerts.alt_sources_stalled = super::alt_sources::stalled(&today["alt_sources"]);
     let redesigned: Vec<String> = today["resilience_24h"]["redesign_suspected"]
         .as_array()
         .into_iter()
@@ -681,6 +701,7 @@ pub async fn run_daily(pool: &PgPool, census_enabled: bool) -> Result<Alerts> {
         "human_corporate_overdue_shown": alerts.human_corporate_overdue_shown,
         "section_changed_same_text": alerts.section_changed_same_text,
         "reread_stalled": alerts.reread_stalled,
+        "alt_sources_stalled": alerts.alt_sources_stalled,
     });
     sqlx::query(
         "INSERT INTO corporate_pipeline_daily (day, metrics) VALUES ($1, $2)
@@ -830,6 +851,15 @@ pub async fn run_daily(pool: &PgPool, census_enabled: bool) -> Result<Alerts> {
         Severity::Warning,
         "Held corporate offers have no running way back: a re-read is stalled, failed to save, or on no schedule",
         today["reread_queue"].clone(),
+    )
+    .await?;
+    raise(
+        pool,
+        "alt_sources_stalled",
+        alerts.alt_sources_stalled.is_some(),
+        Severity::Warning,
+        "Closed corporate offers are neither moved to another official page nor retired: the alternate-source job is behind, lowered to shadow, or cannot prove a source closed",
+        today["alt_sources"].clone(),
     )
     .await?;
     Ok(alerts)

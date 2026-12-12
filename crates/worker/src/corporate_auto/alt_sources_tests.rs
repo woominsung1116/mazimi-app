@@ -331,6 +331,11 @@ async fn world(
 }
 
 async fn round(pool: &PgPool, w: &World, mode: Mode) -> Summary {
+    round_with(pool, w, mode, true).await
+}
+
+/// One run for the world's programme; `intake_live`: intake publishes.
+async fn round_with(pool: &PgPool, w: &World, mode: Mode, intake_live: bool) -> Summary {
     sqlx::query(
         "UPDATE corporate_alternate_searches SET next_round_at = now() WHERE program_id = $1",
     )
@@ -341,7 +346,7 @@ async fn round(pool: &PgPool, w: &World, mode: Mode) -> Summary {
     let http = LoopbackHttp::new(UA);
     run_with(
         pool,
-        mode,
+        Switches { mode, intake_live },
         false,
         &http,
         Some(vec![w.program]),
@@ -1022,6 +1027,15 @@ async fn an_unread_membership_moves_to_a_page_that_states_it_and_intake_gives_it
             .await
             .unwrap();
     assert_eq!(read_scope.as_deref(), Some("membership"));
+    // On intake's schedule from the switch on (architecture review L1).
+    let scheduled: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM corporate_intake_state WHERE candidate_id = $1 AND next_attempt_at <= now()",
+    )
+    .bind(new_candidate)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(scheduled, 1);
     // Still hidden, still a person's source, no fact yet.
     assert_eq!(
         state(&pool, &w).await,
@@ -1217,7 +1231,10 @@ async fn a_moved_membership_intake_keeps_refusing_is_retired_with_the_reason() {
         async move {
             run_with(
                 &pool,
-                mode,
+                Switches {
+                    mode,
+                    intake_live: true,
+                },
                 false,
                 http,
                 Some(vec![program]),
@@ -1229,8 +1246,10 @@ async fn a_moved_membership_intake_keeps_refusing_is_retired_with_the_reason() {
             .outcomes
         }
     };
-    // The move itself is three weeks old.
+    // The move itself, and the hold it left, are three weeks old.
     sqlx::query("UPDATE corporate_alternate_searches SET settled_at = now() - interval '22 days' WHERE program_id = $1")
+        .bind(w.program).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE program_source_holds SET created_at = now() - interval '22 days' WHERE program_id = $1 AND resolved_at IS NULL")
         .bind(w.program).execute(&pool).await.unwrap();
     assert_eq!(refuse(14).await, "no_membership_offer");
     assert_eq!(refuse(7).await, "no_membership_offer");
@@ -1260,7 +1279,7 @@ async fn a_moved_membership_intake_keeps_refusing_is_retired_with_the_reason() {
     )
     .bind(w.program).bind(new_candidate).fetch_one(&pool).await.unwrap();
     assert!(
-        note.contains("intake refused that page on 3 days, last as no_membership_offer"),
+        note.contains("on 3 days, last as no_membership_offer"),
         "{note}"
     );
     assert_eq!(search_row(&pool, &w).await.0, "retired");
@@ -1501,4 +1520,717 @@ async fn an_opt_out_that_covers_a_sitemap_path_stops_that_fetch() {
             .is_empty()
     );
     assert_eq!(site.hits.lock().unwrap().len(), before);
+}
+
+// ── the review batch of 12-12: exits of held programmes, health ───────────
+
+/// One intake decision on `candidate`, made `days_ago` days ago.
+async fn decide(
+    pool: &PgPool,
+    candidate: Uuid,
+    mode: &str,
+    gate: &str,
+    outcome: &str,
+    days_ago: f64,
+) {
+    sqlx::query(
+        "INSERT INTO corporate_intake_decisions (mode, candidate_id, outcome, gate, decided_at)
+         VALUES ($1, $2, $3, $4, now() - make_interval(secs => $5))",
+    )
+    .bind(mode)
+    .bind(candidate)
+    .bind(outcome)
+    .bind(gate)
+    .bind(days_ago * 86_400.0)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// The world's programme held by the evidence job instead of a closed
+/// source: its hold is `evidence_failed`, `days` old.
+async fn held_by_evidence(pool: &PgPool, w: &World, days: i32) {
+    sqlx::query(
+        "UPDATE program_source_holds SET hold_reason = 'evidence_failed',
+                created_at = now() - make_interval(days => $2)
+         WHERE program_id = $1 AND resolved_at IS NULL",
+    )
+    .bind(w.program)
+    .bind(days)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn hold_note(pool: &PgPool, w: &World) -> String {
+    sqlx::query_scalar(
+        "SELECT resolution_note FROM program_source_holds WHERE program_id = $1 ORDER BY resolved_at DESC LIMIT 1",
+    )
+    .bind(w.program)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Architecture review H1: a source on a domain our own policy withdrew is
+/// never rated by the census again. It counts as closed, so the programme
+/// is searched and retired instead of waiting for a verdict for good; and
+/// the health row counts a programme never proven closed.
+#[tokio::test]
+async fn a_source_on_a_domain_our_policy_withdrew_counts_as_closed() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let unproven = |block: serde_json::Value| block["not_proven_closed_overdue"].as_i64().unwrap();
+    let before = unproven(health_block(&pool).await.unwrap());
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    // No census verdict at all, closed for 61 days.
+    let w = world(&pool, &closed_base, &open_base, false, 61, None).await;
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "not_proven_closed"
+    );
+    let block = health_block(&pool).await.unwrap();
+    assert_eq!(unproven(block.clone()), before + 1);
+    let mut live = block;
+    live["configured_mode"] = "live".into();
+    live["effective_mode"] = "live".into();
+    assert!(stalled(&live).is_some(), "{live}");
+
+    sqlx::query("UPDATE benefit_source_domains SET collection_mode = 'blocked' WHERE id = $1")
+        .bind(w.closed_domain)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    }
+    assert_eq!(unproven(health_block(&pool).await.unwrap()), before);
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "retired");
+    assert_eq!(state(&pool, &w).await.1.as_deref(), Some(RETIREMENT_REASON));
+    cleanup(&pool, &w).await;
+}
+
+/// Architecture review H2 with code review HIGH-4: one exit rule for every
+/// held programme. Intake refusing the source on three days, the first two
+/// weeks ago, retires it with the reason; what a shadow run decides, a
+/// paused domain, a publish cap and a transient failure are no refusals,
+/// and a page that passes again stops the count.
+#[tokio::test]
+async fn a_held_programme_intake_keeps_refusing_is_retired_and_a_wait_is_no_refusal() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(&pool, &closed_base, &open_base, true, 20, None).await;
+    held_by_evidence(&pool, &w, 20).await;
+    let run = |mode: Mode| {
+        let pool = pool.clone();
+        let w = &w;
+        async move { round(&pool, w, mode).await.outcomes }
+    };
+    // Three days of an intake in shadow, and three days of waits.
+    for days in [15.0, 7.0, 0.5] {
+        decide(
+            &pool,
+            w.closed_candidate,
+            "shadow",
+            "publish",
+            "would_publish",
+            days,
+        )
+        .await;
+        decide(
+            &pool,
+            w.closed_candidate,
+            "shadow",
+            "reader_a",
+            "offer_ended",
+            days,
+        )
+        .await;
+        decide(
+            &pool,
+            w.closed_candidate,
+            "live",
+            "policy",
+            "domain_paused",
+            days,
+        )
+        .await;
+        decide(
+            &pool,
+            w.closed_candidate,
+            "live",
+            "publish",
+            "publish_cap",
+            days,
+        )
+        .await;
+        decide(
+            &pool,
+            w.closed_candidate,
+            "live",
+            "transient",
+            "page_unreachable",
+            days,
+        )
+        .await;
+    }
+    assert!(run(Mode::Live).await.is_empty());
+
+    // Live refusals: two days are not enough.
+    decide(
+        &pool,
+        w.closed_candidate,
+        "live",
+        "reader_a",
+        "offer_ended",
+        15.0,
+    )
+    .await;
+    decide(
+        &pool,
+        w.closed_candidate,
+        "live",
+        "reader_a",
+        "offer_ended",
+        7.0,
+    )
+    .await;
+    assert!(run(Mode::Live).await.is_empty());
+    decide(
+        &pool,
+        w.closed_candidate,
+        "live",
+        "ending_scan",
+        "offer_ended_scan",
+        0.2,
+    )
+    .await;
+    assert_eq!(
+        run(Mode::Shadow).await,
+        BTreeMap::from([("would_retire", 1)])
+    );
+    assert_eq!(state(&pool, &w).await.1, None);
+    // The page passed every gate since: not refused any more.
+    decide(
+        &pool,
+        w.closed_candidate,
+        "live",
+        "stability",
+        "awaiting_stability",
+        0.1,
+    )
+    .await;
+    assert!(run(Mode::Live).await.is_empty());
+    sqlx::query("UPDATE corporate_intake_decisions SET decided_at = now() - interval '30 days' WHERE candidate_id = $1 AND outcome = 'awaiting_stability'")
+        .bind(w.closed_candidate).execute(&pool).await.unwrap();
+
+    assert_eq!(run(Mode::Live).await, BTreeMap::from([("retired", 1)]));
+    assert_eq!(
+        state(&pool, &w).await,
+        (false, Some(RETIREMENT_REASON.into()), vec![], vec![])
+    );
+    let note = hold_note(&pool, &w).await;
+    assert!(
+        note.contains("intake refused its source")
+            && note.contains("on 3 days, last as offer_ended_scan"),
+        "{note}"
+    );
+    assert_eq!(search_row(&pool, &w).await.0, "retired");
+    assert!(run(Mode::Live).await.is_empty());
+    cleanup(&pool, &w).await;
+}
+
+/// Architecture review H2: a held source rereading cannot republish (several
+/// programmes on it, or a page that flaps) had no exit but a person. It
+/// counts in the health row's stalled way back and is retired once its
+/// hold is thirty days old.
+#[tokio::test]
+async fn a_source_rereading_cannot_republish_is_retired_after_its_deadline() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let no_exit = |queue: serde_json::Value| queue["no_exit"].as_i64().unwrap();
+    let before = no_exit(
+        crate::corporate_auto::health::reread_queue(&pool)
+            .await
+            .unwrap(),
+    );
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(&pool, &closed_base, &open_base, true, 29, None).await;
+    held_by_evidence(&pool, &w, 29).await;
+    sqlx::query(
+        "INSERT INTO corporate_evidence_targets (candidate_id, reextract_reason) VALUES ($1, $2)
+         ON CONFLICT (candidate_id) DO UPDATE SET reextract_reason = EXCLUDED.reextract_reason",
+    )
+    .bind(w.closed_candidate)
+    .bind(evidence::MULTI_OFFER_SOURCE)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let queue = crate::corporate_auto::health::reread_queue(&pool)
+        .await
+        .unwrap();
+    assert_eq!(no_exit(queue.clone()), before + 1);
+    assert!(crate::corporate_auto::health::evaluate(
+        &serde_json::json!({ "reread_queue": queue }),
+        None,
+        false
+    )
+    .reread_stalled
+    .is_some());
+
+    // Twenty-nine days: it waits.
+    assert!(round(&pool, &w, Mode::Live).await.outcomes.is_empty());
+    held_by_evidence(&pool, &w, 31).await;
+    assert_eq!(
+        round(&pool, &w, Mode::Shadow).await.outcomes,
+        BTreeMap::from([("would_retire", 1)])
+    );
+    assert_eq!(
+        round(&pool, &w, Mode::Live).await.outcomes,
+        BTreeMap::from([("retired", 1)])
+    );
+    assert_eq!(state(&pool, &w).await.1.as_deref(), Some(RETIREMENT_REASON));
+    let note = hold_note(&pool, &w).await;
+    assert!(
+        note.contains("rereading cannot republish (multi_offer_source)"),
+        "{note}"
+    );
+    assert_eq!(
+        no_exit(
+            crate::corporate_auto::health::reread_queue(&pool)
+                .await
+                .unwrap()
+        ),
+        before
+    );
+    cleanup(&pool, &w).await;
+}
+
+/// Code review HIGH-4 and MEDIUM-3: a membership is moved only while
+/// intake publishes; moved and never shown again in thirty days, with no
+/// decision at all, it is retired with the reason, again only while
+/// intake publishes and only if no read passed the page since.
+#[tokio::test]
+async fn a_moved_membership_never_shown_again_is_retired_only_while_intake_publishes() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let adopted_hidden = |block: serde_json::Value| block["adopted_hidden"].as_i64().unwrap();
+    let before = adopted_hidden(health_block(&pool).await.unwrap());
+    let (_closed, closed_base, open, open_base) = two_hosts(page("<p>준비 중입니다.</p>")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        false,
+        5,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    let brand: String = sqlx::query_scalar("SELECT name FROM brands WHERE id = $1")
+        .bind(w.brand)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE programs SET benefit_category = 'membership' WHERE id = $1")
+        .bind(w.program)
+        .execute(&pool)
+        .await
+        .unwrap();
+    open.html(
+        "/membership/student",
+        page(&format!("<section><h2>멤버십 포인트 안내</h2><p>{brand} 매장에서 결제 금액의 0.5%가 포인트로 적립됩니다.</p></section>")),
+    );
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "alternate_sighted"
+    );
+    sqlx::query("UPDATE corporate_alternate_pages SET matched_since = now() - interval '25 hours' WHERE program_id = $1 AND outcome = 'match'")
+        .bind(w.program).execute(&pool).await.unwrap();
+    // Intake in shadow would never read the new page into an offer.
+    assert_eq!(
+        only(&round_with(&pool, &w, Mode::Live, false).await),
+        "would_switch"
+    );
+    assert_eq!(state(&pool, &w).await.3, vec!["access_revoked".to_string()]);
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "switched");
+    assert_eq!(
+        adopted_hidden(health_block(&pool).await.unwrap()),
+        before + 1
+    );
+    let new_candidate: Uuid =
+        sqlx::query_scalar("SELECT id FROM benefit_source_candidates WHERE url = $1")
+            .bind(format!("{open_base}/membership/student"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+
+    // Thirty-one days later, no decision at all.
+    sqlx::query("UPDATE corporate_alternate_searches SET settled_at = now() - interval '31 days' WHERE program_id = $1")
+        .bind(w.program).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE program_source_holds SET created_at = now() - interval '31 days' WHERE program_id = $1 AND resolved_at IS NULL")
+        .bind(w.program).execute(&pool).await.unwrap();
+    assert!(round_with(&pool, &w, Mode::Live, false)
+        .await
+        .outcomes
+        .is_empty());
+    // A shadow intake that would publish it: the page is fine.
+    decide(
+        &pool,
+        new_candidate,
+        "shadow",
+        "publish",
+        "would_publish",
+        1.0,
+    )
+    .await;
+    assert!(round(&pool, &w, Mode::Live).await.outcomes.is_empty());
+    sqlx::query("UPDATE corporate_intake_decisions SET decided_at = now() - interval '40 days' WHERE candidate_id = $1")
+        .bind(new_candidate).execute(&pool).await.unwrap();
+    assert_eq!(
+        round(&pool, &w, Mode::Live).await.outcomes,
+        BTreeMap::from([("retired", 1)])
+    );
+    assert_eq!(state(&pool, &w).await.1.as_deref(), Some(RETIREMENT_REASON));
+    let note = hold_note(&pool, &w).await;
+    assert!(note.contains("not shown again since"), "{note}");
+    assert_eq!(adopted_hidden(health_block(&pool).await.unwrap()), before);
+    cleanup(&pool, &w).await;
+}
+
+const LIVE: Switches = Switches {
+    mode: Mode::Live,
+    intake_live: true,
+};
+
+fn blocked_row(w: &World, days: i64, rounds: i32) -> Blocked {
+    Blocked {
+        program_id: w.program,
+        blocked_since: Utc::now() - Duration::days(days),
+        sources_closed: true,
+        evidence_owned: true,
+        unread_membership: false,
+        rounds,
+        source_urls: vec![w.closed_url.clone()],
+    }
+}
+
+/// Architecture review M2: a switch the page refuses (a person rejected it
+/// between the read and the switch) is written down as a page that did not
+/// match, and the round goes on to the exit left instead of ending as
+/// "no alternate" for good.
+#[tokio::test]
+async fn a_refused_switch_is_written_down_and_the_round_goes_on_to_retirement() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        40,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    let student = format!("{open_base}/membership/student");
+    let read = PageRead {
+        program_id: w.program,
+        domain_id: w.open_domain,
+        url: student.clone(),
+        via: "link",
+        outcome: "match",
+        detail: String::new(),
+        membership: false,
+    };
+    let programme = blocked_row(&w, 40, 3);
+    assert_eq!(
+        settle(&pool, LIVE, &programme, &[&read]).await.unwrap(),
+        Outcome::Sighted
+    );
+    sqlx::query("UPDATE corporate_alternate_pages SET matched_since = now() - interval '25 hours' WHERE program_id = $1")
+        .bind(w.program).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO benefit_source_candidates (domain_id, url, canonical_url, discovered_via, status, candidate_kind) VALUES ($1, $2, $2, 'manual', 'rejected', 'detail')")
+        .bind(w.open_domain).bind(&student).execute(&pool).await.unwrap();
+    assert_eq!(
+        settle(&pool, LIVE, &programme, &[&read]).await.unwrap(),
+        Outcome::Retired
+    );
+    let page_row: (String, Option<String>) = sqlx::query_as(
+        "SELECT outcome, detail FROM corporate_alternate_pages WHERE program_id = $1",
+    )
+    .bind(w.program)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(page_row, ("no_match".into(), Some("page_rejected".into())));
+    assert_eq!(state(&pool, &w).await.1.as_deref(), Some(RETIREMENT_REASON));
+    assert!(hold_note(&pool, &w).await.contains("page_rejected"));
+    cleanup(&pool, &w).await;
+}
+
+/// Architecture review M1: the round asks again under the programme's lock.
+/// A hold another flow lifted meanwhile ends the round for that programme
+/// with nothing written; the switch itself refuses the same way.
+#[tokio::test]
+async fn a_programme_that_changed_under_the_round_is_left_alone() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        40,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    // Selected as closed for 40 days and 3 rounds, then the hold is lifted.
+    let programme = blocked_row(&w, 40, 3);
+    sqlx::query("UPDATE program_source_holds SET resolved_at = now(), resolution = 'program_updated' WHERE program_id = $1")
+        .bind(w.program).execute(&pool).await.unwrap();
+    assert_eq!(
+        settle(&pool, LIVE, &programme, &[]).await.unwrap(),
+        Outcome::Changed
+    );
+    let read = PageRead {
+        program_id: w.program,
+        domain_id: w.open_domain,
+        url: format!("{open_base}/membership/student"),
+        via: "link",
+        outcome: "match",
+        detail: String::new(),
+        membership: false,
+    };
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(
+        switch_source(&mut tx, w.program, &read).await.unwrap(),
+        Err("programme_changed")
+    );
+    tx.commit().await.unwrap();
+    let written: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM corporate_alternate_searches WHERE program_id = $1)
+              + (SELECT count(*) FROM corporate_alternate_pages WHERE program_id = $1)",
+    )
+    .bind(w.program)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(written, 0);
+    let (_, reason, monitors, _) = state(&pool, &w).await;
+    assert_eq!(reason, None);
+    assert_eq!(monitors, vec![(w.closed_candidate, "evidence_auto".into())]);
+    cleanup(&pool, &w).await;
+}
+
+/// Code review MEDIUM-2: a membership is read from a domain that belongs
+/// to one of the programme's brands. Its source's own host, when another
+/// brand's (a group newsroom), is not searched for it, and a page marked
+/// for the membership reader there gets no scope.
+#[tokio::test]
+async fn a_membership_is_read_only_on_its_brands_own_domain() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (closed, closed_base, _open, open_base) = two_hosts(page("<p>준비 중입니다.</p>")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        false,
+        5,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    let brand: String = sqlx::query_scalar("SELECT name FROM brands WHERE id = $1")
+        .bind(w.brand)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE programs SET benefit_category = 'membership' WHERE id = $1")
+        .bind(w.program)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The source's host states the membership on a page our reader may read.
+    closed.robots("User-agent: *\nDisallow: /benefit\n");
+    closed.html("/", page("<a href=\"/membership/info\">멤버십</a>"));
+    closed.html(
+        "/membership/info",
+        page(&format!("<section><h2>멤버십 포인트 안내</h2><p>{brand} 매장에서 결제 금액의 0.5%가 포인트로 적립됩니다.</p></section>")),
+    );
+    // Both hosts belong to another brand.
+    let other = Uuid::new_v4();
+    sqlx::query("INSERT INTO brands (id, name, normalized_name, source_type, source_id) VALUES ($1, $2, $2, 'fixture', $2)")
+        .bind(other).bind(format!("alt{}", other.simple())).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE benefit_source_domains SET brand_id = $2 WHERE id = ANY($1)")
+        .bind(vec![w.closed_domain, w.open_domain])
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let summary = round(&pool, &w, Mode::Live).await;
+    assert_eq!((only(&summary), summary.requests), ("no_alternate", 0));
+    assert_eq!(closed.hits_of("/membership/info"), 0);
+    sqlx::query("UPDATE benefit_source_candidates SET read_scope = 'membership' WHERE id = $1")
+        .bind(w.closed_candidate)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let scopes = |pool: PgPool| async move {
+        crate::corporate_auto::doors::job::scopes_for(&pool, &[w.closed_candidate])
+            .await
+            .unwrap()
+            .len()
+    };
+    assert_eq!(scopes(pool.clone()).await, 0);
+
+    // Its own brand's host: read, and scoped.
+    sqlx::query("UPDATE benefit_source_domains SET brand_id = $2 WHERE id = $1")
+        .bind(w.closed_domain)
+        .bind(w.brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(scopes(pool.clone()).await, 1);
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "alternate_sighted"
+    );
+    cleanup(&pool, &w).await;
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+/// Code review LOW-2: the two matching reads belong together. A sighting
+/// last seen more than two rounds ago starts over instead of counting as
+/// the first of the pair.
+#[tokio::test]
+async fn a_sighting_older_than_two_rounds_starts_over() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        5,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "alternate_sighted"
+    );
+    sqlx::query("UPDATE corporate_alternate_pages SET matched_since = now() - interval '15 days', last_seen_at = now() - interval '15 days' WHERE program_id = $1 AND outcome = 'match'")
+        .bind(w.program).execute(&pool).await.unwrap();
+    assert_eq!(
+        only(&round(&pool, &w, Mode::Live).await),
+        "alternate_sighted"
+    );
+    sqlx::query("UPDATE corporate_alternate_pages SET matched_since = now() - interval '25 hours' WHERE program_id = $1 AND outcome = 'match'")
+        .bind(w.program).execute(&pool).await.unwrap();
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "switched");
+    cleanup(&pool, &w).await;
+}
+
+/// Architecture review H3: the job's own numbers say when it is stalled.
+#[test]
+fn the_health_row_says_when_the_job_is_stalled() {
+    let block = |patch: serde_json::Value| {
+        let mut block = serde_json::json!({
+            "configured_mode": "live", "effective_mode": "live", "intake_live": true,
+            "states": {}, "outcomes_7d": {}, "blocked": 2, "oldest_blocked_days": 20.0,
+            "max_round_lag_hours": 1.0, "not_proven_closed_overdue": 0,
+            "adopted_hidden": 0, "adopted_overdue": 0,
+        });
+        for (key, value) in patch.as_object().unwrap() {
+            block[key] = value.clone();
+        }
+        block
+    };
+    use serde_json::json;
+    assert_eq!(stalled(&block(json!({}))), None);
+    // Closed for longer than the exit allows.
+    assert_eq!(
+        stalled(&block(json!({"oldest_blocked_days": 44.5}))),
+        Some(1)
+    );
+    assert_eq!(stalled(&block(json!({"oldest_blocked_days": 43.0}))), None);
+    // Live lowered to shadow while searches would act.
+    let lowered = json!({"effective_mode": "shadow", "outcomes_7d": {"would_retire": 2, "would_switch": 1, "no_alternate": 5}});
+    assert_eq!(stalled(&block(lowered)), Some(3));
+    assert_eq!(stalled(&block(json!({"effective_mode": "shadow"}))), None);
+    // A configured shadow run that would act is doing what it was set to.
+    assert_eq!(
+        stalled(&block(
+            json!({"configured_mode": "shadow", "effective_mode": "shadow", "outcomes_7d": {"would_retire": 2}})
+        )),
+        None
+    );
+    // A round nobody ran, programmes never proven closed, a move never shown.
+    assert_eq!(
+        stalled(&block(json!({"max_round_lag_hours": 73.0}))),
+        Some(1)
+    );
+    assert_eq!(
+        stalled(&block(json!({"not_proven_closed_overdue": 4}))),
+        Some(4)
+    );
+    assert_eq!(stalled(&block(json!({"adopted_overdue": 1}))), Some(1));
+    // Off: recorded, never an alert.
+    assert_eq!(
+        stalled(&block(
+            json!({"configured_mode": "off", "oldest_blocked_days": 90.0, "not_proven_closed_overdue": 9})
+        )),
+        None
+    );
+    // A held source rereading cannot republish counts as a stalled way back.
+    let queue = |n: i64| json!({"reread_queue": {"no_exit": n}});
+    assert_eq!(
+        crate::corporate_auto::health::evaluate(&queue(2), None, false).reread_stalled,
+        Some(2)
+    );
+    assert_eq!(
+        crate::corporate_auto::health::evaluate(&queue(0), None, false).reread_stalled,
+        None
+    );
+    // The daily evaluation carries it.
+    let today = json!({"alt_sources": block(json!({"adopted_overdue": 1}))});
+    assert_eq!(
+        crate::corporate_auto::health::evaluate(&today, None, false).alt_sources_stalled,
+        Some(1)
+    );
+    assert_eq!(
+        crate::corporate_auto::health::evaluate(&json!({}), None, false).alt_sources_stalled,
+        None
+    );
 }
