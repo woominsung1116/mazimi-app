@@ -512,7 +512,9 @@ async fn settle_refused(pool: &PgPool, mode: Mode, only: Option<&[Uuid]>) -> Res
         );
         let outcome = if mode == Mode::Live {
             let mut tx = pool.begin().await?;
-            retire(&mut tx, program_id, &detail).await?;
+            if !retire(&mut tx, program_id, &detail).await? {
+                continue;
+            }
             sqlx::query(
                 "UPDATE corporate_alternate_searches
                  SET state = 'retired', last_outcome = $2, last_detail = $3, settled_at = now(),
@@ -638,7 +640,14 @@ async fn select_hosts(pool: &PgPool, programmes: &[Uuid]) -> Result<Vec<HostRow>
                       SELECT c.url FROM benefit_source_candidates c
                       JOIN program_source_monitors m ON m.candidate_id = c.id
                       WHERE c.domain_id = d.id AND m.verification_state <> 'retired'
-                        AND m.program_id <> p.id) AS never
+                        AND m.program_id <> p.id
+                      UNION
+                      -- A page a person rejected, or one kept for another
+                      -- programme, is never read as this programme's source.
+                      SELECT unnest(ARRAY[c.url, c.canonical_url]) FROM benefit_source_candidates c
+                      WHERE c.domain_id = d.id
+                        AND (c.status = 'rejected'
+                             OR (c.program_id IS NOT NULL AND c.program_id <> p.id))) AS never
          FROM programs p
          JOIN benefit_source_domains d ON {policy}
           AND (EXISTS (SELECT 1 FROM program_source_monitors m
@@ -767,7 +776,7 @@ async fn search_host(
                 rank: rank(origin, 0, wanted),
             });
         }
-        for url in evidence::sitemap_urls(&mut session, origin, gray).await {
+        for url in evidence::sitemap_urls(&mut session, origin, gray, &optouts).await {
             if seen.insert(url_key(url.as_str())) {
                 queue.push(Queued {
                     rank: rank(&url, 1, wanted),
@@ -1046,8 +1055,12 @@ async fn settle(
             programme.blocked_since.format("%Y-%m-%d")
         );
         if mode == Mode::Live {
-            retire(&mut tx, programme.program_id, &detail).await?;
-            Outcome::Retired
+            if retire(&mut tx, programme.program_id, &detail).await? {
+                Outcome::Retired
+            } else {
+                detail = "programme_changed".into();
+                Outcome::NoAlternate
+            }
         } else {
             Outcome::WouldRetire
         }
@@ -1096,8 +1109,9 @@ async fn settle(
 }
 
 /// Exit 1: `page` becomes the programme's source. The inner `Err` is a
-/// switch that must not happen (the programme changed meanwhile, or the
-/// page belongs to another programme); nothing was written then.
+/// switch that must not happen (the programme changed meanwhile, a person
+/// rejected the page, or it belongs to another programme); nothing was
+/// written then.
 ///
 /// The closed source is kept, retired, with its hold resolved as
 /// `program_updated`; the programme stays hidden under a new
@@ -1151,13 +1165,20 @@ async fn switch_source(
     let Some((parent, _, was_active, was_status)) = closed.first().cloned() else {
         return Ok(Err("programme_changed"));
     };
-    let existing: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM benefit_source_candidates WHERE canonical_url = $1")
-            .bind(&canonical)
-            .fetch_optional(&mut **tx)
-            .await?;
+    let existing: Option<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT id, status, program_id FROM benefit_source_candidates
+         WHERE canonical_url = $1 FOR UPDATE",
+    )
+    .bind(&canonical)
+    .fetch_optional(&mut **tx)
+    .await?;
     let candidate_id = match existing {
-        Some(id) => {
+        // A person's rejection stands: this job never approves the page again.
+        Some((_, status, _)) if status == "rejected" => return Ok(Err("page_rejected")),
+        Some((_, _, Some(owner))) if owner != program_id => {
+            return Ok(Err("page_owned_by_another_programme"));
+        }
+        Some((id, ..)) => {
             let owned: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM program_source_monitors
                                 WHERE candidate_id = $1 AND verification_state <> 'retired')
@@ -1319,23 +1340,27 @@ async fn switch_source(
 
 /// Exit 2: the programme is retired as [`RETIREMENT_REASON`], its monitors
 /// and facts with it, its holds resolved as `retired` with the reason. It
-/// was hidden already, so nothing changes on any screen.
-async fn retire(tx: &mut Transaction<'_, Postgres>, program_id: Uuid, why: &str) -> Result<()> {
+/// was hidden already, so nothing changes on any screen. `false`, with
+/// nothing written: it is no longer a hidden, unretired corporate programme
+/// (shown again, retired or changed by another flow meanwhile).
+async fn retire(tx: &mut Transaction<'_, Postgres>, program_id: Uuid, why: &str) -> Result<bool> {
     let retired = sqlx::query(
         "UPDATE programs
          SET is_active = false, program_status = 'closed', retired_at = COALESCE(retired_at, now()),
              retirement_reason = $2, updated_at = now()
-         WHERE id = $1 AND retirement_reason IS NULL AND NOT is_active",
+         WHERE id = $1 AND program_type = 'corporate_benefit'
+           AND retirement_reason IS NULL AND NOT is_active",
     )
     .bind(program_id)
     .bind(RETIREMENT_REASON)
     .execute(&mut **tx)
     .await?
     .rows_affected();
-    anyhow::ensure!(
-        retired == 1,
-        "programme {program_id} changed while it was being retired"
-    );
+    if retired != 1 {
+        warn!(event = "corporate_alt_sources.retire_skipped", %program_id,
+              "programme changed while it was being retired; left as it is");
+        return Ok(false);
+    }
     let note = format!("Automatically retired: {why}");
     let candidates: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE program_source_monitors
@@ -1368,7 +1393,7 @@ async fn retire(tx: &mut Transaction<'_, Postgres>, program_id: Uuid, why: &str)
     }
     info!(event = "corporate_alt_sources.retired", %program_id, reason = RETIREMENT_REASON,
           "closed programme retired: no official page our reader may read states it");
-    Ok(())
+    Ok(true)
 }
 
 /// Resolves a source's review events once no shown programme rests on it.

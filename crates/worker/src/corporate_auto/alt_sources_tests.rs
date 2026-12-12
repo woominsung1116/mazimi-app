@@ -1267,3 +1267,238 @@ async fn a_moved_membership_intake_keeps_refusing_is_retired_with_the_reason() {
     assert!(retire_round(Mode::Live).await.is_empty());
     cleanup(&pool, &w).await;
 }
+
+/// Security review M1: a page a person rejected is not read as a source,
+/// and a switch onto it (a rejection that lands between the read and the
+/// switch) is refused with the rejection and the programme's link intact.
+#[tokio::test]
+async fn a_page_a_person_rejected_is_never_read_nor_approved_again() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        5,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    let student = format!("{open_base}/membership/student");
+    let rejected = Uuid::new_v4();
+    sqlx::query("INSERT INTO benefit_source_candidates (id, domain_id, url, canonical_url, discovered_via, status, candidate_kind) VALUES ($1, $2, $3, $3, 'manual', 'rejected', 'detail')")
+        .bind(rejected).bind(w.open_domain).bind(&student).execute(&pool).await.unwrap();
+    let candidate = || async {
+        sqlx::query_as::<_, (String, Option<Uuid>)>(
+            "SELECT status, program_id FROM benefit_source_candidates WHERE id = $1",
+        )
+        .bind(rejected)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+
+    // The page states the offer as stored, yet it is not even requested.
+    for _ in 0..2 {
+        assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+        sqlx::query("UPDATE corporate_alternate_pages SET matched_since = now() - interval '25 hours' WHERE program_id = $1 AND outcome = 'match'")
+            .bind(w.program).execute(&pool).await.unwrap();
+    }
+    assert_eq!(open.hits_of("/membership/student"), 0);
+    assert_eq!(candidate().await, ("rejected".into(), None));
+
+    // The switch itself refuses it, and writes nothing.
+    let read = PageRead {
+        program_id: w.program,
+        domain_id: w.open_domain,
+        url: student.clone(),
+        via: "link",
+        outcome: "match",
+        detail: String::new(),
+        membership: false,
+    };
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(
+        switch_source(&mut tx, w.program, &read).await.unwrap(),
+        Err("page_rejected")
+    );
+    tx.commit().await.unwrap();
+    assert_eq!(candidate().await, ("rejected".into(), None));
+    let official: String = sqlx::query_scalar("SELECT official_url FROM programs WHERE id = $1")
+        .bind(w.program)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(official, w.closed_url);
+    assert_eq!(
+        state(&pool, &w).await.2,
+        vec![(w.closed_candidate, "evidence_auto".into())]
+    );
+
+    // A page kept for another programme is refused the same way.
+    let other_program = Uuid::new_v4();
+    sqlx::query("INSERT INTO programs (id, program_type, source_type, source_id, title, provider_name, official_url, program_status, provider_kind, benefit_category, is_active, source_health, regions)
+                 VALUES ($1, 'corporate_benefit', 'corporate_official', $2, '다른 혜택', '픽스처', $3, 'review_required', 'corporate', 'discount', false, 'review_due', ARRAY[]::text[])")
+        .bind(other_program).bind(format!("fixture:{other_program}")).bind(&student).execute(&pool).await.unwrap();
+    sqlx::query(
+        "UPDATE benefit_source_candidates SET status = 'verification_due', program_id = $2 WHERE id = $1",
+    )
+    .bind(rejected)
+    .bind(other_program)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(only(&round(&pool, &w, Mode::Live).await), "no_alternate");
+    assert_eq!(open.hits_of("/membership/student"), 0);
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(
+        switch_source(&mut tx, w.program, &read).await.unwrap(),
+        Err("page_owned_by_another_programme")
+    );
+    tx.commit().await.unwrap();
+    assert_eq!(
+        candidate().await,
+        ("verification_due".into(), Some(other_program))
+    );
+    sqlx::query("DELETE FROM programs WHERE id = $1")
+        .bind(other_program)
+        .execute(&pool)
+        .await
+        .unwrap();
+    cleanup(&pool, &w).await;
+}
+
+/// Security review L1 and I1: retirement touches a hidden, unretired
+/// corporate programme only, and one that changed meanwhile is skipped
+/// with nothing written instead of failing the run.
+#[tokio::test]
+async fn retirement_skips_a_programme_that_is_not_a_hidden_corporate_one() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, _open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        40,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    let attempt = || async {
+        let mut tx = pool.begin().await.unwrap();
+        let retired = retire(&mut tx, w.program, "fixture").await.unwrap();
+        tx.commit().await.unwrap();
+        retired
+    };
+
+    // Another kind of programme is never this job's to retire.
+    sqlx::query("UPDATE programs SET program_type = 'campus_benefit' WHERE id = $1")
+        .bind(w.program)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!attempt().await);
+    // Nor one shown again meanwhile.
+    sqlx::query(
+        "UPDATE programs SET program_type = 'corporate_benefit', is_active = true, program_status = 'always_open', source_health = 'current' WHERE id = $1",
+    )
+    .bind(w.program)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(!attempt().await);
+    let (_, reason, monitors, holds) = state(&pool, &w).await;
+    assert_eq!(reason, None);
+    assert_eq!(monitors, vec![(w.closed_candidate, "evidence_auto".into())]);
+    assert_eq!(holds, vec!["access_revoked".to_string()]);
+
+    // Hidden and corporate: retired once; the second call is a skip, not an error.
+    sqlx::query("UPDATE programs SET is_active = false WHERE id = $1")
+        .bind(w.program)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(attempt().await);
+    assert!(!attempt().await);
+    assert_eq!(state(&pool, &w).await.1.as_deref(), Some(RETIREMENT_REASON));
+    cleanup(&pool, &w).await;
+}
+
+/// Security review L2: the opt-out is asked before every sitemap request.
+/// One that covers a sitemap path stops that fetch and no other; one that
+/// covers the robots file stops the search before any request.
+#[tokio::test]
+async fn an_opt_out_that_covers_a_sitemap_path_stops_that_fetch() {
+    let site = Site::default();
+    let base = site.serve().await;
+    site.robots(&format!(
+        "User-agent: *\nAllow: /\nSitemap: {base}/maps/index.xml\n"
+    ));
+    let xml = |body: String| (200, "application/xml", body);
+    {
+        let mut routes = site.routes.lock().unwrap();
+        routes.insert(
+            "/maps/index.xml".into(),
+            xml(format!(
+                "<sitemapindex><sitemap><loc>{base}/maps/open.xml</loc></sitemap>\
+                 <sitemap><loc>{base}/private/closed.xml</loc></sitemap></sitemapindex>"
+            )),
+        );
+        routes.insert(
+            "/maps/open.xml".into(),
+            xml(format!("<urlset><url><loc>{base}/a</loc></url></urlset>")),
+        );
+        routes.insert(
+            "/private/closed.xml".into(),
+            xml(format!("<urlset><url><loc>{base}/b</loc></url></urlset>")),
+        );
+        routes.insert(
+            "/sitemap.xml".into(),
+            xml(format!("<urlset><url><loc>{base}/c</loc></url></urlset>")),
+        );
+    }
+    let origin = Url::parse(&format!("{base}/")).unwrap();
+    let http = LoopbackHttp::new(UA);
+    let paths = |urls: Vec<Url>| {
+        let mut paths: Vec<String> = urls.iter().map(|u| u.path().to_string()).collect();
+        paths.sort();
+        paths
+    };
+
+    // A url_prefix opt-out over /private/.
+    let prefix = format!("{base}/private/");
+    let covered = |url: &Url| url.as_str().starts_with(&prefix);
+    let mut session =
+        DomainSession::new(&http, None, None, false, 0, 20).with_test_spacing(SPACING);
+    let urls = evidence::sitemap_urls(&mut session, &origin, false, &covered).await;
+    assert_eq!(paths(urls), vec!["/a".to_string(), "/c".to_string()]);
+    assert_eq!(
+        (
+            site.hits_of("/maps/index.xml"),
+            site.hits_of("/maps/open.xml"),
+            site.hits_of("/private/closed.xml"),
+            site.hits_of("/sitemap.xml"),
+        ),
+        (1, 1, 0, 1)
+    );
+
+    // One that covers the whole host: nothing is requested, robots included.
+    let before = site.hits.lock().unwrap().len();
+    let everything = |_: &Url| true;
+    let mut session =
+        DomainSession::new(&http, None, None, false, 0, 20).with_test_spacing(SPACING);
+    assert!(
+        evidence::sitemap_urls(&mut session, &origin, false, &everything)
+            .await
+            .is_empty()
+    );
+    assert_eq!(site.hits.lock().unwrap().len(), before);
+}

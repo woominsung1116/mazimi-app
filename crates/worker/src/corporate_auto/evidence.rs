@@ -3502,16 +3502,24 @@ const REDISCOVERY_FETCHES: usize = 3;
 
 /// `<loc>` entries of the host's sitemaps (robots-checked): the same-host
 /// `Sitemap:` lines of robots.txt first, then `/sitemap.xml`, following at
-/// most three child sitemaps of a sitemap index on the same host.
+/// most three child sitemaps of a sitemap index on the same host. The
+/// publisher opt-out is asked before every request: a covered robots file
+/// ends the search, a covered sitemap is skipped.
 pub(crate) async fn sitemap_urls(
     session: &mut DomainSession<'_>,
     origin: &Url,
     gray_robots_missing: bool,
+    opted_out: &dyn policy::OptOutCheck,
 ) -> Vec<Url> {
     let mut root = origin.clone();
     root.set_path("/sitemap.xml");
     root.set_query(None);
     root.set_fragment(None);
+    let mut robots = root.clone();
+    robots.set_path("/robots.txt");
+    if opted_out.covers(&robots).await {
+        return Vec::new();
+    }
     let mut queue = vec![root.clone()];
     if let policy::RobotsState::Ok { body, .. } = session.robots(origin).await {
         for line in body.lines() {
@@ -3538,6 +3546,9 @@ pub(crate) async fn sitemap_urls(
     let mut urls = Vec::new();
     let mut fetched = 0;
     while let Some(next) = queue.pop() {
+        if opted_out.covers(&next).await {
+            continue;
+        }
         fetched += 1;
         if fetched > 4 {
             break;
@@ -3649,11 +3660,16 @@ async fn rediscover(
     if facts.is_empty() {
         return None;
     }
-    let found: Vec<(Url, &'static str)> = sitemap_urls(session, gone, target.gray_robots_missing)
-        .await
-        .into_iter()
-        .map(|u| (u, "sitemap"))
-        .collect();
+    let found: Vec<(Url, &'static str)> = sitemap_urls(
+        session,
+        gone,
+        target.gray_robots_missing,
+        &policy::LiveOptOuts(pool),
+    )
+    .await
+    .into_iter()
+    .map(|u| (u, "sitemap"))
+    .collect();
     let mut seen = HashSet::new();
     let mut ranked: Vec<(f64, Url, &'static str)> = found
         .into_iter()

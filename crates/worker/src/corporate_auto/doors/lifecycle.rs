@@ -847,6 +847,7 @@ pub async fn rediscover(
             &mut session,
             &lost_url,
             door.gray_robots_missing,
+            &optouts,
         )
         .await
         .into_iter()
