@@ -206,12 +206,14 @@ pub(super) fn assess(
         today,
     )?;
     // The structural evaluator distinguishes residence from place of use,
-    // administrative aliases and approved exceptions. Reuse its question
-    // instead of guessing residence from a title, provider, or district list.
-    if item.remaining_checks.iter().any(|check| {
-        check.question_id.as_deref() == Some("city_code")
-            || check.kind == mazimi_core::condition_review::labels::DISTRICT_SCOPE_KIND
-    }) {
+    // administrative aliases and approved exceptions. A source boundary
+    // can also be unknown even when the profile has answered every question.
+    if item.district_scope_pending
+        || item
+            .remaining_checks
+            .iter()
+            .any(|check| check.question_id.as_deref() == Some("city_code"))
+    {
         return (!scope.direct_only).then_some(Route::District);
     }
     Some(route)

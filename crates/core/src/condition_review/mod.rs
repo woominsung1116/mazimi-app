@@ -466,10 +466,6 @@ pub mod labels {
     pub const TARGET: &str = "지원 대상 확인이 필요해요";
     /// The kind of the [`TARGET`] check.
     pub const TARGET_KIND: &str = "target";
-    /// The source leaves the geographic boundary open. A profile question
-    /// cannot resolve it.
-    pub const DISTRICT_SCOPE_KIND: &str = "district_scope";
-    pub const DISTRICT_SCOPE: &str = "공고의 대상 시·군·구 확인이 필요해요";
 }
 
 /// Whether `checks` leave open that the row is for a group the profile has
@@ -793,6 +789,9 @@ pub enum Blocker {
 #[derive(Debug, Clone)]
 pub struct Assessment {
     pub verified: bool,
+    /// A residence boundary is unresolved, including when the notice itself
+    /// omits the district. Keep this separate from answerable questions.
+    pub district_scope_pending: bool,
     /// Hide the row on a reviewed fact.
     pub hide: Option<ExclusionReason>,
     /// Ordered: review state, code-rule exceptions, applicant, window, profile questions,
@@ -899,9 +898,13 @@ pub fn assess<P: EligibilityProfile>(profile: &P, facts: &ServeFacts<'_>) -> Ass
         blockers.push(Blocker::RuleFail);
     }
     let mut structural_unknown = false;
+    let mut district_scope_pending = false;
     for check in facts.structural {
         if check.status != RuleVerdict::Pass {
             structural_unknown = true;
+            district_scope_pending |= check.kind == crate::structural::CheckKind::District
+                && check.status == RuleVerdict::Unknown
+                && !check.exposure_only;
             // Who the row is reserved for, with no answer to ask for.
             if check.kind == crate::structural::CheckKind::Audience && check.missing_field.is_none()
             {
@@ -953,6 +956,7 @@ pub fn assess<P: EligibilityProfile>(profile: &P, facts: &ServeFacts<'_>) -> Ass
     };
     Assessment {
         verified,
+        district_scope_pending,
         hide,
         remaining_checks,
         window,
@@ -1018,17 +1022,6 @@ fn remaining(
     }
     if has(&Blocker::TargetUnconfirmed) {
         out.push(RemainingCheck::new(labels::TARGET_KIND, labels::TARGET));
-    }
-    if facts.structural.iter().any(|check| {
-        check.kind == crate::structural::CheckKind::District
-            && check.status == RuleVerdict::Unknown
-            && check.missing_field.is_none()
-            && !check.exposure_only
-    }) {
-        out.push(RemainingCheck::new(
-            labels::DISTRICT_SCOPE_KIND,
-            labels::DISTRICT_SCOPE,
-        ));
     }
     if usable.is_some() && (has(&Blocker::WindowUnverified) || has(&Blocker::WindowNotOpen)) {
         out.push(RemainingCheck::new("window", labels::WINDOW));

@@ -1516,9 +1516,6 @@ pub(crate) fn evaluate_assumed(
             })),
             // Reserved for a group the profile cannot confirm.
             (None, CheckKind::Audience) => Some(condition_review::labels::TARGET.to_owned()),
-            (None, CheckKind::District) if !c.exposure_only && c.status == RuleVerdict::Unknown => {
-                Some(condition_review::labels::DISTRICT_SCOPE.to_owned())
-            }
             (None, _) => None,
         })
         .chain(income_missing)
@@ -1942,6 +1939,7 @@ fn apply_assessment(
     reviewed: bool,
     section_enabled: bool,
 ) {
+    item.district_scope_pending = assessment.district_scope_pending;
     item.window = assessment.window;
     // The only eligibility claim a client may rest on: none while the
     // section is off (review 2026-10-21 M2).
@@ -2015,6 +2013,7 @@ fn build_item(
         conditions_verified,
         verified: false,
         remaining_checks: Vec::new(),
+        district_scope_pending: false,
         window: None,
         eligibility_status: eligibility_status.to_owned(),
         program_id: prog.id,
@@ -2927,12 +2926,11 @@ mod tests {
             (&city, false),
         ] {
             let item = listed(p, &i, None);
-            let unknown = item
+            assert_eq!(item.district_scope_pending, pending);
+            assert!(!item
                 .remaining_checks
                 .iter()
-                .find(|c| c.kind == condition_review::labels::DISTRICT_SCOPE_KIND);
-            assert_eq!(unknown.is_some(), pending);
-            assert!(unknown.is_none_or(|c| c.question_id.is_none()));
+                .any(|check| check.question_id.as_deref() == Some("city_code")));
         }
     }
 

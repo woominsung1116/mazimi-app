@@ -503,6 +503,10 @@ pub struct RecommendationItem {
     /// labels for old clients.
     #[serde(default)]
     pub remaining_checks: Vec<crate::condition_review::RemainingCheck>,
+    /// Internal routing signal for assistant searches. A missing notice
+    /// boundary cannot be resolved by asking the user for another address.
+    #[serde(skip)]
+    pub district_scope_pending: bool,
     /// The reviewed application window; `None` without a current review.
     #[serde(default)]
     pub window: Option<crate::condition_review::WindowView>,
@@ -951,6 +955,7 @@ mod tests {
             conditions_verified: false,
             verified: false,
             remaining_checks: Vec::new(),
+            district_scope_pending: false,
             window: None,
             categories: Default::default(),
             conditions: Default::default(),
@@ -984,6 +989,7 @@ mod tests {
             conditions_verified: false,
             verified: false,
             remaining_checks: Vec::new(),
+            district_scope_pending: false,
             window: None,
             categories: Default::default(),
             conditions: Default::default(),
@@ -1023,6 +1029,7 @@ mod tests {
             conditions_verified: false,
             verified: false,
             remaining_checks: Vec::new(),
+            district_scope_pending: false,
             window: None,
             categories: Default::default(),
             conditions: Default::default(),
@@ -1050,6 +1057,7 @@ mod tests {
             conditions_verified: false,
             verified: false,
             remaining_checks: Vec::new(),
+            district_scope_pending: false,
             window: None,
             categories: Default::default(),
             conditions: Default::default(),

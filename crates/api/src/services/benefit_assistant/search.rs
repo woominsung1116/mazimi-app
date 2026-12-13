@@ -1448,6 +1448,7 @@ mod tests {
             conditions_verified: false,
             verified: false,
             remaining_checks: Vec::new(),
+            district_scope_pending: false,
             window: None,
             categories: Default::default(),
             conditions: Default::default(),
