@@ -59,22 +59,21 @@ PRE_DEPLOY_BACKUP=true
 - 직접 수집은 관리자 승인, 허용 경로, 이용조건 검토, robots 사전검사가 모두
   유효한 도메인에만 별도로 열린다.
 
-개인정보처리방침 2026-12-09판을 처음 내보내는 배포에서는 빌드하기 전에 날짜를 한 번 정한다.
+개인정보처리방침의 날짜는 코드 상수로 정한다. 현재 판은 2026-12-09 공고, 2026-12-13 시행이고,
+앱 이용 기록 수집과 AI 비서 대화 학습도 2026-12-13 00:00 KST부터다. AI 비서 대화 기록은 시작 시점과
+관계없이 마지막 활동 후 12개월 보관한다.
 
-1. Supabase SQL 편집기에서 `SELECT count(*) FROM _sqlx_migrations WHERE version = 20261209950001;`가
-   0인지 확인한다. 1이면 멈춘다: 마이그레이션이 이미 적용돼 날짜가 고정됐고, 그 파일과 날짜는 다시
-   바꾸지 않는다.
-2. 이 판이 main에 들어가기 전, 그 브랜치의 checkout에서 `git fetch` 뒤
-   `scripts/set-policy-dates.sh <배포일 YYYY-MM-DD>`를 실행한다. origin/main에 마이그레이션
-   `20261209950001`이 이미 있으면 스크립트는 거부한다. 공고일은 배포일, 방침 시행일·앱 이용 기록 수집
-   시작·AI 비서 대화 학습 시작은 배포일 + 7일, AI 비서 대화 12개월 보관 시작은 배포일 + 30일(모두
-   00:00 KST)로 Rust 상수, 앱 상수, 마이그레이션, 확인용 SQL, 앱 검사의 고정 값 5개 파일을 함께 고친다.
-   도중에 실패하면 `git checkout -- crates/core/src/privacy_policy.rs apps/mobile/constants/legal.ts infra/migrations/20261209950001_behavior_events_from_policy_date.sql scripts/sql/check-behavior-events-before-policy.sql apps/mobile/scripts/check-event-queue.cjs`로
-   되돌린다.
-3. `cargo test -p mazimi-core privacy_policy`(DB 없이 마이그레이션 시각까지 확인),
-   `cargo test -p api --test api_tests events_wait_for_the_start`(테스트 DB 필요),
-   `cd apps/mobile && node --test scripts/check-event-queue.cjs`가 통과하면 바뀐 파일을 커밋해 main에
-   올리고, 그 커밋으로 API·worker·웹·앱을 빌드해 같은 날 배포한다.
+- 같은 날짜를 Rust 상수(`crates/core/src/privacy_policy.rs`), 앱 상수(`apps/mobile/constants/legal.ts`),
+  트리거의 시작 시각(`record_behavior_event`를 마지막으로 정의한 마이그레이션 `20261213100001`),
+  확인용 SQL(`scripts/sql/check-behavior-events-before-policy.sql`)이 함께 갖는다.
+  `cargo test -p mazimi-core privacy_policy`(DB 없이 마이그레이션 시각까지 확인),
+  `cargo test -p api --test api_tests events_wait_for_the_start`(테스트 DB 필요),
+  `cd apps/mobile && node --test scripts/check-event-queue.cjs`가 서로 맞는지 확인한다.
+- 방침을 바꾸면 시행일(`EFFECTIVE_DATE`와 앱의 `PRIVACY_POLICY`)만 바꾸고 수집과 학습의 시작 시각은
+  두며, 시행 전이나 시행과 동시에 앱 공지로 알린다(방침 제16조). 시작 시각을 바꿔야 하면 적용된
+  마이그레이션은 고치지 않고 새 마이그레이션으로 `record_behavior_event`를 다시 정의한다.
+- 날짜를 바꾼 서버(API와 마이그레이션)를 앱 OTA보다 먼저 배포한다. 학습 동의 화면과 설정 토글은
+  서버가 알려 주는 `available`을 따르므로 서버가 먼저 바뀌어야 열린다.
 
 최초 배포:
 
