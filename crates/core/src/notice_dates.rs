@@ -71,6 +71,33 @@ pub fn find_dates(text: &str, default_year: i32) -> Vec<FoundDate> {
     found
 }
 
+/// Past the date, its weekday "(금)" and a time "18:00".
+pub fn after_weekday(chars: &[char], date: &FoundDate) -> usize {
+    let skip_spaces = |at: usize| {
+        chars[at.min(chars.len())..]
+            .iter()
+            .take_while(|c| **c == ' ')
+            .count()
+            + at
+    };
+    let mut end = date.end;
+    let at = skip_spaces(end);
+    if chars.get(at) == Some(&'(') {
+        if let Some(close) = chars[at..].iter().take(5).position(|c| *c == ')') {
+            end = at + close + 1;
+        }
+    }
+    let at = skip_spaces(end);
+    let time = chars[at.min(chars.len())..]
+        .iter()
+        .take_while(|c| c.is_ascii_digit() || **c == ':')
+        .count();
+    if time >= 4 && chars[at..at + time].contains(&':') {
+        end = at + time;
+    }
+    end
+}
+
 /// Whether the text between two dates joins them as a range: a range sign,
 /// with spaces, a weekday "(수)" and a time "10:00" allowed around it
 /// ("2026. 10. 1.(수) 10:00 ~ 11. 30.").

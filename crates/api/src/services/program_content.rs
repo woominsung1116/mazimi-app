@@ -215,6 +215,36 @@ pub fn details(p: &Program, conditions: Option<&str>) -> (Option<String>, Option
     (join(info), join(criteria))
 }
 
+/// The source notice for display, never a reviewed intake or an
+/// instruction to submit. Multiple field-specific notices need a choice.
+pub(crate) fn display_notice(p: &Program) -> Option<String> {
+    if let Some(round) = scholarship::for_program(p) {
+        return match round.notices.as_slice() {
+            [one] => application_destination::resolve(Some(&one.url)).map(|d| d.url),
+            [] => p.official_url.clone(),
+            _ => None,
+        };
+    }
+    exact_notice(p).or_else(|| p.official_url.clone())
+}
+
+/// Older retained youth-centre records may contain a language-specific
+/// landing page. Only the typed, exact record URL may replace such a page.
+pub(crate) fn exact_notice(p: &Program) -> Option<String> {
+    if p.source_type != "youth_center"
+        || !mazimi_core::application_resources::is_generic_portal(p.official_url.as_deref()?)
+    {
+        return None;
+    }
+    let id = p.source_id.as_deref()?;
+    if id.len() != 20 || !id.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let url =
+        format!("https://www.youthcenter.go.kr/youthPolicy/ythPlcyTotalSearch/ythPlcyDetail/{id}");
+    same_record(&p.source_type, id, &url).then_some(url)
+}
+
 /// Match a platform's exact public record. Cross-posts and application
 /// forms are not interchangeable with a source-platform detail.
 pub(crate) fn same_record(source: &str, id: &str, url: &str) -> bool {
@@ -289,6 +319,30 @@ mod tests {
         assert!(!past_year_only("2025.12 ~ 2026.02", 2026));
         assert!(!past_year_only("2027년 모집 예정", 2026));
         assert!(!past_year_only("연중 수시", 2026));
+    }
+
+    #[test]
+    fn only_a_portal_and_an_exact_public_identifier_create_a_source_link() {
+        let mut p: Program = serde_json::from_value(serde_json::json!({
+            "id":uuid::Uuid::new_v4(),"program_type":"policy","source_type":"youth_center",
+            "title":"연구 지원","program_status":"active","is_active":true,
+            "official_url":"https://www.example.org/ko/main.do",
+            "created_at":Utc::now(),"updated_at":Utc::now(),
+        }))
+        .unwrap();
+        for id in ["", "123", "1234567890123456789/", "123456789012345678901"] {
+            p.source_id = Some(id.into());
+            assert!(exact_notice(&p).is_none());
+        }
+        p.source_id = Some("12345678901234567890".into());
+        assert!(display_notice(&p)
+            .unwrap()
+            .ends_with("/ythPlcyDetail/12345678901234567890"));
+        p.official_url = Some("https://www.example.org/ko/main.do?notice=3".into());
+        assert_eq!(display_notice(&p), p.official_url);
+        p.source_type = "manual".into();
+        p.official_url = Some("https://www.example.org/".into());
+        assert!(exact_notice(&p).is_none());
     }
 
     #[test]

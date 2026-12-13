@@ -16,6 +16,7 @@ function load(relative, rn) {
   const module = { exports: {} };
   const dependency = name => {
     if (name === "react-native") return rn;
+    if (name === "expo-web-browser") return rn.browser;
     if (name === "./notify") return load("lib/notify.ts", rn);
     if (name === "./analytics") return { trackEvent: (...args) => rn.tracked.push(args) };
     throw new Error(`Unmocked dependency ${name}`);
@@ -70,6 +71,34 @@ test("openApplyUrl asks with window.confirm on web and opens the URL", async () 
   assert.equal(calls.alert.length, 0);
   // The open is counted once, with where it happened and no URL.
   assert.deepEqual(calls.tracked, [["outbound_click", { source: "assistant", program_id: "p-1", attrs: { link_kind: "apply" } }]]);
+});
+
+test("the notice sheet is limited to public HTTPS notices and counts one successful handoff", async () => {
+  const { rn, calls } = platform("ios");
+  const shown = [];
+  rn.browser = { openBrowserAsync: async url => { shown.push(url); return { type: "dismiss" }; } };
+  const { openOfficialNotice } = load("lib/openExternalUrl.ts", rn);
+  const click = { source: "apply_assistant", linkKind: "official", programId: "p" };
+  await openOfficialNotice("https://a.ac.kr/notice", click);
+  await openOfficialNotice("https://a.ac.kr/submit", { ...click, linkKind: "apply" });
+  await openOfficialNotice("https://a.ac.kr.example.org/notice", click);
+  assert.deepEqual(shown, ["https://a.ac.kr/notice"]);
+  assert.deepEqual(calls.opened, ["https://a.ac.kr/submit", "https://a.ac.kr.example.org/notice"]);
+  rn.browser.openBrowserAsync = async () => ({ type: "locked" });
+  await openOfficialNotice("https://a.ac.kr/n", click);
+  rn.browser.openBrowserAsync = async () => { throw new Error("unavailable"); };
+  await openOfficialNotice("https://b.go.kr/n", click);
+  assert.equal(calls.opened.at(-1), "https://b.go.kr/n");
+  for (const unsafe of ["http://a.ac.kr", "https://name@a.ac.kr", "https://127.0.0.1/", "https://a.ac.kr:8000/"]) {
+    await assert.rejects(openOfficialNotice(unsafe, click));
+  }
+  assert.equal(calls.tracked.length, 4);
+  assert.equal(calls.opened.length, 3);
+  const web = platform("web");
+  const tab = [];
+  await load("lib/openExternalUrl.ts", web.rn).openOfficialNotice("https://a.ac.kr/n", click, { location: { replace: u => tab.push(u) } });
+  assert.deepEqual(tab, ["https://a.ac.kr/n"]);
+  assert.equal(web.calls.tracked.length, 1);
 });
 
 test("openApplyUrl opens through Linking on native", async () => {

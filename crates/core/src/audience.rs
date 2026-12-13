@@ -524,6 +524,28 @@ pub fn reserved_groups(title: &str, target: Option<&str>) -> Vec<Group> {
     groups
 }
 
+/// A scholarship can pay a student for helping a named population.
+/// Require both an activity and explicit compensation for the work. A
+/// group named in the *applicant* text or source tags still applies.
+fn paid_service_to_others(title: &str, summary: &str) -> bool {
+    let activity = contains_any(
+        title,
+        &["멘토링", "학습지도", "교육봉사", "튜터링", "돌봄봉사"],
+    );
+    let compensation = contains_any(
+        summary,
+        &[
+            "활동시급",
+            "시간당활동비",
+            "활동시간당",
+            "멘토활동비",
+            "봉사시간당",
+            "멘토에게지급",
+        ],
+    );
+    activity && compensation && !contains_any(title, &["전용", "한정", "멘토대상", "멘토만"])
+}
+
 pub fn classify(t: &AudienceText) -> Audience {
     let title = squash(t.title);
     let summary = squash(t.summary.unwrap_or(""));
@@ -557,10 +579,11 @@ pub fn classify(t: &AudienceText) -> Audience {
 
     let mut groups = Vec::new();
     let lead = lead_groups(first_line(t.target.unwrap_or("")));
-    for group in groups_in(&title)
-        .into_iter()
-        .chain(lead.groups.iter().copied())
-    {
+    let mut title_groups = groups_in(&title);
+    if paid_service_to_others(&title, &summary) {
+        title_groups.retain(|g| lead.groups.contains(g));
+    }
+    for group in title_groups.into_iter().chain(lead.groups.iter().copied()) {
         if !groups.contains(&group) {
             groups.push(group);
         }
@@ -949,6 +972,36 @@ pub fn persona_match(persona: &Persona, program_type: &str, title: &str) -> bool
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compensation_for_mentoring_is_not_a_personal_characteristic() {
+        for (who, kind) in [
+            ("장애인", Group::Disability),
+            ("다문화가정", Group::Multicultural),
+        ] {
+            let title = format!("{who} 학생 학습지도 멘토링 장학금");
+            let row = AudienceText {
+                title: &title,
+                summary: Some("학생 멘토 활동 시급 지급"),
+                ..Default::default()
+            };
+            let r = classify(&row);
+            assert!(!r.groups.contains(&kind) && !r.open_groups.contains(&kind));
+            for restricted in [
+                AudienceText {
+                    summary: None,
+                    ..row
+                },
+                AudienceText {
+                    target: Some(who),
+                    ..row
+                },
+            ] {
+                let r = classify(&restricted);
+                assert!(r.groups.contains(&kind) || r.open_groups.contains(&kind));
+            }
+        }
+    }
+
     #[test]
     fn reserved_groups_are_read_before_the_youth_reset() {
         use super::{reserved_groups, Group};

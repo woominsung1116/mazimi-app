@@ -977,6 +977,7 @@ pub fn compose_for(
     // actually sent, not the (potentially much larger) candidate pool.
     if let [search] = results {
         if (goal.contains("추천")
+            || search.data["intent"]["audience"]["awards_only"] == true
             || (search.data["intent"]["study_focus"] == "student_benefits"
                 && goal.contains("골라")))
             && !goal.contains("추천서")
@@ -989,8 +990,35 @@ pub fn compose_for(
             && message.missing_profile_fields.is_empty()
             && message.warnings.is_empty()
         {
-            if let Some(n) = recommendation_count(&search.data) {
-                message.answer = format!("추천 혜택 {n}건");
+            let audience = &search.data["intent"]["audience"];
+            let empty_awards = audience["awards_only"] == true
+                && search.data["results"].as_array().is_some_and(Vec::is_empty)
+                && search.data["required_profile_fields"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+                && search.data["intent"]["negated"]
+                    .as_array()
+                    .is_none_or(Vec::is_empty)
+                && search.data["unsupported"] != true
+                && search.data["relaxed"].is_null();
+            if empty_awards {
+                message.answer = if audience["direct_only"] == true {
+                    "현재 개인 접수가 확인된 장학금 0건".into()
+                } else {
+                    "조건에 맞는 장학금 0건".into()
+                };
+                message.suggested_actions.clear();
+                message.topic_line = None;
+            } else if let Some(n) = recommendation_count(&search.data) {
+                message.answer = if search.data["intent"]["audience"]["awards_only"] == true
+                    && search.data["results"]
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().any(|r| r["verified"] != true))
+                {
+                    format!("조건 확인이 필요한 장학금 {n}건")
+                } else {
+                    format!("추천 혜택 {n}건")
+                };
                 message.suggested_actions.clear();
                 message.topic_line = None;
             }
@@ -1384,6 +1412,28 @@ mod tests {
             error: None,
             executed_at: chrono::Utc::now(),
         }
+    }
+
+    #[test]
+    fn an_empty_personal_search_is_a_count_only_when_it_really_ran() {
+        let mut search = tool_result(
+            ToolName::SearchBenefits,
+            json!({"results": [], "not_found":true, "intent": {"audience": {"awards_only":true, "direct_only":true}}}),
+        );
+        let answer = |s: &ToolResult| {
+            compose_for(
+                std::slice::from_ref(s),
+                &[],
+                Default::default(),
+                "개인 접수만",
+                None,
+            )
+        };
+        let msg = answer(&search);
+        assert_eq!(msg.answer, "현재 개인 접수가 확인된 장학금 0건");
+        assert!(msg.suggested_actions.is_empty());
+        search.data["required_profile_fields"] = json!(["birth_year"]);
+        assert!(!answer(&search).answer.contains("0건"));
     }
 
     /// User report (2026-10-31), the exact goal: "부산 사는 대학생인데 월세 지원

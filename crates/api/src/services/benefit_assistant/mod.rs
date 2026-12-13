@@ -1,5 +1,6 @@
 //! Grounded, read-only guidance. Topics come from the rule classifier; answers
 //! quote stored text (`grounded_qa`). No model supplies facts or actions.
+mod audience;
 pub mod bundles;
 mod eligibility;
 pub mod graph;

@@ -8,6 +8,7 @@
  * because legitimate scholarships live on private domains (e.g. careers.samsung.com).
  */
 import { Linking, Platform } from "react-native";
+import { openBrowserAsync } from "expo-web-browser";
 import { confirmAction } from "./notify";
 import { trackEvent, type EventSource } from "./analytics";
 import type { EventAttrs } from "./eventQueue";
@@ -95,4 +96,31 @@ export function openApplyUrl(
       onError?.("신청 사이트를 여는 중 문제가 발생했어요.");
     }
   });
+}
+
+/** Host of an HTTPS link the app may open, or null. Mirrors the server's public-host rule. */
+export function safeHttpsHost(value: string): string | null {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    const isIp = /^[\d.]+$/.test(host) || host.includes(':');
+    return url.protocol === 'https:' && !url.username && !url.password && (!url.port || url.port === '443') && host.includes('.') && !isIp && host !== 'localhost' && !host.endsWith('.localhost') ? host : null;
+  } catch { return null; }
+}
+
+/** A system browser sheet lets people return to the same checklist.
+ * The assistant cannot read pages, authentication or input in this sheet. */
+export async function openOfficialNotice(url: string, click: OutboundClick, popup?: Window | null): Promise<void> {
+  if (!safeHttpsHost(url)) throw new Error("공식 신청 주소를 다시 확인해 주세요.");
+  if (popup || Platform.OS === "web" || click.linkKind !== "official" || !isTrustedGovHost(url)) {
+    return openExternal(url, click, popup);
+  }
+  try {
+    const result = await openBrowserAsync(url);
+    if (result.type === "locked") return;
+  } catch {
+    // Devices without a browser sheet may still have a system browser.
+    return openExternal(url, click);
+  }
+  countOutboundClick(click);
 }

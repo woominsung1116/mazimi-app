@@ -134,6 +134,8 @@ test("detail rows: marks from the member's checks and this device's vault, count
   const checked = conditionStatus([{ label: "연령", status: "pass", detail: "만 23세" }, { label: "지역", status: "fail", detail: "" }, { label: "소득", status: "unknown", detail: "소득 정보가 없어요" }]);
   assert.deepEqual(checked.rows.map(r => r.mark), ["pass", "fail", "unknown"]);
   assert.equal(checked.count, "1/3 맞음", "never 충족 (claim rule)");
+  assert.equal(conditionStatus([{ label: "소속", status: "unknown" }]).count, "확인 필요");
+  assert.equal(conditionStatus([{ label: "소속", status: "fail" }]).count, "0/1 맞음");
   assert.equal(checked.rows[1].note, null, "an empty detail adds no line");
   const today = new Date("2026-10-31T00:00:00Z");
   const vault = [{ id: "v1", type: "resident_register", name: "주민등록등본", fileUri: "file:///x.enc", mimeType: "application/pdf", issuedAt: "2026-10-20T00:00:00Z", expiresAt: null, addedAt: "2026-10-20T00:00:00Z", note: null, encrypted: true }];

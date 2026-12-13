@@ -9,7 +9,9 @@ use super::super::{
     grounded_qa::intent::{self, SearchIntent},
     recommendations,
 };
+use super::audience;
 use crate::assistant_provider::is_out_of_scope;
+use mazimi_core::agent::{IntakeStage, SearchAudience, StudyLevel};
 use mazimi_core::models::{FilterSummary, RecommendScope, RecommendationItem, UserProfile};
 use mazimi_core::youth_fit;
 use serde::Serialize;
@@ -56,6 +58,12 @@ pub struct SearchResult {
     expense_in_title: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub study_group: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub application_check: Option<&'static str>,
+    #[serde(skip)]
+    route: Option<audience::Route>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub direct_entry: bool,
     /// The youth_fit card label of a demoted row the question asked for
     /// ("아동·청소년 대상일 수 있음"); such rows come after the others.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -418,8 +426,41 @@ fn covered_keywords(intent: &SearchIntent) -> SearchIntent {
 
 fn notice(intent: &SearchIntent) -> String {
     let mut applied: Vec<&str> = Vec::new();
+    let semester = intent
+        .audience
+        .and_then(|s| s.semester)
+        .map(|n| format!("{n}학기"));
     applied.extend(intent.region_label);
+    if let Some(scope) = intent.audience {
+        applied.extend(scope.level.map(|level| match level {
+            StudyLevel::Secondary => "고등학생",
+            StudyLevel::Undergraduate => "학부",
+            StudyLevel::Graduate => "대학원",
+            StudyLevel::Masters => "석사과정",
+            StudyLevel::Doctoral => "박사과정",
+            StudyLevel::Integrated => "석박사 통합과정",
+        }));
+        applied.extend(semester.as_deref());
+        if intent.enrollment_label.is_none() {
+            applied.extend(scope.intake.map(|stage| match stage {
+                IntakeStage::Entering => "신입생",
+                IntakeStage::Continuing => "재학 중",
+            }));
+        }
+        applied.extend(scope.awards_only.then_some("장학금"));
+        applied.extend(scope.direct_only.then_some("개인 접수"));
+    }
     applied.extend(intent.enrollment_label);
+    // A compact reminder on an empty search, including any inherited
+    // constraints. Retain the full warning for unsupported exclusions.
+    if intent.audience.is_some_and(|a| a.awards_only)
+        && intent.negated.is_empty()
+        && intent.keywords.is_empty()
+        && intent.amount_min.is_none()
+        && intent.deadline_within_days.is_none()
+    {
+        return applied.join(" · ");
+    }
     let fields: Vec<&str> = intent
         .fields
         .iter()
@@ -500,6 +541,9 @@ type RowMeta = (Option<String>, bool, Option<String>, Option<String>);
 #[derive(Clone)]
 pub struct Candidates {
     key: (String, Option<String>, String),
+    scope: Option<SearchAudience>,
+    enrollment: Option<&'static str>,
+    facts: HashMap<Uuid, audience::Evidence>,
     items: Vec<RecommendationItem>,
     filter_summary: FilterSummary,
     meta: HashMap<Uuid, RowMeta>,
@@ -558,7 +602,9 @@ pub async fn search_with_cache(
         response.intent.region.unwrap_or("").to_owned(),
         response.intent.enrollment_status.map(str::to_owned),
         format!(
-            "{:?}:{:?}",
+            "{:?}:{:?}:{:?}:{:?}",
+            response.intent.audience,
+            response.intent.program_types.as_slice() == ["scholarship"],
             youth_fit::requested_targets(&response.intent.keywords.join(" ")),
             response.intent.study_focus
         ),
@@ -629,12 +675,51 @@ pub async fn search_with_cache(
     {
         assumed.push("enrollment_status");
     }
+    // A degree named for this search can differ from a saved qualification.
+    // Do not reuse an old school, academic year or major in that case.
+    let saved_type = profile
+        .school_type
+        .as_deref()
+        .and_then(mazimi_core::education::canonical_school_type);
+    let scholarships = response.intent.program_types.as_slice() == ["scholarship"];
+    let students =
+        response.intent.study_focus == Some(mazimi_core::agent::StudyFocus::StudentBenefits);
+    let mut scope = response.intent.audience;
+    if scholarships || students || scope.is_some() {
+        let saved_level = match saved_type {
+            Some("graduate") => Some(StudyLevel::Graduate),
+            Some("university" | "college") => Some(StudyLevel::Undergraduate),
+            Some("high_school") => Some(StudyLevel::Secondary),
+            _ => None,
+        };
+        let mut effective = scope.unwrap_or_default();
+        if effective.level.is_none() && (scholarships || students || effective.awards_only) {
+            effective.level = saved_level;
+        }
+        if effective.level.is_some() || scope.is_some() || (scholarships && !students) {
+            effective.awards_only |= scholarships && !students;
+            scope = Some(effective);
+        }
+        if let Some(level) = effective
+            .level
+            .filter(|level| saved_level.is_none_or(|old| old.school_type() != level.school_type()))
+        {
+            if saved_type.is_some() {
+                profile.school_name = None;
+                profile.school_year = None;
+                profile.major_group = None;
+            }
+            profile.school_type = Some(level.school_type().into());
+            assumed.extend(["school_type", "education_stage"]);
+        }
+    }
     let input = super::bundles::profile_input(profile)
         .ok_or_else(|| crate::errors::internal_error("Validated profile missing fields"))?;
     // Demoted youth_fit rows (farms, firms, children, …) are left out unless
     // the question clearly asks for their target ("축산 농가", "아이 교육비").
     let requested = youth_fit::requested_targets(&response.intent.keywords.join(" "));
     let gate = recommendations::youth_fit_gate_for(&input);
+    let city = input.city_code.clone();
     let recommendation =
         recommendations::preview_with(&mut tx, input, RecommendScope::All, &requested, &assumed)
             .await?;
@@ -679,9 +764,38 @@ pub async fn search_with_cache(
         (id, regions.unwrap_or_default())
     })
     .collect();
+    let facts = if let Some(scope) = scope {
+        let ids: Vec<_> = recommendation
+            .items
+            .iter()
+            .filter(|item| {
+                if scope.awards_only {
+                    audience::award(item)
+                } else {
+                    provider_matches(&response.intent.program_types, item)
+                }
+            })
+            .map(|item| item.program_id)
+            .collect();
+        let location = scope
+            .direct_only
+            .then_some(mazimi_core::structural::StructuralProfile {
+                region_code: Some(region),
+                city_code: city.as_deref(),
+                ..Default::default()
+            });
+        audience::evidence(&mut tx, &ids, location)
+            .await
+            .map_err(crate::errors::internal_error)?
+    } else {
+        HashMap::new()
+    };
     tx.commit().await.map_err(crate::errors::internal_error)?;
     let candidates = Candidates {
         key,
+        scope,
+        facts,
+        enrollment: response.intent.enrollment_status.or(saved_enrollment),
         items: recommendation.items,
         filter_summary: recommendation.filter_summary,
         meta,
@@ -830,6 +944,9 @@ fn filter_candidates(
     rerank: Option<&Rerank>,
 ) -> Search {
     let Candidates {
+        scope,
+        facts,
+        enrollment,
         items,
         filter_summary,
         meta,
@@ -854,6 +971,9 @@ fn filter_candidates(
     // says the region as the question's basis instead.
     let unsaved_region = asked_region.is_some() && saved != Some(region);
     response.region_basis = unsaved_region;
+    response.intent.audience = scope;
+    response.notice = notice(&response.intent);
+    let awards = scope.is_some_and(|s| s.awards_only);
     let intent = &response.intent;
     let soft = covered_keywords(intent);
     let require_fare = fare_only(intent);
@@ -915,7 +1035,7 @@ fn filter_candidates(
             )
             .is_some()
         });
-        if financial || !provider_matches(&intent.program_types, &item) {
+        if financial || !awards && !provider_matches(&intent.program_types, &item) {
             continue;
         }
         // An excluded region filters the rows' regions, not the profile: a
@@ -934,6 +1054,28 @@ fn filter_candidates(
         {
             continue;
         }
+        let route = if let Some(scope) = scope {
+            if item.eligibility_status == "fail"
+                || row_regions.is_some_and(|list| {
+                    !list.is_empty()
+                        && !list
+                            .iter()
+                            .any(|code| mazimi_core::canonical_region_code(code) == Some(region))
+                })
+            {
+                continue;
+            }
+            let Some(fact) = facts.get(&item.program_id) else {
+                continue;
+            };
+            let Some(route) = audience::assess(scope, &item, summary, fact, enrollment, today)
+            else {
+                continue;
+            };
+            Some(route)
+        } else {
+            None
+        };
         // A row whose own title says it is closed is no candidate.
         if closed_title(&item.title) {
             continue;
@@ -942,6 +1084,14 @@ fn filter_candidates(
             continue;
         }
         let matched_keywords = intent::matched_keywords(intent, &item.title, summary);
+        // An unconfirmed special population is not a general match. Keep
+        // the row discoverable when the user names its subject directly.
+        if awards
+            && mazimi_core::condition_review::reserved_for_undeclared_group(&item.remaining_checks)
+            && intent::matched_keywords(intent, &item.title, None).is_empty()
+        {
+            continue;
+        }
         // Words alone name what the row is: its title says one of them (QA
         // B12: "카카오" listed a counselling row whose summary mentions
         // 카카오톡). A summary mention only ranks.
@@ -953,6 +1103,9 @@ fn filter_candidates(
             .as_deref()
             .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
             .map(|d| (d - today).num_days());
+        if scope.is_some() && deadline_days.is_some_and(|d| d < 0) {
+            continue;
+        }
         // A calendar period of Korean days (audit M2): "다음 달" is the 1st
         // to the last of next month.
         if let Some(to) = intent.deadline_within_days {
@@ -1012,6 +1165,8 @@ fn filter_candidates(
                 continue;
             }
             Some(TopicMatch::Title)
+        } else if awards {
+            Some(TopicMatch::Title)
         } else if fields.is_empty() {
             None
         } else {
@@ -1039,10 +1194,17 @@ fn filter_candidates(
                 (direct.count(), expense)
             };
         results.push(SearchResult {
-            item,
             direct_title_matches,
             expense_in_title,
             study_group,
+            application_check: route
+                .filter(|_| {
+                    awards || scope.is_some_and(|s| s.direct_only) || audience::award(&item)
+                })
+                .map(audience::Route::label),
+            direct_entry: route == Some(audience::Route::Direct),
+            route,
+            item,
             matched_keywords,
             youth_fit_label: verdict
                 .filter(|_| requested_only)
@@ -1078,7 +1240,9 @@ fn filter_candidates(
     results.sort_by_key(|r| {
         (
             r.amount_unread,
+            awards && r.route == Some(audience::Route::District),
             r.topic_match,
+            r.route,
             !r.outside_region.is_empty(),
             !r.local,
             !r.expense_in_title,
@@ -1088,6 +1252,36 @@ fn filter_candidates(
             if by_deadline { r.deadline_days } else { None },
         )
     });
+    if awards {
+        // Two national feeds often index the same undated scheme under
+        // "name" and "name 지원". Keep the highest ranked card. Do not
+        // collapse a dated intake, another provider, or a regional award.
+        let mut seen = std::collections::HashSet::new();
+        results.retain(|r| {
+            let Some(provider) = r
+                .item
+                .provider_name
+                .as_deref()
+                .filter(|v| !v.trim().is_empty())
+            else {
+                return true;
+            };
+            let national = regions.get(&r.item.program_id).is_some_and(|codes| {
+                codes.is_empty() || codes.len() == mazimi_core::agent::REGION_CODES.len()
+            });
+            if !national || r.item.deadline.is_some() {
+                return true;
+            }
+            let key = r
+                .item
+                .title
+                .trim()
+                .trim_end_matches(" 지원")
+                .split_whitespace()
+                .collect::<String>();
+            seen.insert((provider.trim().to_owned(), key))
+        });
+    }
     if intent.study_focus == Some(mazimi_core::agent::StudyFocus::ExamCosts) {
         // Two feeds can carry the same local award. Only collapse a shared
         // record URL and title, never two similar offers from different cities.
@@ -1174,7 +1368,10 @@ fn filter_candidates(
             .iter()
             .enumerate()
             .map(|(i, r)| {
-                if i > 0 && results[i - 1].topic_match != r.topic_match {
+                if i > 0
+                    && (results[i - 1].topic_match != r.topic_match
+                        || results[i - 1].route != r.route)
+                {
                     tier = tier.saturating_add(1);
                 }
                 crate::services::relevance::Candidate {
@@ -1267,6 +1464,9 @@ mod tests {
     fn search_rows(args: mazimi_core::agent::SearchArgs, rows: Vec<RecommendationItem>) -> Search {
         let candidates = Candidates {
             key: (String::new(), None, String::new()),
+            scope: None,
+            enrollment: None,
+            facts: HashMap::new(),
             items: rows,
             filter_summary: FilterSummary::default(),
             meta: HashMap::new(),
@@ -1402,6 +1602,9 @@ mod tests {
         );
         let candidates = Candidates {
             key: (String::new(), None, String::new()),
+            scope: None,
+            enrollment: None,
+            facts: HashMap::new(),
             items: vec![mentioned],
             filter_summary: FilterSummary::default(),
             meta,
@@ -1455,6 +1658,9 @@ mod tests {
         let (items, meta) = with_summaries(rows);
         let candidates = Candidates {
             key: (String::new(), None, String::new()),
+            scope: None,
+            enrollment: None,
+            facts: HashMap::new(),
             items,
             filter_summary: FilterSummary::default(),
             meta,

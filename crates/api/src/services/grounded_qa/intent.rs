@@ -1,6 +1,7 @@
 //! Rule parser for cross-programme questions ("부산 사는 휴학생이 받을 수
 //! 있는 장학금?"): region, enrollment status, programme types and the
 //! remaining content keywords. No model.
+pub(crate) mod study;
 use super::text::{self, Term};
 use serde::Serialize;
 
@@ -23,7 +24,7 @@ const TYPE_CUES: &[(&str, &[&str])] = &[
 ];
 
 /// Words that frame a search but do not narrow it.
-const FRAME_WORDS: &[&str] = &[
+pub(crate) const FRAME_WORDS: &[&str] = &[
     "사는",
     "살고",
     "살아",
@@ -59,6 +60,8 @@ const FRAME_WORDS: &[&str] = &[
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SearchIntent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<mazimi_core::agent::SearchAudience>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub study_focus: Option<mazimi_core::agent::StudyFocus>,
     pub region: Option<&'static str>,
@@ -98,7 +101,8 @@ pub struct SearchIntent {
 
 impl SearchIntent {
     pub fn is_empty(&self) -> bool {
-        self.region.is_none()
+        self.audience.is_none()
+            && self.region.is_none()
             && self.enrollment_status.is_none()
             && self.program_types.is_empty()
             && self.keywords.is_empty()
@@ -109,7 +113,7 @@ impl SearchIntent {
 
 /// What may follow a status phrase, whole: a particle or the copula with
 /// its endings (a closed class, not a list of nouns).
-const STATUS_TAILS: &[&str] = &[
+pub(crate) const STATUS_TAILS: &[&str] = &[
     "이",
     "가",
     "은",
@@ -1087,10 +1091,12 @@ pub fn parse(question: &str) -> SearchIntent {
     if let Some(args) = discovery(question) {
         return from_parts(&args);
     }
+    let original = question;
     let (question, negated, excluded_regions) = read_exclusions(question);
     let (question, amount) = amount_bound(&question);
     let question = question.as_str();
     let mut intent = SearchIntent {
+        audience: study::search_scope(question, original),
         negated,
         excluded_regions,
         amount_min: amount.map(|(min, _)| min),
@@ -1174,6 +1180,7 @@ pub fn from_parts(args: &mazimi_core::agent::SearchArgs) -> SearchIntent {
             .deadline_from_days
             .filter(|from| args.deadline_within_days.is_some_and(|to| from <= &to)),
         earliest: args.earliest,
+        audience: args.audience,
         study_focus: args.study_focus,
         excluded_regions: args
             .excluded_regions

@@ -1,5 +1,6 @@
 //! Explicit, round-scoped corrections for the scholarship feed. Never use a
 //! previous intake's notice or assume the foundation's deadline is the student's.
+pub mod education;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::Value;

@@ -151,6 +151,21 @@ pub fn education_stage_candidates(
     (!stages.is_empty()).then_some(stages)
 }
 
+/// `schoolCd` → `education_stage`. 기타 and 제한없음 have none.
+pub fn school_stage(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "0049001" => "hs_below",
+        "0049002" => "hs_enrolled",
+        "0049003" => "hs_expected",
+        "0049004" => "hs_graduate",
+        "0049005" => "univ_enrolled",
+        "0049006" => "univ_expected",
+        "0049007" => "univ_graduate",
+        "0049008" => "postgrad",
+        _ => return None,
+    })
+}
+
 /// The stages a source's accepted set really admits. 졸업 예정 sits between
 /// 재학 and 졸업 and is admitted by either: a programme open to 대학 재학 is
 /// open to a final-year student, and one coded 대학 졸업 is usually for

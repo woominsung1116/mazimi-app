@@ -228,6 +228,15 @@ pub fn search_lines(
         lines.push("혜택을 찾으려면 프로필에 출생연도와 거주 지역이 필요해요.".into());
         return lines;
     }
+    if data["results"].as_array().is_some_and(Vec::is_empty) {
+        let scope = &data["intent"]["audience"];
+        if scope["direct_only"] == true {
+            return vec!["지금 개인이 직접 접수할 수 있는 공고를 확인하지 못했어요. 학교나 기관을 거쳐야 하는 공고는 제외했어요.".into()];
+        }
+        if scope["awards_only"] == true {
+            return vec!["요청한 조건에 맞는 장학금을 확인하지 못했어요. 학교별 모집 공고와 신청 기간을 확인해 주세요.".into()];
+        }
+    }
     match data["intent"]["study_focus"].as_str() {
         Some("exam_costs") => {
             lines.push("응시료는 접수 전에 대상 시험과 지원 한도, 신청 시기를 확인하세요. 강의·교재비는 별도라서 최저가와 실제 부담액은 확인이 필요해요.".into());

@@ -16,7 +16,9 @@ export interface StatusRow { title: string; note: string | null; mark: RowMark; 
 export function conditionStatus(checks: { label: string; status: EligibilityStatus; detail: string }[] | undefined): { rows: StatusRow[]; count: string } | null {
   const rows = (Array.isArray(checks) ? checks : []).filter(c => typeof c?.label === 'string' && c.label.trim()).map((c): StatusRow => ({ title: c.label, note: (c.detail ?? '').trim() || null, mark: c.status === 'pass' || c.status === 'fail' ? c.status : 'unknown' }));
   if (!rows.length) return null;
-  return { rows, count: `${rows.filter(r => r.mark === 'pass').length}/${rows.length} 맞음` };
+  const count = rows.every(r => r.mark === 'unknown') ? '확인 필요'
+    : `${rows.filter(r => r.mark === 'pass').length}/${rows.length} 맞음`;
+  return { rows, count };
 }
 
 const DOC_NOTES = {

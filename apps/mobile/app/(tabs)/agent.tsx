@@ -90,6 +90,24 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   const [goal, setGoal] = useState('');
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
+  const thread = useRef<ScrollView>(null);
+  const scrollTarget = useRef<string | null>(null);
+  // Follow a newly sent message through the progress -> cards transition.
+  // Align its start, so that a long answer opens at its first card. A drag
+  // back to an older message always wins over a delayed network response.
+  function beginTurn(id: string) {
+    scrollTarget.current = id;
+    Keyboard.dismiss();
+    setGoal('');
+  }
+  function showTurn(id: string, y: number, complete: boolean) {
+    if (scrollTarget.current !== id) return;
+    requestAnimationFrame(() => {
+      if (scrollTarget.current !== id) return;
+      thread.current?.scrollTo({ y: Math.max(0, y - 12), animated: true });
+      if (complete) scrollTarget.current = null;
+    });
+  }
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -199,7 +217,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   function addLocal(text: string, fill: LocalFill) {
     const id = `${LOCAL_PREFIX}${Date.now()}`;
     const run = localRun(fill, id);
-    setGoal('');
+    beginTurn(id);
     setEntries(list => [...list, { runId: id, goal: text, timeline: timelineFromRun(run), run, local: fill }]);
   }
 
@@ -322,7 +340,8 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         // conversation keeps its screen programme as context; the server's
         // `고른 혜택` route prefers the selection (code review M2).
         pickedIds?.length ? undefined : pickedProgram ?? programId, pickedIds ?? selected);
-      setGoal('');
+      if (!sameUser()) return;
+      beginTurn(started.run_id);
       setEntries(list => [...list, { runId: started.run_id, targetProgram: pickedIds?.length ? undefined : pickedProgram ?? programId, goal: displayGoal, timeline: initialTimeline, run: null }]);
       void follow(started.run_id);
     } catch (e) {
@@ -418,7 +437,8 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
     try { await send(text, undefined, undefined, true); } finally { setPicked(null); }
   }
   return <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-    <ScrollView contentContainerStyle={[s.content, entries.length ? s.contentTalking : null]} keyboardShouldPersistTaps="handled">
+    <ScrollView ref={thread} onScrollBeginDrag={() => { scrollTarget.current = null; }}
+      contentContainerStyle={[s.content, entries.length ? s.contentTalking : null]} keyboardShouldPersistTaps="handled">
       <View>
         <Text style={s.title} accessibilityRole="header">하고 싶은 걸 말해보세요</Text>
         <Text style={s.subtitle}>필요한 혜택은 마지미가 찾아서 조합해 드려요</Text>
@@ -432,7 +452,8 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         // when a saved programme was chosen from a chip in a general chat.
         const journey = journeyOf(entry.run);
         const chipsAfter = entry.run && isResting(entry.run.status) ? goalChips(entry.run.message?.suggested_actions, !!programId) : [];
-        return <View key={entry.runId} style={s.turn}>
+        return <View key={entry.runId} style={s.turn}
+          onLayout={({ nativeEvent }) => showTurn(entry.runId, nativeEvent.layout.y, resting && answered)}>
           <View style={s.bubble}><Text style={s.bubbleText}>{entry.goal}</Text></View>
           {/* The run's steps only while it runs; a finished run shows its answer. */}
           {!resting ? <RunTimeline timeline={entry.timeline} /> : null}

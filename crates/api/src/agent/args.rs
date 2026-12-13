@@ -414,6 +414,7 @@ fn parse(goal: &str) -> SearchArgs {
         }
     });
     SearchArgs {
+        audience: parsed.audience,
         study_focus: None,
         region: parsed.region.map(str::to_owned),
         enrollment_status: enrollment.map(str::to_owned),
@@ -486,7 +487,7 @@ fn topics(goal: &str) -> Vec<(Vec<String>, Vec<String>)> {
 /// other topic's field covers are shared. One search when the goal names
 /// one topic, or when the search's topics are not exactly the goal's words'.
 pub(crate) fn split_topics(args: &SearchArgs, goal: &str) -> Vec<SearchArgs> {
-    if args.study_focus.is_some() {
+    if args.study_focus.is_some() || args.audience.is_some_and(|a| a.awards_only) {
         return vec![args.clone()];
     }
     let topics = topics(goal);

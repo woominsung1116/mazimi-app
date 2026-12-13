@@ -230,6 +230,10 @@ static MIGRATED: tokio::sync::OnceCell<()> = tokio::sync::OnceCell::const_new();
 async fn migrate_once() {
     MIGRATED
         .get_or_init(|| async {
+            // All server builders (including the assistant) share a
+            // process-wide cache. Inserted fixtures must be visible to the
+            // next case, independent of which server was started first.
+            std::env::set_var("RECOMMENDATION_CACHE_CHECK_SECS", "0");
             let pool = PgPoolOptions::new()
                 .max_connections(1)
                 .connect(&DATABASE_URL)
@@ -254,9 +258,6 @@ async fn start_test_server() -> String {
 
     migrate_once().await;
 
-    // Cases insert rows and list them at once: the recommendation catalogue
-    // reads its digest on every request here (production: every 30 s).
-    std::env::set_var("RECOMMENDATION_CACHE_CHECK_SECS", "0");
     serve_test_app(api::build_app_with_env(
         pool,
         JWT_SECRET.to_string(),

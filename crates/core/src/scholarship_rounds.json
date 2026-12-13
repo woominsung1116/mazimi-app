@@ -77,7 +77,7 @@
     "period": "대학별 선발 일정 확인 필요",
     "method": "소속 대학의 참여 여부와 멘토 선발 방식, 활동기관 배정 절차를 확인하세요.",
     "notes": ["2027년 2월 말은 사업 종료일입니다. 소속 대학의 신청 기한을 따로 확인하세요."],
-    "notices": [{"label": "한국장학재단 참여대학과 멘토링 활동 기준", "url": "https://portal.kosaf.go.kr/CO/jspAction.do?forwardOnlyFlag=Y&forwardPage=pt%2Fmk%2Fcontents%2FPTMKKsSrvMntoringCult_01M&ignoreSession=Y&naviParam=MK%2C03%2C03%2C01"}]
+    "notices": [{"label": "한국장학재단 2026년 멘토 선발 기준과 가이드북", "url": "https://www.kosaf.go.kr/ko/notice.do?ctgrId1=0000000004&ctgrId2=0000000002&mode=view&page=1&searchStr=&searchType=&seqNo=20877"}]
   },
   {
     "provider": "(재)한국장학재단", "title": "대학생 청소년교육지원장학금", "start": "2026-03-01", "end": "2027-02-28",

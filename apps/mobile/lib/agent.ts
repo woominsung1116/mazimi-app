@@ -241,6 +241,7 @@ const list = (v: unknown): Record<string, unknown>[] => Array.isArray(v) ? v.fil
 
 export interface BenefitRow {
   programId: string; title: string; status: string | null; deadline: string | null; note: string | null;
+  applicationCheck?: string;
   /** D-day (search rows). */
   dDay: string | null;
   /** Who offers it ("정책", search rows) and what picks its category tile. */
@@ -256,9 +257,11 @@ export function benefitRows(result: AgentToolResult): BenefitRow[] {
     const programId = str(row.program_id); const title = str(row.title_display) || str(row.title);
     if (!programId || !UUID.test(programId) || !title) return [];
     const days = num(row.deadline_days);
+    const check = result.tool === 'search_benefits' ? str(row.application_check) : null;
     return [{
+      ...(check ? { applicationCheck: check } : {}),
       programId, title,
-      dDay: days === null ? null : days === 0 ? '오늘 마감' : days > 0 ? `D-${days}` : null,
+      dDay: check || days === null ? null : days === 0 ? '오늘 마감' : days > 0 ? `D-${days}` : null,
       source: str(row.provider_label), programType: str(row.program_type), fieldCategory: str(row.field_category),
       status: str(row.eligibility_status),
       deadline: str(row.deadline) ?? str(row.deadline_at),

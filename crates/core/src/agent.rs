@@ -396,6 +396,52 @@ pub const PROGRAM_TYPES: &[&str] = &[
     "corporate_benefit",
 ];
 
+/// A query refines the audience of a read, never the stored profile or a
+/// submission permission. No campus, applicant identity or free text here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudyLevel {
+    Secondary,
+    Undergraduate,
+    Graduate,
+    Masters,
+    Doctoral,
+    Integrated,
+}
+
+impl StudyLevel {
+    pub fn school_type(self) -> &'static str {
+        match self {
+            Self::Secondary => "high_school",
+            Self::Undergraduate => "university",
+            _ => "graduate",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IntakeStage {
+    Entering,
+    Continuing,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchAudience {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<StudyLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intake: Option<IntakeStage>,
+    /// Ordinal within a named course. Never the spring/fall term of a year.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semester: Option<u8>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct_only: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awards_only: bool,
+}
+
 /// Derived from an explicit study request by the server, never an LLM slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -407,6 +453,8 @@ pub enum StudyFocus {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SearchArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audience: Option<SearchAudience>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub study_focus: Option<StudyFocus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -730,6 +778,13 @@ impl ToolCall {
         use PlanError::InvalidArgument as Bad;
         match self {
             Self::SearchBenefits(a) => {
+                if a.audience.is_some_and(|scope| {
+                    scope
+                        .semester
+                        .is_some_and(|n| scope.level.is_none() || !(1..=12).contains(&n))
+                }) {
+                    return Err(Bad("semester"));
+                }
                 if a.region
                     .as_deref()
                     .is_some_and(|r| !REGION_CODES.contains(&r))

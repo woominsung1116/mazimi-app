@@ -156,8 +156,15 @@ pub fn is_generic_portal(value: &str) -> bool {
         return true;
     };
     let path = parsed.path().trim_end_matches('/').to_ascii_lowercase();
+    // A localised homepage has the same semantics as its root alias.
+    // Strip exactly one language segment, preserving the rest of the path.
+    let path = path
+        .strip_prefix("/ko")
+        .or_else(|| path.strip_prefix("/en"))
+        .filter(|tail| tail.is_empty() || tail.starts_with('/'))
+        .unwrap_or(&path);
     let root = matches!(
-        path.as_str(),
+        path,
         "" | "/index.html" | "/index.htm" | "/index.do" | "/main" | "/main.do" | "/main/main.do"
     );
     root && parsed.query_pairs().all(|(key, _)| {
@@ -516,6 +523,11 @@ mod tests {
 
     #[test]
     fn navigation_validation_preserves_scope_and_distinguishes_language_homepages() {
+        assert!(is_generic_portal("https://example.org/ko/main.do"));
+        assert!(is_generic_portal("https://example.org/en/"));
+        assert!(!is_generic_portal("https://example.org/koala/main.do"));
+        assert!(!is_generic_portal("https://example.org/en/main.do?id=23"));
+        assert!(!is_generic_portal("https://example.org/program/ko/main.do"));
         assert!(is_generic_portal(
             "https://www.uctf.or.kr/?lang=ko&utm_source=x"
         ));

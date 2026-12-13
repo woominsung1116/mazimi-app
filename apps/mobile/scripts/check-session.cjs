@@ -473,6 +473,17 @@ test("agent result readers ignore malformed tool data", () => {
   assert.deepEqual(formLinks({ tool: "open_form_fill", data: { forms: [{ resource_id: RESOURCE, label: "신청서" }, { resource_id: "../etc" }] } }), [{ resourceId: RESOURCE, label: "신청서" }]);
 });
 
+test("institution deadlines stay off conditional scholarship cards", () => {
+  const { benefitRows } = loadAgent();
+  const award = { program_id: PROGRAM, title: "활동 장학금", deadline_days: 2 };
+  const row = data => benefitRows({ tool: "search_benefits", data: { results: [data] } })[0];
+  assert.equal(row(award).dDay, "D-2");
+  const note = "소속 대학의 참여 여부와 교내 마감 확인";
+  assert.equal(row({ ...award, application_check: note }).applicationCheck, note);
+  assert.equal(row({ ...award, application_check: note }).dDay, null);
+  assert.equal(row({ ...award, application_check: { url: "https://example.org/" } }).applicationCheck, undefined);
+});
+
 test("agent polling backs off and outlasts the server run timeout", () => {
   const { pollDelaysMs, pollBudgetMs } = loadAgent();
   const delays = pollDelaysMs();

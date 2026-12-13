@@ -6,7 +6,7 @@
 //! Page text is untrusted data. It is only ever quoted (bounded, control
 //! and bidi characters removed); nothing here interprets it as instructions,
 //! and no model sees it.
-use crate::notice_dates::{find_dates_near, range_joint, FoundDate};
+use crate::notice_dates::{after_weekday, find_dates_near, range_joint, FoundDate};
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -427,33 +427,6 @@ pub fn analyze(text: &str, today: NaiveDate) -> Findings {
 }
 
 const RANGE_SIGNS: &[&str] = &["~", "∼", "〜", "-", "–", ".~", ".-"];
-
-/// Past the date, its weekday "(금)" and a time "18:00".
-fn after_weekday(chars: &[char], date: &FoundDate) -> usize {
-    let skip_spaces = |at: usize| {
-        chars[at.min(chars.len())..]
-            .iter()
-            .take_while(|c| **c == ' ')
-            .count()
-            + at
-    };
-    let mut end = date.end;
-    let at = skip_spaces(end);
-    if chars.get(at) == Some(&'(') {
-        if let Some(close) = chars[at..].iter().take(5).position(|c| *c == ')') {
-            end = at + close + 1;
-        }
-    }
-    let at = skip_spaces(end);
-    let time = chars[at.min(chars.len())..]
-        .iter()
-        .take_while(|c| c.is_ascii_digit() || **c == ':')
-        .count();
-    if time >= 4 && chars[at..at + time].contains(&':') {
-        end = at + time;
-    }
-    end
-}
 
 /// The first labelled period: its quote, start and end. A range is the
 /// two dates joined by `~`; a lone date followed by `부터` or an open `~`

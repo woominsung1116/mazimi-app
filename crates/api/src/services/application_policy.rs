@@ -61,7 +61,11 @@ pub fn with_resources(
                 .and_then(|r| r.notices.first())
                 .and_then(|n| application_destination::resolve(Some(&n.url)))
         })
-        .or(link_notice);
+        .or_else(|| {
+            super::program_content::exact_notice(program)
+                .and_then(|url| application_destination::resolve(Some(&url)))
+        })
+        .or_else(|| link_notice.filter(|_| round.is_none_or(|r| r.notices.len() <= 1)));
     let destination = resources
         .application
         .as_ref()

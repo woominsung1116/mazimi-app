@@ -466,6 +466,10 @@ pub mod labels {
     pub const TARGET: &str = "지원 대상 확인이 필요해요";
     /// The kind of the [`TARGET`] check.
     pub const TARGET_KIND: &str = "target";
+    /// The source leaves the geographic boundary open. A profile question
+    /// cannot resolve it.
+    pub const DISTRICT_SCOPE_KIND: &str = "district_scope";
+    pub const DISTRICT_SCOPE: &str = "공고의 대상 시·군·구 확인이 필요해요";
 }
 
 /// Whether `checks` leave open that the row is for a group the profile has
@@ -1014,6 +1018,17 @@ fn remaining(
     }
     if has(&Blocker::TargetUnconfirmed) {
         out.push(RemainingCheck::new(labels::TARGET_KIND, labels::TARGET));
+    }
+    if facts.structural.iter().any(|check| {
+        check.kind == crate::structural::CheckKind::District
+            && check.status == RuleVerdict::Unknown
+            && check.missing_field.is_none()
+            && !check.exposure_only
+    }) {
+        out.push(RemainingCheck::new(
+            labels::DISTRICT_SCOPE_KIND,
+            labels::DISTRICT_SCOPE,
+        ));
     }
     if usable.is_some() && (has(&Blocker::WindowUnverified) || has(&Blocker::WindowNotOpen)) {
         out.push(RemainingCheck::new("window", labels::WINDOW));

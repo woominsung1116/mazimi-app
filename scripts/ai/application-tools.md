@@ -86,8 +86,22 @@ python3 scripts/ai/application_summary.py routes.jsonl files.jsonl 2026
 운영 혜택을 재현하는 경우 시험용 계정이 없는 별도의 로컬 DB에 공개 혜택 목록과 청년 적합도 분류만 준비한다. `TEST_DATABASE_URL`을 이 DB로 설정한다. 프로필은 실행 시 생성하고 제거한다. 맥락을 미리 선택하거나 정답 프로그램을 넣지 않는다.
 
 ```sh
-MAZIMI_GATE_REPORT="$PWD/catalogue-replay.json" cargo test -p api --test api_tests catalogue_replay -- --ignored --test-threads=1
+MAZIMI_GATE_REPORT="$PWD/catalogue-replay.json" cargo test -p api --test api_tests agent_cases::application_gate::catalogue_replay -- --ignored --exact --test-threads=1
 ```
+
+### 검색 조건과 개인 접수 검증
+
+같은 격리 환경에서 지역·학위·입학 단계·학기·개인 접수 조건을 함께 검사한다. 공개 목록의 현재 회차와 원문 대상 필드, 자격 규칙, 대상자·조건 검토, 접수처 검증 이력을 같은 시점으로 맞춘다. 실제 계정과 신청 내역은 가져오지 않는다. 고정한 모델과 분류기가 있는 환경에서 아래 명령을 실행한다.
+
+```sh
+MAZIMI_GATE_REPORT="$PWD/search-transfer.json" cargo test -p api --test api_tests agent_cases::application_gate::assistant_search_transfer_gate -- --ignored --exact --test-threads=1
+```
+
+첫 6개 대화는 기본 동작을 점검한다. `crates/api/tests/fixtures/assistant_search_transfer.json`의 추가 대화는 각 마지막 응답에서 도구, 지역, 학위, 지정 학기, 개인 접수 여부 등 해당 행에 적힌 조건을 평가한다. 교통비 전환은 이전 학업 조건이 사라져야 한다. `no_writes`는 변경 방지 항목이다. 추천 품질 점수에 합산하지 않는다. `grades`의 순서가 `transfer`와 일치하며, 계정의 혜택 상태 생성과 변경 실행은 모두 0이어야 한다.
+
+실제 카드의 대상 판정은 정답을 정한 합성 공고로 따로 확인한다. `cargo test -p api --test api_tests agent_cases::application_gate:: -- --test-threads=1`은 기본 검사만 실행한다. 지역이 불분명한 경우와 불일치하는 경우, 학위에 따라 다른 학기, 개인 접수처의 유효 회차와 접수 방식 변경을 비교한다. 일치하는 공고도 함께 심어 모든 카드를 제거하는 구현을 걸러낸다.
+
+추가 표본을 평가할 때는 첫 실행 전에 조건과 기대 결과를 고정한다. 사용자가 실제로 말한 문장과 개인정보는 저장소에 넣지 않는다. 이미 본 문항은 회귀 검사로 남기고 새 표본의 첫 결과를 수정 후 재실행과 구분한다. 신청 기간이 지나거나 신청처 검증이 만료되면 예상 카드 수가 달라질 수 있다.
 
 실제 신청 완료는 기관이 확인한 동일 신청 건의 접수증이나 접수 상태로만 센다. 상세 링크, 파일명 발견, 브라우저 로딩, 초안 생성, 승인 화면, 제출 버튼을 누른 기록만으로는 완료 처리하지 않는다. 결과가 불명확하면 재전송 전에 기관의 접수 내역을 확인한다.
 

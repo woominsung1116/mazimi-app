@@ -263,6 +263,8 @@ pub async fn search_benefits_cached(
                 "provider_label": r.item.categories.provider_label,
                 "topic_match": r.topic_match,
                 "study_group": r.study_group,
+                "application_check": r.application_check,
+                "direct_entry": r.direct_entry,
                 "deadline_days": r.deadline_days,
                 "local": r.local,
                 "outside_region": r.outside_region,

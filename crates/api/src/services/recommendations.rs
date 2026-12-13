@@ -1516,6 +1516,9 @@ pub(crate) fn evaluate_assumed(
             })),
             // Reserved for a group the profile cannot confirm.
             (None, CheckKind::Audience) => Some(condition_review::labels::TARGET.to_owned()),
+            (None, CheckKind::District) if !c.exposure_only && c.status == RuleVerdict::Unknown => {
+                Some(condition_review::labels::DISTRICT_SCOPE.to_owned())
+            }
             (None, _) => None,
         })
         .chain(income_missing)
@@ -2034,7 +2037,7 @@ fn build_item(
             .map(|d| d.format("%Y-%m-%d").to_string()),
         reasons,
         missing_checks,
-        official_url: prog.official_url.clone(),
+        official_url: super::program_content::display_notice(prog),
         application_method: prog.application_method.clone(),
         submission_documents: prog.submission_documents.clone(),
         screening_method: prog.screening_method.clone(),
@@ -2916,6 +2919,21 @@ mod tests {
         city.region_districts = None;
         assert_eq!(score(&leaked), score(&nationwide));
         assert_eq!(score(&city), score(&nationwide) + 5.0);
+        for (p, pending) in [
+            (&leaked, true),
+            (&sido, true),
+            (&district, false),
+            (&nationwide, false),
+            (&city, false),
+        ] {
+            let item = listed(p, &i, None);
+            let unknown = item
+                .remaining_checks
+                .iter()
+                .find(|c| c.kind == condition_review::labels::DISTRICT_SCOPE_KIND);
+            assert_eq!(unknown.is_some(), pending);
+            assert!(unknown.is_none_or(|c| c.question_id.is_none()));
+        }
     }
 
     /// 부산 금정구 (26410): nationwide rows, rows for all of 부산 and rows

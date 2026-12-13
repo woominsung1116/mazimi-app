@@ -20,6 +20,7 @@
 //! [`NOT_A_RESTRICTION`]. A profile that leaves a field empty is `Unknown`,
 //! never `Fail`. The `programs.target_*` columns keep the mapped codes as the
 //! source record; nothing reads them for eligibility.
+use mazimi_core::education::school_stage;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -304,21 +305,6 @@ fn school_statuses(code: &str) -> Option<&'static [&'static str]> {
     }
 }
 
-/// `schoolCd` → `education_stage`. 기타 and 제한없음 have none.
-fn school_stage(code: &str) -> Option<&'static str> {
-    Some(match code {
-        "0049001" => "hs_below",
-        "0049002" => "hs_enrolled",
-        "0049003" => "hs_expected",
-        "0049004" => "hs_graduate",
-        "0049005" => "univ_enrolled",
-        "0049006" => "univ_expected",
-        "0049007" => "univ_graduate",
-        "0049008" => "postgrad",
-        _ => return None,
-    })
-}
-
 const SBIZ_CODES: &[(&str, &str)] = &[
     ("0014001", "sme_worker"),
     ("0014002", "women"),
@@ -515,106 +501,47 @@ pub fn youth_conditions(p: &Value) -> YouthConditions {
 
 // ── 한국장학재단 학자금지원정보(대학생) ──────────────────────────────────────────
 
-/// `대학구분` token → profile `school_type`. A token is read by the school
-/// kind it starts with ("4년제(5~6년제포함)", "전문대(2~3년제)"); anything
-/// else (해외대학, 원격대학 …) maps to none, and then the field gives no rule.
-fn scholarship_school_type(token: &str) -> Option<&'static str> {
-    if token.starts_with("4년제") {
-        Some("university")
-    } else if token.starts_with("전문대") {
-        Some("college")
-    } else if token.starts_with("대학원") {
-        Some("graduate")
-    } else {
-        None
-    }
-}
-
-/// `학년구분` token → the education stages it names. 신입생 is admitted
-/// before enrolling (고3, 졸업 후 합격자); a 학기 is a current student.
-fn scholarship_year_stages(token: &str) -> Option<&'static [&'static str]> {
-    if token == "대학신입생" {
-        return Some(&["hs_expected", "hs_graduate", "univ_enrolled"]);
-    }
-    let semester = token.strip_prefix("대학")?.strip_suffix("학기")?;
-    semester
-        .parse::<u8>()
-        .ok()
-        .filter(|n| (1..=12).contains(n))
-        .map(|_| &["univ_enrolled"][..])
-}
-
-/// The comma-separated tokens of a field; `None` when absent, blank or
-/// 제한없음.
-fn scholarship_tokens<'a>(p: &'a Value, field: &str) -> Option<Vec<&'a str>> {
-    let tokens: Vec<&str> = p[field]
-        .as_str()?
-        .split(',')
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .collect();
-    let unrestricted = tokens
-        .iter()
-        .any(|t| t.replace(' ', "").contains("제한없음"));
-    (!tokens.is_empty() && !unrestricted).then_some(tokens)
-}
-
-/// Conditions of a 학자금지원정보 row: `대학구분` as `school_type` and
-/// `학년구분` as `education_stage`, each only when every token maps (an
-/// unknown token is logged and gives no rule for its field). `school_type`
-/// is hard for current students; with 신입생 among the years it is a label,
-/// since an admitted 고3 is not yet at the school. The stage is a label:
-/// the year a notice names is not always the year it restricts to.
+/// Each bound is derived from a fully decoded field. Only announce the
+/// education stage as a label, as a notice may describe typical students.
 pub fn scholarship_conditions(p: &Value) -> Vec<Value> {
+    use mazimi_core::agent::{IntakeStage, StudyLevel};
+    use mazimi_core::scholarship::education::{grades, school_types};
+    let years = p["학년구분"].as_str().and_then(grades);
+    let types = p["대학구분"].as_str().and_then(school_types);
     let mut out = Vec::new();
-    let years = scholarship_tokens(p, "학년구분");
-    let stages: Option<Vec<&str>> = years.as_ref().and_then(|tokens| {
-        let mut stages = Vec::new();
-        for token in tokens {
-            let Some(named) = scholarship_year_stages(token) else {
-                tracing::warn!(
-                    field = "학년구분",
-                    token,
-                    "unknown scholarship token; no rule"
-                );
-                return None;
-            };
-            stages.extend_from_slice(named);
-        }
-        Some(stages)
-    });
-    let freshers = years
-        .as_ref()
-        .is_some_and(|tokens| tokens.contains(&"대학신입생"));
-    if let Some(tokens) = scholarship_tokens(p, "대학구분") {
-        let types: Option<BTreeSet<&str>> = tokens
-            .iter()
-            .map(|token| {
-                let mapped = scholarship_school_type(token);
-                if mapped.is_none() {
-                    tracing::warn!(
-                        field = "대학구분",
-                        token,
-                        "unknown scholarship token; no rule"
-                    );
-                }
-                mapped
+    if let Some(types) = types {
+        let types: BTreeSet<_> = types.into_iter().collect();
+        let entrants = years
+            .as_ref()
+            .is_some_and(|rows| rows.iter().any(|y| y.stage == Some(IntakeStage::Entering)));
+        let conflict = years.as_ref().is_some_and(|rows| {
+            rows.iter().any(|y| {
+                !(types.contains(y.level.school_type())
+                    || y.level == StudyLevel::Undergraduate && types.contains("college"))
             })
-            .collect();
-        if let Some(types) = types {
-            let types: Vec<&str> = types.into_iter().collect();
-            out.push(if freshers {
-                label_condition("school_type", "in", json!(types))
+        });
+        if !conflict {
+            let rule = if entrants {
+                label_condition
             } else {
-                source_condition("school_type", "in", json!(types))
-            });
+                source_condition
+            };
+            out.push(rule("school_type", "in", json!(types)));
         }
     }
-    if let Some(stages) = stages {
+    if let Some(years) = years {
+        let mut stages = Vec::new();
+        for grade in &years {
+            if grade.level != StudyLevel::Undergraduate {
+                stages.push("postgrad");
+            } else if grade.stage == Some(IntakeStage::Entering) {
+                stages.extend(["hs_expected", "hs_graduate", "univ_enrolled"]);
+            } else {
+                stages.push("univ_enrolled");
+            }
+        }
         let mut admitted = mazimi_core::education::admitted_education_stages(&stages);
-        // A 신입생-only row is for 고3 and new students: 대학 재학 admits
-        // 대학원생 elsewhere, not here (review L8).
-        if years.as_deref() == Some(&["대학신입생"][..]) {
+        if !stages.contains(&"postgrad") {
             admitted.retain(|stage| *stage != "postgrad");
         }
         out.push(label_condition("education_stage", "in", json!(admitted)));
@@ -855,6 +782,49 @@ pub fn gov_rule_conditions(conditions: &GovConditions) -> Vec<Value> {
         out.push(label_condition("children_count", "gte", json!(1)));
     }
     out
+}
+
+#[cfg(test)]
+mod scholarship_lists {
+    use super::*;
+    #[test]
+    fn full_codes_do_not_create_a_university_only_filter_for_mixed_lists() {
+        for separator in ["", ",", ", ", " · "] {
+            let schools = [
+                "4년제(5~6년제포함)",
+                "기술대학",
+                "원격대학",
+                "일반대학원",
+                "전문대(2~3년제)",
+                "전문대학원",
+            ]
+            .join(separator);
+            let grades = ["석사2학기이상", "박사과정", "대학3학기"].join(separator);
+            let profile = scholarship_conditions(&json!({"대학구분":schools,"학년구분":grades}));
+            assert_eq!(profile.len(), 1);
+            assert_eq!(profile[0]["field"], "education_stage");
+            assert_eq!(profile[0]["severity"], "label");
+            for stage in ["postgrad", "univ_enrolled"] {
+                assert!(profile[0]["value"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == stage));
+            }
+        }
+    }
+    #[test]
+    fn a_known_school_cannot_override_a_conflicting_degree_list() {
+        let restrictions =
+            scholarship_conditions(&json!({"대학구분":"4년제","학년구분":"석사과정"}));
+        assert_eq!(restrictions.len(), 1);
+        assert_eq!(restrictions[0]["value"], json!(["postgrad"]));
+        let labels = scholarship_conditions(
+            &json!({"대학구분":"일반대학원,전문대학원","학년구분":"석사신입생(1학기)"}),
+        );
+        assert_eq!(labels[0]["value"], json!(["graduate"]));
+        assert_eq!(labels[0]["severity"], "label");
+    }
 }
 
 #[cfg(test)]

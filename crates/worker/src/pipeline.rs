@@ -96,7 +96,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // v6: a residence that is a bare sido is collected and sido-wide.
         // v7 keeps scholarship screening text and bounds the intake by
         // a reviewed applicant deadline when the foundation has a later one.
-        "scholarship" => 7,
+        // v8 consumes the whole school and year list, including lists
+        // whose source stripped the separators.
+        "scholarship" => 8,
         "local_scraper" => 2,
         // v4 (fss_financial) reads "만19세~만34세" (만 repeated after the
         // separator) as 19–34 instead of no age bound.
@@ -2623,6 +2625,42 @@ mod lifecycle_tests {
             .await
             .unwrap();
         pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn current_replay_filters_before_the_limit_and_leaves_history_alone() {
+        let pool = test_pool().await;
+        let mut tx = pool.begin().await.unwrap();
+        let source = format!("replay_{}", Uuid::new_v4().simple());
+        for id in [
+            "closed", "expired", "future", "hidden", "latest", "missing", "open",
+        ] {
+            sqlx::query("INSERT INTO source_snapshots(source_name,source_id,content_hash,raw_payload,normalizer_version,fetched_at)
+                VALUES($1,$2,'sha','{}',CASE WHEN $2='latest' THEN 2 ELSE 1 END,'2000-01-01')")
+                .bind(&source).bind(id).execute(&mut *tx).await.unwrap();
+            if id != "missing" {
+                sqlx::query("INSERT INTO programs(source_type,source_id,program_type,title,program_status,is_active,application_start_at,deadline_at)
+                    VALUES ($1,$2,'scholarship','장학금',CASE WHEN $2='closed' THEN 'closed' ELSE 'open' END,$2<>'hidden',
+                    CASE WHEN $2='future' THEN now()+interval '1 day' END,
+                    CASE WHEN $2='expired' THEN now()-interval '1 day' END)")
+                    .bind(&source).bind(id).execute(&mut *tx).await.unwrap();
+            }
+        }
+        for (current_only, limit, expected) in [
+            (false, 1_i64, vec!["closed"]),
+            (true, 1, vec!["open"]),
+            (true, 20, vec!["open"]),
+        ] {
+            let rows: Vec<String> = sqlx::query_scalar(&stale_snapshots_sql(current_only))
+                .bind(&source)
+                .bind(2)
+                .bind(limit)
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+            assert_eq!(rows, expected);
+        }
+        tx.rollback().await.unwrap();
     }
 
     /// A stored-snapshot replay of a v4 local_welfare row writes its districts.
@@ -6461,6 +6499,43 @@ pub async fn renormalize_stored_snapshots(
     source_filter: Option<&str>,
     limit: usize,
 ) -> Result<RenormalizationSummary> {
+    replay_snapshots(pool, source_filter, limit, false).await
+}
+
+/// Reprocess only stale rows visible in the current catalogue. Historical,
+/// withheld and future records keep their original normalizer versions.
+pub async fn renormalize_current_snapshots(
+    pool: &PgPool,
+    source_filter: Option<&str>,
+    limit: usize,
+) -> Result<RenormalizationSummary> {
+    replay_snapshots(pool, source_filter, limit, true).await
+}
+
+fn stale_snapshots_sql(current_only: bool) -> String {
+    let scope = if current_only {
+        format!(
+            "AND EXISTS (SELECT 1 FROM current_programs p
+                WHERE p.source_type=s.source_name AND p.source_id=s.source_id AND {})",
+            mazimi_core::currently_available_sql("p.", "now()")
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "SELECT s.source_id, s.content_hash, s.raw_payload
+           FROM source_snapshots s
+          WHERE s.source_name = $1 AND s.normalizer_version < $2 {scope}
+          ORDER BY s.fetched_at, s.source_id LIMIT $3"
+    )
+}
+
+async fn replay_snapshots(
+    pool: &PgPool,
+    source_filter: Option<&str>,
+    limit: usize,
+    current_only: bool,
+) -> Result<RenormalizationSummary> {
     anyhow::ensure!(
         (1..=100_000).contains(&limit),
         "renormalization limit must be between 1 and 100000"
@@ -6480,6 +6555,7 @@ pub async fn renormalize_stored_snapshots(
     .await?;
 
     let mut summary = RenormalizationSummary::default();
+    let selection = stale_snapshots_sql(current_only);
     let mut remaining = limit;
 
     for source_name in source_names {
@@ -6488,18 +6564,12 @@ pub async fn renormalize_stored_snapshots(
         }
 
         let version = normalizer_version(&source_name);
-        let stored: Vec<(String, String, serde_json::Value)> = sqlx::query_as(
-            "SELECT source_id, content_hash, raw_payload \
-             FROM source_snapshots \
-             WHERE source_name = $1 AND normalizer_version < $2 \
-             ORDER BY fetched_at, source_id \
-             LIMIT $3",
-        )
-        .bind(&source_name)
-        .bind(version)
-        .bind(remaining as i64)
-        .fetch_all(pool)
-        .await?;
+        let stored: Vec<(String, String, serde_json::Value)> = sqlx::query_as(&selection)
+            .bind(&source_name)
+            .bind(version)
+            .bind(remaining as i64)
+            .fetch_all(pool)
+            .await?;
         if stored.is_empty() {
             continue;
         }

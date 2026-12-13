@@ -26,17 +26,7 @@ import { rememberApplication } from '@/lib/pendingApplication';
 import NonMemberState from '@/components/NonMemberState';
 import { FINAL_CHECK_LINE } from '@/lib/displayCopy';
 import { trackEvent } from '@/lib/analytics';
-import { openExternal } from '@/lib/openExternalUrl';
-
-/** Host of an HTTPS link the app may open, or null. Mirrors the server's public-host rule. */
-function safeHttpsHost(value: string): string | null {
-  try {
-    const url = new URL(value);
-    const host = url.hostname.toLowerCase();
-    const isIp = /^[\d.]+$/.test(host) || host.includes(':');
-    return url.protocol === 'https:' && !url.username && !url.password && (!url.port || url.port === '443') && host.includes('.') && !isIp && host !== 'localhost' && !host.endsWith('.localhost') ? host : null;
-  } catch { return null; }
-}
+import { openExternal, openOfficialNotice, safeHttpsHost } from '@/lib/openExternalUrl';
 
 /** All program categories share a server-versioned, resumable preparation plan. This screen assists the user's own input; it never fills or submits a form. */
 export default function ApplyAssistant() {
@@ -84,6 +74,7 @@ export default function ApplyAssistant() {
         client.setQueryData(journeyKey, { journey: saved });
         void invalidateAfterWrite(client, 'record_application_status', { userId: user?.id, programId });
       }
+      if (user.id !== useAuthStore.getState().user?.id) { popup?.close(); return; }
       if (url) {
         const parsed = new URL(url);
         if (parsed.protocol !== 'https:' || parsed.origin !== destination?.origin) throw new Error('공식 신청 주소를 다시 확인해 주세요.');
@@ -91,7 +82,10 @@ export default function ApplyAssistant() {
           if (user.id === useAuthStore.getState().user?.id) setBrowser({url, owner:user.id, program:programId,plan:fresh,login:webTarget(fresh)?.login});
           return;
         }
-        await openExternal(url, { source: 'apply_assistant', linkKind: infoOnly ? 'official' : 'apply', programId }, popup);
+        const notice = infoOnly || (fresh.policy.notice_destination?.url === url
+          && !['application', 'login_required'].includes(destination.kind));
+        if (notice) await openOfficialNotice(url, { source: 'apply_assistant', linkKind: 'official', programId }, popup);
+        else await openExternal(url, { source: 'apply_assistant', linkKind: 'apply', programId }, popup);
       }
     } catch (e) {
       popup?.close(); setError(e instanceof Error ? e.message : '신청 준비를 저장하지 못했어요.');

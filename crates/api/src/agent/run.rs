@@ -604,6 +604,19 @@ async fn plan(
                 .tools
                 .allows(ToolName::OpenOfficialApplication),
     };
+    // A short answer may narrow the immediately preceding, read-only
+    // search. No profile write or action is resumed from conversation text.
+    if let Some(search) = super::refine::previous_search(app, ctx).await? {
+        return Ok((
+            Planned::Steps {
+                planner: "fast_path",
+                kind: GoalKind::Search,
+                plan: Plan::new(vec![ToolCall::SearchBenefits(search)]),
+                source: None,
+            },
+            context,
+        ));
+    }
     super::intent::prepare(&ctx.goal).await;
     let planned = plan_route(app, ctx, channel, &mut context).await?;
     let Planned::Steps {
@@ -615,6 +628,8 @@ async fn plan(
     else {
         return Ok((planned, context));
     };
+    let mut plan = plan;
+    super::refine::bind(&ctx.goal, &mut plan);
     let open_search = plan.steps.iter().any(
         |s| matches!(s, mazimi_core::agent::ToolCall::SearchBenefits(a) if a.fields.is_empty()),
     );

@@ -94,7 +94,7 @@ function BenefitRowCard({ row, detailed }: { row: BenefitRow; detailed: boolean 
   const category = categoryStyleOf({ program_type: row.programType ?? '', field_category: row.fieldCategory });
   const label = [row.source, row.dDay].filter(Boolean).join(' · ');
   // Deadlines and comparisons: where each one stands, said under the title.
-  const meta = detailed ? [row.status ? eligibilityLabels[row.status as 'pass' | 'fail' | 'unknown'] ?? null : null, row.deadline ? `마감 ${row.deadline.slice(0, 10)}` : null, row.note].filter(Boolean).join(' · ') : '';
+  const meta = detailed ? [row.status ? eligibilityLabels[row.status as 'pass' | 'fail' | 'unknown'] ?? null : null, row.deadline ? `마감 ${row.deadline.slice(0, 10)}` : null, row.note].filter(Boolean).join(' · ') : row.applicationCheck;
   return <Tappable accessibilityRole="button" accessibilityLabel={`${row.title} 자세히 보기`} style={s.benefit}
     onPress={() => { noteDetailEntry('assistant', row.programId); router.push(`/programs/${row.programId}`); }}>
     <View style={[s.tile, { backgroundColor: category.tile }]}>

@@ -687,6 +687,7 @@ mod tests {
                 NONE
             ),
             vec![ToolCall::SearchBenefits(SearchArgs {
+                audience: None,
                 study_focus: None,
                 region: Some("busan".into()),
                 enrollment_status: None,

@@ -39,12 +39,12 @@ export default function ResumeApplicationDialog({ userId, items, inProgress }: {
       <Pressable style={StyleSheet.absoluteFill} onPress={close} accessibilityRole="button" accessibilityLabel="닫기" />
       {shown && <View style={s.card} accessibilityViewIsModal accessibilityRole="alert">
         <View style={s.tile}><Image source={briefcase} style={s.icon} resizeMode="contain" accessibilityIgnoresInvertColors /></View>
-        <Text accessibilityRole="header" style={s.title}>완료되지 않은{"\n"}신청 중 혜택이 있어요</Text>
+        <Text accessibilityRole="header" style={s.title}>신청 준비를{"\n"}이어서 할 수 있어요</Text>
         <View style={s.target}>
           <Text numberOfLines={2} style={s.program}>{shown.program_title}</Text>
           {stage ? <Text style={s.stage}>{stage} 단계에서 멈췄어요</Text> : null}
         </View>
-        <Tappable accessibilityRole="button" onPress={resume} style={s.primary} feedback="opacity"><Text style={s.primaryText}>이어서 신청하기</Text></Tappable>
+        <Tappable accessibilityRole="button" onPress={resume} style={s.primary} feedback="opacity"><Text style={s.primaryText}>준비 이어가기</Text></Tappable>
         <View style={s.footer}>
           <Tappable accessibilityRole="button" onPress={neverAgain} style={s.textButton}><Text style={s.textButtonText}>다시 보지 않기</Text></Tappable>
           <Tappable accessibilityRole="button" onPress={close} style={s.textButton}><Text style={s.textButtonText}>닫기</Text></Tappable>

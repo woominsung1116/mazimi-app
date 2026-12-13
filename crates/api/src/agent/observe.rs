@@ -253,7 +253,11 @@ pub fn revise(args: &SearchArgs, data: &Value) -> Option<(SearchArgs, &'static s
     let blocked = data["required_profile_fields"]
         .as_array()
         .is_some_and(|f| !f.is_empty());
-    if blocked || on_topic(data) >= MIN_ON_TOPIC {
+    if args.audience.is_some()
+        || !data["intent"]["audience"].is_null()
+        || blocked
+        || on_topic(data) >= MIN_ON_TOPIC
+    {
         return None;
     }
     let mut next = args.clone();

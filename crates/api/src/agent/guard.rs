@@ -1305,6 +1305,28 @@ fn is_change_verb(words: &[String], i: usize) -> bool {
     })
 }
 
+/// A complete replacement predicate after a directional filter. Do not
+/// accept the prefix of a joined command. Profile policy is checked first.
+pub(crate) fn filter_change(words: &[String]) -> bool {
+    let Some((verb, tail)) = words.split_first() else {
+        return false;
+    };
+    CHANGE_STEMS.iter().any(|stem| {
+        let Some(ending) = verb.strip_prefix(stem) else {
+            return false;
+        };
+        match tail {
+            [] => {
+                ending.is_empty()
+                    || CHANGE_AUXILIARIES.contains(&ending)
+                    || CHANGE_REQUEST_ENDINGS.contains(&ending)
+            }
+            [aux] => matches!(ending, "" | "해") && CHANGE_AUXILIARIES.contains(&aux.as_str()),
+            _ => false,
+        }
+    })
+}
+
 /// A profile field and a change request, unless the goal frames a search.
 fn profile_change(words: &[String]) -> bool {
     !has(words, SEARCH_FRAME)

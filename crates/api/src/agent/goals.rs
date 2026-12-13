@@ -4230,6 +4230,7 @@ mod tests {
         assert_eq!(
             steps("부산 휴학생 장학금 찾아줘", NONE),
             vec![ToolCall::SearchBenefits(SearchArgs {
+                audience: None,
                 study_focus: None,
                 region: Some("busan".into()),
                 enrollment_status: Some("on_leave".into()),
