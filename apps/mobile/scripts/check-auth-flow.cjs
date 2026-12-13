@@ -291,6 +291,7 @@ test("OnboardingFrame: a disabled 다음 calls onBlocked, never next", () => {
     "./Text": { default: "Text", __esModule: true },
     "./FigmaUI": { FigmaIcon: "FigmaIcon", ui: {} },
     "@/constants/theme": theme,
+    "@/lib/bottomGap": { bottomGap: (inset, gap) => Math.max(inset, gap) },
     "@/lib/guest": { useGuest: () => ({ isGuest: false }) },
     "./SessionProblem": { SessionErrorState: "SessionErrorState", useSessionProblem: () => sessionProblem },
   });

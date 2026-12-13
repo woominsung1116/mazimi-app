@@ -32,6 +32,7 @@ import { alertSheetMessage, GUEST_ALERT_REASON, GUEST_CONDITIONS_REASON, GUEST_D
 import { NOT_FOUND_PROGRAM, errorCopy } from '@/lib/errorCopy';
 import { ALREADY_UNSAVED_TOAST, savedAfterToggle, setBookmarkToIntent } from '@/lib/bookmarkSync';
 import { REGION_UNKNOWN_LABEL, applicationMethodText, programRegionsLabel } from '@/constants/displayLabels';
+import { bottomGap } from '@/lib/bottomGap';
 
 /** 자격 조건's region line: none for a school-scoped campus offer or an unknown list (the box's note covers it); "전국" for an empty (nationwide) list. */
 function regionLine(p: { regions: string[] | null; program_type: string }) {
@@ -46,6 +47,7 @@ const HERO_HEIGHT = 281;
 const TOP_BAR_HEIGHT = 60;
 export default function ProgramDetail() {
   const { id } = useLocalSearchParams<{ id: string }>(); const router = useRouter(); const insets = useSafeAreaInsets();
+  const barBottom = bottomGap(insets.bottom, 12);
   const user = useAuthStore(s => s.user); const client = useQueryClient(); const scroll = useRef<ScrollView>(null);
   // One detail_view per opening, with where the person came from (noted by the tap that opened it).
   useEffect(() => { if (id) trackEvent('detail_view', { source: takeDetailEntry(id), program_id: id }); }, [id]);
@@ -261,13 +263,13 @@ export default function ProgramDetail() {
       </View>
     </ScrollView>
     {topBar(displayTitle(p))}
-    <UndoToast toast={toast.toast} onHide={toast.hide} style={{ bottom: Math.max(insets.bottom, 12) + 76 }} />
-    {closed ? <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+    <UndoToast toast={toast.toast} onHide={toast.hide} style={{ bottom: barBottom + 76 }} />
+    {closed ? <View style={[styles.bottom, { paddingBottom: barBottom }]}>
       <Text style={styles.body}>접수가 마감됐어요.</Text>
       <Tappable accessibilityRole="button" onPress={() => setSummaryOpen(true)} style={[ui.primaryButton, styles.cta]}>
         <Text style={ui.primaryButtonText}>혜택 요약 보기</Text>
       </Tappable>
-    </View> : <View style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 12) }]}><Tappable accessibilityRole="switch" accessibilityLabel="마감 알림" accessibilityState={{ checked: alertOn }} disabled={!!user && alertPreference.isLoading} loading={alerts.isPending || member.waiting === 'alert'} onPress={() => member.run('alert', () => login.prompt(GUEST_ALERT_REASON), !alertOn)} style={styles.bell}><FigmaIcon name="bell" size={20} color={alertOn ? C.primary : C.deepGray} /><Text numberOfLines={1} style={[styles.bellText, alertOn && { color: C.primary }]}>{alertOn ? '알림 켜짐' : '마감 알림'}</Text></Tappable><Tappable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${id}`)} style={[ui.primaryButton, styles.cta]} feedback="opacity"><Text style={ui.primaryButtonText}>{p.application_policy?.workflow.no_application_required ? "혜택 이용 조건 확인" : "신청 준비하기"}</Text></Tappable></View>}
+    </View> : <View style={[styles.bottom, { paddingBottom: barBottom }]}><Tappable accessibilityRole="switch" accessibilityLabel="마감 알림" accessibilityState={{ checked: alertOn }} disabled={!!user && alertPreference.isLoading} loading={alerts.isPending || member.waiting === 'alert'} onPress={() => member.run('alert', () => login.prompt(GUEST_ALERT_REASON), !alertOn)} style={styles.bell}><FigmaIcon name="bell" size={20} color={alertOn ? C.primary : C.deepGray} /><Text numberOfLines={1} style={[styles.bellText, alertOn && { color: C.primary }]}>{alertOn ? '알림 켜짐' : '마감 알림'}</Text></Tappable><Tappable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${id}`)} style={[ui.primaryButton, styles.cta]} feedback="opacity"><Text style={ui.primaryButtonText}>{p.application_policy?.workflow.no_application_required ? "혜택 이용 조건 확인" : "신청 준비하기"}</Text></Tappable></View>}
     <BenefitSummarySheet program={p} visible={summaryOpen} onClose={() => setSummaryOpen(false)} conditions={conditions} applicationText={applicationText} links={links} onOfficial={url => { setSummaryOpen(false); return official(url); }} />
     {login.dialog}
     {confirm.dialog}

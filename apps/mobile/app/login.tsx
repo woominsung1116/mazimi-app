@@ -19,6 +19,7 @@ import { rememberLoginReturn, takeLoginReturn } from "@/lib/navigation";
 import BrandBackdrop, { LOGIN_TOP } from "@/components/BrandBackdrop";
 import { colors, fig } from "@/constants/theme";
 import { API_BASE_URL as API_URL } from "@/lib/apiBaseUrl";
+import { bottomGap } from "@/lib/bottomGap";
 type Provider = "kakao" | "google";
 // Apple is the native iOS sheet, not the server handoff Kakao and Google use
 type Method = Provider | "apple";
@@ -193,7 +194,7 @@ export default function Login() {
     </View>
     {/* Painted over the absolute login block, so it must let taps through */}
     <View pointerEvents="none" style={{ flex: 1 }} />
-    <Text style={[styles.copyright, { paddingBottom: Math.max(insets.bottom, 28) }]}>© mazimi.corp.</Text>
+    <Text style={[styles.copyright, { paddingBottom: bottomGap(insets.bottom, 28) }]}>© mazimi.corp.</Text>
   </View>;
 }
 // Figma 09 로그인 166:1598: login block 166:1605 (heading 166:1606, providers 166:1607, guest link 166:1612), © 166:1619.

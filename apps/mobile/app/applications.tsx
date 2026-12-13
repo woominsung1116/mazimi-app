@@ -18,6 +18,7 @@ import { documentStatus } from "@/lib/detailStatus";
 import { notify } from "@/lib/notify";
 import { useVaultDocuments, type StoredDocument } from "@/lib/vault";
 import { useAuthStore } from "@/store/auth";
+import { bottomGap } from "@/lib/bottomGap";
 
 // 신청 중: the statuses home's resume prompt treats as in progress. 신청 완료: every other record but 관심
 // (applied, waiting, received, and abandoned, which is also finished).
@@ -75,7 +76,7 @@ export default function ApplicationsScreen() {
       {sorted.map(({ item, docs }) => <ApplicationCard key={item.program_id} item={item} docs={docs} done={tab === "done"} editing={editing} onOpen={() => router.push(`/application/${item.program_id}`)} onHide={() => remove(item)} />)}
       {!user ? <NonMemberState title="로그인하고 신청 이력을 모아보세요" /> : !sorted.length && <EmptyState loading={query.isLoading} title={query.isError ? "신청 이력을 불러오지 못했어요" : !records.length ? "아직 신청 이력이 없어요" : tab === "progress" ? "신청 중인 혜택이 없어요" : "신청을 마친 혜택이 없어요"} action={query.isError ? "다시 시도" : "혜택 탐색하기"} onAction={() => { if (query.isError) void query.refetch(); else router.push("/explore"); }} />}
     </ScrollView>
-    <UndoToast toast={toast.toast} onHide={toast.hide} style={{ bottom: Math.max(insets.bottom, 12) + 12 }} />
+    <UndoToast toast={toast.toast} onHide={toast.hide} style={{ bottom: bottomGap(insets.bottom, 12) + 12 }} />
   </View>;
 }
 

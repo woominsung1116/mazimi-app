@@ -7,6 +7,7 @@ import { FigmaIcon, ui } from "./FigmaUI";
 import { colors, fig } from "@/constants/theme";
 import { useGuest } from "@/lib/guest";
 import { SessionErrorState, useSessionProblem } from "./SessionProblem";
+import { bottomGap } from "@/lib/bottomGap";
 
 /** `onBlocked`: called when the person taps 다음 while `disabled` (to show why). Without it a disabled button ignores taps. */
 /** `onSkip`: the header's 건너뛰기 (166:1518), only on a step whose every field is optional. */
@@ -37,7 +38,7 @@ export function OnboardingNote({ children }: { children: React.ReactNode }) {
 // Figma 08 소득 정보 166:1514: back header 166:1515, content 166:1520, footer 166:1595 and button 166:1596
 // (one footer for every step); 12 학업·취업·군 복무 166:1719: field 173:743, label 173:742.
 /** The footer's bottom padding: 28 (166:1595) or the home indicator, whichever is taller. */
-export const footerBottom = (inset: number) => Math.max(inset, 28);
+export const footerBottom = (inset: number) => bottomGap(inset, 28);
 const C = fig.color, K = fig.component, T = fig.text;
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: C.white },

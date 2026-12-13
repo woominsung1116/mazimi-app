@@ -27,6 +27,7 @@ import NonMemberState from '@/components/NonMemberState';
 import { FINAL_CHECK_LINE } from '@/lib/displayCopy';
 import { trackEvent } from '@/lib/analytics';
 import { openExternal, openOfficialNotice, safeHttpsHost } from '@/lib/openExternalUrl';
+import { bottomGap } from '@/lib/bottomGap';
 
 /** All program categories share a server-versioned, resumable preparation plan. This screen assists the user's own input; it never fills or submits a form. */
 export default function ApplyAssistant() {
@@ -139,7 +140,7 @@ export default function ApplyAssistant() {
           </Pressable>}
         {journey.isError && <Text style={ui.muted}>이전에 저장한 접수 기록을 불러오지 못했어요. 새로 신청하기 전에 신청 이력을 확인해 주세요.</Text>}
         {!!error && <Text accessibilityRole="alert" style={{ color: '#070428', marginTop: 12 }}>{error}</Text>}
-      </ScrollView><View style={{ padding: 16, paddingBottom: Math.max(insets.bottom, 16), borderTopWidth: 1, borderColor: '#F1F1F1' }}><Pressable accessibilityRole="button" disabled={!plan.data.policy.can_prepare || starting || (!plan.data.policy.workflow.no_application_required && !plan.data.selected_channel) || journey.isError || (plan.data.policy.workflow.no_application_required && !plan.data.policy.destination)} onPress={() => journey.data?.journey?.outcome==='reported_applied' ? router.push(`/application/${programId}`) : void openOfficial()} style={[ui.primaryButton, !plan.data.policy.can_prepare && { opacity: 0.4 }]}><Text style={ui.primaryButtonText}>{starting ? '준비 저장 중…' : journey.data?.journey?.outcome==='reported_applied' ? '기록된 신청 확인' : plan.data.policy.workflow.no_application_required ? (plan.data.policy.destination ? '이용 안내 확인' : '별도 신청이 없는 혜택') : handoffLabel(plan.data.policy, plan.data.selected_channel)}</Text></Pressable></View>
+      </ScrollView><View style={{ padding: 16, paddingBottom: bottomGap(insets.bottom, 16), borderTopWidth: 1, borderColor: '#F1F1F1' }}><Pressable accessibilityRole="button" disabled={!plan.data.policy.can_prepare || starting || (!plan.data.policy.workflow.no_application_required && !plan.data.selected_channel) || journey.isError || (plan.data.policy.workflow.no_application_required && !plan.data.policy.destination)} onPress={() => journey.data?.journey?.outcome==='reported_applied' ? router.push(`/application/${programId}`) : void openOfficial()} style={[ui.primaryButton, !plan.data.policy.can_prepare && { opacity: 0.4 }]}><Text style={ui.primaryButtonText}>{starting ? '준비 저장 중…' : journey.data?.journey?.outcome==='reported_applied' ? '기록된 신청 확인' : plan.data.policy.workflow.no_application_required ? (plan.data.policy.destination ? '이용 안내 확인' : '별도 신청이 없는 혜택') : handoffLabel(plan.data.policy, plan.data.selected_channel)}</Text></Pressable></View>
       {browser && browser.owner === user.id && browser.program === programId && <ApplicationBrowser url={browser.url} programId={programId} source="apply_assistant" plan={browser.plan} login={browser.login}
         loadRows={async()=>{
           const [profile,remembered]=await Promise.all([api.getProfile().then(r=>r.profile).catch(()=>null),loadRemembered(user.id)]);

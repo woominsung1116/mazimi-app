@@ -28,6 +28,7 @@ import { chatValuesFor, openFormContext, setOpenForm } from '@/lib/formFill/chat
 import { vaultFilesSupported } from '@/lib/vault';
 import { saveFilledForm, VaultSaveError } from '@/lib/vaultSave';
 import { addRecord, clearFormFillCache, takeBlank, forgetRemembered, loadFormFont, loadRecords, loadRemembered, saveRemembered, shareFilledPdf, type FillRecord } from '@/lib/formFill/device';
+import { bottomGap } from '@/lib/bottomGap';
 
 type Phase =
   | { kind: 'loading'; message: string }
@@ -460,7 +461,7 @@ export default function FormFill() {
       </Pressable>
       {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
     </ScrollView>
-    <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+    <View style={[styles.footer, { paddingBottom: bottomGap(insets.bottom, 16) }]}>
       <Pressable accessibilityRole="button" disabled={busy} onPress={() => { dropFilledBytes(); setReviewPages(null); setExportUnconfirmed(false); setPhase({ kind: 'fill' }); if (!pages && templateBytes.current && !rendererDown) render(templateBytes.current); }} style={[ui.outlineButton, { flex: 1 }]}><Text style={ui.outlineButtonText}>수정하기</Text></Pressable>
       <Pressable accessibilityRole="button" disabled={!readyToExport || busy} onPress={() => void exportPdf()} style={[exportUnconfirmed ? ui.outlineButton : ui.primaryButton, { flex: exportUnconfirmed ? 1.4 : 2, paddingHorizontal: 8 }, (!readyToExport || busy) && { opacity: 0.4 }]}><Text style={exportUnconfirmed ? ui.outlineButtonText : ui.primaryButtonText}>{busy ? '준비 중…' : '파일로 저장·공유'}</Text></Pressable>
       {exportUnconfirmed && <Pressable accessibilityRole="button" disabled={busy} onPress={() => void confirmExport()} style={[ui.primaryButton, { flex: 1.4, paddingHorizontal: 8 }, busy && { opacity: 0.4 }]}><Text style={ui.primaryButtonText}>내보냈어요</Text></Pressable>}
@@ -505,7 +506,7 @@ export default function FormFill() {
         {hasRemembered && <Pressable accessibilityRole="button" onPress={() => { void forgetRemembered(user.id).then(() => { setHasRemembered(false); setCtx(c => ({ ...c, remembered: {} })); }); }} style={{ minHeight: 36, justifyContent: 'center' }}><Text style={{ color: '#239969', fontSize: 13, lineHeight: 20 }}>기억한 정보 지우기</Text></Pressable>}
       </View>}
     </ScrollView>
-    <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+    <View style={[styles.footer, { paddingBottom: bottomGap(insets.bottom, 16) }]}>
       <Pressable accessibilityRole="button" onPress={goPrev} style={[ui.outlineButton, { flex: 1, paddingHorizontal: 8 }]}><Text style={ui.outlineButtonText}>이전</Text></Pressable>
       <Pressable accessibilityRole="button" onPress={goNext} style={[ui.outlineButton, { flex: 1, paddingHorizontal: 8 }]}><Text style={ui.outlineButtonText}>다음 항목</Text></Pressable>
       <Pressable accessibilityRole="button" disabled={!readyToFinish || busy} onPress={() => void finish()} style={[ui.primaryButton, { flex: 1.4 }, (!readyToFinish || busy) && { opacity: 0.4 }]}><Text style={ui.primaryButtonText}>{busy ? '만드는 중…' : '작성 완료'}</Text></Pressable>
