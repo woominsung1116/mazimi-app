@@ -683,7 +683,7 @@ async fn events_wait_for_the_start() {
     let from = mazimi_core::privacy_policy::behavior_events_from();
     assert_eq!(api::PolicyDates::current().behavior_events_from, from);
     let migration = include_str!(
-        "../../../../infra/migrations/20261209950001_behavior_events_from_policy_date.sql"
+        "../../../../infra/migrations/20261213100001_behavior_events_from_20261213.sql"
     );
     assert!(migration.contains(&format!(
         "'{}'::timestamptz",

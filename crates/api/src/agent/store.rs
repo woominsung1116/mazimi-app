@@ -229,16 +229,14 @@ pub struct ConversationSummary {
     pub last_status: Option<String>,
     pub pending_confirmations: i64,
     /// When the worker's purge deletes it unless it is used again
-    /// (`privacy_policy::ConversationRetention`, the purge's rule).
+    /// (`privacy_policy::conversation_expires_at`, the purge's rule).
     #[sqlx(default)]
     pub expires_at: Option<DateTime<Utc>>,
 }
 
-/// `twelve_month_from`: `PolicyDates::twelve_month_retention_from`.
 pub async fn list_conversations(
     pool: &PgPool,
     user: Uuid,
-    twelve_month_from: DateTime<Utc>,
 ) -> Result<Vec<ConversationSummary>, Error> {
     let mut connection = pool.acquire().await.map_err(db)?;
     expire_due(&mut connection, user).await?;
@@ -257,13 +255,9 @@ pub async fn list_conversations(
     .map(|rows| {
         rows.into_iter()
             .map(|mut row| {
-                row.expires_at = Some(
-                    mazimi_core::privacy_policy::ConversationRetention::of(
-                        row.created_at,
-                        twelve_month_from,
-                    )
-                        .expires_at(row.updated_at),
-                );
+                row.expires_at = Some(mazimi_core::privacy_policy::conversation_expires_at(
+                    row.updated_at,
+                ));
                 row
             })
             .collect()

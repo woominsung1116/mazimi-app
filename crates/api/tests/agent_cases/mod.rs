@@ -2270,31 +2270,9 @@ async fn a_grouped_step_streams_the_saved_views_status() {
     cleanup(&pool, &[user], &[dated, undated]).await;
 }
 
-/// A server whose 12-month period starts at `from`: no test depends on
-/// today's date.
-async fn retention_server(from: chrono::DateTime<Utc>) -> String {
-    let pool = PgPoolOptions::new()
-        .max_connections(3)
-        .connect(&DATABASE_URL)
-        .await
-        .unwrap();
-    migrate_once().await;
-    serve_test_app(api::build_app_with_policy_dates(
-        pool,
-        JWT_SECRET.to_string(),
-        "local".into(),
-        api::PolicyDates {
-            twelve_month_retention_from: from,
-            ..api::PolicyDates::current()
-        },
-    ))
-    .await
-}
-
 /// Review M2/M3/M5: each conversation carries the expiry the worker's purge
-/// applies (30 days for one started before the 12-month start, 12 months
-/// from it on); `retention_days` stays for older app builds, which state one
-/// period: the shortest the list holds. The start is injected.
+/// applies (12 months after its last activity, however long ago it started);
+/// `retention_days` stays for older app builds, which read only it.
 #[tokio::test]
 async fn history_states_each_conversations_own_expiry() {
     let pool = pool().await;
@@ -2313,66 +2291,36 @@ async fn history_states_each_conversations_own_expiry() {
                 .unwrap()
         }
     };
-    // The 12-month period starts tomorrow: a new conversation keeps 30 days.
-    let base = retention_server(Utc::now() + Duration::days(1)).await;
-    let (_, token, _) = create_test_user(&base).await;
-    let status = get(base.clone(), token.clone(), "agent").await;
-    assert_eq!(status["retention"], json!({ "days": 30 }));
-    assert_eq!(status["retention_days"], 30);
-
-    // It started ten days ago.
-    let from = Utc::now() - Duration::days(10);
-    let base = retention_server(from).await;
+    let base = agent_server(None, AgentConfig::enabled()).await;
     let (user, token, _) = create_test_user(&base).await;
     let status = get(base.clone(), token.clone(), "agent").await;
     assert_eq!(status["retention"], json!({ "months": 12 }));
     assert_eq!(status["retention_days"], 366);
-    let only_new: Uuid =
-        sqlx::query_scalar("INSERT INTO assistant_conversations(user_id) VALUES($1) RETURNING id")
-            .bind(user)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let list = get(base.clone(), token.clone(), "conversations").await;
-    assert_eq!(list["retention"], json!({ "months": 12 }), "{list}");
-    assert_eq!(list["retention_days"], 366);
 
-    let started = from - Duration::days(1);
     let old: (Uuid, chrono::DateTime<Utc>) = sqlx::query_as(
-        "INSERT INTO assistant_conversations(user_id, created_at, updated_at) VALUES($1,$2,now()) RETURNING id, updated_at",
+        "INSERT INTO assistant_conversations(user_id, created_at, updated_at) VALUES($1, now()-interval '400 days', now()) RETURNING id, updated_at",
     )
     .bind(user)
-    .bind(started)
     .fetch_one(&pool)
     .await
     .unwrap();
     let list = get(base.clone(), token.clone(), "conversations").await;
-    let expiry = |id: Uuid| {
-        let item = list["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|i| i["id"] == json!(id))
-            .unwrap();
-        chrono::DateTime::parse_from_rfc3339(item["expires_at"].as_str().unwrap())
-            .unwrap()
-            .with_timezone(&Utc)
-    };
-    assert_eq!(expiry(old.0), old.1 + Duration::days(30), "{list}");
-    let new_updated: chrono::DateTime<Utc> =
-        sqlx::query_scalar("SELECT updated_at FROM assistant_conversations WHERE id=$1")
-            .bind(only_new)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let item = list["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == json!(old.0))
+        .unwrap();
+    let expiry = chrono::DateTime::parse_from_rfc3339(item["expires_at"].as_str().unwrap())
+        .unwrap()
+        .with_timezone(&Utc);
     assert_eq!(
-        expiry(only_new),
-        new_updated
-            .checked_add_months(chrono::Months::new(12))
-            .unwrap()
+        expiry,
+        old.1.checked_add_months(chrono::Months::new(12)).unwrap(),
+        "{list}"
     );
-    assert_eq!(list["retention"], json!({ "days": 30 }), "the shortest");
-    assert_eq!(list["retention_days"], 30);
+    assert_eq!(list["retention"], json!({ "months": 12 }), "{list}");
+    assert_eq!(list["retention_days"], 366);
     sqlx::query("DELETE FROM users WHERE id=$1")
         .bind(user)
         .execute(&pool)

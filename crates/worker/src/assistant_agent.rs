@@ -66,19 +66,10 @@ pub struct PurgeSummary {
     pub bookkeeping_deleted: u64,
 }
 
-/// The worker's hourly purge. Conversations follow the fixed cutover
-/// ([`privacy_policy::twelve_month_retention_from`], never the policy's
-/// 시행일): a conversation started before it keeps the previous 30 days
-/// ([`privacy_policy::ConversationRetention::of`] is the same rule).
+/// The worker's hourly purge. A conversation is deleted 12 months after its
+/// last activity ([`privacy_policy::conversation_expires_at`] is the same
+/// rule).
 pub async fn purge(pool: &PgPool) -> Result<PurgeSummary> {
-    purge_with_cutover(pool, privacy_policy::twelve_month_retention_from()).await
-}
-
-/// [`purge`] with the cutover given, for tests.
-async fn purge_with_cutover(
-    pool: &PgPool,
-    twelve_month_from: DateTime<Utc>,
-) -> Result<PurgeSummary> {
     let confirmations_expired: i32 =
         sqlx::query_scalar("SELECT assistant_expire_confirmations(NULL)")
             .fetch_one(pool)
@@ -94,12 +85,9 @@ async fn purge_with_cutover(
     .rows_affected();
     let conversations_deleted = sqlx::query(
         "DELETE FROM assistant_conversations
-         WHERE updated_at < now() - make_interval(months => $1)
-            OR (created_at < $3 AND updated_at < now() - make_interval(days => $2))",
+         WHERE updated_at < now() - make_interval(months => $1)",
     )
     .bind(privacy_policy::ASSISTANT_CONVERSATION_RETENTION_MONTHS)
-    .bind(privacy_policy::PREVIOUS_ASSISTANT_CONVERSATION_RETENTION_DAYS)
-    .bind(twelve_month_from)
     .execute(pool)
     .await?
     .rows_affected();
@@ -983,38 +971,6 @@ mod tests {
         cleanup(&pool, &[u], &[program, second]).await;
     }
 
-    /// Review H1: the hourly purge applies the fixed cutover, so a new
-    /// policy version (a later 시행일) never shortens a conversation started
-    /// under the 12-month rule.
-    #[tokio::test]
-    async fn the_purge_applies_the_fixed_cutover() {
-        let pool = pool().await;
-        let u = user(&pool, true).await;
-        let cutover = privacy_policy::twelve_month_retention_from();
-        let idle = |started: DateTime<Utc>| {
-            let pool = pool.clone();
-            async move {
-                sqlx::query_scalar::<_, Uuid>("INSERT INTO assistant_conversations(user_id, created_at, updated_at) VALUES($1, $2, now()-interval '31 days') RETURNING id")
-                    .bind(u).bind(started).fetch_one(&pool).await.unwrap()
-            }
-        };
-        let before = idle(cutover - Duration::seconds(1)).await;
-        let at = idle(cutover).await;
-        purge(&pool).await.unwrap();
-        let left: Vec<Uuid> =
-            sqlx::query_scalar("SELECT id FROM assistant_conversations WHERE user_id=$1")
-                .bind(u)
-                .fetch_all(&pool)
-                .await
-                .unwrap();
-        assert_eq!(
-            left,
-            vec![at],
-            "started before the cutover: 30 days ({before})"
-        );
-        cleanup(&pool, &[u], &[]).await;
-    }
-
     #[tokio::test]
     async fn purge_applies_retention_expiry_and_outbox_rules() {
         let pool = pool().await;
@@ -1041,17 +997,12 @@ mod tests {
             .bind(stuck_conversation).bind(u).fetch_one(&pool).await.unwrap();
         sqlx::query("INSERT INTO assistant_notification_outbox(user_id,title,body,created_at) VALUES($1,'t','b',now()-interval '7 hours')")
             .bind(u).execute(&pool).await.unwrap();
-        // The 12-month period started 100 days ago: conversations started
-        // since then keep 12 months, older ones the previous 30 days, even
-        // when still active after the cutover.
+        // Each conversation keeps 12 months after its last activity, however
+        // long ago it started.
         let year_old = conversation(370).await;
-        let active_since = conversation(40).await;
-        let effective = Utc::now() - Duration::days(100);
-        let before_policy = conversation(101).await;
-        let started_before_active_after = started_active(101, 40).await;
-        let started_before_recent = started_active(101, 10).await;
-        let summary = purge_with_cutover(&pool, effective).await.unwrap();
-        assert!(summary.conversations_deleted >= 3);
+        let started_long_ago = started_active(400, 40).await;
+        let summary = purge(&pool).await.unwrap();
+        assert!(summary.conversations_deleted >= 1);
         let exists = |id: Uuid| {
             let pool = pool.clone();
             async move {
@@ -1065,30 +1016,11 @@ mod tests {
             }
         };
         assert!(!exists(year_old).await, "past 12 months: deleted");
+        assert!(exists(old).await, "idle 31 days: kept");
         assert!(
-            !exists(before_policy).await,
-            "started before the policy: 30 days"
+            exists(started_long_ago).await,
+            "started 400 days ago, last active 40 days ago: kept"
         );
-        assert!(exists(old).await, "started under the policy: 12 months");
-        assert!(
-            !exists(started_before_active_after).await,
-            "started before the policy: 30 days after the last activity"
-        );
-        assert!(exists(started_before_recent).await);
-        assert!(
-            exists(active_since).await,
-            "started under the policy: 12 months"
-        );
-        assert!(exists(recent).await);
-        // A later policy 시행일 is not an input: the same cutover keeps the
-        // 40-day-old conversation started after it.
-        purge_with_cutover(&pool, effective).await.unwrap();
-        assert!(exists(active_since).await);
-        // Before the cutover every conversation keeps the previous 30 days.
-        purge_with_cutover(&pool, Utc::now() + Duration::days(7))
-            .await
-            .unwrap();
-        assert!(!exists(old).await && !exists(active_since).await);
         assert!(exists(recent).await);
         let status = |id: Uuid| {
             let pool = pool.clone();

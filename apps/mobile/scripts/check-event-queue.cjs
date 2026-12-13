@@ -289,47 +289,36 @@ test("the privacy policy states the assistant periods and 시행일 the server a
   assert.match(effective, /^\d{4}-\d{2}-\d{2}$/);
   assert.equal(/effective: "([^"]+)"/.exec(legal)?.[1], effective, "the app's 시행일 is the server's");
   assert.match(policy, /시행일: \{effective\}/);
-  // Owner decision 2026-12-09: the 시행일 and the events start at deploy + 7, the 12-month
-  // cutover (an important change) at deploy + 30, its own fixed date (review H1). Written only by
-  // scripts/set-policy-dates.sh before the first deploy; after it neither moves.
-  const cutover = constant("ASSISTANT_12_MONTH_RETENTION_FROM");
-  assert.equal(cutover, "2027-01-08", "the cutover never moves");
-  assert.equal(constant("BEHAVIOR_EVENTS_FROM"), "2026-12-16", "the events start never moves");
-  assert.equal(/ASSISTANT_12_MONTH_RETENTION_FROM = "([^"]+)"/.exec(legal)?.[1], cutover);
-  assert.match(policy, /const twelveMonthsFrom = koreanDate\(ASSISTANT_12_MONTH_RETENTION_FROM\)/);
-  // Each change states the day it applies; the notice stays until the last one.
-  const notice = policy.slice(policy.indexOf('<Section title="변경 안내">'), policy.indexOf("</Section>", policy.indexOf('<Section title="변경 안내">')));
-  const bullets = notice.match(/^ {16}`[^`]+`,$/gm);
-  assert.equal(bullets.length, 5, notice);
-  for (const bullet of bullets) assert.match(bullet, /^ {16}`[^(]+\(제[^)]*, \$\{(?:effective|twelveMonthsFrom)\}부터\): /, bullet);
-  assert.match(notice, /AI 비서 대화 기록 보관\(제3조, \$\{twelveMonthsFrom\}부터\)/);
+  // The events start never moves with a later policy version: the last migration that defines
+  // record_behavior_event holds the same instant, and the app's start is the server's.
+  const events = constant("BEHAVIOR_EVENTS_FROM");
+  const migrations = path.join(root, "../../infra/migrations");
+  const definition = fs.readdirSync(migrations).filter(f => f.endsWith(".sql")).sort().reverse()
+    .map(f => fs.readFileSync(path.join(migrations, f), "utf8")).find(sql => sql.includes("FUNCTION record_behavior_event("));
+  const instant = new Date(Date.parse(`${events}T00:00:00+09:00`)).toISOString().replace("T", " ").replace(".000Z", "+00");
+  assert.ok(definition.includes(`'${instant}'::timestamptz`), `the triggers start at ${instant}`);
+  assert.equal(/BEHAVIOR_EVENTS_FROM = "([^"]+)"/.exec(legal)?.[1], events);
   const L = loadLegal();
-  assert.equal(L.PRIVACY_POLICY.announced < L.PRIVACY_POLICY.effective, true);
-  const at = day => Date.parse(`${day}T00:00:00+09:00`);
-  assert.equal(L.privacyPolicyPending(new Date(at(effective))), effective < cutover, "pending past the 시행일 while the cutover is ahead");
-  assert.equal(L.privacyPolicyPending(new Date(at(cutover) - 1000)), true);
-  assert.equal(L.privacyPolicyPending(new Date(at(cutover))), effective > cutover);
+  assert.equal(L.PRIVACY_POLICY.announced <= L.PRIVACY_POLICY.effective, true);
   assert.match(policy, /개정 이력: \{dottedDate\(PRIVACY_POLICY\.effective\)\}\(\{dottedDate\(PRIVACY_POLICY\.announced\)\} 공고\)/);
-  // A conversation period stated anywhere names the cutover, or points to 제3조 (review round 3).
-  const months12 = Number(constant("ASSISTANT_CONVERSATION_RETENTION_MONTHS"));
+  // 제16조: notice no later than the 시행일, important changes with a before-and-after table
+  // (개인정보 보호법 시행령 제31조, 표준 개인정보 보호지침 제21조); no fixed notice period.
+  const article16 = policy.slice(policy.indexOf('<Section title="제16조 처리방침의 변경">'), policy.indexOf("</Section>", policy.indexOf('<Section title="제16조 처리방침의 변경">')));
+  assert.match(article16, /이 방침을 바꾸면 시행 전 또는 시행과 동시에 앱 공지로 알리고, 이용자 권리에 중요한 변경은 변경 전후를 비교한 표로 따로 알립니다\./);
+  assert.doesNotMatch(article16, /\d+일 전/);
+  // One conversation period for every conversation, however long ago it started.
+  const months = Number(constant("ASSISTANT_CONVERSATION_RETENTION_MONTHS"));
+  assert.match(policy, new RegExp(`"AI 비서 대화 기록: 마지막 활동 후 ${months}개월\\. 기록 화면에서 언제든 바로 삭제할 수 있습니다\\."`));
   for (const dir of ["app", "components", "lib"]) {
     for (const file of fs.readdirSync(path.join(root, dir), { recursive: true }).filter(f => /\.tsx?$/.test(f))) {
-      for (const line of read(path.join(dir, file)).split("\n")) {
-        if (new RegExp(`(?:대화 기록[^."\`]{0,40}|활동 후 )${months12}개월`).test(line)) {
-          assert.match(line, /twelveMonthsFrom|ASSISTANT_12_MONTH_RETENTION_FROM/, `${dir}/${file}: a conversation period without the cutover: ${line.trim()}`);
-        }
-      }
+      assert.doesNotMatch(read(path.join(dir, file)), /전에 시작한 대화/, `${dir}/${file}: a second conversation period`);
     }
   }
-  const months = Number(constant("ASSISTANT_CONVERSATION_RETENTION_MONTHS"));
-  const previous = Number(constant("PREVIOUS_ASSISTANT_CONVERSATION_RETENTION_DAYS"));
   const files = Number(constant("TRAINING_FILE_RETENTION_MONTHS"));
-  assert.match(policy, new RegExp(`\`AI 비서 대화 기록: 마지막 활동 후 ${months}개월\\. \\$\\{twelveMonthsFrom\\} 전에 시작한 대화는 마지막 활동 후 ${previous}일\\.`));
-  assert.match(policy, new RegExp(`마지막 활동 후 ${previous}일 → 마지막 활동 후 ${months}개월\\(\\$\\{twelveMonthsFrom\\} 전에 시작한 대화는 ${previous}일\\)`), "the change notice");
   assert.match(policy, new RegExp(`AI 비서 학습 자료 파일\\(제9조\\): 만든 날부터 ${files}개월`));
   for (const text of [policy, detail]) assert.match(text, new RegExp(`만든 날부터 ${files}개월이 지난 파일은 \\$\\{TRAINING_FILE_REMOVAL\\} 삭제합니다`));
   // Consented chats serve model training only (review round 2, M6).
-  assert.match(policy, /학습에 동의한 회원의 동의 뒤 대화만 답변 품질 점검과 오류 분석에 이용/);
+  assert.match(policy, /AI 비서 대화 학습에 동의한 회원의, 동의한 뒤의 대화만, AI 비서 모델 학습과 답변 품질 점검, 오류 분석에만 씁니다/);
   assert.match(policy, /동의하지 않은 회원의 대화는 학습, 평가, 오류 분석 등 어떤 자료로도 내보내지 않으며/);
   // 2026 작성지침 생성형 AI 부록: inputs and their period, training and its opt-out, reporting an answer.
   assert.match(policy, /최대 300자를 대화 기록으로 저장하고, 제3조의 기간 동안 보관합니다/);
@@ -366,73 +355,4 @@ test("the privacy policy states the assistant periods and 시행일 the server a
   assert.ok(masked?.includes("인증번호 뒤의 값"), masked);
   assert.match(policy, new RegExp(`"요청 문장: ${masked.replace(/[()]/g, "\\$&")}을 가린 뒤 최대 300자`));
   assert.match(policy, new RegExp(`요청 문장과 답변에서 ${masked.replace(/[()]/g, "\\$&")}을 가리고`));
-});
-
-test("scripts/set-policy-dates.sh rewrites every copy of the dates together, or none", () => {
-  const { execFileSync, spawnSync } = require("node:child_process");
-  const os = require("node:os");
-  const repo = path.join(root, "../..");
-  const files = [
-    "scripts/set-policy-dates.sh",
-    "crates/core/src/privacy_policy.rs",
-    "apps/mobile/constants/legal.ts",
-    "infra/migrations/20261209950001_behavior_events_from_policy_date.sql",
-    "scripts/sql/check-behavior-events-before-policy.sql",
-    "apps/mobile/scripts/check-event-queue.cjs",
-  ];
-  const copy = fs.mkdtempSync(path.join(os.tmpdir(), "policy-dates-"));
-  try {
-    for (const file of files) {
-      fs.mkdirSync(path.dirname(path.join(copy, file)), { recursive: true });
-      fs.copyFileSync(path.join(repo, file), path.join(copy, file));
-    }
-    const script = path.join(copy, "scripts/set-policy-dates.sh");
-    const kstDay = offset => new Date(Date.now() + 9 * 3_600_000 + offset * 86_400_000).toISOString().slice(0, 10);
-    const [deploy, effective, cutover] = [kstDay(1), kstDay(8), kstDay(31)];
-    const utc = new Date(Date.parse(`${effective}T00:00:00+09:00`)).toISOString().replace("T", " ").replace(".000Z", "+00");
-    execFileSync("bash", [script, deploy]);
-    const at = file => fs.readFileSync(path.join(copy, file), "utf8");
-    const core = at("crates/core/src/privacy_policy.rs");
-    assert.match(core, new RegExp(`EFFECTIVE_DATE: &str = "${effective}";`));
-    assert.match(core, new RegExp(`BEHAVIOR_EVENTS_FROM: &str = "${effective}";`));
-    assert.match(core, new RegExp(`ASSISTANT_TRAINING_FROM: &str = "${effective}";`));
-    assert.match(core, new RegExp(`ASSISTANT_12_MONTH_RETENTION_FROM: &str = "${cutover}";`));
-    const legal = at("apps/mobile/constants/legal.ts");
-    assert.match(legal, new RegExp(`announced: "${deploy}", effective: "${effective}"`));
-    assert.match(legal, new RegExp(`BEHAVIOR_EVENTS_FROM = "${effective}";`));
-    assert.match(legal, new RegExp(`ASSISTANT_12_MONTH_RETENTION_FROM = "${cutover}";`));
-    assert.ok(at("infra/migrations/20261209950001_behavior_events_from_policy_date.sql").includes(`'${utc}'::timestamptz`));
-    const check = at("scripts/sql/check-behavior-events-before-policy.sql");
-    assert.equal(check.split(`'${utc}'`).length - 1, 4);
-    assert.ok(check.includes(`DATE '${effective}'`));
-    const queue = at("apps/mobile/scripts/check-event-queue.cjs");
-    assert.ok(queue.includes(`assert.equal(cutover, "${cutover}", "the cutover never moves");`));
-    assert.ok(queue.includes(`assert.equal(constant("BEHAVIOR_EVENTS_FROM"), "${effective}", "the events start never moves");`));
-    // Only the dates changed.
-    const strip = text => text.replace(/\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2}\+00)?/g, "D");
-    for (const file of files) assert.equal(strip(at(file)), strip(fs.readFileSync(path.join(repo, file), "utf8")), file);
-    // A copy that no longer matches: nothing is written, not even the files that did match.
-    const before = files.map(at);
-    fs.writeFileSync(path.join(copy, files[4]), at(files[4]).replace("DATE '", "DATE  '"));
-    const broken = files.map(at);
-    const failed = spawnSync("bash", [script, kstDay(2)], { encoding: "utf8" });
-    assert.notEqual(failed.status, 0);
-    assert.match(failed.stderr, /expected 1 of/);
-    assert.deepEqual(files.map(at), broken);
-    assert.notDeepEqual(broken, before);
-    // A date in the past or not on the calendar is refused.
-    for (const bad of [kstDay(-1), "2027-02-30", "20261210"]) {
-      assert.equal(spawnSync("bash", [script, bad]).status, 2, bad);
-    }
-    assert.deepEqual(fs.readdirSync(path.dirname(script)).filter(f => f.endsWith(".dates.tmp")), []);
-    // Once origin/main holds the migration, the dates are fixed: refused, nothing written.
-    const git = (...args) => execFileSync("git", ["-C", copy, "-c", "user.name=t", "-c", "user.email=t@t", ...args]);
-    git("init", "-q"); git("add", "-A"); git("commit", "-qm", "c"); git("update-ref", "refs/remotes/origin/main", "HEAD");
-    const landed = spawnSync("bash", [script, kstDay(3)], { encoding: "utf8" });
-    assert.equal(landed.status, 1);
-    assert.match(landed.stderr, /origin\/main already holds/);
-    assert.deepEqual(files.map(at), broken);
-  } finally {
-    fs.rmSync(copy, { recursive: true, force: true });
-  }
 });

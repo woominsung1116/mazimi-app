@@ -17,14 +17,13 @@ import {
   layout,
   shadows,
 } from "@/constants/theme";
-import { ASSISTANT_12_MONTH_RETENTION_FROM, OPERATOR, PRIVACY_POLICY, dottedDate, koreanDate, legalRows, privacyPolicyPending } from "@/constants/legal";
+import { OPERATOR, PRIVACY_POLICY, dottedDate, koreanDate, legalRows } from "@/constants/legal";
 import { AI_TRAINING_SETTING_PLACE, TRAINING_FILE_PLACE, TRAINING_FILE_REMOVAL } from "@/lib/aiTrainingConsent";
 
 export default function PrivacyPolicyScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const effective = koreanDate(PRIVACY_POLICY.effective);
-  const twelveMonthsFrom = koreanDate(ASSISTANT_12_MONTH_RETENTION_FROM);
 
   return (
     <View style={styles.container}>
@@ -39,24 +38,6 @@ export default function PrivacyPolicyScreen() {
         showsVerticalScrollIndicator={false}
       >
         <Text style={styles.effectiveDate}>시행일: {effective}</Text>
-
-        {privacyPolicyPending() && (
-          <Section title="변경 안내">
-            <Para>
-              이 방침은 {effective}부터 시행하고, AI 비서 대화 기록 보관 기간은 {twelveMonthsFrom}부터
-              바뀝니다. 바뀌는 내용은 다음과 같습니다(적용일: 변경 전 → 변경 후).
-            </Para>
-            <BulletList
-              items={[
-                `앱 이용 기록(제2조, 제3조, ${effective}부터): 수집하지 않음 → 회원 번호 대신 무작위 번호로 수집, 36개월 보관(근거: 정당한 이익)`,
-                `AI 비서 대화 학습(제2조, 제9조, ${effective}부터): 없음 → 동의한 회원의 동의 뒤 대화만 AI 비서 모델 학습과 답변 품질 점검, 오류 분석에 사용, ${AI_TRAINING_SETTING_PLACE}에서 철회`,
-                `AI 비서 대화 기록 보관(제3조, ${twelveMonthsFrom}부터): 마지막 활동 후 30일 → 마지막 활동 후 12개월(${twelveMonthsFrom} 전에 시작한 대화는 30일)`,
-                `대화의 평가 이용(제9조, ${effective}부터): 모든 회원의 대화를 품질 점검과 평가 자료에 이용 → 학습에 동의한 회원의 동의 뒤 대화만 답변 품질 점검과 오류 분석에 이용`,
-                `학습 자료 보관(제9조, ${effective}부터): AI 모델을 쓰는 동안 → ${TRAINING_FILE_PLACE}에만 만든 날부터 12개월, 철회나 탈퇴 시 그 회원의 기록 삭제`,
-              ]}
-            />
-          </Section>
-        )}
 
         <Text style={styles.intro}>
           마지미 운영자(이하 "운영자")는 「개인정보 보호법」에 따라 이용자의 개인정보를
@@ -145,7 +126,7 @@ export default function PrivacyPolicyScreen() {
           <BulletList
             items={[
               "계정, 프로필, 저장한 혜택, 알림 설정, 신청 기록과 접수번호, 공고 사본, 대학 인증 요청 기록, 약관 동의 기록: 회원 탈퇴 시까지",
-              `AI 비서 대화 기록: 마지막 활동 후 12개월. ${twelveMonthsFrom} 전에 시작한 대화는 마지막 활동 후 30일. 기록 화면에서 언제든 바로 삭제할 수 있습니다.`,
+              "AI 비서 대화 기록: 마지막 활동 후 12개월. 기록 화면에서 언제든 바로 삭제할 수 있습니다.",
               `AI 비서 학습 자료 파일(제9조): 만든 날부터 12개월까지 씁니다. 12개월이 지난 파일은 ${TRAINING_FILE_REMOVAL} 삭제하고, 학습 동의를 철회하거나 대화를 지우거나 회원 탈퇴하면 그 회원의 기록을 ${TRAINING_FILE_REMOVAL} 파일에서 지웁니다.`,
               "AI 비서 실행 기록(변경 종류, 결과, 시각만 남기고 요청 문장과 혜택 내용은 남기지 않음): 1년. 회원 탈퇴 시 계정과의 연결을 끊습니다.",
               "서버 기록: 서버 프로그램마다 최근 50MB 분량만 남기고 오래된 기록부터 자동 삭제",
@@ -390,16 +371,15 @@ export default function PrivacyPolicyScreen() {
         <Section title="제16조 처리방침의 변경">
           <BulletList
             items={[
-              "이 방침을 바꾸면 시행 7일 전부터 앱 공지로 알리고, 이용자 권리에 중요한 변경은 30일 전부터 알립니다.",
+              "이 방침을 바꾸면 시행 전 또는 시행과 동시에 앱 공지로 알리고, 이용자 권리에 중요한 변경은 변경 전후를 비교한 표로 따로 알립니다.",
               "새로 동의가 필요한 변경은 계속 이용만으로 동의한 것으로 보지 않고, 다음 로그인이나 앱 실행 때 따로 동의를 받습니다.",
             ]}
           />
           <Para style={styles.noteText}>
             개정 이력: {dottedDate(PRIVACY_POLICY.effective)}({dottedDate(PRIVACY_POLICY.announced)} 공고)
             앱 이용 기록과 그 처리 근거, AI 비서 대화 학습(선택 동의)의 항목과 동의, 철회 방법, AI
-            비서 대화 기록 보관 기간(12개월, {dottedDate(ASSISTANT_12_MONTH_RETENTION_FROM)}부터), 학습
-            자료 파일의 보관과 삭제, 동의한 회원의 대화만 쓰는 학습, AI 답변 신고 방법을
-            반영했습니다. 2026.12.08 국외 이전, 처리 근거별 항목, 추천과 자동화된 결정, AI 비서
+            비서 대화 기록 보관 기간(12개월), 학습 자료 파일의 보관과 삭제, 동의한 회원의 대화만 쓰는
+            학습, AI 답변 신고 방법, 방침 변경을 알리는 방법을 반영했습니다. 2026.12.08 국외 이전, 처리 근거별 항목, 추천과 자동화된 결정, AI 비서
             기록의 품질 개선 이용, 실제 수집 항목(생년월일과 선택 조건), 푸시 전송 업체를
             반영했습니다. 2026.10.12 서류 작성 도우미의 처리 방식을 추가했습니다. 2026.10.09
             보관 서류 처리 목적과 혜택 질문 처리 방식을 실제 기능에 맞췄습니다. 2026.09.23 실제
