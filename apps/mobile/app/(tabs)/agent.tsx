@@ -436,7 +436,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
     setPicked(key);
     try { await send(text, undefined, undefined, true); } finally { setPicked(null); }
   }
-  return <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+  return <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
     <ScrollView ref={thread} onScrollBeginDrag={() => { scrollTarget.current = null; }}
       contentContainerStyle={[s.content, entries.length ? s.contentTalking : null]} keyboardShouldPersistTaps="handled">
       <View>

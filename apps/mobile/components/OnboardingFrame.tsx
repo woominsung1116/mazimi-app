@@ -1,5 +1,5 @@
 import React, { useEffect } from "react";
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "./Text";
@@ -21,7 +21,7 @@ export default function OnboardingFrame({ title, description, children, next, di
   useEffect(() => { if (isGuest) router.replace("/login"); }, [isGuest, router]);
   if (isGuest) return <View style={styles.root} />;
   if (sessionProblem) return <View style={[styles.root, { paddingTop: insets.top }]}><SessionErrorState /></View>;
-  return <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={[styles.root, { paddingTop: insets.top }]}>
+  return <KeyboardAvoidingView behavior="padding" style={[styles.root, { paddingTop: insets.top }]}>
     <View style={styles.header}><Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => router.canGoBack() ? router.back() : router.replace("/login")} style={ui.iconButton}><FigmaIcon name="back" size={24} color={fig.color.secondary} /></Pressable>{onSkip && <Pressable accessibilityRole="button" accessibilityLabel="건너뛰기" disabled={busy} onPress={onSkip} style={styles.skip}><Text style={styles.skipText}>건너뛰기</Text></Pressable>}</View>
     <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
       <View style={{ gap: 4 }}><Text style={onboardingStyle.title}>{title}</Text><Text style={onboardingStyle.description}>{description}</Text></View>

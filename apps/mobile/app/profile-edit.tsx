@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -87,7 +87,7 @@ export default function ProfileEdit() {
     catch { setError("정보를 저장하지 못했어요. 연결을 확인하고 다시 시도해 주세요."); }
     finally { setBusy(false); }
   };
-  return <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined} style={ui.screen}>
+  return <KeyboardAvoidingView behavior="padding" style={ui.screen}>
     <ScreenHeader title="내 정보 수정" back />
     <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
       <View style={styles.field}><FieldLabel title="닉네임" /><TextInput value={draft.nickname} onChangeText={nickname => set({ nickname })} placeholder="닉네임을 입력해 주세요" placeholderTextColor={fig.color.inkMuted} accessibilityLabel="닉네임 (필수)" maxLength={NICKNAME_MAX} style={[s.input, nicknameMissing && { borderWidth: 1, borderColor: fig.color.orange }]} />
