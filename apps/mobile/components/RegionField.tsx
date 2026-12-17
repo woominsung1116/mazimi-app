@@ -22,7 +22,7 @@ export function regionDisplay(region: string, cityCode: string | null | undefine
  * 시·도 목록의 회색 안내는 그 시·도에 실제로 있는 단위만 말한다 (서울 "구 선택", 경기 "시·군 선택").
  * 값은 서버가 읽는 region_code와 city_code다 (시·군·구를 안 고르면 "").
  */
-export default function RegionField({ region, cityCode, onChange, invalid = false }: { region: string; cityCode: string; onChange: (region: string, cityCode: string) => void; invalid?: boolean }) {
+export default function RegionField({ region, cityCode, onChange }: { region: string; cityCode: string; onChange: (region: string, cityCode: string) => void }) {
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
   const [open, setOpen] = useState(false);
@@ -40,7 +40,7 @@ export default function RegionField({ region, cityCode, onChange, invalid = fals
   const key = normalized(search);
   const districts = sido ? districtsOf(sido).filter(([, name]) => normalized(name).includes(key)) : [];
   return <>
-    <Pressable accessibilityRole="button" accessibilityLabel={display ? `거주지역, ${display}. 바꾸려면 누르세요` : "거주지역 선택"} onPress={() => setOpen(true)} style={({ pressed }) => [styles.field, invalid && styles.invalid, pressed && styles.pressed]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={display ? `거주지역, ${display}. 바꾸려면 누르세요` : "거주지역 선택"} onPress={() => setOpen(true)} style={({ pressed }) => [styles.field, pressed && styles.pressed]}>
       <View style={{ flex: 1, gap: 4 }}>{!!display && <Text style={styles.fieldLabel}>거주지역</Text>}<Text style={[styles.fieldText, !display && styles.placeholder]} numberOfLines={1}>{display || "시·도 선택"}</Text></View>
       <FigmaIcon name="arrow" size={16} color={fig.color.grayC8} rotate={90} />
     </Pressable>
@@ -86,7 +86,6 @@ export default function RegionField({ region, cityCode, onChange, invalid = fals
 const C = fig.color, K = fig.component, T = fig.text;
 const styles = StyleSheet.create({
   field: { minHeight: 44, borderRadius: K.input.radius, backgroundColor: C.chipFill, paddingHorizontal: K.input.paddingHorizontal, paddingVertical: 6, flexDirection: "row", alignItems: "center", gap: 8 }, // field 173:743
-  invalid: { borderWidth: 1, borderColor: C.orange, backgroundColor: C.inputError },
   fieldLabel: { ...T.label9, color: C.deepGray },
   fieldText: { ...T.body13, color: C.ink },
   placeholder: { color: C.inkMuted },

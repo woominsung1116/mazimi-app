@@ -6,7 +6,7 @@
  * jarring than a spinner). Uses RN's `Animated` API — no extra dependency needed.
  *
  * Usage:
- *   {isLoading ? <ProgramCardSkeleton count={4} /> : <RealList .../>}
+ *   {isLoading ? <ProgramListSkeleton count={4} /> : <RealList .../>}
  */
 
 import React, { useEffect, useRef } from "react";
@@ -71,34 +71,14 @@ export function SkeletonBlock({
 }
 
 // ---------------------------------------------------------------------------
-// Preset — Explore / program list card (mirrors explore.tsx `styles.card`)
+// Preset — Explore list cards (BenefitCard without `home`, 166:987)
 // ---------------------------------------------------------------------------
 
-export function ProgramCardSkeleton() {
-  return (
-    <View style={styles.card} accessibilityLabel="프로그램 정보를 불러오는 중">
-      <View style={styles.rowBetween}>
-        <SkeletonBlock width={64} height={20} borderRadius={borderRadius.full} />
-        <SkeletonBlock width={52} height={20} borderRadius={borderRadius.full} />
-      </View>
-      <SkeletonBlock width="85%" height={20} />
-      <SkeletonBlock width="55%" height={20} style={{ marginTop: -spacing[1] }} />
-      <SkeletonBlock width="40%" height={14} style={{ marginTop: spacing[1] }} />
-      <View style={styles.divider} />
-      <View style={styles.rowBetween}>
-        <SkeletonBlock width={90} height={22} />
-        <SkeletonBlock width={20} height={20} borderRadius={borderRadius.full} />
-      </View>
-    </View>
-  );
-}
-
-/** Renders `count` ProgramCardSkeletons with the list gap already applied. */
 export function ProgramListSkeleton({ count = 4 }: { count?: number }) {
   return (
-    <View style={{ gap: spacing[4] }}>
+    <View accessible accessibilityLabel="혜택 목록을 불러오는 중">
       {Array.from({ length: count }).map((_, i) => (
-        <ProgramCardSkeleton key={i} />
+        <BenefitCardSkeleton key={i} />
       ))}
     </View>
   );
@@ -281,7 +261,8 @@ export function HomeTileRowSkeleton({ width, scale, count = 3 }: { width: number
   );
 }
 
-function HomeBenefitCardSkeleton() {
+/** BenefitCard (166:987); `home` uses the home card's corner (166:1120). */
+function BenefitCardSkeleton({ home = false }: { home?: boolean }) {
   const T = fig.text, K = fig.component;
   const cell = (first: boolean) => (
     <View style={[styles.benefitFooterCell, first && { paddingLeft: 0 }]}>
@@ -290,7 +271,7 @@ function HomeBenefitCardSkeleton() {
     </View>
   );
   return (
-    <View style={styles.benefitCard}>
+    <View style={[styles.benefitCard, home && { borderRadius: fig.component.card.radiusHome }]}>
       <View style={styles.benefitTop}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <SkeletonBlock width={K.cardIcon.size} height={K.cardIcon.size} borderRadius={K.cardIcon.radius} />
@@ -317,7 +298,7 @@ export function HomeBenefitListSkeleton({ count = 3 }: { count?: number }) {
   return (
     <View accessible accessibilityLabel="혜택 목록을 불러오는 중">
       {Array.from({ length: count }).map((_, i) => (
-        <HomeBenefitCardSkeleton key={i} />
+        <BenefitCardSkeleton key={i} home />
       ))}
     </View>
   );
@@ -332,10 +313,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-  },
-  divider: {
-    height: 1,
-    backgroundColor: colors.surfaceContainerLow,
   },
 
   card: {
@@ -398,7 +375,7 @@ const styles = StyleSheet.create({
   benefitCard: {
     borderWidth: 1,
     borderColor: fig.component.card.borderColor,
-    borderRadius: fig.component.card.radiusHome,
+    borderRadius: fig.component.card.radius,
     paddingTop: fig.component.card.padding,
     paddingHorizontal: fig.component.card.padding,
     paddingBottom: fig.component.card.paddingBottom,
