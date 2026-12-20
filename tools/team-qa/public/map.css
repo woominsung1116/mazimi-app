@@ -22,6 +22,7 @@
 #modes,
 .mapTools,
 .mapTools button,
+#activity #repeat,
 .mapToolsRight,
 .toolEnd {
   display: flex;
@@ -33,7 +34,8 @@
   border-bottom: 1px solid var(--line);
   gap: 12px;
 }
-.mapTools button {
+.mapTools button,
+#activity #repeat {
   justify-content: center;
   min-width: 34px;
   min-height: 34px;
@@ -90,6 +92,13 @@
   background: #f1f7f4;
   color: #057654;
 }
+#activity #repeat {
+  color: var(--brand);
+  padding-inline: 11px;
+}
+#activity #repeat span {
+  display: inline;
+}
 #repeat:hover:not(:disabled) {
   background: #def3ea;
 }
@@ -114,17 +123,6 @@
 #mapWindow.dragging,
 #mapWindow.dragging * {
   cursor: grabbing;
-}
-#mapEmpty {
-  color: var(--soft);
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  text-align: center;
-  font-weight: 550;
-  font-size: 15px;
-  pointer-events: none;
 }
 #world,
 #screens,

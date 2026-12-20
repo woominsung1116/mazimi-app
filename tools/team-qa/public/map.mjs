@@ -192,8 +192,6 @@ export function setupMap(pick, rescrub) {
     }
     $("connections").replaceChildren(fragment);
     const n = map.nodes.length;
-    $("mapEmpty").hidden = !!n;
-    $("mapEmpty").textContent = $("pending").textContent;
     $("mapCount").textContent = n ? "화면 " + n + "개 · " + map.byStep.size + "단계" : "";
     for (const id of ["smaller", "bigger", "fit"]) $(id).disabled = !n;
   }

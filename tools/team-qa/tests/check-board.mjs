@@ -124,6 +124,39 @@ try {
   assert.equal(unauth.status, 401);
   assert.equal((await b.request.get(origin + path)).status(), 200);
   console.log("navigation and screenshot privacy OK");
+  stage = "첫 화면을 받기 전과 실패 후";
+  // Simulate these responses in a private tab without cancelling or altering a team run.
+  const preview = await browser.newPage({ viewport: { width: 320, height: 720 }, locale: "ko-KR" });
+  preview.on("pageerror", (e) => errors.push(e.name));
+  const run = await (await a.request.get(origin + "/api/runs/" + first.id)).json();
+  const job = { ...run.jobs[0], frames: [] };
+  const initial = {
+    ...run,
+    jobs: [job],
+    status: "queued",
+    checked: 0,
+    count: 1,
+    total: job.total,
+    passed: 0,
+  };
+  await preview.route("**/api/state*", async (route) => {
+    // Leave the next state request pending until this test page navigates away.
+    if (new URL(route.request().url()).search) return;
+    await route.fulfill({ json: { runs: [initial], current: initial.id, cursor: "preflight" } });
+  });
+  await preview.route("**/api/runs/" + first.id, (route) => route.fulfill({ json: initial }));
+  for (const status of ["queued", "failed"]) {
+    initial.status = status;
+    job.status = status === "queued" ? "waiting" : "failed";
+    job.reason = status === "failed" ? "홈 화면이 열리지 않아요." : "";
+    await preview.goto(origin + "/");
+    await preview.locator("#summary").waitFor();
+    assert(!(await preview.locator("#results").isVisible()));
+    assert.equal(await preview.locator("#repeat").isVisible(), status === "failed");
+    if (status === "failed")
+      assert.equal((await preview.locator("body").innerText()).split(job.reason).length, 2);
+  }
+  await preview.close();
   assert.deepEqual(errors, []);
 } catch (e) {
   console.error(

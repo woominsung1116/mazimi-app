@@ -23,14 +23,14 @@ const dateFormat = new Intl.DateTimeFormat("ko-KR", {
   timeZone: "Asia/Seoul",
 });
 const statusText = {
-  passed: "통과",
+  passed: "완료",
   failed: "확인 필요",
   queued: "대기 중",
   running: "진행 중",
   review: "기록 확인 중",
   blocked: "보류",
   waiting: "대기",
-  cancelled: "중지",
+  cancelled: "중지됨",
 };
 const live = (r) => !!r && ["queued", "running", "review"].includes(r.status);
 const examples = [
@@ -107,8 +107,6 @@ async function submit(path, body = {}) {
       detail = null;
       $("phrase").value = "";
       state.runs = [result, ...state.runs.filter((r) => r.id !== result.id)];
-      if (result.status === "queued" && state.current && state.current !== result.id)
-        message("앞선 검사가 끝나면 바로 시작해요.");
     }
     watch?.abort();
     await refresh();
@@ -273,19 +271,10 @@ function renderFrames() {
   }
   const frame = frames[index];
   hidden("frame", !frame);
-  hidden("pending", !!frame);
   hidden("follow", !(busy && followKey));
   hidden("edit", busy || !frame);
   if (!frame) {
     if ($("enlarged").open) $("enlarged").close();
-    set(
-      "pending",
-      detail.status === "queued"
-        ? "앞선 검사가 끝나길 기다리고 있어요"
-        : busy
-          ? "첫 화면을 여는 중이에요"
-          : "화면 기록이 없어요",
-    );
     set("where", "");
     set("hint", active?.label || "");
   } else {
@@ -312,19 +301,30 @@ function render() {
   }
   const active = live(detail);
   const issue = detail.jobs.find((j) => j.status === "failed");
-  const showStatus = active || detail.status === "cancelled";
+  const empty = detail.checked === 0;
+  if (empty && $("wideMap").open) $("wideMap").close();
+  hidden("results", empty);
+  const issueText = issue ? issue.label + " · " + (issue.reason || "확인이 필요해요") : "";
+  const showStatus = active || detail.status === "cancelled" || empty;
   hidden("overview", !showStatus && !issue);
   hidden("activity", !showStatus);
-  set("summary", showStatus ? statusText[detail.status] : "");
+  let status = showStatus ? statusText[detail.status] : "";
+  if (empty && detail.status === "running") status = "첫 화면을 여는 중";
+  if (empty && issue) status = issueText;
+  set("summary", status);
+  $("summary").classList.toggle("problem", empty && !!issue);
   hidden("cancel", !active || !detail.mine);
+  // An interrupted run can have no screenshots. Keep retry beside the status in that case.
+  const actions = empty ? $("activity") : document.querySelector(".toolEnd");
+  if ($("repeat").parentElement !== actions) actions.append($("repeat"));
   hidden("repeat", active);
-  const repeat = detail.status === "failed" ? "실패한 항목만 다시" : "다시 검사";
+  const repeat = !empty && detail.status === "failed" ? "실패한 항목만 다시" : "다시 검사";
   $("repeat").title = repeat;
   $("repeat").setAttribute("aria-label", repeat);
   $("repeat").querySelector("span").textContent = repeat;
-  hidden("checkIssue", !issue);
-  if (issue) {
-    set("checkIssue", issue.label + " · " + (issue.reason || "확인이 필요해요") + "  ›");
+  hidden("checkIssue", !issue || empty);
+  if (issue && !empty) {
+    set("checkIssue", issueText + "  ›");
     $("checkIssue").onclick = () => {
       $("showList").click();
       const item = $("checks").querySelector('[data-key="' + issue.key + '"]');
@@ -333,7 +333,7 @@ function render() {
       item?.scrollIntoView({ block: "nearest" });
     };
   }
-  $("progress").hidden = !active;
+  $("progress").hidden = !active || detail.status === "queued";
   $("progress").max = detail.total;
   $("progress").value = detail.checked;
   const checks = $("checks");

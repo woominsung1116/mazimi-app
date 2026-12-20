@@ -332,6 +332,9 @@ pre {
   font-size: 14px;
   font-weight: 600;
 }
+#summary.problem {
+  color: #aa3427;
+}
 #cancel {
   padding: 5px 10px;
   border-radius: 9px;
@@ -477,10 +480,6 @@ progress::-moz-progress-bar {
 #phone img {
   display: block;
   width: 100%;
-}
-#pending {
-  color: var(--soft);
-  font-size: 14px;
 }
 .scrub {
   justify-content: center;
