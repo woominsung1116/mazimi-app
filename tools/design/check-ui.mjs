@@ -179,13 +179,30 @@ try {
   await corporate.getByRole("button", { name: "디자인·창작 1", exact: true }).click(); await corporate.waitForTimeout(400);
   assert.equal(lastList().corporate_category, "design", "chip filters the list"); assert.equal(lastList().provider, "corporate");
   await shot(corporate, "explore-corporate");
+  const countsBeforeSearch = lastCounts();
   await corporate.getByRole("button", { name: "혜택 검색 열기", exact: true }).click();
+  const controlsHidden = async () => {
+    for (const name of ["대상 필터", "카테고리 필터", "모집 상태 필터", "소득 구간 필터", "정렬", "디자인·창작 1"]) {
+      assert.equal(await corporate.getByLabel(name, { exact: true }).count(), 0, name + " hidden while searching");
+    }
+    assert.equal(await corporate.getByRole("tab", { name: "정책, 제공 주체", exact: true }).count(), 0);
+    assert.equal(await corporate.getByRole("button", { name: /^디자인·창작/ }).count(), 0);
+  };
+  await controlsHidden();
   await corporate.getByRole("textbox", { name: "혜택 검색", exact: true }).fill("테스트 기업"); await corporate.waitForTimeout(800);
   assert.equal(lastList().q, "테스트 기업", "company search still runs"); assert.equal(lastList().corporate_category, "design", "inside the chip");
-  assert.equal(lastCounts().q, "테스트 기업", "counts follow the search");
+  await controlsHidden();
+  await corporate.getByRole("textbox", { name: "혜택 검색", exact: true }).press("Enter");
+  await corporate.getByText(programs[2].title, { exact: true }).first().waitFor();
+  await controlsHidden();
+  assert.equal(lastCounts(), countsBeforeSearch, "hidden chips never request fresh counts");
+  await corporate.getByRole("button", { name: "검색 닫기", exact: true }).click();
+  await corporate.getByRole("button", { name: "디자인·창작 1", exact: true }).waitFor();
+  await corporate.getByRole("button", { name: "대상 필터", exact: true }).waitFor();
+  assert.equal(lastCounts()?.q, undefined, "the restored counts belong to browsing");
   await corporate.getByRole("tab", { name: "정책, 제공 주체", exact: true }).click(); await corporate.waitForTimeout(400);
   assert.equal(lastList().provider, "policy"); assert.equal(lastList().corporate_category, undefined, "other tabs send no chip");
-  results.push("기업혜택 shows 전체 plus category chips with counts, no company chips, and none on a server without the category axis; a chip sends corporate_category, search runs inside it with matching counts, and other tabs drop it.");
+  results.push("기업혜택 shows 전체 plus category chips with counts, no company chips, and none on a server without the category axis; a chip sends corporate_category, search keeps it, hides the controls and skips count requests until closed. Other tabs drop the chip.");
   await ctx.close();
   // 비서 off (GET /assistant/agent enabled false): no 비서 slide, and 다음 할 일 still opens from 홈.
   ctx = await context(true, 375, { agent: false }); const agentOff = await ctx.newPage(); agentOff.setDefaultTimeout(15000);
