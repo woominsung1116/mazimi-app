@@ -559,6 +559,15 @@ async fn admin_summary_is_admin_only_and_suppresses_small_cells() {
         json!({ "step": "save", "users": "<5", "through": "<5" })
     );
     assert_eq!(body["funnel"][2]["users"], 0);
+    assert_eq!(body["active"], 5);
+    assert_eq!(body["signup_day"], json!({"save":"<5","outbound_click":0}));
+    // The sole returning member visited on day 8, not on day 7.
+    assert_eq!(
+        body["exact_retention"],
+        json!([
+            {"cohort_week":"2001-01-01", "users":5, "d7":0, "d30":0}
+        ])
+    );
     assert_eq!(
         body["retention"],
         json!([{ "cohort_week": "2001-01-01", "users": 5, "d7": "<5", "d30": 0 }])

@@ -639,6 +639,14 @@ fn build_app_with_options(
         )
         .route("/api/v1/admin/stats", get(routes::admin::get_stats))
         .route("/api/v1/admin/behavior", get(routes::events::admin_summary))
+        .route(
+            "/api/v1/admin/surveys",
+            get(routes::surveys::list).post(routes::surveys::manage),
+        )
+        .route(
+            "/api/v1/admin/surveys/{id}/report",
+            get(routes::surveys::report),
+        )
         .route("/api/v1/admin/sync", post(routes::admin::trigger_sync))
         // Inside auth_middleware, so the caller is already known.
         .route_layer(middleware::from_fn_with_state(
@@ -821,6 +829,10 @@ fn build_app_with_options(
             get(routes::profile::get_profile),
         )
         .route(
+            "/api/v1/brands/{id}/favorite",
+            get(routes::brands::favorite).put(routes::brands::set_favorite),
+        )
+        .route(
             "/api/v1/programs/{program_id}/bookmark",
             post(routes::bookmark::toggle_bookmark).put(routes::bookmark::set_bookmark),
         )
@@ -834,6 +846,11 @@ fn build_app_with_options(
             get(routes::recommend::statuses),
         )
         .route("/api/v1/dashboard", get(routes::dashboard::get_dashboard))
+        .route("/api/v1/surveys/{surface}", get(routes::surveys::current))
+        .route(
+            "/api/v1/surveys/{id}/respond",
+            post(routes::surveys::answer),
+        )
         .route("/api/v1/alerts", get(routes::alerts::list_alerts))
         .route(
             "/api/v1/alerts/read-all",

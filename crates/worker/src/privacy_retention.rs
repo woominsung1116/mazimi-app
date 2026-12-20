@@ -70,6 +70,13 @@ pub async fn run(pool: &PgPool) -> Result<RetentionSummary> {
     .await
     .context("behavior event retention failed")?
     .rows_affected();
+    sqlx::query(
+        "DELETE FROM benefit_survey_participation WHERE first_seen < now() - make_interval(months => $1)",
+    )
+    .bind(BEHAVIOR_EVENT_RETENTION_MONTHS)
+    .execute(pool)
+    .await
+    .context("survey retention failed")?;
     let anonymous_receipts_deleted = sqlx::query(
         "DELETE FROM behavior_anonymous_receipts \
          WHERE received_at < now() - make_interval(days => $1)",

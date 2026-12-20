@@ -526,6 +526,64 @@ pub async fn admin_summary(
     .await
     .map_err(db)?;
 
+    // Repeated actions count once per member. There is no session identifier:
+    // only actions after signup on the same KST date can be attributed here.
+    let (active, saved_day_zero, outbound_day_zero): (i64, i64, i64) = sqlx::query_as(&format!(
+        "WITH firsts AS (
+            SELECT pseudo_id, min(occurred_at) FILTER (WHERE event_type='signup') AS joined,
+                   bool_or(event_type IN ('search','search_failed','detail_view','save','outbound_click')) AS active
+            FROM behavior_events WHERE {RANGE_SQL} GROUP BY pseudo_id
+         )
+         SELECT count(*) FILTER (WHERE active),
+                count(*) FILTER (WHERE EXISTS (SELECT FROM behavior_events e
+                    WHERE e.pseudo_id=f.pseudo_id AND e.event_type='save' AND e.occurred_at>=joined
+                      AND {DAY_SQL}=(joined AT TIME ZONE 'Asia/Seoul')::date)),
+                count(*) FILTER (WHERE EXISTS (SELECT FROM behavior_events e
+                    WHERE e.pseudo_id=f.pseudo_id AND e.event_type='outbound_click' AND e.occurred_at>=joined
+                      AND {DAY_SQL}=(joined AT TIME ZONE 'Asia/Seoul')::date))
+         FROM firsts f"
+    )).bind(from).bind(to).fetch_one(&pool).await.map_err(db)?;
+
+    // A filter selection is evidence of interest in a category only.
+    // Never infer a motivation from a free-text query or assistant prompt.
+    let categories: Vec<(String, i64)> = sqlx::query_as(&format!(
+        "SELECT {DIMENSION_SQL} AS dimension,count(DISTINCT pseudo_id)
+         FROM behavior_events WHERE {RANGE_SQL} AND event_type IN ('search','search_failed')
+         GROUP BY 1 ORDER BY 2 DESC, 1"
+    ))
+    .bind(from)
+    .bind(to)
+    .fetch_all(&pool)
+    .await
+    .map_err(db)?;
+    let interests: Vec<Value> = categories
+        .into_iter()
+        .filter_map(|(code, n)| {
+            let label = mazimi_core::categories::FIELDS
+                .into_iter()
+                .chain(mazimi_core::categories::PROVIDERS)
+                .chain(mazimi_core::corporate_categories::CATEGORIES)
+                .chain([("campus", "학교")])
+                .find(|(key, _)| *key == code)?
+                .1;
+            Some(json!({"label":label, "users":published(n)}))
+        })
+        .collect();
+    let brands: Vec<(String, i64)> = sqlx::query_as(&format!(
+        "SELECT b.name, count(DISTINCT e.pseudo_id) FROM
+         (SELECT pseudo_id,program_id FROM behavior_events
+          WHERE {RANGE_SQL} AND event_type IN ('detail_view','save') AND program_id IS NOT NULL) e
+         JOIN program_brands pb ON pb.program_id=e.program_id
+         JOIN brands b ON b.id=pb.brand_id AND b.is_active
+         JOIN current_programs p ON p.id=e.program_id
+         GROUP BY b.id,b.name ORDER BY 2 DESC,b.name LIMIT 20"
+    ))
+    .bind(from)
+    .bind(to)
+    .fetch_all(&pool)
+    .await
+    .map_err(db)?;
+
     let (d, s, o, a, ds, dso, dsoa): (i64, i64, i64, i64, i64, i64, i64) =
         sqlx::query_as(&format!(
             "WITH r AS ( \
@@ -560,26 +618,33 @@ pub async fn admin_summary(
     // that has not ended for every member of the week stays null. A member
     // signs up once, so signup cohorts read only the range; a first
     // app_open is one in the range with none before it.
-    let window = |start: i32| {
+    let window = |start: i32, width: i32| {
+        let activity = if width == 1 {
+            "e.event_type = 'app_open'"
+        } else {
+            "e.event_type <> 'signup'"
+        };
         format!(
             "count(*) FILTER (WHERE EXISTS (SELECT 1 FROM behavior_events e \
-                 WHERE e.pseudo_id = c.pseudo_id AND e.event_type <> 'signup' \
+                 WHERE e.pseudo_id = c.pseudo_id AND {activity} \
                  AND e.occurred_at >= ((c.day + {start})::timestamp AT TIME ZONE 'Asia/Seoul') \
                  AND e.occurred_at < ((c.day + {end})::timestamp AT TIME ZONE 'Asia/Seoul')))",
-            end = start + 7
+            end = start + width
         )
     };
-    let cohorts: Vec<(NaiveDate, i64, i64, i64, NaiveDate)> = sqlx::query_as(&format!(
+    let cohorts: Vec<(NaiveDate, i64, i64, i64, NaiveDate, i64, i64)> = sqlx::query_as(&format!(
         "WITH c AS ( \
              SELECT f.pseudo_id, min({DAY_SQL}) AS day FROM behavior_events f \
              WHERE f.event_type = $3 AND {RANGE_SQL} GROUP BY f.pseudo_id \
              HAVING $3 <> 'app_open' OR NOT EXISTS (SELECT 1 FROM behavior_events p \
                  WHERE p.pseudo_id = f.pseudo_id AND p.event_type = 'app_open' \
                  AND p.occurred_at < ($1::date::timestamp AT TIME ZONE 'Asia/Seoul'))) \
-         SELECT date_trunc('week', c.day::timestamp)::date AS week, count(*), {d7}, {d30}, max(c.day) \
+         SELECT date_trunc('week', c.day::timestamp)::date AS week, count(*), {d7}, {d30}, max(c.day), {day7}, {day30} \
          FROM c GROUP BY 1 ORDER BY 1",
-        d7 = window(7),
-        d30 = window(30),
+        d7 = window(7, 7),
+        d30 = window(30, 7),
+        day7 = window(7, 1),
+        day30 = window(30, 1),
     ))
     .bind(from)
     .bind(to)
@@ -587,9 +652,21 @@ pub async fn admin_summary(
     .fetch_all(&pool)
     .await
     .map_err(db)?;
+    // Exact return days and seven-day windows have different denominators
+    // while a cohort is maturing. Preserve the original series for clients.
+    let exact_retention: Vec<Value> = cohorts
+        .iter()
+        .map(|&(week, size, _, _, last, d7, d30)| {
+            json!({
+                "cohort_week":week, "users":published(size),
+                "d7":(last+Duration::days(8)<=today).then(||published(d7)),
+                "d30":(last+Duration::days(31)<=today).then(||published(d30)),
+            })
+        })
+        .collect();
     let retention: Vec<Value> = cohorts
         .into_iter()
-        .map(|(week, size, d7, d30, last)| {
+        .map(|(week, size, d7, d30, last, _, _)| {
             let ended = |days: i64| last + Duration::days(days) <= today;
             json!({
                 "cohort_week": week,
@@ -633,6 +710,11 @@ pub async fn admin_summary(
         })).collect::<Vec<_>>(),
         "funnel": funnel,
         "retention": retention,
+        "exact_retention":exact_retention,
+        "active":published(active),
+        "signup_day":{"save":published(saved_day_zero),"outbound_click":published(outbound_day_zero)},
+        "interests":interests,
+        "brands":brands.into_iter().map(|(label,n)|json!({"label":label,"users":published(n)})).collect::<Vec<_>>(),
         "search_failures": search_failures.into_iter().map(|(dimension, events)| json!({
             "dimension": dimension, "events": published(events),
         })).collect::<Vec<_>>(),

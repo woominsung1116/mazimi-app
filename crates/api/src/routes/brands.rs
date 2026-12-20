@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
-use crate::auth::AdminUser;
+use crate::auth::{AdminUser, AuthUser};
 
 #[derive(Debug, Deserialize)]
 pub struct BrandQuery {
@@ -321,4 +321,70 @@ mod tests {
             Some("https://example.com/events".into())
         );
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FavoriteInput {
+    favorite: bool,
+}
+
+/// A detail-page action, not an enumeration of the user's other brands.
+pub async fn favorite(
+    user: AuthUser,
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let favorite: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM user_brand_favorites WHERE user_id=$1 AND brand_id=$2)",
+    )
+    .bind(user.id)
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .map_err(crate::errors::internal_error)?;
+    Ok(Json(json!({"favorite": favorite})))
+}
+
+pub async fn set_favorite(
+    user: AuthUser,
+    State(pool): State<PgPool>,
+    Path(id): Path<Uuid>,
+    Json(input): Json<FavoriteInput>,
+) -> Result<Json<Value>, ApiError> {
+    if input.favorite {
+        // Do not create a relation to a guessed, unpublished or retired brand.
+        let changed = sqlx::query_scalar::<_, bool>(
+            "WITH visible AS (
+               SELECT b.id FROM brands b WHERE b.id = $2 AND b.is_active AND EXISTS (
+                 SELECT FROM program_brands pb JOIN current_programs p ON p.id = pb.program_id
+                 WHERE pb.brand_id = b.id
+               )
+             ), saved AS (
+               INSERT INTO user_brand_favorites(user_id, brand_id) SELECT $1, id FROM visible
+               ON CONFLICT DO NOTHING
+             )
+             SELECT EXISTS(SELECT FROM visible)",
+        )
+        .bind(user.id)
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .map_err(crate::errors::internal_error)?;
+        if !changed {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"현재 제공되는 브랜드가 아니에요."})),
+            ));
+        }
+    } else {
+        // Removing is always allowed, even after the last benefit has expired.
+        sqlx::query("DELETE FROM user_brand_favorites WHERE user_id=$1 AND brand_id=$2")
+            .bind(user.id)
+            .bind(id)
+            .execute(&pool)
+            .await
+            .map_err(crate::errors::internal_error)?;
+    }
+    Ok(Json(json!({"favorite":input.favorite})))
 }

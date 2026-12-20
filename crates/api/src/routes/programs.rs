@@ -26,11 +26,7 @@ pub struct ProgramQuery {
     pub program_type: Option<String>,
     /// Filter by benefit provider origin (corporate, government, etc.).
     pub provider_kind: Option<String>,
-    /// Filter benefits redeemable at or otherwise linked to a brand. No
-    /// current client sends it: the app browses 기업혜택 by category chips.
-    /// TODO(remove brand_id): kept only for installed TestFlight build 6,
-    /// which still sends it; remove this param (and the public
-    /// `/api/v1/brands` list) once this release's app update is live.
+    /// The detail page's "other benefits" list. Explore retains category chips.
     pub brand_id: Option<Uuid>,
     /// Filter by region (matched against regions TEXT[])
     pub region: Option<String>,
@@ -771,7 +767,7 @@ pub(crate) fn list_filter(
     if let Some(v) = params.brand_id {
         let p = bind(Bind::Uuid(v));
         conditions.push(format!(
-            "EXISTS (SELECT 1 FROM program_brands pb WHERE pb.program_id = programs.id AND pb.brand_id = ${p})"
+            "EXISTS (SELECT 1 FROM program_brands pb JOIN brands b ON b.id=pb.brand_id AND b.is_active WHERE pb.program_id = programs.id AND pb.brand_id = ${p})"
         ));
     }
     if let Some(v) = region {
