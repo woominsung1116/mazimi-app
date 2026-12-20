@@ -156,7 +156,19 @@ export interface ApplicationProcedure {
 /** 신청 진행 단계 (Figma 34065:10997): 발견 · 자격 확인 · 서류 준비 · 신청. */
 export interface ApplicationStage { stage: 'discover' | 'eligibility' | 'documents' | 'apply'; label: string; state: 'done' | 'current' | 'upcoming' }
 
+export interface Survey {
+  id: string;
+  version: number;
+  title: string;
+  caption: string;
+  art: "policy" | "books" | "benefit" | "welcome";
+  starts: string;
+  ends: string;
+  questions: { text: string; options: string[]; next: (number | null)[] }[];
+}
+export interface ProgramBrand { id: string; name: string; is_primary: boolean }
 export interface ApiProgram {
+  brands?: ProgramBrand[];
   id: string;
   company_name?: string | null;
   provider_kind?: string | null;
@@ -741,6 +753,8 @@ export const api = {
     q?: string;
     status?: string;
     sort?: string;
+    /** Only active, linked brands in the public catalogue. */
+    brand_id?: string;
     /** 기업혜택 chip code from getCorporateCategories; limits the list to the corporate tab. */
     corporate_category?: string;
     /** v1 feedback server: provider axis (policy|scholarship|corporate) and field axis. */
@@ -752,7 +766,7 @@ export const api = {
     income_band?: string;
     page?: number;
     per_page?: number;
-  }): Promise<ProgramListResponse> => {
+  }, signal?: AbortSignal): Promise<ProgramListResponse> => {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(params ?? {})) {
       if (value !== undefined && value !== "") query.set(key, String(value));
@@ -760,8 +774,20 @@ export const api = {
     const qs = query.toString();
     // QueryClient handles brief in-memory reuse. Do not restore an old
     // persistent catalogue after a server-side expiry or source suspension.
-    return request<ProgramListResponse>(`/api/v1/programs${qs ? `?${qs}` : ""}`);
+    return request<ProgramListResponse>(`/api/v1/programs${qs ? `?${qs}` : ""}`, { signal });
   },
+
+  getSurvey: (surface: "home" | "interest", signal?: AbortSignal): Promise<{ survey: Survey | null }> =>
+    request(`/api/v1/surveys/${encodeURIComponent(surface)}`, { signal, cache: "no-store" }),
+  surveyAction: (id: string, action: "show" | "start" | "dismiss" | "complete", choices?: number[]): Promise<{ completed: boolean }> =>
+    request(`/api/v1/surveys/${encodeURIComponent(id)}/respond`, { method: "POST", body: JSON.stringify({ action, choices }) }),
+
+  getBrand: (id: string): Promise<{ id: string; name: string; benefit_count: number }> =>
+    request(`/api/v1/brands/${encodeURIComponent(id)}`),
+  getBrandFavorite: (id: string): Promise<{ favorite: boolean }> =>
+    request(`/api/v1/brands/${encodeURIComponent(id)}/favorite`),
+  setBrandFavorite: (id: string, favorite: boolean): Promise<{ favorite: boolean }> =>
+    request(`/api/v1/brands/${encodeURIComponent(id)}/favorite`, { method: "PUT", body: JSON.stringify({ favorite }) }),
 
   getProgram: (id: string): Promise<ApiProgram> =>
     request<ApiProgram>(`/api/v1/programs/${encodeURIComponent(id)}`),
@@ -783,8 +809,8 @@ export const api = {
   },
 
   getUniversities: (): Promise<{ items: { id: string; name: string; region: string; aliases: string[] }[] }> => request("/api/v1/campus/universities"),
-  getCampusPrograms: (school: string, enrollmentStatus: string, q = "", page = 1): Promise<ProgramListResponse> =>
-    request(`/api/v1/campus/programs?${new URLSearchParams({ school, enrollment_status: enrollmentStatus, q, page: String(page) })}`),
+  getCampusPrograms: (school: string, enrollmentStatus: string, q = "", page = 1, signal?: AbortSignal): Promise<ProgramListResponse> =>
+    request(`/api/v1/campus/programs?${new URLSearchParams({ school, enrollment_status: enrollmentStatus, q, page: String(page) })}`, { signal }),
 
   getPreparation: (id: string): Promise<ApplicationPreparation> => request(`/api/v1/programs/${encodeURIComponent(id)}/preparation`),
   getBenefitGuidance: (id: string, signal?: AbortSignal): Promise<BenefitGuidance> => request(`/api/v1/programs/${encodeURIComponent(id)}/assistant`, { signal }),

@@ -85,8 +85,11 @@ test("the client reads the counts with those filters and sends the chip as corpo
   global.fetch = async url => { calls.push(new URL(String(url))); return new Response(JSON.stringify({ items: [], total: 0, page: 1, per_page: 20, has_next: false }), { status: 200, headers: { "Content-Type": "application/json" } }); };
   const { api } = load("lib/api.ts");
   assert.equal(typeof api.getBrands, "undefined", "the brand chip list is gone");
-  // No client path builds a per-company view: the list client takes no brand filter.
-  assert.doesNotMatch(read("apps/mobile/lib/api.ts"), /brand_id|\/api\/v1\/brands/);
+  // The separate brand detail list supports a stable id. Explore still uses category chips only.
+  await api.getPrograms({ brand_id: "example" });
+  assert.deepEqual(Object.fromEntries(calls.at(-1).searchParams), { brand_id: "example" });
+  await api.setBrandFavorite("example", true);
+  assert.equal(calls.at(-1).pathname, "/api/v1/brands/example/favorite");
   await api.getCorporateCategories();
   assert.equal(calls.at(-1).pathname, "/api/v1/programs/corporate-categories");
   assert.equal(calls.at(-1).search, "");

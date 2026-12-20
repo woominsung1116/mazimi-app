@@ -7,6 +7,8 @@ import Tappable from '@/components/Tappable';
 import ApplicationResourcesCard from '@/components/ApplicationResourcesCard';
 import { ApplicationProcedureBody, stageAccessibilityLabel } from '@/components/ApplicationProcedure';
 import BenefitSummarySheet from '@/components/BenefitSummarySheet';
+import { BrandFavorite, OtherBrandBenefits } from '@/components/BrandFavorite';
+import { AlternativeLink, CheckBreakdown } from '@/components/ConditionOptions';
 import MyDocumentItems from '@/components/MyDocumentItems';
 import { conditionStatus, documentStatus, type RowMark } from '@/lib/detailStatus';
 import { useVaultDocuments } from '@/lib/vault';
@@ -163,6 +165,7 @@ export default function ProgramDetail() {
   const closed = days < 0 || p.program_status === 'closed';
   const reviewedPeriod = p.application_procedure?.lines.find(line => line.source === 'reviewed_period')?.value;
   const periodText = reviewedPeriod ?? (days > 0 ? `마감까지 ${days}일 | 정확한 일정은 공고 확인` : deadlineLabel(p));
+  const brand = p.brands?.find(b => b.is_primary) ?? p.brands?.[0];
   const contactName = p.provider_name || p.company_name;
   const contactText = contactName ? `${contactName} | 연락처는 공고 확인` : '연락처는 공고 확인';
   const procedureLines = p.application_procedure?.lines.filter(line => line !== methodLine && !['reviewed_notice', 'reviewed_period', 'platform_detail'].includes(line.source)) ?? [];
@@ -203,8 +206,9 @@ export default function ProgramDetail() {
             </View>
             <Text style={styles.title}>{displayTitle(p)}</Text>
           </View>
+          {brand ? <BrandFavorite brand={brand} /> : null}
           <ApplicationResourcesCard programId={id} policy={p.application_policy} programType={p.program_type} />
-          <View style={{ gap: 8 }}>{[['운영', p.provider_name || p.company_name || '공식 안내 확인'], ['기간', closed ? '접수 마감' : reviewedPeriod ?? deadlineLabel(p)], ['나이', ageText ?? '공식 공고 확인']].map(([label, value], index) => <View key={label} style={styles.meta}><Text style={styles.metaLabel}>{label}</Text><Text style={[styles.metaValue, index === 0 && { color: C.black }, label === '기간' && urgent && { color: DEADLINE_TONE_COLORS.urgent.text, fontWeight: '600' }]}>{value}</Text></View>)}</View>
+          <View style={{ gap: 8 }}>{[...(brand ? [] : [['운영', p.provider_name || p.company_name || '공식 안내 확인']]), ['기간', closed ? '접수 마감' : reviewedPeriod ?? deadlineLabel(p)], ['나이', ageText ?? '공식 공고 확인']].map(([label, value], index) => <View key={label} style={styles.meta}><Text style={styles.metaLabel}>{label}</Text><Text style={[styles.metaValue, index === 0 && { color: C.black }, label === '기간' && urgent && { color: DEADLINE_TONE_COLORS.urgent.text, fontWeight: '600' }]}>{value}</Text></View>)}</View>
           <View style={styles.summaryRows}>{summaryRows.map(row => {
             const value = <><Text style={[styles.summaryValue, { color: row.section ? C.charcoal : C.green06 }]}>{row.value}</Text>{row.section ? <FigmaIcon name="arrow" size={10} color={C.charcoal} /> : null}</>;
             return <View key={row.label} style={styles.summaryRow}><Text style={styles.summaryLabel}>{row.label}</Text>
@@ -220,6 +224,7 @@ export default function ProgramDetail() {
         {/* F5.7: 혜택 요약 opens a sheet; the official link sits at its bottom (34065:10984) */}
         <Tappable accessibilityRole="button" hitSlop={3} onPress={() => setSummaryOpen(true)} style={styles.outline}><Text style={styles.small}>혜택 요약</Text></Tappable>
       </View>
+      {brand ? <OtherBrandBenefits brand={brand} exclude={id} /> : null}
       {/* 34065:10986: the stepper; its chevron opens the agent when it is on, the application helper otherwise */}
       <View onLayout={e => { positions.current['진행 단계'] = e.nativeEvent.layout.y; }} style={styles.section}>
         {sectionHeader('신청 진행 단계', undefined, closed ? undefined : agent.data?.enabled ? { label: '이 혜택 비서에게 맡기기', onPress: () => router.push(`/agent?programId=${id}`) } : { label: '신청 준비하기', onPress: application }, '600')}
@@ -231,6 +236,7 @@ export default function ProgramDetail() {
       {/* 34065:11019: the chevron opens 내 조건·남은 준비 확인 */}
       <View onLayout={e => { positions.current['자격 조건'] = e.nativeEvent.layout.y; }} style={styles.section}>
         {sectionHeader('자격 조건', checked?.count ?? '확인 필요', { label: '내 조건·남은 준비 확인', onPress: () => router.push(`/benefit-assistant?programId=${id}`) }, '700', C.charcoal)}
+        {checked ? <CheckBreakdown rows={checked.rows} /> : null}
         <View style={styles.box}>
           {(checked?.rows ?? conditions.map(title => ({ title, note: null, mark: 'unknown' as RowMark }))).map((row, index, rows) => <View key={index} style={[styles.item, index === rows.length - 1 && styles.itemLast]}>{mark(row.mark)}<View style={{ flex: 1, gap: 4 }}><Text style={styles.itemText}>{row.title}</Text>{row.note ? <Text style={styles.itemNote}>{row.note}</Text> : null}</View></View>)}
           {checked && benefitConditionLines.filter(line => !checked.rows.some(row => row.title === line)).map((line, i) =>
@@ -239,6 +245,7 @@ export default function ProgramDetail() {
           <View style={styles.notes}><Text style={styles.note}>지역과 거주 요건은 공식 공고를 확인해 주세요.</Text><Text style={styles.note}>최종 자격은 담당 기관에서 확인해요.</Text></View>
           <Tappable accessibilityRole="button" hitSlop={3} onPress={() => editConditions()} style={styles.outline}><Text style={styles.small}>자격 조건 수정</Text></Tappable>
         </View>
+        {!closed && benefitProfile && guidance.data?.eligibility?.status === 'fail' ? <AlternativeLink program={p} /> : null}
       </View>
       <View onLayout={e => { positions.current['필요 서류'] = e.nativeEvent.layout.y; }} style={styles.section}>
         {sectionHeader('필요 서류', docRows?.count ?? undefined, { label: '서류 관리', onPress: () => router.push('/document-vault') })}

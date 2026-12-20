@@ -356,6 +356,8 @@ export default function RootLayout() {
             <Stack.Screen name="onboarding/school" options={{ headerShown: false }} dangerouslySingular />
             <Stack.Screen name="onboarding/welcome" options={{ headerShown: false, gestureEnabled: false }} dangerouslySingular />
             <Stack.Screen name="profile-edit" options={{ headerShown: false }} dangerouslySingular />
+            <Stack.Screen name="brand-benefits" options={{ headerShown: false }} />
+            <Stack.Screen name="similar-benefits" options={{ headerShown: false }} />
             <Stack.Screen name="recommendations" options={{ headerShown: false }} />
             <Stack.Screen name="briefing" options={{ headerShown: false }} />
             <Stack.Screen

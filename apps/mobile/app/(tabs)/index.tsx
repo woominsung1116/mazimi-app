@@ -17,6 +17,7 @@ import { useIsGuest } from "@/lib/guest";
 import { SessionErrorBanner, useSessionProblem } from "@/components/SessionProblem";
 import { IMMINENT_DAYS, isImminent, notShown } from "@/lib/deadline";
 import { recommendationCardProgram } from "@/components/RecommendationCard";
+import { useQuickSurvey } from "@/components/QuickSurvey";
 import ResumeApplicationDialog from "@/components/ResumeApplicationDialog";
 import { loadEach } from "@/lib/programBatch";
 import { cardEligibility } from "@/lib/verifiedSections";
@@ -108,7 +109,7 @@ export default function HomeScreen() {
   const heroCount = candidateCount != null ? `${candidateCount.toLocaleString()}건` : !countPending ? "어떤 혜택이 있을까요?" : storedCount != null ? `${storedCount.toLocaleString()}건` : "찾는 중이에요";
   // 34065:6176 "지원금 최대": only from an amount a 조건 확인됨 candidate states; otherwise the hero keeps the count.
   const largest = recommend.isError ? null : largestStatedAmount(recommend.data);
-  const refresh = () => { void deadlines.refetch(); if (user && profile) void recommend.refetch(); void cardsQuery.refetch(); };
+  const refresh = () => { survey.refresh(); void deadlines.refetch(); if (user && profile) void recommend.refetch(); void cardsQuery.refetch(); };
   // 166:1156: the list's own name, the selected tab's when one is chosen ("장학금 혜택 전체 보기")
   const tabName = TAB_NAMES.get(activeCategory);
   const moreLabel = `${tabName ? (tabName.endsWith("혜택") ? tabName : `${tabName} 혜택`) : showRecommended ? "추천 혜택" : "혜택 둘러보기"} 전체 보기`;
@@ -119,6 +120,14 @@ export default function HomeScreen() {
   const tileScale = tileWidth / fig.component.tile.width;
   const [activeSlide, setSlide] = useState(0);
   const agentHidden = useAgentEntryHidden();
+  const viewport = React.useRef({ top: 0, height: 0, bannerTop: 0, bannerHeight: 0 });
+  const [bannerVisible, setBannerVisible] = useState(false);
+  const checkVisibility = () => {
+    const v = viewport.current;
+    const visible = Math.min(v.bannerTop + v.bannerHeight, v.top + v.height) - Math.max(v.bannerTop, v.top);
+    setBannerVisible(v.bannerHeight > 0 && visible >= v.bannerHeight / 2);
+  };
+  const survey = useQuickSurvey("home", !!user && !sessionProblem, bannerVisible && activeSlide === (agentHidden ? 0 : 1));
   // Banner slides (166:1077, dots 166:1110), in priority order: 비서 first, then the frame's slides and 금융상품 한눈에
   // (금융 콘텐츠 운영 E안), which opens 금융감독원's page itself, never with profile or search terms.
   // 질문으로 혜택 찾기 only fills a free slot; /assistant opens it from its own card either way.
@@ -132,12 +141,21 @@ export default function HomeScreen() {
     { key: "assistant", label: "복학·독립·취업 준비, 지금 필요한 혜택부터", badge: "상황별 추천", title: "복학·독립·취업 준비\n지금 필요한 혜택부터", caption: "상황별 후보 찾기 · 공통 서류 비교", image: figmaAssets.scholarship, onPress: () => router.push("/assistant") },
     { key: "search", label: "질문으로 혜택 찾기", badge: "질문 검색", title: "질문으로\n혜택 찾기", caption: "예: 부산 휴학생 장학금이 있을까?", image: figmaAssets.searchEmpty, onPress: () => router.push("/assistant-search") },
   ].slice(0, 5);
+  if (survey.banner) {
+    slides.splice(agentHidden ? 0 : 1, 0, survey.banner);
+    slides.length = Math.min(slides.length, 5);
+  }
+  const carousel = slides.map(slide => slide.key).join("-");
+  useEffect(() => { setSlide(0); }, [carousel]);
   const browseAll = () => router.navigate({ pathname: "/explore", params: { category: activeCategory } });
   // 홈 166:1024, top to bottom: hero, 마감 임박, banners, 내 조건 맞춤 추천.
   return <View style={ui.screen}>
     <ScreenHeader />
     {sessionProblem && <SessionErrorBanner inline />}
-    <ScrollView showsVerticalScrollIndicator={false} refreshControl={<RefreshControl refreshing={deadlines.isRefetching} onRefresh={refresh} />} contentContainerStyle={{ paddingTop: 8, paddingBottom: 16, gap: 8 }}>
+    <ScrollView showsVerticalScrollIndicator={false}
+      onLayout={e => { viewport.current.height = e.nativeEvent.layout.height; checkVisibility(); }}
+      onScroll={e => { viewport.current.top = e.nativeEvent.contentOffset.y; checkVisibility(); }} scrollEventThrottle={120}
+      refreshControl={<RefreshControl refreshing={deadlines.isRefetching} onRefresh={refresh} />} contentContainerStyle={{ paddingTop: 8, paddingBottom: 16, gap: 8 }}>
       <View style={s.heroSection}>
         <LockedSection locked={isGuest} message="로그인하면 내 조건에 맞는 혜택 수를 알려드려요">
           <Tappable accessibilityRole="button" accessibilityLabel="맞춤 혜택 확인" onPress={openRecommendation} style={s.hero}>
@@ -159,8 +177,12 @@ export default function HomeScreen() {
         </ScrollView> : deadlines.isLoading ? <HomeTileRowSkeleton width={tileWidth} scale={tileScale} /> : <EmptyState title={deadlines.isError ? "혜택을 불러오지 못했어요" : `${IMMINENT_DAYS}일 안에 마감하는 혜택이 없어요`} action={deadlines.isError ? "다시 시도" : "마감순 전체 보기"} onAction={() => { if (deadlines.isError) void deadlines.refetch(); else router.navigate({ pathname: "/explore", params: { status: "open", sort: "deadline", category: ALL_TAB } }); }} />}
       </View>
       {/* 34065:6235: one banner carousel with its page dots 34065:6259; a swipe moves one slide however hard (disableIntervalMomentum) */}
-      <View style={s.banners}>
-        <ScrollView horizontal pagingEnabled={false} snapToInterval={slideWidth + 12} disableIntervalMomentum decelerationRate="fast" showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }} onScroll={e => setSlide(Math.max(0, Math.round(e.nativeEvent.contentOffset.x / (slideWidth + 12))))} scrollEventThrottle={64}>
+      <View style={s.banners} onLayout={e => {
+        const { y, height } = e.nativeEvent.layout;
+        Object.assign(viewport.current, { bannerTop: y, bannerHeight: height });
+        checkVisibility();
+      }}>
+        <ScrollView key={carousel} horizontal pagingEnabled={false} snapToInterval={slideWidth + 12} disableIntervalMomentum decelerationRate="fast" showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 12 }} onScroll={e => setSlide(Math.max(0, Math.round(e.nativeEvent.contentOffset.x / (slideWidth + 12))))} scrollEventThrottle={64}>
           {slides.map(slide => <Tappable key={slide.key} accessibilityRole="button" accessibilityLabel={slide.label} onPress={slide.onPress} style={[s.banner, { width: slideWidth }]}>
             <View style={s.bannerText}><View style={s.bannerBadge}><Text style={s.badgeText}>{slide.badge}</Text></View><Text style={s.bannerTitle} numberOfLines={2}>{slide.title}</Text><Text style={ui.muted} numberOfLines={1}>{slide.caption}</Text></View>
             <Image source={slide.image} style={{ width: 92, height: 92 }} resizeMode="contain" />
@@ -182,6 +204,7 @@ export default function HomeScreen() {
     </ScrollView>
     {member.toastElement}
     {login.dialog}
+    {survey.dialog}
     <ResumeApplicationDialog userId={user?.id} items={applications.data?.items} inProgress={item => IN_PROGRESS.has(item.display_status)} />
   </View>;
 }

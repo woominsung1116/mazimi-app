@@ -26,6 +26,8 @@ import AssistantBriefingCard from '@/components/AssistantBriefingCard';
 import { useAiTrainingConsentPrompt } from '@/components/AiTrainingConsentDialog';
 import { isTrustedGovHost, openApplyUrl } from '@/lib/openExternalUrl';
 import {receiptScreen} from '@/lib/formFill/receipt';
+import GoalChoice from '@/components/GoalChoice';
+import { needsStudyPurpose, studyPurposes, type StudyPurpose } from '@/lib/goalChoice';
 import ApplicationBrowser from '@/components/ApplicationBrowser';
 import { loginAfterRefresh, pageOrigin, type BrowserStep } from '@/lib/applicationWeb';
 import { invalidateAfterApproval } from '@/lib/writeEffects';
@@ -35,7 +37,7 @@ import { guidedRows, parseTemplate } from '@/lib/formFill/fields';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `local`: a turn handled on this device (form values in form context); never sent. */
-interface Entry { targetProgram?: string; runId: string; goal: string; timeline: Timeline; run: AgentRun | null; error?: string; local?: LocalFill }
+interface Entry { clarified?: string; targetProgram?: string; runId: string; goal: string; timeline: Timeline; run: AgentRun | null; error?: string; local?: LocalFill }
 
 /** The form context for values said in chat (lib/formFill/chatFill.ts).
  * null only when the programme has no form. A form that fails to load, or
@@ -88,6 +90,11 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   const router = useRouter();
   const client = useQueryClient();
   const [goal, setGoal] = useState('');
+  const [clarify, setClarify] = useState('');
+  const [retryChoice, setRetryChoice] = useState<StudyPurpose | null>(null);
+  const composer = useRef<TextInput>(null);
+  const choiceLock = useRef(false);
+  const retryKey = useRef<{ goal: string; key: string } | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [entries, setEntries] = useState<Entry[]>([]);
   const thread = useRef<ScrollView>(null);
@@ -140,7 +147,8 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
       const plan = await api.getPreparation(id);
       const target = loginAfterRefresh(step, plan);
       if (!sameUser()) return;
-      if (target) setBrowser({...target, plan, programId:id});
+      if (target && Platform.OS === 'web') openApplyUrl(target.login, {source:'assistant',linkKind:'apply',programId:id});
+      else if (target) setBrowser({...target, plan, programId:id});
       else setNotice('신청 정보가 바뀌었어요. 접수 방식과 공식 안내를 다시 확인해 주세요.');
     } catch {
       if (sameUser()) setNotice('신청처를 확인하지 못했어요. 잠시 후 다시 시도해 주세요.');
@@ -292,9 +300,29 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   }
 
   /** `chip`: a goal the server wrote (a chip or a journey turn), never a dictation. */
+  async function pickPurpose(choice: StudyPurpose | null) {
+    if (!clarify || busy || choiceLock.current || !sameUser()) return;
+    if (!choice) { composer.current?.focus(); return; }
+    choiceLock.current = true;
+    setRetryChoice(choice);
+    try { await sendToServer(choice.goal, undefined, undefined, choice.label, clarify); }
+    finally { choiceLock.current = false; }
+  }
+
   async function send(text: string, pickedProgram?: string, pickedIds?: string[], chip = false) {
     const trimmed = text.trim();
-    if (!trimmed || busy) return;
+    if (!trimmed || busy || choiceLock.current) return;
+    if (!chip && !programId && !pickedProgram && !pickedIds?.length && !selected.length && !browser
+        && !clarify && !entries.length && !formContext() && needsStudyPurpose(trimmed)) {
+      Keyboard.dismiss();
+      setError(''); setGoal(''); setClarify(trimmed); setNotice('');
+      return;
+    }
+    if (clarify && !chip) {
+      const choice = studyPurposes.find(row => row.label === trimmed);
+      if (choice) { await pickPurpose(choice); return; }
+      setRetryChoice(null);
+    }
     setChooseForm([]); setOptions(null);
     if (!chip && !programId && !pickedProgram && asksToPrepare(trimmed)) {
       const choices = formChoices(entries[entries.length - 1]?.run);
@@ -324,25 +352,30 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
     }
     await dispatchMessage(trimmed, formContext(), chip, {
       local: fill => addLocal(trimmed, fill),
-      server: () => sendToServer(trimmed, pickedProgram, pickedIds),
+      server: () => sendToServer(trimmed, pickedProgram, pickedIds, trimmed, clarify),
       hold: async () => { holdDictation(userId, trimmed); setGoal(''); await sendToServer(FORM_GOAL, pickedProgram, pickedIds); },
     });
   }
 
-  async function sendToServer(trimmed: string, pickedProgram?: string, pickedIds?: string[], displayGoal = trimmed) {
+  async function sendToServer(trimmed: string, pickedProgram?: string, pickedIds?: string[], displayGoal = trimmed, clarified = '') {
     setBusy('send'); setError('');
     try {
       const conversation = conversationId ?? (await api.createAgentConversation(programId)).id;
       if (!sameUser()) return;
       setConversationId(conversation);
-      const started = await api.sendAgentGoal(conversation, trimmed, newIdempotencyKey(),
+      const previous = clarified ? retryKey.current : null;
+      const key = previous?.goal === trimmed ? previous.key : newIdempotencyKey();
+      if (clarified) retryKey.current = { goal: trimmed, key };
+      const started = await api.sendAgentGoal(conversation, trimmed, key,
         // A chip for found programmes sends them as the selection. The
         // conversation keeps its screen programme as context; the server's
         // `고른 혜택` route prefers the selection (code review M2).
         pickedIds?.length ? undefined : pickedProgram ?? programId, pickedIds ?? selected);
       if (!sameUser()) return;
       beginTurn(started.run_id);
-      setEntries(list => [...list, { runId: started.run_id, targetProgram: pickedIds?.length ? undefined : pickedProgram ?? programId, goal: displayGoal, timeline: initialTimeline, run: null }]);
+      retryKey.current = null;
+      setClarify(''); setRetryChoice(null);
+      setEntries(list => [...list, { clarified, runId: started.run_id, targetProgram: pickedIds?.length ? undefined : pickedProgram ?? programId, goal: displayGoal, timeline: initialTimeline, run: null }]);
       void follow(started.run_id);
     } catch (e) {
       setError(e instanceof Error ? e.message : '요청을 보내지 못했어요.');
@@ -380,7 +413,8 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
           const result = decision.confirmation.result;
           if (Platform.OS !== 'web' && id && id === entry.targetProgram && result?.device_open === 'official_application'
               && result.submitted === false && pageOrigin(official) && isTrustedGovHost(official)) {
-            setBrowser({url: official, programId: id});
+            if (browser) setNotice('진행 중인 기관 화면을 닫은 뒤 다른 신청을 열어 주세요.');
+            else setBrowser({url: official, programId: id});
           } else {
             openApplyUrl(official, { source: 'assistant', linkKind: 'apply', programId: id });
           }
@@ -431,13 +465,13 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
   const starters = chips.filter(c => !c.needs_program || programId).map(c => ({ key: `${c.kind}:${c.goal}`, label: c.goal, goal: c.goal }));
   const canSend = !!goal.trim() && !busy;
   // 나-3: 대화 전, 입력이 비고 키보드가 닫혀 있을 때만
-  const showAsks = entries.length === 0 && starters.length > 0 && !goal.trim() && !keyboardOpen;
+  const showAsks = !clarify && !browser && entries.length === 0 && starters.length > 0 && !goal.trim() && !keyboardOpen;
   async function ask(key: string, text: string) {
     setPicked(key);
     try { await send(text, undefined, undefined, true); } finally { setPicked(null); }
   }
   return <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-    <ScrollView ref={thread} onScrollBeginDrag={() => { scrollTarget.current = null; }}
+    <ScrollView ref={thread} style={{ flex: 1 }} onScrollBeginDrag={() => { scrollTarget.current = null; }}
       contentContainerStyle={[s.content, entries.length ? s.contentTalking : null]} keyboardShouldPersistTaps="handled">
       <View>
         <Text style={s.title} accessibilityRole="header">하고 싶은 걸 말해보세요</Text>
@@ -454,6 +488,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         const chipsAfter = entry.run && isResting(entry.run.status) ? goalChips(entry.run.message?.suggested_actions, !!programId) : [];
         return <View key={entry.runId} style={s.turn}
           onLayout={({ nativeEvent }) => showTurn(entry.runId, nativeEvent.layout.y, resting && answered)}>
+          {entry.clarified ? <GoalChoice original={entry.clarified} /> : null}
           <View style={s.bubble}><Text style={s.bubbleText}>{entry.goal}</Text></View>
           {/* The run's steps only while it runs; a finished run shows its answer. */}
           {!resting ? <RunTimeline timeline={entry.timeline} /> : null}
@@ -503,7 +538,11 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         }}>
         <Text style={s.followText}>{row.title} · {asksToPrepare(formRequest) ? '신청 준비' : '서류 작성 도우미'}</Text>
       </Tappable>)}
+      {clarify ? <GoalChoice original={clarify} disabled={!!busy} choose={choice => void pickPurpose(choice)} /> : null}
       {error ? <Text accessibilityRole="alert" style={s.error}>{error}</Text> : null}
+      {error && clarify && retryChoice ? <Tappable accessibilityRole="button" disabled={!!busy} style={s.chip} onPress={() => void pickPurpose(retryChoice)}>
+        <Text style={s.followText}>다시 시도</Text>
+      </Tappable> : null}
     </ScrollView>
     {showAsks ? <View style={s.asks}>
       <Text style={s.askLabel}>이렇게 물어보세요</Text>
@@ -512,13 +551,7 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
         {({ pressed }) => <Text style={[s.askText, (pressed || picked === chip.key) && s.askTextPressed]}>{chip.label}</Text>}
       </Tappable>)}
     </View> : null}
-    <View style={s.composer}>
-      <TextInput value={goal} onChangeText={setGoal} maxLength={300} accessibilityLabel="비서에게 맡길 일"
-        style={s.input} multiline numberOfLines={1} returnKeyType="send" onSubmitEditing={() => void send(goal)} />
-      <Tappable accessibilityRole="button" accessibilityLabel="보내기" disabled={!canSend} onPress={() => void send(goal)}
-        style={[s.send, canSend ? null : s.sendOff]} feedback="opacity"><Text style={s.sendText}>{busy === 'send' ? '…' : '보내기'}</Text></Tappable>
-    </View>
-    {browser ? <ApplicationBrowser {...browser} loadRows={async () => {
+    {browser ? <ApplicationBrowser embedded key={`${browser.programId}:${browser.url}`} {...browser} loadRows={async () => {
       if (!sameUser()) return [];
       const [profile, remembered] = await Promise.all([api.getProfile().then(r => r.profile).catch(() => null),loadRemembered(userId)]);
       return sameUser() ? guidedRows({profile,remembered,today:new Date()}) : [];
@@ -530,6 +563,12 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
       setBrowser(null);
       setNotice('기관 화면을 닫았어요. 신청을 마쳤다면 접수 결과를 확인한 후 기록해 주세요.');
     }} /> : null}
+    <View style={s.composer}>
+      <TextInput ref={composer} value={goal} placeholder={clarify ? '직접 입력해도 좋아요' : undefined} onChangeText={setGoal} maxLength={300} accessibilityLabel="비서에게 맡길 일"
+        style={s.input} multiline numberOfLines={1} returnKeyType="send" onSubmitEditing={() => void send(goal)} />
+      <Tappable accessibilityRole="button" accessibilityLabel="보내기" disabled={!canSend} onPress={() => void send(goal)}
+        style={[s.send, canSend ? null : s.sendOff]} feedback="opacity"><Text style={s.sendText}>{busy === 'send' ? '…' : '보내기'}</Text></Tappable>
+    </View>
     {consentDialog}
   </KeyboardAvoidingView>;
 }

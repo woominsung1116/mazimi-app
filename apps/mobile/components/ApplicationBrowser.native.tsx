@@ -1,5 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, BackHandler, Keyboard, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
+import { FigmaIcon } from './FigmaUI';
+import { panelStatus, stepBack, type PanelMode } from '@/lib/browserPanel';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import WebView from 'react-native-webview';
 import Text from './Text';
@@ -14,6 +17,7 @@ import { locateApplication, pageOrigin, readStage, stages, type WebStage } from 
 import { countOutboundClick, openApplyUrl } from '@/lib/openExternalUrl';
 
 type Props = {
+  embedded?: boolean;
   url: string;
   plan?: ApplicationPreparation;
   login?: string;
@@ -34,11 +38,29 @@ export default function ApplicationBrowser({
   information = false,
   programId,
   source = 'assistant',
+  embedded = false,
   onClose,
   loadRows,
   onReceipt,
 }: Props) {
   const origin = pageOrigin(url);
+  const [mode, setMode] = useState<PanelMode>('card');
+  const [progress, setProgress] = useState(0);
+  const collapsed = embedded && mode === 'collapsed';
+  const expanded = embedded && mode === 'expanded';
+  const compact = embedded && !expanded;
+  function resize(value: PanelMode) {
+    Keyboard.dismiss();
+    setMode(value);
+  }
+  useFocusEffect(useCallback(() => {
+    if (!embedded || mode === 'collapsed') return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      resize(stepBack(mode));
+      return true;
+    });
+    return () => subscription.remove();
+  }, [embedded, mode]));
   const web = useRef<WebView>(null);
   const counted = useRef(false);
   // The login flow belongs to the user from the very first load. Switching
@@ -114,20 +136,53 @@ export default function ApplicationBrowser({
     inspecting.current = false;
     handover.current = true;
     setManual(true);
+    if (embedded) resize('expanded');
   }
-  return (
-    <Modal visible onRequestClose={onClose} animationType="slide" presentationStyle="fullScreen">
-      <View style={[s.page, { paddingTop: safeArea.top, paddingBottom: safeArea.bottom }]}>
-        <View style={s.bar}>
+  function close() {
+    if (!manual || information) return onClose();
+    Alert.alert('기관 화면을 닫을까요?', '입력한 내용이 사라질 수 있어요. 잠시 대화하려면 접어 두세요.', [
+      { text: '취소', style: 'cancel' },
+      { text: '접어 두기', onPress: () => resize('collapsed') },
+      { text: '닫기', style: 'destructive', onPress: onClose },
+    ]);
+  }
+  const status = panelStatus(stage, manual, atLogin, information, progress < 1);
+  const content = (
+      <View accessibilityViewIsModal={expanded} style={embedded
+        ? [s.frame, expanded ? s.expanded : collapsed ? s.collapsed : s.card]
+        : [s.page, { paddingTop: safeArea.top, paddingBottom: safeArea.bottom }]}>
+        {embedded ? <View style={s.cardBar}>
+          <Pressable style={s.summary} accessibilityRole="button" accessibilityLabel={collapsed ? '기관 화면 펼치기' : '기관 화면 접기'}
+            accessibilityState={{ expanded: !collapsed }} onPress={() => resize(collapsed ? 'card' : 'collapsed')}>
+            <View style={s.dot} />
+            <View style={{ flex: 1 }}>
+              <Text style={s.status} accessibilityLiveRegion="polite">{status}</Text>
+              <Text style={s.domain} numberOfLines={1}>{origin}</Text>
+            </View>
+            <FigmaIcon name="arrow" rotate={collapsed ? -90 : 90} size={15} color={C.gray66} />
+          </Pressable>
+          <Pressable style={s.tool} accessibilityRole="button" accessibilityLabel={expanded ? '대화와 함께 보기' : '기관 화면 크게 보기'}
+            onPress={() => resize(expanded ? 'card' : 'expanded')}>
+            <Text style={s.link}>{expanded ? '축소' : '확대'}</Text>
+          </Pressable>
+          <Pressable style={s.tool} accessibilityRole="button" accessibilityLabel="기관 화면 닫기" onPress={close}>
+            <FigmaIcon name="close" size={17} color={C.black} />
+          </Pressable>
+        </View> : <View style={s.bar}>
           <Text style={s.host} numberOfLines={2}>
             {origin}
           </Text>
           <Pressable accessibilityRole="button" onPress={onClose} hitSlop={10}>
             <Text style={s.link}>{information ? '안내 닫기' : '비서로 돌아가기'}</Text>
           </Pressable>
-        </View>
-        <View style={s.panel}>
-          <Text accessibilityLiveRegion="polite" style={s.note}>
+        </View>}
+        {/* Clipping keeps the same document and typed form values, even when folded. */}
+        <View style={collapsed ? s.folded : s.page} pointerEvents={collapsed ? 'none' : 'auto'}
+          accessibilityElementsHidden={collapsed} importantForAccessibility={collapsed ? 'no-hide-descendants' : 'auto'}>
+        <View style={s.line}>{progress < 1 && stage !== 'outside' ? <View style={[s.progress, { width: `${progress * 100}%` }]} /> : null}</View>
+        <ScrollView keyboardShouldPersistTaps="handled" nestedScrollEnabled style={stage === 'outside' ? s.page : s.panelScroll}
+          contentContainerStyle={[s.panel, compact && s.compact]}>
+          <Text accessibilityLiveRegion="polite" style={[s.note, compact && s.brief]}>
             {stage === 'outside' || !manual
               ? stages[stage]
               : information
@@ -147,8 +202,8 @@ export default function ApplicationBrowser({
             </Pressable>
           )}
           {!manual && stage !== 'outside' && (
-            <Pressable accessibilityRole="button" onPress={takeOver} style={s.action}>
-              <Text style={s.button}>이 화면에서 직접 이어받기</Text>
+            <Pressable accessibilityRole="button" onPress={takeOver} style={[s.action, compact && s.quick]}>
+              <Text style={[s.button, compact && s.quickText]}>이 화면에서 직접 이어받기</Text>
             </Pressable>
           )}
           {information && plan && stage !== 'outside' && (
@@ -189,14 +244,14 @@ export default function ApplicationBrowser({
               }}
             />
           )}
-          <Pressable
+          {(!compact || stage === 'outside') && <Pressable
             accessibilityRole="button"
             onPress={() => openApplyUrl(url, outbound, { onSuccess: onClose })}
             style={s.fallback}
           >
             <Text style={s.link}>기본 브라우저에서 처음부터 열기</Text>
-          </Pressable>
-        </View>
+          </Pressable>}
+        </ScrollView>
         {stage !== 'outside' && (
           <View
             style={s.page}
@@ -225,7 +280,13 @@ export default function ApplicationBrowser({
                 outside();
                 return false;
               }}
-              onLoadStart={resetPage}
+              onLoadStart={() => {
+                resetPage();
+                inspecting.current = false;
+                setProgress(0);
+                if (!handover.current) setStage(value => value === 'outside' ? value : 'looking');
+              }}
+              onLoadProgress={event => setProgress(event.nativeEvent.progress)}
               onNavigationStateChange={(event) => {
                 if (current.current && current.current !== event.url) resetPage();
                 if (event.url !== 'about:blank' && pageOrigin(event.url) !== origin) {
@@ -242,6 +303,7 @@ export default function ApplicationBrowser({
                   outside();
                   return;
                 }
+                setProgress(1);
                 current.current = e.url;
                 setExact(e.url === url);
                 if (!counted.current) {
@@ -271,7 +333,7 @@ export default function ApplicationBrowser({
                         }
                         return;
                       }
-                      if (handover.current || !inspecting.current || pageOrigin(e.url) !== origin) return;
+                      if (handover.current || !inspecting.current || current.current !== e.url || pageOrigin(e.url) !== origin) return;
                       const next = readStage(e.data);
                       if (!next) return;
                       inspecting.current = false;
@@ -281,13 +343,35 @@ export default function ApplicationBrowser({
             />
           </View>
         )}
+        </View>
       </View>
-    </Modal>
   );
+  if (embedded) return content;
+  return <Modal visible onRequestClose={onClose} animationType="slide" presentationStyle="fullScreen">
+    {content}
+  </Modal>;
 }
 const { color: C, text: T } = fig;
 const s = StyleSheet.create({
   page: { flex: 1, backgroundColor: C.white },
+  frame: { backgroundColor: C.white, overflow: 'hidden' },
+  expanded: { ...StyleSheet.absoluteFillObject, zIndex: 20, elevation: 8 },
+  card: { height: '56%', marginHorizontal: 12, marginVertical: 6, borderRadius: 18, borderWidth: 1, borderColor: C.grayE8 },
+  collapsed: { marginHorizontal: 12, marginVertical: 6, borderRadius: 16, borderWidth: 1, borderColor: C.grayE8 },
+  folded: { position: 'absolute', top: 62, left: 0, right: 0, height: 360, opacity: 0 },
+  cardBar: { paddingLeft: 13, paddingRight: 4, flexDirection: 'row', alignItems: 'center', minHeight: 56 },
+  summary: { flex: 1, minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  status: { ...T.bold14, color: C.black },
+  domain: { ...T.body11, color: C.gray66 },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: C.primary },
+  tool: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  line: { height: 2, backgroundColor: C.grayF1 },
+  progress: { height: 2, backgroundColor: C.primary },
+  compact: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 8 },
+  brief: { ...T.body13 },
+  quick: { marginTop: 6, paddingVertical: 9, minHeight: 40, justifyContent: 'center' },
+  quickText: { ...T.semibold14 },
+  panelScroll: { flexGrow: 0, maxHeight: '46%' },
   panel: { paddingHorizontal: 18, paddingTop: 14, backgroundColor: C.primary2 },
   bar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 18, paddingVertical: 14 },
   host: { flex: 1, ...T.bold14, color: C.black },
