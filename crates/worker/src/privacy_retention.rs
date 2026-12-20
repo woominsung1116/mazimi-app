@@ -9,6 +9,8 @@
 //! - `behavior_events`: a member's raw app events, 36 months after the event
 //!   (rolling). A deleted account's events go with its pseudonym (ON DELETE
 //!   CASCADE). Daily counts (`behavior_daily_counts`) stay.
+//! - `benefit_survey_participation`: 36 months from first display, including
+//!   completions. Removing the pseudonym cascades to participation.
 //! - `behavior_anonymous_receipts`: ids of counted non-member events, 8 days
 //!   (the app retries an event for at most 7).
 //! - `users` that never agreed to the required terms: an account a social
@@ -272,6 +274,23 @@ mod tests {
             .await
             .unwrap();
         }
+        // Reuse the event ids as survey ids to check the same rolling boundary.
+        for (id, age) in [(old, "36 months 1 day"), (kept, "36 months -1 day")] {
+            sqlx::query(
+                "WITH created AS (
+                   INSERT INTO benefit_surveys (id,family_id,version,surface,starts,ends,payload)
+                   VALUES ($1,$1,1,'home',current_date,current_date,'{}') RETURNING id
+                 )
+                 INSERT INTO benefit_survey_participation (survey_id,pseudo_id,first_seen)
+                 SELECT id, $2, now() - $3::interval FROM created",
+            )
+            .bind(id)
+            .bind(pseudo)
+            .bind(age)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
         let (old_receipt, kept_receipt) = (Uuid::new_v4(), Uuid::new_v4());
         for (id, age) in [(old_receipt, "8 days 1 hour"), (kept_receipt, "7 days")] {
             sqlx::query(
@@ -306,6 +325,16 @@ mod tests {
         .unwrap();
         assert_eq!(receipts, vec![kept_receipt]);
 
+        let surveys = "SELECT survey_id FROM benefit_survey_participation WHERE pseudo_id=$1";
+        assert_eq!(
+            sqlx::query_scalar::<_, Uuid>(surveys)
+                .bind(pseudo)
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            vec![kept]
+        );
+
         // Account deletion takes the pseudonym and every raw event with it.
         sqlx::query("DELETE FROM users WHERE id=$1")
             .bind(user)
@@ -319,6 +348,18 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(rows, 0);
+        assert!(sqlx::query_scalar::<_, Uuid>(surveys)
+            .bind(pseudo)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .is_empty());
+        let campaigns = sqlx::query("DELETE FROM benefit_surveys WHERE id = ANY($1)")
+            .bind(vec![old, kept])
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(campaigns.rows_affected(), 2);
         sqlx::query("DELETE FROM behavior_anonymous_receipts WHERE event_id=$1")
             .bind(kept_receipt)
             .execute(&pool)
