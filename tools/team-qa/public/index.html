@@ -16,7 +16,13 @@
           <img src="/mazimi.png" alt="마지미" width="80" height="24" /><strong>앱 테스트</strong>
         </div>
         <div class="headerTools">
-          <select id="history" hidden aria-label="검사 기록"></select>
+          <label id="historyControl" class="popupControl" hidden>
+            <svg viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M3 7a7.2 7.2 0 1 1 .5 7M3 3v4h4M10 6v4l3 2" />
+            </svg>
+            <span>검사 기록</span
+            ><select id="history" aria-label="검사 기록"></select>
+          </label>
           <button type="button" id="share" aria-label="팀 초대 링크 복사" title="팀 초대 링크 복사" hidden>
             <svg
               width="18"
@@ -34,6 +40,46 @@
             </svg>
             <span>링크 복사</span>
           </button>
+          <details class="popup" id="options" hidden>
+            <summary title="설정 및 도움말" aria-label="설정 및 도움말">
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <g fill="currentColor" stroke="none">
+                  <circle cx="4" cy="10" r="1.6" />
+                  <circle cx="10" cy="10" r="1.6" />
+                  <circle cx="16" cy="10" r="1.6" />
+                </g>
+              </svg>
+            </summary>
+            <div class="popupBody">
+              <label class="sizeLine"
+                >검사할 화면
+                <select id="size" aria-label="화면 크기">
+                  <option value="320">작은 화면</option>
+                  <option value="390" selected>기본 화면</option>
+                  <option value="430">큰 화면</option>
+                </select></label
+              >
+              <p>예시 데이터로 모바일 웹을 검사해요.</p>
+              <details>
+                <summary>내 AI에서 실행하기</summary>
+                <p>
+                  평소 검사는 AI 사용량을 쓰지 않아요. 개인 Codex나 Claude Code에서도 같은 검사를 요청할 수
+                  있어요.
+                </p>
+                <p>
+                  마지미 저장소의 <code>tools/team-qa</code>에서 아래 명령으로 초대 링크를 등록하세요.
+                  링크는 내 컴퓨터에만 저장돼요.
+                </p>
+                <pre>node mcp.mjs --connect</pre>
+                <p>
+                  사용 중인 도구 한 가지만 연결한 후 새 대화에서 “마지미 검색 화면 테스트해 줘”라고
+                  요청하세요.
+                </p>
+                <pre>node mcp.mjs --install codex</pre>
+                <pre>node mcp.mjs --install claude</pre>
+              </details>
+            </div>
+          </details>
           <span role="status" id="copied" hidden>팀 초대 링크를 복사했어요</span>
         </div>
       </div>
@@ -45,112 +91,139 @@
       </section>
       <div id="board" hidden>
         <section id="composer">
-          <div class="line">
-            <h1>어디를 확인할까요?</h1>
-            <select id="size" aria-label="화면 크기">
-              <option value="320">작은 화면</option>
-              <option value="390" selected>기본 화면</option>
-              <option value="430">큰 화면</option>
-            </select>
-          </div>
+          <h1 class="visuallyHidden">마지미 앱 테스트</h1>
           <form id="ask">
             <input
               id="phrase"
               aria-label="테스트 요청"
-              placeholder="검색 중에 필터가 숨겨지는지 봐줘"
+              placeholder="어디를 확인할까요?"
               autocomplete="off"
               maxlength="160"
             />
             <button id="start" class="mainBtn" type="submit">시작</button>
           </form>
-          <div id="examples" aria-label="바로 검사하기"></div>
+          <details class="popup" id="quick">
+            <summary>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11.5 2 4 11h5l-.5 7L16 8.5h-5Z" /></svg
+              >빠른 검사
+              <svg class="down" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5" /></svg>
+            </summary>
+            <div id="examples" class="popupBody" aria-label="바로 검사하기"></div>
+          </details>
           <p id="note" role="status" hidden></p>
         </section>
-        <section id="work" hidden>
-          <div id="overview">
-            <div class="line">
-              <div class="summaryBlock">
-                <h2 id="summary" aria-live="polite"></h2>
-                <span class="kicker" id="title"></span>
-              </div>
-              <div id="runControls">
-                <button class="small" id="cancel" hidden>중지</button>
-                <button class="small primary" id="repeat" hidden>다시 검사</button>
+        <section id="work" aria-label="검사 결과" hidden>
+          <div id="overview" hidden>
+            <div class="line" id="activity" hidden>
+              <span id="summary" aria-live="polite"></span
+              ><button class="small" id="cancel" hidden>중지</button>
+            </div>
+            <progress id="progress" value="0" max="1" aria-label="확인한 단계"></progress>
+            <button type="button" id="checkIssue" hidden></button>
+          </div>
+          <div id="results">
+            <div id="panel">
+              <div class="mapTools">
                 <div id="modes" role="group" aria-label="결과 보기">
-                  <button id="showMap" aria-pressed="true" aria-controls="flow">
+                  <button
+                    id="showMap"
+                    aria-label="흐름도"
+                    title="흐름도"
+                    aria-pressed="true"
+                    aria-controls="flow"
+                  >
                     <svg viewBox="0 0 20 20" aria-hidden="true">
                       <rect x="2" y="7" width="5" height="6" rx="1.3" />
                       <rect x="13" y="2" width="5" height="6" rx="1.3" />
                       <rect x="13" y="12" width="5" height="6" rx="1.3" />
                       <path d="M7 10h3m3-5h-1q-2 0-2 2v6q0 2 2 2h1" />
                     </svg>
-                    화면 흐름
+                    <span>흐름도</span>
                   </button>
-                  <button id="showList" aria-pressed="false" aria-controls="checks">
+                  <button
+                    id="showList"
+                    aria-label="목록"
+                    title="목록"
+                    aria-pressed="false"
+                    aria-controls="checks"
+                  >
                     <svg viewBox="0 0 20 20" aria-hidden="true">
                       <path d="M3 5h1m3 0h10M3 10h1m3 0h10M3 15h1m3 0h10" />
                     </svg>
-                    목록
+                    <span>목록</span>
                   </button>
                 </div>
-              </div>
-            </div>
-            <progress id="progress" value="0" max="1" aria-label="확인한 단계"></progress>
-            <button type="button" id="checkIssue" hidden></button>
-          </div>
-          <div id="results">
-            <section id="flow" aria-label="화면 흐름">
-              <div class="mapTools">
                 <select id="route" aria-label="흐름을 볼 항목"></select>
-                <div class="mapToolsRight">
-                  <button type="button" id="smaller" aria-label="흐름 축소" title="축소">
-                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" /></svg>
-                  </button>
-                  <button type="button" id="fit" title="전체 보기" aria-label="흐름 전체 보기">
-                    전체 보기
-                  </button>
-                  <button type="button" id="bigger" aria-label="흐름 확대" title="확대">
-                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 4v12" /></svg>
-                  </button>
-                  <button type="button" id="fullMap" title="크게 보기" aria-label="흐름 크게 보기">
+                <div class="toolEnd">
+                  <div class="mapToolsRight">
+                    <button type="button" id="smaller" aria-label="흐름 축소" title="축소">
+                      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12" /></svg>
+                    </button>
+                    <button type="button" id="fit" title="전체 보기" aria-label="흐름 전체 보기">
+                      <svg viewBox="0 0 20 20" aria-hidden="true">
+                        <rect x="3.5" y="4" width="13" height="12" rx="2" />
+                        <path d="M7 10h6M10 7v6" opacity="0" />
+                        <rect
+                          x="7"
+                          y="7.5"
+                          width="6"
+                          height="5"
+                          rx=".9"
+                          fill="currentColor"
+                          stroke="none"
+                        />
+                      </svg>
+                    </button>
+                    <button type="button" id="bigger" aria-label="흐름 확대" title="확대">
+                      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h12M10 4v12" /></svg>
+                    </button>
+                    <button type="button" id="fullMap" title="크게 보기" aria-label="흐름 크게 보기">
+                      <svg viewBox="0 0 20 20" aria-hidden="true">
+                        <path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5" />
+                      </svg>
+                    </button>
+                  </div>
+                  <button type="button" id="repeat" hidden title="다시 검사" aria-label="다시 검사">
                     <svg viewBox="0 0 20 20" aria-hidden="true">
-                      <path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5" />
-                    </svg>
+                      <path d="M4 7a6.8 6.8 0 1 1-.4 5M4 3v4h4" /></svg
+                    ><span>다시 검사</span>
                   </button>
                 </div>
               </div>
-              <div
-                id="mapWindow"
-                tabindex="0"
-                role="group"
-                aria-label="검사한 화면 지도"
-                aria-describedby="mapHelp"
-              >
-                <span id="mapHelp" class="visuallyHidden"
-                  >화면을 누르면 해당 단계가 열려요. 지도를 끌거나 방향키로 이동하고 더하기와 빼기 키로
-                  크기를 조절해요.</span
+              <section id="flow" aria-label="화면 흐름">
+                <div
+                  id="mapWindow"
+                  tabindex="0"
+                  role="group"
+                  aria-label="검사한 화면 지도"
+                  aria-describedby="mapHelp"
                 >
-                <div id="world">
-                  <svg id="connections" width="1" height="1" aria-hidden="true" focusable="false"></svg>
-                  <div id="screens"></div>
+                  <span id="mapHelp" class="visuallyHidden"
+                    >화면을 누르면 해당 단계가 열려요. 지도를 끌거나 방향키로 이동하고 더하기와 빼기 키로
+                    크기를 조절해요. 점선은 항목 시작, 실선은 화면 이동, 파란 선은 돌아가기예요.</span
+                  >
+                  <div id="world">
+                    <svg id="connections" width="1" height="1" aria-hidden="true" focusable="false"></svg>
+                    <div id="screens"></div>
+                  </div>
+                  <span id="mapEmpty" role="status" hidden></span>
                 </div>
-                <span id="mapEmpty" role="status" hidden></span>
-              </div>
-              <div id="mapFoot">
-                <span id="mapCount"></span>
-                <span id="mapKey">
-                  <span id="splitKey"><i aria-hidden="true"></i>항목 시작</span>
-                  <span><i aria-hidden="true"></i>화면 이동</span>
-                  <span id="backKey"><i aria-hidden="true"></i>돌아가기</span>
-                </span>
-              </div>
-            </section>
-            <div id="checks" aria-label="검사 항목" hidden></div>
+
+                <span class="visuallyHidden" id="mapCount"></span>
+              </section>
+              <div id="checks" aria-label="검사 항목" hidden></div>
+            </div>
             <div id="viewer">
               <div class="line viewerTop">
                 <span id="hint"></span>
-                <button id="follow" hidden>현재 화면으로</button>
-                <button id="edit" hidden aria-haspopup="dialog">이 화면 수정</button>
+                <button id="follow" hidden>현재 화면</button>
+                <button id="edit" hidden aria-haspopup="dialog" aria-label="이 화면 수정">
+                  <svg viewBox="0 0 20 20" aria-hidden="true">
+                    <path
+                      d="M3 17l4-.8L17 6a1.5 1.5 0 0 0 0-2l-1-1a1.5 1.5 0 0 0-2 0L3.8 13zM12 5l3 3"
+                    /></svg
+                  >수정
+                </button>
               </div>
               <div id="phone">
                 <p id="pending">첫 화면을 여는 중이에요</p>
@@ -158,37 +231,20 @@
                   <img id="frame" alt="테스트 중인 앱 화면" hidden />
                 </button>
               </div>
+
               <div class="scrub">
                 <button aria-label="이전 단계" id="prev">‹</button>
-                <span id="where"></span>
+                <label class="popupControl"
+                  ><span id="where"></span
+                  ><svg class="down" viewBox="0 0 20 20" aria-hidden="true"><path d="m5 8 5 5 5-5" /></svg
+                  ><select id="step" aria-label="단계 선택"></select
+                ></label>
                 <button aria-label="다음 단계" id="next">›</button>
               </div>
-              <p id="description"></p>
-              <div id="visits" role="group" aria-label="같은 화면의 다른 단계" hidden></div>
             </div>
           </div>
         </section>
         <dialog id="wideMap" aria-label="화면 흐름 크게 보기"></dialog>
-        <footer>
-          <span>모바일 웹 · 예시 데이터</span>
-          <details>
-            <summary>내 AI에서 실행하기</summary>
-            <p>
-              평소 검사는 AI 사용량을 쓰지 않아요. 개인 Codex나 Claude Code에서도 같은 검사를 요청할 수
-              있어요.
-            </p>
-            <p>
-              마지미 저장소의 <code>tools/team-qa</code>에서 아래 명령으로 초대 링크를 등록하세요. 링크는 내
-              컴퓨터에만 저장돼요.
-            </p>
-            <pre>node mcp.mjs --connect</pre>
-            <p>
-              사용 중인 도구 한 가지만 연결한 후 새 대화에서 “마지미 검색 화면 테스트해 줘”라고 요청하세요.
-            </p>
-            <pre>node mcp.mjs --install codex</pre>
-            <pre>node mcp.mjs --install claude</pre>
-          </details>
-        </footer>
       </div>
       <dialog id="modify" aria-labelledby="editTitle">
         <div class="line">

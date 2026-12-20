@@ -77,7 +77,7 @@ try {
   stage = "검사 완료";
   await a.locator("#repeat").waitFor({ timeout: 200000 });
   await b.locator("#repeat").waitFor({ timeout: 12000 });
-  console.log("completed", await a.locator("#summary").innerText(), await a.locator("#where").innerText());
+  console.log("completed", await a.locator("#where").innerText());
   for (const [key, page] of [
     ["desktop", a],
     ["mobile", b],
@@ -89,9 +89,12 @@ try {
     if (jobs.length) console.log(jobs);
     assert.equal(jobs.length, 0);
     assert.equal(await page.locator(".check.passed").count(), 11);
+    assert(!(await page.locator("#overview").isVisible()));
+    assert.doesNotMatch(await page.locator("body").innerText(), /모두 통과/);
     assert.equal(await page.locator("#flow").isVisible(), true);
     assert.equal(await page.locator("#connections .edge.branch").count(), 10);
     await page.locator("#showList").click();
+    assert.doesNotMatch(await page.locator("#checks").innerText(), /통과/);
     await page.getByRole("button", { name: /부산 금정구 혜택/ }).click();
     assert.match(await page.locator("#hint").innerText(), /부산 금정구/);
     const frame = page.locator("#frame");

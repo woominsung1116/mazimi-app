@@ -57,6 +57,9 @@ async function open(width, height, touch = false) {
     full.id,
   );
   await waitForFrames(page);
+  assert.equal(await page.locator("#overview").isVisible(), false);
+  assert.doesNotMatch(await page.locator("body").innerText(), /모두 통과/);
+  assert.equal(await page.locator("#examples").isVisible(), false);
   const n = await page.locator(".mapCard").count();
   assert(n > 20 && n <= full.total);
   assert.equal(await page.locator("#world .mapCard[aria-pressed=true]").count(), 1);
@@ -86,6 +89,18 @@ try {
   const p = await open(1440, 972);
   await checkView(p);
   await shot(p, "overview");
+  stage = "빠른 검사와 설정";
+  for (const [popup, child] of [
+    ["#quick", "#examples button:first-child"],
+    ["#options", "#size"],
+  ]) {
+    const summary = p.locator(popup + " > summary");
+    await summary.click();
+    assert(await p.locator(child).isVisible());
+    await summary.focus();
+    await p.keyboard.press("Escape");
+    assert(!(await p.locator(child).isVisible()));
+  }
   stage = "한 단계 선택과 수정 연결";
   await p.locator('[data-node="detail-002"]').click();
   assert((await p.locator("#frame").getAttribute("src")).endsWith("/detail/002.png"));
@@ -111,8 +126,11 @@ try {
   assert((await p.locator("#frame").getAttribute("src")).endsWith("/detail/004.png"));
   if ((await p.locator('[data-node="detail-004"]').count()) === 0) {
     assert.equal(await p.locator(".edge.return").count(), 1);
-    assert.equal(await p.locator("#visits button").count(), 2);
-    await p.locator("#visits button").first().click();
+    assert.equal(await p.locator("#step option").count(), 4);
+    await p.locator("#step").selectOption({ index: 1 });
+    await p.waitForFunction(() =>
+      document.querySelector("#frame").getAttribute("src").endsWith("/detail/002.png"),
+    );
     assert((await p.locator("#frame").getAttribute("src")).endsWith("/detail/002.png"));
   }
   await p.locator("#fit").click();
@@ -161,6 +179,11 @@ try {
   for (const width of [320, 375, 430, 660, 740, 820, 1024, 1280]) {
     await m.setViewportSize({ width, height: 845 });
     await checkView(m);
+    assert(await m.locator("#fit").isVisible());
+    assert(
+      await m.locator(".mapTools").evaluate((el) => el.scrollWidth <= el.clientWidth),
+      "toolbar " + width,
+    );
   }
   stage = "같은 탭에서 초대 다시 열기";
   const tab = await browser.newPage();

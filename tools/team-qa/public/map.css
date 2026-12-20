@@ -1,228 +1,101 @@
-/* The result list and the flow share one viewer, one selected step and one edit target. */
-.wrap {
-  width: min(1460px, calc(100% - 72px));
-}
-.bar {
-  min-height: 66px;
-}
-.visuallyHidden,
-#board:has(#work:not([hidden])) #composer h1 {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-#composer {
-  padding: 22px 0;
-}
-#board:has(#work:not([hidden])) #composer {
+#results {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-areas: "ask size quick" "note note note";
-  column-gap: 12px;
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr) clamp(258px, 25vw, 332px);
+  align-items: start;
+  gap: 20px;
+  padding-bottom: 20px;
 }
-#composer > .line {
-  grid-area: size;
+#panel {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid #e3e8ed;
+  border-radius: 18px;
+  background: white;
 }
-#ask {
-  grid-area: ask;
+#flow {
+  height: clamp(555px, calc(100dvh - 239px), 1010px);
+  background: #f8fafb;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
-#examples {
-  grid-area: quick;
-}
-#note {
-  grid-area: note;
-}
-#board:has(#work:not([hidden])) #ask {
-  margin: 0;
-  border-radius: 15px;
-  padding: 4px;
-}
-#board:has(#work:not([hidden])) #examples {
-  margin-top: 0;
-  gap: 6px;
-}
-#board:has(#work:not([hidden])) #examples button {
-  padding-inline: 13px;
-}
-#board:has(#work:not([hidden])) #phrase {
-  font-size: 16px;
-  line-height: 40px;
-}
-#board:has(#work:not([hidden])) #start {
-  min-height: 40px;
-  padding: 0 21px;
-  border-radius: 11px;
-}
-#work {
-  display: block;
-  padding: 0;
-}
-#overview {
-  display: block;
-  padding: 18px 0;
-}
-.summaryBlock,
-#runControls,
 #modes,
-#modes button,
 .mapTools,
+.mapTools button,
 .mapToolsRight,
-#mapFoot,
-#mapKey,
-#mapKey span,
-#visits {
+.toolEnd {
   display: flex;
   align-items: center;
 }
-.summaryBlock {
-  flex-wrap: wrap;
-  gap: 4px 14px;
-}
-#summary {
-  font-size: 22px;
-}
-#title {
-  margin: 0;
-  font-size: 13px;
-}
-#runControls {
-  gap: 14px;
-  flex-shrink: 0;
-}
-#modes {
-  background: #f1f3f5;
-  border-radius: 12px;
-  padding: 4px;
-  gap: 2px;
-}
-#modes button {
-  min-height: 34px;
-  padding: 0 13px;
-  gap: 7px;
-  border-radius: 9px;
-  color: #546174;
-  font-weight: 620;
-  font-size: 14px;
-}
-#modes button[aria-pressed="true"] {
-  color: #1d2939;
-  background: white;
-  box-shadow: 0 1px 4px #27374c15;
-}
-#modes svg,
-.mapTools svg {
-  width: 17px;
-  height: 17px;
-  stroke: currentColor;
-  stroke-width: 1.7;
-  stroke-linecap: round;
-  fill: none;
-  stroke-linejoin: round;
-}
-#progress {
-  margin: 12px 0 0;
-  height: 4px;
-}
-#results {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(256px, 24vw, 328px);
-  align-items: start;
-  gap: 22px;
-}
-#results.asList {
-  max-width: 1050px;
-  margin: 0 auto;
-  gap: 48px;
-}
-#checks {
-  min-width: 0;
-}
-#flow {
-  overflow: hidden;
-  min-width: 0;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  border: 1px solid #e2e7ec;
-  border-radius: 20px;
-  background: #f8fafb;
-  height: clamp(625px, calc(100dvh - 267px), 990px);
-}
-.mapTools,
-#mapFoot {
-  justify-content: space-between;
-  background: white;
-  gap: 6px;
-}
 .mapTools {
-  padding: 9px 14px;
+  min-height: 58px;
+  padding: 9px 12px;
   border-bottom: 1px solid var(--line);
+  gap: 12px;
 }
-.mapToolsRight {
-  gap: 2px;
-  flex: none;
-}
-.mapTools button,
-#visits button {
-  display: inline-flex;
-  align-items: center;
+.mapTools button {
   justify-content: center;
   min-width: 34px;
   min-height: 34px;
   border-radius: 9px;
-  color: #49596c;
-}
-.mapTools button:hover:not(:disabled),
-#visits button:hover {
-  background: #f1f5f7;
-}
-.mapTools #fit,
-#visits button {
+  color: #536276;
   font-size: 13px;
   font-weight: 600;
-  padding-inline: 8px;
-}
-#route {
-  max-width: 100%;
-  text-overflow: ellipsis;
-  font-size: 14px;
-  color: #253144;
-  font-weight: 650;
-  padding: 6px;
-  min-height: 34px;
-}
-#fullMap {
-  background: #f2f5f8;
-  margin-left: 8px;
-}
-#mapFoot {
-  border-top: 1px solid var(--line);
-  padding: 12px 18px;
-  font-size: 12px;
-  color: #57677a;
-  font-weight: 550;
-  min-height: 43px;
-}
-#mapKey {
-  gap: 16px;
-}
-#mapKey span {
+  white-space: nowrap;
   gap: 6px;
 }
-#mapKey i {
-  width: 19px;
-  border-top: 2px solid #14825e;
+.mapTools button:hover:not(:disabled) {
+  background: #f1f5f7;
 }
-#mapKey #splitKey i {
-  border-top: 2px dashed #97a6b6;
+#modes {
+  flex: none;
+  border-radius: 11px;
+  background: #f1f3f6;
+  padding: 3px;
+  gap: 2px;
 }
-#mapKey #backKey i {
-  border-color: #587dc8;
+#modes button {
+  padding-inline: 12px;
+  min-height: 32px;
+}
+#modes button[aria-pressed="true"] {
+  background: white;
+  color: #223044;
+  box-shadow: 0 1px 4px #27374c16;
+}
+#route {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 220px;
+  background: white;
+  border: 0;
+  color: #445467;
+  font-size: 14px;
+  font-weight: 570;
+  min-height: 34px;
+  text-overflow: ellipsis;
+}
+#route:disabled {
+  display: none;
+}
+.toolEnd {
+  margin-left: auto;
+  gap: 10px;
+}
+.mapToolsRight {
+  gap: 1px;
+}
+#repeat {
+  padding-inline: 11px;
+  background: #f1f7f4;
+  color: #057654;
+}
+#repeat:hover:not(:disabled) {
+  background: #def3ea;
 }
 #mapWindow {
+  width: 100%;
+  height: 100%;
   position: relative;
   overflow: clip;
   min-height: 0;
@@ -392,26 +265,6 @@
 .mapCard.problem .nodeCount {
   background: #c44433;
 }
-#viewer {
-  border-radius: 20px;
-}
-#phone {
-  width: min(100%, clamp(175px, 100dvh / 4.4 - 20px, 268px));
-  border-radius: 20px;
-}
-#visits {
-  margin: 12px auto 0;
-  justify-content: center;
-  gap: 3px;
-}
-#visits button {
-  min-height: 30px;
-  padding-inline: 12px;
-}
-#visits button[aria-pressed="true"] {
-  background: #dff5ed;
-  color: #057254;
-}
 #wideMap {
   margin: 0;
   width: 100vw;
@@ -431,7 +284,7 @@ body:has(#wideMap[open]) {
   overflow: hidden;
 }
 #wideMap #flow {
-  height: calc(100dvh - 32px);
+  height: calc(100dvh - 95px);
 }
 #wideMap #fullMap {
   color: var(--brand);
@@ -453,236 +306,119 @@ body:has(#wideMap[open]) {
   width: min(100%, 33vh);
 }
 
-@media (max-width: 1120px) {
-  .wrap {
-    width: calc(100% - 44px);
-  }
-  #board:has(#work:not([hidden])) #composer {
-    grid-template-areas: "ask ask" "quick size" "note note";
-    grid-template-columns: minmax(0, 1fr) auto;
-    gap: 10px;
-    padding: 16px 0 6px;
-  }
+#wideMap #repeat,
+#wideMap #modes {
+  display: none;
+}
+@media (max-width: 1050px) {
   #results {
-    gap: 15px;
-  }
-  #mapFoot {
-    padding-inline: 12px;
-  }
-  #mapKey {
-    gap: 10px;
-  }
-}
-@media (max-width: 900px) {
-  .summaryBlock {
-    display: grid;
-  }
-  #mapFoot {
-    flex-wrap: wrap;
-  }
-  #runControls {
-    gap: 7px;
-  }
-  #modes button {
-    padding-inline: 10px;
-  }
-  #board:has(#work:not([hidden])) #examples button {
-    font-size: 13px;
-    padding-inline: 10px;
-  }
-  #mapKey i {
-    width: 13px;
-  }
-}
-@media (max-width: 745px) {
-  .wrap {
-    width: calc(100% - 28px);
-  }
-  #mapKey {
-    gap: 8px;
-  }
-  .mapTools {
-    padding: 7px;
-  }
-  #results {
-    gap: 12px;
-  }
-}
-@media (max-width: 660px) {
-  .bar {
-    min-height: 57px;
-  }
-  #history {
-    max-width: 100%;
-  }
-  #board:has(#work:not([hidden])) #composer {
-    grid-template-areas: "ask" "quick" "note";
-    grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
-    padding: 14px 0;
-  }
-  #composer > .line {
-    grid-area: auto;
-  }
-  #composer {
-    position: relative;
-  }
-  #board:has(#work:not([hidden])) #composer {
-    padding-top: 45px;
-  }
-  #board:has(#work:not([hidden])) #composer h1 {
-    position: absolute;
-    left: 0;
-    top: 10px;
-    width: auto;
-    height: auto;
-    clip-path: none;
-    font-size: 18px;
-  }
-  #board:has(#work:not([hidden])) #size {
-    position: absolute;
-    right: 0;
-    top: 5px;
-  }
-  #board:has(#work:not([hidden])) #composer > .line {
-    display: contents;
-  }
-  #board:has(#work:not([hidden])) #examples {
-    flex-wrap: wrap;
-  }
-  #board:has(#work:not([hidden])) #examples button {
-    padding-inline: 5px;
-    min-height: 34px;
-    flex-grow: 1;
-  }
-  #work {
-    border-top: 1px solid var(--line);
-  }
-  #overview {
-    padding: 14px 0;
-  }
-  #overview > .line {
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  #summary {
-    font-size: 18px;
-  }
-  .summaryBlock {
-    gap: 3px;
-  }
-  #title {
-    font-size: 12px;
-  }
-  #modes button {
-    padding: 0 10px;
-    gap: 5px;
-    font-size: 13px;
-  }
-  #modes svg {
-    display: none;
-  }
-  #repeat,
-  #cancel {
-    font-size: 12px;
-    padding-inline: 10px;
-  }
-  #results,
-  #results.asList {
-    grid-template-columns: minmax(0, 1fr);
     gap: 14px;
   }
-  #results.asList #checks {
-    order: 4;
+  .mapTools {
+    gap: 6px;
+    padding-inline: 8px;
   }
-  #flow {
-    height: clamp(380px, 54dvh, 540px);
-    border-radius: 15px;
+  #modes button {
+    padding-inline: 9px;
   }
-  #viewer {
-    order: 3;
+  .toolEnd {
+    gap: 5px;
   }
-  #mapFoot {
-    font-size: 11px;
-    padding: 9px 10px;
-    min-height: 34px;
+  #repeat span {
+    display: none;
   }
-  #mapWindow {
-    background-size: 15px 15px;
+  #repeat {
+    padding-inline: 4px;
+  }
+}
+@media (max-width: 880px) {
+  #modes button span {
+    display: none;
+  }
+  .mapTools button {
+    min-width: 31px;
   }
   .mapToolsRight {
     gap: 0;
   }
-  #fullMap {
-    margin-left: 5px;
+  #modes button {
+    padding-inline: 7px;
   }
   #route {
     font-size: 13px;
-    padding-inline: 2px;
+  }
+  #results {
+    grid-template-columns: minmax(0, 1fr) 234px;
+  }
+}
+@media (max-width: 700px) {
+  #results {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  #flow {
+    height: clamp(345px, 47dvh, 512px);
+  }
+  #viewer {
+    position: static;
+  }
+  #panel {
+    border-radius: 15px;
+  }
+  .mapTools {
+    padding: 7px;
+    min-height: 50px;
+    gap: 6px;
+  }
+  #mapWindow {
+    background-size: 16px 16px;
   }
   #wideMap {
     padding: 8px;
   }
   #wideMap #flow {
-    height: 64dvh;
+    height: 62dvh;
   }
   #wideMap #viewer {
     width: 100%;
   }
-  #wideMap #phone,
-  #phone {
-    width: min(100%, clamp(165px, 24vh, 210px));
+  #wideMap #phone {
+    width: min(100%, 230px);
   }
 }
-@media (max-width: 410px) {
-  #mapFoot {
-    justify-content: center;
-  }
-  #mapKey {
-    width: 100%;
-    justify-content: center;
-    gap: 16px;
-  }
-  #overview > .line {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .summaryBlock {
-    display: flex;
-    justify-content: space-between;
-  }
-  #runControls {
-    justify-content: space-between;
-  }
-  #modes {
-    order: -1;
-  }
-  #modes svg {
-    display: block;
+@media (max-width: 375px) {
+  .mapTools {
+    gap: 4px;
+    padding: 5px;
   }
   #route {
     font-size: 12px;
   }
-}
-@media (max-width: 350px) {
-  #modes svg {
-    display: none;
+  .mapTools button {
+    min-width: 29px;
+  }
+  .toolEnd {
+    gap: 2px;
   }
   #modes button {
-    padding-inline: 8px;
-  }
-  #fullMap {
-    margin-left: 1px;
-  }
-  .mapTools #fit {
-    padding-inline: 4px;
-    font-size: 12px;
-  }
-  .mapTools button {
-    min-width: 31px;
+    padding-inline: 5px;
   }
 }
-
+@media (max-width: 340px) {
+  .mapTools {
+    gap: 2px;
+    padding-inline: 3px;
+  }
+  #modes {
+    padding: 2px;
+  }
+  .mapTools button {
+    min-width: 27px;
+  }
+  #modes button {
+    padding-inline: 4px;
+  }
+}
 /* At phone scale the overview is a shortcut to the full route. */
 #world.tiny .mapCard {
   font-size: calc(var(--tiny-unit) * 9.5px);

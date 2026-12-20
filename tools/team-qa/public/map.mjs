@@ -16,8 +16,7 @@ export function setupMap(pick, rescrub) {
     map,
     step,
     active,
-    signature = "",
-    visitsKey = "";
+    signature = "";
   let scale = 1,
     left = 0,
     top = 0,
@@ -158,8 +157,8 @@ export function setupMap(pick, rescrub) {
       b.classList.toggle("problem", node.failed);
       b.querySelector(".nodeName").textContent = node.title;
       const count = b.querySelector(".nodeCount");
-      count.hidden = node.visits.length < 2 && !node.failed;
-      count.textContent = node.failed ? "!" : node.visits.length;
+      count.hidden = !node.failed;
+      count.textContent = "!";
       const visits = node.visits.map((v) => Number(v.frame.nn)).join(", ") + "단계";
       b.title = node.label + " · " + visits + "\n" + node.visits.map((v) => v.frame.label).join("\n");
       b.setAttribute("aria-label", node.title + ", " + visits + (node.failed ? ", 확인 필요" : ""));
@@ -196,32 +195,7 @@ export function setupMap(pick, rescrub) {
     $("mapEmpty").hidden = !!n;
     $("mapEmpty").textContent = $("pending").textContent;
     $("mapCount").textContent = n ? "화면 " + n + "개 · " + map.byStep.size + "단계" : "";
-    $("splitKey").hidden = !map.links.some((link) => link.kind === "branch");
-    $("backKey").hidden = !map.links.some((link) => link.kind === "return");
-    $("mapKey").hidden = map.links.length === 0;
     for (const id of ["smaller", "bigger", "fit"]) $(id).disabled = !n;
-  }
-
-  function syncVisits() {
-    const list = $("visits");
-    const visits = active?.visits || [];
-    list.hidden = visits.length < 2;
-    const signature = (active?.id || "") + ":" + visits.map((v) => v.index).join("-");
-    if (signature !== visitsKey) {
-      visitsKey = signature;
-      list.replaceChildren();
-      if (!list.hidden) {
-        for (const v of visits) {
-          const b = document.createElement("button");
-          b.textContent = Number(v.frame.nn) + "단계";
-          b.title = v.frame.label;
-          b.onclick = () => pick(v.index);
-          b.dataset.index = v.index;
-          list.append(b);
-        }
-      }
-    }
-    for (const b of list.children) b.setAttribute("aria-pressed", String(Number(b.dataset.index) === step));
   }
 
   function refresh(follow = false) {
@@ -256,7 +230,6 @@ export function setupMap(pick, rescrub) {
       g.classList.toggle("onPath", link.key === current);
       g.classList.toggle("current", link.index === step);
     }
-    syncVisits();
     if (rebuild) reframe();
     if (!follow) contain(active);
   }
@@ -268,7 +241,6 @@ export function setupMap(pick, rescrub) {
     if (reset) {
       for (const b of cards.values()) b.remove();
       cards.clear();
-      visitsKey = "";
       signature = "";
       mode = "fit";
       route.replaceChildren(new Option("모든 항목", ""));
@@ -289,6 +261,8 @@ export function setupMap(pick, rescrub) {
     $("showMap").setAttribute("aria-pressed", String(flow));
     $("showList").setAttribute("aria-pressed", String(!flow));
     $("flow").hidden = !flow;
+    $("route").hidden = !flow;
+    document.querySelector(".mapToolsRight").hidden = !flow;
     $("checks").hidden = flow;
     $("results").classList.toggle("asList", !flow);
     if (!flow && route.value) {

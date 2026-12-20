@@ -34,7 +34,7 @@ const statusText = {
 };
 const live = (r) => !!r && ["queued", "running", "review"].includes(r.status);
 const examples = [
-  ["전체", ids],
+  ["전체 검사", ids],
   ["검색", ["search", "related"]],
   ["내 지역", ["local"]],
   ["조건", ["detail"]],
@@ -81,7 +81,8 @@ function message(text = "") {
 function locked() {
   for (const id of ["enlarged", "modify", "wideMap"]) if ($(id).open) $(id).close();
   hidden("share");
-  hidden("history");
+  hidden("historyControl");
+  hidden("options");
   hidden("board");
   hidden("entry", false);
   hidden("connection");
@@ -121,16 +122,17 @@ async function submit(path, body = {}) {
 }
 function start(selected) {
   if (!selected.length) {
-    message(
-      "아래 항목 중 하나를 골라 주세요. 예를 들어 ‘설문이 한 번만 뜨는지 확인해 줘’라고 쓸 수 있어요.",
-    );
+    message("‘검색 필터를 확인해 줘’처럼 적거나 빠른 검사를 선택해 주세요.");
     return;
   }
   submit("/api/runs", { selected, width: Number($("size").value) });
 }
 for (const [label, selected] of examples) {
   const button = element("button", label);
-  button.onclick = () => start(selected);
+  button.onclick = () => {
+    $("quick").open = false;
+    start(selected);
+  };
   $("examples").append(button);
 }
 $("ask").onsubmit = (e) => {
@@ -139,13 +141,31 @@ $("ask").onsubmit = (e) => {
   const text = $("phrase").value.trim();
   if (!text) {
     $("phrase").focus();
-    message("확인하고 싶은 내용을 적거나 아래 항목을 골라 주세요.");
+    message("검사할 내용을 적거나 빠른 검사를 선택해 주세요.");
     return;
   }
   if (/실패|다시검사/.test(text) && detail?.status === "failed") return $("repeat").click();
   start(interpret(text));
 };
 $("phrase").oninput = () => message();
+for (const popup of document.querySelectorAll(".popup")) {
+  document.addEventListener("pointerdown", (event) => {
+    if (!popup.contains(event.target)) popup.open = false;
+  });
+  document.addEventListener("focusin", (event) => {
+    if (!popup.contains(event.target)) popup.open = false;
+  });
+  popup.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && popup.open) {
+      popup.open = false;
+      popup.querySelector("summary").focus();
+    }
+  });
+}
+$("size").onchange = () => {
+  $("options").open = false;
+  $("phrase").focus();
+};
 $("history").onchange = () => {
   current = $("history").value;
   pinned = true;
@@ -161,12 +181,30 @@ $("repeat").onclick = () => {
   if (detail.status === "failed") return submit("/api/runs/" + current + "/retry");
   return submit("/api/runs", { selected: detail.jobs.map((j) => j.key), width: detail.width });
 };
+let optionKey = "";
+$("step").onchange = () => pick(Number($("step").value));
 function renderPosition() {
   const range = flow.range();
   const count = range?.count ?? frames.length;
   const at = index - (range?.first ?? 0);
   $("prev").disabled = at <= 0;
   $("next").disabled = at < 0 || at >= count - 1;
+  const chooser = $("step");
+  const first = range?.first ?? 0;
+  const key = [detail?.id, count, first].join("/");
+  if (optionKey !== key) {
+    optionKey = key;
+    chooser.replaceChildren();
+    for (let i = first; i < first + count; i++) {
+      const frame = frames[i];
+      chooser.append(new Option(i - first + 1 + ". " + frame.label, String(i)));
+    }
+  }
+  chooser.value = String(index);
+  chooser.disabled = count < 2;
+  chooser.parentElement.title = frames[index]?.label || "";
+  hidden("step", count < 2);
+  $("step").closest(".scrub").hidden = count < 2;
   set("where", at < 0 ? "" : at + 1 + " / " + count);
 }
 $("prev").onclick = () => pick(index - 1);
@@ -248,9 +286,8 @@ function renderFrames() {
           ? "첫 화면을 여는 중이에요"
           : "화면 기록이 없어요",
     );
-    set("description", active?.label || failed?.reason || "");
     set("where", "");
-    set("hint", statusText[detail.status]);
+    set("hint", active?.label || "");
   } else {
     const file = imageURL(detail.id, frame.job.key, frame.nn);
     if ($("frame").getAttribute("src") !== file) $("frame").src = file;
@@ -259,8 +296,7 @@ function renderFrames() {
       $("largeFrame").src = file;
       $("largeFrame").alt = frame.label;
     }
-    set("description", frame.success ? frame.label : frame.job.reason);
-    set("hint", busy && !followKey ? "검사 중인 화면" : frame.job.label);
+    set("hint", frame.job.label);
   }
   flow.update(detail, index, busy && !followKey);
   renderPosition();
@@ -275,23 +311,17 @@ function render() {
     return;
   }
   const active = live(detail);
-  const summary = {
-    queued: "차례를 기다리고 있어요",
-    review: "화면 기록을 확인하고 있어요",
-    running: detail.checked + " / " + detail.total + "단계 확인",
-    failed: detail.nfailed + "개 항목 확인 필요",
-    cancelled: "검사를 멈췄어요",
-    passed: detail.count + "개 항목 모두 통과",
-  };
-  set(
-    "title",
-    detail.title + (detail.retryOf ? " 재검사" : "") + " · " + dateFormat.format(detail.created),
-  );
-  set("summary", summary[detail.status]);
+  const issue = detail.jobs.find((j) => j.status === "failed");
+  const showStatus = active || detail.status === "cancelled";
+  hidden("overview", !showStatus && !issue);
+  hidden("activity", !showStatus);
+  set("summary", showStatus ? statusText[detail.status] : "");
   hidden("cancel", !active || !detail.mine);
   hidden("repeat", active);
-  set("repeat", detail.status === "failed" ? "실패한 항목만 다시" : "다시 검사");
-  const issue = detail.jobs.find((j) => j.status === "failed");
+  const repeat = detail.status === "failed" ? "실패한 항목만 다시" : "다시 검사";
+  $("repeat").title = repeat;
+  $("repeat").setAttribute("aria-label", repeat);
+  $("repeat").querySelector("span").textContent = repeat;
   hidden("checkIssue", !issue);
   if (issue) {
     set("checkIssue", issue.label + " · " + (issue.reason || "확인이 필요해요") + "  ›");
@@ -322,7 +352,9 @@ function render() {
       job.status === "running"
         ? Math.min(job.total, job.frames.length + 1) + " / " + job.total
         : statusText[job.status];
-    btn.append(badge, element("span", job.label, "testLabel"), element("small", state));
+    btn.append(badge, element("span", job.label, "testLabel"));
+    if (job.status !== "passed") btn.append(element("small", state));
+    else btn.setAttribute("aria-label", job.label + ", 검사 완료");
     if (job.reason && job.status === "failed") btn.append(element("em", job.reason));
     if (job.frames.length)
       btn.onclick = () => {
@@ -336,14 +368,18 @@ function render() {
   renderFrames();
 }
 function updateList() {
-  hidden("history", state.runs.length < 2);
+  hidden("historyControl", state.runs.length < 2);
+  hidden("options", false);
   const value = state.runs.map((r) => r.id + r.status).join();
   if (value !== historyValue) {
     $("history").replaceChildren();
     for (const r of state.runs) {
       const opt = element(
         "option",
-        dateFormat.format(r.created) + " · " + r.title + " · " + statusText[r.status],
+        dateFormat.format(r.created) +
+          " · " +
+          r.title +
+          (r.status === "passed" ? "" : " · " + statusText[r.status]),
       );
       opt.value = r.id;
       $("history").append(opt);
