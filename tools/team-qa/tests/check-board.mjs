@@ -44,7 +44,7 @@ try {
     (r) => r.mine,
   );
   assert.equal(first.count, 11);
-  await b.locator(".check.running").first().waitFor();
+  await b.locator(".check.running").first().waitFor({ state: "attached" });
   assert(!(await b.locator("#cancel").isVisible()));
   const denied = await b.evaluate(
     async (id) =>
@@ -64,6 +64,13 @@ try {
   await a.waitForFunction(() => document.querySelectorAll(".check.passed").length >= 2, null, {
     timeout: 35000,
   });
+  await b.locator("#flow .mapCard").first().waitFor();
+  await b.locator("#showList").click();
+  await b.locator("#checks .check.passed").first().click();
+  await b.locator("#follow").waitFor();
+  await b.locator("#showMap").click();
+  await b.locator("#follow").click();
+  await b.locator("#follow").waitFor({ state: "hidden" });
   await b.screenshot({ path: join(output, "mobile-live.png"), fullPage: true });
   await a.screenshot({ path: join(output, "desktop-live.png"), fullPage: true });
   console.log("team view, stop permission and live frames OK");
@@ -82,6 +89,9 @@ try {
     if (jobs.length) console.log(jobs);
     assert.equal(jobs.length, 0);
     assert.equal(await page.locator(".check.passed").count(), 11);
+    assert.equal(await page.locator("#flow").isVisible(), true);
+    assert.equal(await page.locator("#connections .edge.branch").count(), 10);
+    await page.locator("#showList").click();
     await page.getByRole("button", { name: /부산 금정구 혜택/ }).click();
     assert.match(await page.locator("#hint").innerText(), /부산 금정구/);
     const frame = page.locator("#frame");

@@ -1,0 +1,44 @@
+# A userspace node for this board only. No host networking, TUN, SSH or Docker socket.
+name: mazimi-qa-funnel
+services:
+  tail:
+    image: tailscale/tailscale:v1.104.1@sha256:87c55d6be56ad85b3d8bceca5f87f73de288c609131460dd1be1874c250cc41d
+    entrypoint: ["/usr/local/bin/tailscaled"]
+    command:
+      - --tun=userspace-networking
+      - --statedir=/var/lib/tailscale
+      - --socket=/var/run/tailscale/tailscaled.sock
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - state:/var/lib/tailscale
+    tmpfs: [/tmp, /run]
+    networks:
+      - egress
+      - board
+    logging:
+      driver: local
+      options:
+        max-size: 5m
+        max-file: "2"
+  proxy:
+    image: caddy:2-alpine@sha256:de23def33b17fb5d1290b0f6c2add1d70780e52341896c00a4c8a2a2fe9d355e
+    network_mode: service:tail
+    # The official Caddy executable carries the bind capability.
+    cap_add: [NET_BIND_SERVICE]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: [/tmp, /config, /data]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+volumes:
+  state:
+networks:
+  egress: {}
+  board:
+    name: mazimi-qa-private
+    external: true

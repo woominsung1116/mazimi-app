@@ -1,4 +1,6 @@
-import { interpret, cases, ids, roles } from "/catalog.mjs";
+import { interpret, ids, roles } from "/catalog.mjs";
+import { setupMap } from "./map.mjs";
+import { imageURL } from "./flow.mjs";
 const $ = (id) => document.getElementById(id);
 const set = (id, txt) => {
   $(id).textContent = txt;
@@ -51,6 +53,7 @@ let pinned = false,
   followKey = null,
   historyValue = "",
   frames = [];
+const flow = setupMap(pick, renderPosition);
 let teamKey = location.hash.slice(1);
 if (location.hash || location.search) history.replaceState(null, "", location.pathname);
 async function request(path, body, signal) {
@@ -76,6 +79,9 @@ function message(text = "") {
   set("note", text);
 }
 function locked() {
+  for (const id of ["enlarged", "modify", "wideMap"]) if ($(id).open) $(id).close();
+  hidden("share");
+  hidden("history");
   hidden("board");
   hidden("entry", false);
   hidden("connection");
@@ -155,6 +161,14 @@ $("repeat").onclick = () => {
   if (detail.status === "failed") return submit("/api/runs/" + current + "/retry");
   return submit("/api/runs", { selected: detail.jobs.map((j) => j.key), width: detail.width });
 };
+function renderPosition() {
+  const range = flow.range();
+  const count = range?.count ?? frames.length;
+  const at = index - (range?.first ?? 0);
+  $("prev").disabled = at <= 0;
+  $("next").disabled = at < 0 || at >= count - 1;
+  set("where", at < 0 ? "" : at + 1 + " / " + count);
+}
 $("prev").onclick = () => pick(index - 1);
 $("next").onclick = () => pick(index + 1);
 $("zoom").onclick = () => {
@@ -168,10 +182,11 @@ $("enlarged").onclick = (e) => {
   if (e.target === $("enlarged")) $("enlarged").close();
 };
 $("enlarged").onkeydown = (e) => {
-  if (e.key === "ArrowLeft") pick(index - 1);
-  if (e.key === "ArrowRight") pick(index + 1);
+  if (e.key === "ArrowLeft") $("prev").click();
+  if (e.key === "ArrowRight") $("next").click();
 };
 $("follow").onclick = () => {
+  flow.followLatest();
   followKey = null;
   index = -1;
   renderFrames();
@@ -219,8 +234,6 @@ function renderFrames() {
     index = bad >= 0 ? bad : frames.length - 1;
   }
   const frame = frames[index];
-  $("prev").disabled = index <= 0;
-  $("next").disabled = index >= frames.length - 1;
   hidden("frame", !frame);
   hidden("pending", !!frame);
   hidden("follow", !(busy && followKey));
@@ -239,24 +252,28 @@ function renderFrames() {
     set("where", "");
     set("hint", statusText[detail.status]);
   } else {
-    const file = "/screens/" + detail.id + "/" + frame.job.key + "/" + frame.nn + ".png";
+    const file = imageURL(detail.id, frame.job.key, frame.nn);
     if ($("frame").getAttribute("src") !== file) $("frame").src = file;
     $("frame").alt = frame.label;
     if ($("enlarged").open) {
       $("largeFrame").src = file;
       $("largeFrame").alt = frame.label;
     }
-    set("where", index + 1 + " / " + frames.length);
     set("description", frame.success ? frame.label : frame.job.reason);
     set("hint", busy && !followKey ? "검사 중인 화면" : frame.job.label);
   }
+  flow.update(detail, index, busy && !followKey);
+  renderPosition();
   const selected = frame?.job.key;
   for (const el of $("checks").children)
     el.setAttribute("aria-current", String(el.dataset.key === selected));
 }
 function render() {
   hidden("work", !detail);
-  if (!detail) return;
+  if (!detail) {
+    if ($("wideMap").open) $("wideMap").close();
+    return;
+  }
   const active = live(detail);
   const summary = {
     queued: "차례를 기다리고 있어요",
@@ -274,6 +291,19 @@ function render() {
   hidden("cancel", !active || !detail.mine);
   hidden("repeat", active);
   set("repeat", detail.status === "failed" ? "실패한 항목만 다시" : "다시 검사");
+  const issue = detail.jobs.find((j) => j.status === "failed");
+  hidden("checkIssue", !issue);
+  if (issue) {
+    set("checkIssue", issue.label + " · " + (issue.reason || "확인이 필요해요") + "  ›");
+    $("checkIssue").onclick = () => {
+      $("showList").click();
+      const item = $("checks").querySelector('[data-key="' + issue.key + '"]');
+      const first = frames.findIndex((f) => f.job.key === issue.key && !f.success);
+      if (first >= 0) pick(first);
+      item?.scrollIntoView({ block: "nearest" });
+    };
+  }
+  $("progress").hidden = !active;
   $("progress").max = detail.total;
   $("progress").value = detail.checked;
   const checks = $("checks");
@@ -346,10 +376,27 @@ async function refresh(snapshot) {
   hidden("connection");
   hidden("board", false);
 }
+function enableShare(code) {
+  // Only visitors who arrived with the invitation can copy it. No persistent storage.
+  const link = location.origin + "/#" + code;
+  hidden("share", false);
+  let notice;
+  $("share").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      hidden("copied", false);
+      clearTimeout(notice);
+      notice = setTimeout(() => hidden("copied"), 2200);
+    } catch {
+      window.prompt("팀원에게 보낼 링크를 복사해 주세요.", link);
+    }
+  };
+}
 async function main() {
   if (teamKey) {
     try {
       await request("/session", { code: teamKey });
+      enableShare(teamKey);
     } catch (e) {
       if (e.status === 403) {
         locked();
@@ -387,4 +434,7 @@ async function main() {
   }
 }
 document.addEventListener("visibilitychange", () => watch?.abort());
+window.addEventListener("hashchange", () => {
+  if (/^#[\w-]{43}$/.test(location.hash)) location.reload();
+});
 main();

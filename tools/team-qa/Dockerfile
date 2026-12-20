@@ -10,11 +10,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && test -x /usr/bin/chromium-headless-shell \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir /data && chown node:node /data
-COPY tools/team-qa/package*.json ./
+COPY --chown=node:node tools/team-qa/package*.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-fund --no-audit && npm cache clean --force
-COPY testers /srv/testers
-COPY tools /srv/tools
-COPY web /srv/web
+COPY --chown=node:node testers /srv/testers
+COPY --chown=node:node tools /srv/tools
+COPY --chown=node:node web /srv/web
 ARG REVISION
 ENV QA_REVISION=${REVISION}
 USER node

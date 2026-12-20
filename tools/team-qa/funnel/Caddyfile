@@ -1,0 +1,14 @@
+{
+	admin off
+	auto_https off
+}
+
+http://:8792 {
+	bind 127.0.0.1
+	request_body {
+		max_size 2KiB
+	}
+	reverse_proxy mazimi-team-qa:8790 {
+		header_up X-Real-IP {remote_host}
+	}
+}

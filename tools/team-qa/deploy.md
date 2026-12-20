@@ -39,14 +39,43 @@ docker run -d --name mazimi-team-qa --network mazimi-qa-private --restart unless
   --cap-drop ALL --security-opt no-new-privileges=true \
   --log-driver json-file --log-opt max-size=5m --log-opt max-file=2 \
   -v mazimi-qa-access:/run/keys:ro -v mazimi-qa-history:/data \
-  -e QA_ORIGIN="$QA_ORIGIN" mazimi-team-qa:"$QA_REVISION"
+  -e QA_ORIGIN="$QA_ORIGIN" -e QA_FUNNEL_ORIGIN="${QA_FUNNEL_ORIGIN:-}" \
+  mazimi-team-qa:"$QA_REVISION"
 docker exec mazimi-team-qa node health.mjs
 docker network connect mazimi-qa-private mazimi-caddy-1
 ```
 
 키를 보관하는 위치와 팀 초대 파일을 구분합니다. 서버 키 파일은 공유하지 않습니다. 초대는 URL 조각으로 전달하고 세션이 만들어지면 주소창에서 지웁니다. 세션 쿠키는 7일 동안 유효합니다. 팀에서 공유한 초대 자체는 서버 키를 교체할 때까지 유효합니다.
 
-## 프록시
+## Tailscale 팀 링크
+
+[Tailscale Funnel](https://tailscale.com/docs/features/tailscale-funnel)은 팀원이 일반 브라우저로 들어오는 인터넷 주소입니다. 주소와 팀 초대는 구분합니다. 초대 없이 사이트를 열면 안내 화면만 나오고 검사 기록과 이미지는 열리지 않아야 합니다.
+
+전용 노드는 [별도 Compose 구성](funnel/compose.yaml)으로 실행합니다. 기본 운영망이나 호스트 파일 시스템을 연결하지 않습니다. Tailscale은 사용자 공간에서 실행하고 프록시는 같은 컨테이너 네트워크의 루프백만 사용합니다. 별도 상태 볼륨을 보존합니다.
+
+1. 위의 내부 네트워크와 팀 서비스를 준비합니다. 아래 명령은 `tools/team-qa/funnel`에서 실행합니다. 최초 한 번 서비스 운영자가 기기를 연결합니다.
+
+```sh
+chmod 644 Caddyfile
+docker compose up -d --wait
+docker compose exec tail tailscale up --hostname=mazimi-qa --accept-dns=false --accept-routes=false --ssh=false
+docker compose exec tail tailscale status
+```
+
+2. 실제 기기 주소를 확인한 후 위의 팀 컨테이너 실행 환경에 `QA_FUNNEL_ORIGIN=https://mazimi-qa.tail874359.ts.net`을 지정합니다. 주소가 달라지면 `access.mjs`의 허용 목록과 테스트도 갱신합니다. 로그인 코드와 세션 쿠키는 주소별로 분리하며 검사 기록만 공유합니다.
+3. 같은 네트워크에서 서비스 상태를 확인한 뒤 HTTPS 경로를 엽니다. 서비스가 재생성돼도 이 명령은 기존 인증과 설정이 유지되면 다시 실행할 필요가 없습니다.
+
+```sh
+docker compose exec -T tail wget -qO- --header='Host: mazimi-qa.tail874359.ts.net' http://127.0.0.1:8792/healthz
+docker compose exec tail tailscale funnel --bg --https=443 http://127.0.0.1:8792
+docker compose exec tail tailscale funnel status
+```
+
+4. 최초 초대는 서버 측 `accessFor`에 전용 원점을 지정해 생성하고 운영자만 읽을 수 있는 파일로 직접 받습니다. 서버 키와 초대 링크, 기기 승인 주소를 저장소와 배포 로그에 남기지 않습니다. 초대로 들어간 팀원은 **링크 복사**를 눌러 전달합니다. 기기 키 만료일과 접속 상태는 Tailscale 관리 화면에서 확인합니다.
+
+팀 링크의 외부 제공만 중지할 때는 `docker compose exec tail tailscale funnel --https=443 off`를 실행합니다. 초대가 유출됐다면 아래 키 교체 절차도 진행합니다.
+
+## 기존 주소의 프록시
 
 팀 서비스에 호스트 포트를 열지 않습니다. 기존 Caddy 설정을 백업한 뒤 해당 파일에 아래 호스트만 추가합니다. 기존 사이트를 유지하고 `caddy validate`로 후보 파일을 검사한 후 `caddy reload`로 반영합니다.
 

@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { accessFor, randomSecret } from "./access.mjs";
+import { accessFor, randomSecret, teamOrigin } from "./access.mjs";
 import { Refused, RunQueue } from "./queue.mjs";
 import { interpret } from "./catalog.mjs";
 
@@ -13,6 +13,9 @@ const assets = {
   "/": ["public/index.html", "text/html; charset=utf-8"],
   "/style.css": ["public/style.css", "text/css"],
   "/app.js": ["public/app.js", "text/javascript"],
+  "/map.mjs": ["public/map.mjs", "text/javascript"],
+  "/flow.mjs": ["public/flow.mjs", "text/javascript"],
+  "/map.css": ["public/map.css", "text/css"],
   "/catalog.mjs": ["catalog.mjs", "text/javascript"],
   "/mazimi.png": ["public/mazimi.png", "image/png"],
 };
@@ -61,9 +64,15 @@ function thresholds() {
     if (++record.n > max) throw new Refused(429, "잠시 뒤 다시 시도해 주세요.");
   };
 }
-export function createService({ origin, secret, root, web, revision, runner }) {
-  const auth = accessFor(secret, origin),
-    limited = thresholds();
+export function createService({ origin: primary, funnel, secret, root, web, revision, runner }) {
+  const main = accessFor(secret, primary);
+  const sites = new Map([[main.host, main]]);
+  if (funnel) {
+    if (!teamOrigin(funnel) || !funnel.endsWith(".ts.net")) throw new Error("Unexpected Funnel origin");
+    const entry = accessFor(secret, funnel);
+    sites.set(entry.host, entry);
+  }
+  const limited = thresholds();
   const listeners = new Set();
   const queue = new RunQueue({
     root,
@@ -91,13 +100,10 @@ export function createService({ origin, secret, root, web, revision, runner }) {
       try {
         const get = req.method === "GET";
         if (!get && req.method !== "POST") throw new Refused(405, "허용하지 않는 요청입니다.");
-        if (
-          req.headers.host !== auth.host ||
-          !req.url?.startsWith("/") ||
-          req.url.startsWith("//") ||
-          req.url.length > 190
-        )
-          deny();
+        // Each hostname has its own invitation and cookies. Both read the same queue.
+        const auth = sites.get(req.headers.host);
+        if (!auth || !req.url?.startsWith("/") || req.url.startsWith("//") || req.url.length > 190) deny();
+        const { origin } = auth;
         const url = new URL(req.url, origin),
           p = url.pathname;
         if (url.origin !== origin) deny();
@@ -116,7 +122,8 @@ export function createService({ origin, secret, root, web, revision, runner }) {
           limited("entry:" + peer, 45);
           const data = await parse(req);
           if (!auth.accept(data.code)) deny();
-          res.setHeader("Set-Cookie", auth.issue());
+          // Opening the same link in a second tab must not steal the first tab's stop control.
+          if (!auth.identify({ cookie: req.headers.cookie })) res.setHeader("Set-Cookie", auth.issue());
           return reply(res, 200, { ok: true });
         }
         const owner = auth.identify(req.headers);
@@ -184,7 +191,7 @@ export function createService({ origin, secret, root, web, revision, runner }) {
     for (const done of listeners) done();
     server.close();
   };
-  return { server, queue, link: auth.link, stop };
+  return { server, queue, link: main.link, stop };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -206,6 +213,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     root,
     web,
     origin,
+    funnel: process.env.QA_FUNNEL_ORIGIN,
     secret: readFileSync(key, "utf8").trim(),
     revision: process.env.QA_REVISION || "local",
   });

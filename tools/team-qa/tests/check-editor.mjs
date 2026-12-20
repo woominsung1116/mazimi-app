@@ -41,9 +41,9 @@ try {
     await board.goto(invite);
     await board.locator("#board").waitFor();
     if (await board.locator("#history").isVisible()) await board.locator("#history").selectOption(run.id);
-    await board.getByRole("button", { name: /조건에 따른 대안/ }).click();
-    await board.locator("#prev").click();
-    await board.locator("#prev").click();
+    await board.locator('[data-node="detail-002"]').click();
+    assert.match(await board.locator("#hint").innerText(), /조건에 따른 대안/);
+    assert((await board.locator("#frame").getAttribute("src")).endsWith("/detail/002.png"));
     await board.locator("#edit").click();
     await board.locator("#idea").fill("조건에 맞는 혜택을 더 볼까요?로 바꿔 줘");
     await board.screenshot({ path: join(out, "request.png") });

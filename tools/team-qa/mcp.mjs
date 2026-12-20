@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
 import { cases, widths } from "./catalog.mjs";
+import { teamOrigin } from "./access.mjs";
 
 const here = fileURLToPath(import.meta.url);
 const folder = join(homedir(), ".config", "mazimi-team-qa");
@@ -22,10 +23,7 @@ function requireValid(ok, message = "검사 항목과 실행 번호를 확인해
   if (!ok) throw new ClientError(message);
 }
 function validate({ origin, code, id }) {
-  requireValid(
-    origin === "https://qa-mazimi.168.138.36.235.sslip.io" || local.test(origin),
-    "마지미 팀 테스트 주소를 확인해 주세요.",
-  );
+  requireValid(teamOrigin(origin) || local.test(origin), "마지미 팀 테스트 주소를 확인해 주세요.");
   requireValid(
     typeof code === "string" &&
       /^[\w-]{43}$/.test(code) &&

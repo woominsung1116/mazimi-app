@@ -48,6 +48,9 @@ for (const f of [
   "audit.py",
   "public/index.html",
   "public/app.js",
+  "public/map.mjs",
+  "public/flow.mjs",
+  "public/map.css",
   "public/style.css",
   "public/mazimi.png",
 ]) {

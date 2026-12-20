@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { join, resolve } from "node:path";
 import { buildRun, cases, retrySelection } from "./catalog.mjs";
@@ -12,7 +12,34 @@ export class Refused extends Error {
     this.status = status;
   }
 }
-function publicRun(run, owner, detail = false) {
+// A tester group may cover several distinct states, such as a survey over the home screen.
+// Compare the actual captures within each path, including history from earlier releases.
+// Keep the fingerprint private and read each completed image at most once.
+const images = new WeakMap();
+function visibleFrames(folder, key, frames) {
+  const first = new Map();
+  return frames.map((frame) => {
+    const { nn, label, success, time, group } = frame;
+    if (!images.has(frame)) {
+      let fingerprint;
+      try {
+        if (/^\d{3}$/.test(nn) && typeof nn === "string" && Object.hasOwn(cases, key)) {
+          const path = join(folder, key, nn + ".png");
+          const stat = fs.lstatSync(path);
+          if (stat.isFile() && stat.size > 0 && stat.size <= 2_500_000)
+            fingerprint = createHash("sha256").update(fs.readFileSync(path)).digest("hex");
+        }
+      } catch {
+        // Keep a missing capture as a separate step. Its original failure remains visible.
+      }
+      images.set(frame, fingerprint);
+    }
+    const fingerprint = images.get(frame);
+    if (fingerprint && !first.has(fingerprint)) first.set(fingerprint, nn);
+    return { nn, label, success, time, group, view: first.get(fingerprint) || nn };
+  });
+}
+function publicRun(run, owner, folder) {
   const { id, revision, status, created, began, ended, width, title, jobs, retryOf } = run;
   const total = jobs.reduce((sum, j) => sum + j.total, 0);
   const checked = jobs.reduce((sum, j) => sum + j.frames.length, 0);
@@ -35,7 +62,7 @@ function publicRun(run, owner, detail = false) {
     retryOf,
     mine: owner === run.owner,
   };
-  if (detail)
+  if (folder)
     item.jobs = jobs.map(({ key, label, status, total, frames, reason, owner: role, at }) => ({
       key,
       label,
@@ -44,7 +71,7 @@ function publicRun(run, owner, detail = false) {
       role,
       reason,
       at,
-      frames: frames.map(({ nn, label, success, time, group }) => ({ nn, label, success, time, group })),
+      frames: visibleFrames(folder, key, frames),
     }));
   return item;
 }
@@ -118,7 +145,8 @@ export class RunQueue {
     };
   }
   detail(id, owner) {
-    return publicRun(this.get(id), owner, true);
+    const run = this.get(id);
+    return publicRun(run, owner, this.folder(run));
   }
   start({ owner, selected, width = 390, previous }) {
     if (this.stopped) throw new Refused(503, "테스트를 다시 준비하고 있어요.");

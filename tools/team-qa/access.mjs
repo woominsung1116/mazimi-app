@@ -1,4 +1,7 @@
 import { randomBytes, createHmac, timingSafeEqual } from "node:crypto";
+export const teamOrigin = (origin) =>
+  origin === "https://qa-mazimi.168.138.36.235.sslip.io" ||
+  origin === "https://mazimi-qa.tail874359.ts.net";
 const lifetime = 7 * 24 * 3600;
 const token = (n) => randomBytes(n).toString("base64url");
 export const randomSecret = () => token(32);
@@ -24,6 +27,7 @@ export function accessFor(secret, origin) {
   const invite = sign("team-entry");
   const cookie = secure ? "__Host-mazimiQA" : "mazimiQA";
   return {
+    origin,
     host: base.host,
     link: origin + "/#" + invite,
     accept(code) {

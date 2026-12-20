@@ -3,12 +3,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, statSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
+import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { createService } from "../server.mjs";
-import { randomSecret } from "../access.mjs";
+import { accessFor, randomSecret, teamOrigin } from "../access.mjs";
 
 const cli = fileURLToPath(new URL("../mcp.mjs", import.meta.url));
 async function service(t) {
@@ -59,6 +60,9 @@ test("초대가 없는 조회, 교차 출처, 임의 입력과 기록 원문 접
   const login = await post("/session", { code });
   assert.equal(login.status, 200);
   const auth = { Cookie: login.headers.get("set-cookie").split(";")[0] };
+  const reopened = await post("/session", { code }, auth);
+  assert.equal(reopened.status, 200);
+  assert.equal(reopened.headers.get("set-cookie"), null);
   assert.equal((await get("/api/state", auth)).status, 200);
   assert.equal((await get("/api/state", { ...auth, Origin: "https://example.org" })).status, 403);
   for (const path of [
@@ -188,4 +192,74 @@ test("개인 AI 연결은 정해진 도구만 노출하고 별도 설정에 초�
   assert.equal(value(detail).issues[0].key, "local");
   assert.equal(value(retry).count, 1);
   assert.equal(value(recent)[0].status, "passed");
+});
+
+test("두 팀 주소에서 기록은 공유하되 초대와 세션은 서로 바꿔 쓸 수 없다", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "mazimi-funnel-"));
+  const origin = "https://qa-mazimi.168.138.36.235.sslip.io";
+  const funnel = "https://mazimi-qa.tail874359.ts.net";
+  const secret = randomSecret();
+  assert(teamOrigin(funnel));
+  assert(!teamOrigin("https://something.tail874359.ts.net"));
+  assert.throws(() => createService({ origin, funnel: "https://elsewhere.example", secret, root }));
+  const s = createService({
+    origin,
+    funnel,
+    secret,
+    root,
+    revision: "demo",
+    runner: async (r) => {
+      r.status = "passed";
+    },
+  });
+  s.server.listen(0, "127.0.0.1");
+  await once(s.server, "listening");
+  t.after(() => {
+    s.stop();
+    s.server.closeAllConnections();
+    rmSync(root, { recursive: true, force: true });
+  });
+  function call(site, path, { body, cookie, source = site } = {}) {
+    const headers = { host: new URL(site).host, "content-type": "application/json", origin: source };
+    if (cookie) headers.cookie = cookie;
+    return new Promise((resolve, reject) => {
+      const req = httpRequest(
+        { host: "127.0.0.1", port: s.server.address().port, path, headers, method: body ? "POST" : "GET" },
+        (res) => {
+          const pieces = [];
+          res.on("data", (x) => pieces.push(x));
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode,
+              cookie: res.headers["set-cookie"]?.[0]?.split(";")[0],
+              data: JSON.parse(Buffer.concat(pieces).toString()),
+            }),
+          );
+        },
+      );
+      req.on("error", reject);
+      req.end(body ? JSON.stringify(body) : undefined);
+    });
+  }
+  const login = (site, codeSite = site, source = site) =>
+    call(site, "/session", {
+      body: { code: new URL(accessFor(secret, codeSite).link).hash.slice(1) },
+      source,
+    });
+  assert.equal((await call("https://other.example", "/healthz")).status, 403);
+  assert.equal((await login(origin, funnel)).status, 403);
+  assert.equal((await login(funnel, origin)).status, 403);
+  assert.equal((await login(funnel, funnel, origin)).status, 403);
+  const a = await login(origin),
+    b = await login(funnel);
+  assert.equal(a.status, 200);
+  assert.equal(b.status, 200);
+  assert.equal((await call(origin, "/api/state", { cookie: b.cookie })).status, 401);
+  assert.equal((await call(funnel, "/api/state", { cookie: a.cookie })).status, 401);
+  const created = await call(funnel, "/api/runs", { body: { selected: ["search"] }, cookie: b.cookie });
+  assert.equal(created.status, 202);
+  const history = await call(origin, "/api/state", { cookie: a.cookie });
+  assert.equal(history.status, 200);
+  assert.equal(history.data.runs[0].id, created.data.id);
+  assert.equal(history.data.runs[0].mine, false);
 });

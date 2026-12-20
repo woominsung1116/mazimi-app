@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { connect, config } from "../mcp.mjs";
 import { createEditor } from "./service.mjs";
+import { teamOrigin } from "../access.mjs";
 import { check, Problem } from "./repository.mjs";
 
 process.umask(0o077);
@@ -16,11 +17,7 @@ async function getClient() {
   if (arg >= 0) {
     const link = readFileSync(process.argv[arg + 1], "utf8").trim();
     const u = new URL(link);
-    check(
-      u.origin === "https://qa-mazimi.168.138.36.235.sslip.io" &&
-        /^#[\w-]{43}$/.test(u.hash) &&
-        link === u.origin + "/" + u.hash,
-    );
+    check(teamOrigin(u.origin) && /^#[\w-]{43}$/.test(u.hash) && link === u.origin + "/" + u.hash);
     return { origin: u.origin, code: u.hash.slice(1), id: randomBytes(18).toString("base64url") };
   }
   try {
