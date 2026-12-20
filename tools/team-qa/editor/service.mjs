@@ -7,6 +7,7 @@ import { checkout, connection, publish, check, Problem, task } from "./repositor
 import { replaceText, generate, applyChanges } from "./changes.mjs";
 import { verify } from "./verify.mjs";
 import { scope } from "./scope.mjs";
+import { cliStatus, statusReader } from "./cli.mjs";
 import { teamOrigin } from "../access.mjs";
 
 export async function personalLogin(provider, signal, run = task) {
@@ -22,7 +23,7 @@ export async function personalLogin(provider, signal, run = task) {
     });
     return { ok: true };
   } catch {
-    throw new Problem("로그인을 마치지 못했어요. 이 PC의 공식 앱을 확인한 뒤 다시 시도해 주세요.");
+    throw new Problem("로그인을 마치지 못했어요. 이 PC에 해당 CLI가 설치됐는지 확인한 뒤 다시 시도해 주세요.");
   }
 }
 
@@ -99,7 +100,7 @@ export function createEditor({
   capture = selection,
   recheck = verify,
   submit = publish,
-  availability,
+  probe = cliStatus,
   login = personalLogin,
   sync = sendDesign,
 } = {}) {
@@ -110,16 +111,11 @@ export function createEditor({
   const token = random();
   const intents = new Map();
   const origin = "http://127.0.0.1:" + port;
-  const tools =
-    availability ??
-    (async (name) => {
-      try {
-        await task(name, ["--version"], { timeout: 7000 });
-        return true;
-      } catch {
-        return false;
-      }
-    });
+  const reader = statusReader(probe);
+  const connected = async (name, signal) => {
+    check(name === "codex" || name === "claude");
+    return (await probe(name, signal)) === "connected";
+  };
   async function action(path, data) {
     if (path === "/stop") {
       check(
@@ -143,14 +139,19 @@ export function createEditor({
           "로그인 요청이 만료됐어요. 팀 테스트에서 다시 선택해 주세요.",
         );
         await login(intent.provider, signal);
+        reader.reset();
+        check(
+          await connected(intent.provider, signal),
+          "CLI 로그인을 확인하지 못했어요. 이 PC의 계정으로 다시 로그인해 주세요.",
+        );
         return { ok: true };
       }
       if (path === "/open") {
         const [screen, remote, codex, claude] = await Promise.all([
           capture(client, data),
           inspect().catch(() => null),
-          tools("codex"),
-          tools("claude"),
+          connected("codex", signal),
+          connected("claude", signal),
         ]);
         const nonce = random();
         const ticket =
@@ -166,6 +167,12 @@ export function createEditor({
       if (path === "/propose") {
         draft = null;
         const { key, step, width, nn } = selected;
+        if (data.provider !== "direct") {
+          check(
+            await connected(data.provider, signal),
+            "팀 테스트의 내 AI에서 이 PC의 CLI로 로그인해 주세요.",
+          );
+        }
         const { base, content } = await load(key);
         signal.throwIfAborted();
         const proposal =
@@ -246,7 +253,7 @@ export function createEditor({
       try {
         if (req.headers.host !== "127.0.0.1:" + port) return no();
         const bridge = req.url.match(/^\/ai-intent\/(codex|claude)$/);
-        if (bridge) {
+        if (bridge || req.url === "/ai-status") {
           const source = req.headers.origin;
           const allowed =
             teamOrigin(source) ||
@@ -266,6 +273,7 @@ export function createEditor({
           )
             return no();
           req.resume();
+          if (!bridge) return reply(200, await reader.read());
           for (const [key, value] of intents) if (value.expires < Date.now()) intents.delete(key);
           if (intents.size >= 10) return no();
           const intent = random();

@@ -5,7 +5,9 @@ import { createServer } from "node:net";
 import { readFileSync, writeFileSync } from "node:fs";
 import { applyChanges, replaceText, generate, snippets } from "../editor/changes.mjs";
 import { Problem, publish, repo } from "../editor/repository.mjs";
-import { createEditor } from "../editor/service.mjs";
+import { createEditor, personalLogin } from "../editor/service.mjs";
+import { commandEnv } from "../editor/repository.mjs";
+import { authState, statusReader } from "../editor/cli.mjs";
 import { verify } from "../editor/verify.mjs";
 import { scope } from "../editor/scope.mjs";
 import { cases } from "../catalog.mjs";
@@ -191,7 +193,7 @@ test("로컬에서 별도 연결된 브라우저만 수정할 수 있고 검토 
     capture: async () => ({ key, nn: "002", width: 390 }),
     inspect: async () => ({ write: true }),
     load: async () => ({ base, content }),
-    availability: async () => false,
+    probe: async () => "signed_out",
     recheck: async () => ({ status: "passed", steps: 6 }),
     submit: async (d) => {
       submits++;
@@ -226,6 +228,11 @@ test("로컬에서 별도 연결된 브라우저만 수정할 수 있고 검토 
   assert.equal((await post("/open", {}, { "content-type": "text/plain" })).status, 403);
   assert.equal((await post("/open", { foo: "x".repeat(6000) })).status, 413);
   const { nonce } = await (await post("/open")).json();
+  for (const name of ["codex", "claude", "other"]) {
+    const result = await post("/propose", { nonce, provider: name, phrase: "제목 변경" });
+    assert.equal(result.status, 400);
+    if (name !== "other") assert.match((await result.json()).error, /CLI/);
+  }
   const data = { nonce, provider: "direct", before, after };
   const { id: draftId } = await (await post("/propose", data)).json();
   const d = { nonce, draft: draftId };
@@ -253,13 +260,14 @@ test("개인 로그인은 허용된 출처의 일회성 요청과 이 PC의 연�
   const site = "https://mazimi-qa.tail874359.ts.net";
   const sessions = [],
     sent = [];
+  let verifyAccount = true;
   let passed = false;
   const editor = createEditor({
     client: { origin: site },
     port,
     capture: async () => ({ key, nn: "002", width: 390 }),
     inspect: async () => ({ write: true }),
-    availability: async () => false,
+    probe: async (name) => verifyAccount && sessions.includes(name) ? "connected" : "signed_out",
     login: async (provider) => {
       sessions.push(provider);
     },
@@ -290,6 +298,15 @@ test("개인 로그인은 허용된 출처의 일회성 요청과 이 PC의 연�
   const intent = (provider) => post("/ai-intent/" + provider, {}, site, null).then((r) => r.json());
   assert.equal((await post("/ai-intent/codex", {}, "https://example.com", null)).status, 403);
   assert.equal((await post("/ai-intent/other", {}, site, null)).status, 403);
+  const getState = () => post("/ai-status", {}, site, null).then(r => r.json());
+  assert.equal((await post("/ai-status", {}, "https://example.com", null)).status, 403);
+  assert.equal((await post("/ai-status", { body: ".".repeat(120) }, site, null)).status, 403);
+  assert.equal((await fetch(editor.origin + "/ai-status", { headers: { Origin: site } })).status, 403);
+  const preflight = await fetch(editor.origin + "/ai-status", { method: "OPTIONS", headers: { Origin: site } });
+  assert.equal(preflight.headers.get("access-control-allow-origin"), site);
+  assert.equal(preflight.headers.get("access-control-allow-credentials"), null);
+  assert.equal(preflight.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await getState(), { codex: "signed_out", claude: "signed_out" });
   const a = await intent("codex");
   assert.match(a.intent, /^[\w-]{43}$/);
   assert.equal((await post("/ai-login", { ...a, provider: "codex" }, editor.origin, null)).status, 403);
@@ -301,6 +318,12 @@ test("개인 로그인은 허용된 출처의 일회성 요청과 이 PC의 연�
     assert.equal((await post("/ai-login", payload)).status, 400);
   }
   assert.deepEqual(sessions, ["codex", "claude"]);
+  assert.deepEqual(await getState(), { codex: "connected", claude: "connected" });
+  verifyAccount = false;
+  const unverified = { ...(await intent("codex")), provider: "codex" };
+  assert.equal((await post("/ai-login", unverified)).status, 400);
+  assert.equal((await post("/ai-login", unverified)).status, 400);
+  assert.deepEqual(await getState(), { codex: "signed_out", claude: "signed_out" });
   const ticket = "z".repeat(43);
   const start = async (extra) => {
     const { nonce } = await (await post("/open", extra)).json();
@@ -316,4 +339,63 @@ test("개인 로그인은 허용된 출처의 일회성 요청과 이 PC의 연�
   assert.deepEqual(sent, [[ticket, "example"]]);
   assert.equal((await checked(await start({}))).design, undefined);
   assert.equal(sent.length, 1);
+});
+
+test("개인 계정 로그인만 연결로 표시하고 인증 출력과 다른 결제 수단은 전달하지 않는다", async () => {
+  assert.equal(authState("codex", 0, "", "Logged in using ChatGPT\n"), "connected");
+  assert.equal(authState("codex", 0, "Logged in using an API key", ""), "other");
+  assert.equal(authState("codex", 1, "", "Not logged in"), "signed_out");
+  assert.equal(authState("codex", 1, "", "Logged in using ChatGPT"), "unknown");
+  assert.equal(authState("codex", undefined, "Logged in using ChatGPT", ""), "unknown");
+  assert.equal(authState("claude", "ENOENT", "", ""), "install");
+  assert.equal(authState("claude", 1, '{"loggedIn":false}', ""), "signed_out");
+  assert.equal(authState("claude", 0, '{"loggedIn":true,"authMethod":"claude.ai","email":"X"}', ""), "connected");
+  assert.equal(authState("claude", 0, '{"loggedIn":true,"authMethod":"api_key"}', ""), "other");
+  assert.equal(authState("claude", 0, "not json", ""), "unknown");
+  const probes = [];
+  const reader = statusReader(async (name) => {
+    probes.push(name);
+    if (name === "codex") return "unexpected account details";
+    throw new Error("private output");
+  });
+  const results = await Promise.all([reader.read(), reader.read(), reader.read()]);
+  assert.equal(probes.length, 2);
+  for (const result of results) assert.deepEqual(result, { codex: "unknown", claude: "unknown" });
+  reader.reset();
+  await reader.read();
+  assert.equal(probes.length, 4);
+});
+
+test("인증과 수정 모두 개인 CLI를 사용하고 다른 인증 환경 변수를 넘기지 않는다", async () => {
+  const keys = ["OPENAI_API_KEY","OPENAI_BASE_URL","CODEX_API_KEY","ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN","CLAUDE_CODE_OAUTH_TOKEN","CLAUDE_CODE_USE_BEDROCK","GITHUB_TOKEN"];
+  const saved = keys.map(key => process.env[key]);
+  try {
+    for (const name of keys) process.env[name] = "test-only";
+    for (const provider of ["codex", "claude"]) {
+      const env = commandEnv(provider);
+      for (const key of keys) assert.equal(key in env, false);
+      const login = await personalLogin(provider, undefined, async (command, args, options) => {
+        assert.equal(command, provider);
+        assert.deepEqual(args, provider === "codex" ? ["login"] : ["auth","login","--claudeai"]);
+        assert.equal(options.interactiveLogin, true);
+      });
+      assert.deepEqual(login, { ok: true });
+      await assert.rejects(personalLogin(provider, undefined, () => { throw new Error("private"); }),
+        err => err instanceof Problem && !err.message.includes("private"));
+    }
+    await assert.rejects(personalLogin("other", undefined, () => assert.fail()), Problem);
+  } finally {
+    keys.forEach((key, index) => {
+      if (saved[index] === undefined) delete process.env[key];
+      else process.env[key] = saved[index];
+    });
+  }
+});
+
+test("팀 화면과 연결 창 어느 쪽도 일반 웹 로그인으로 보내지 않는다", () => {
+  for (const path of ["../editor/public/app.js", "../public/app.js"]) {
+    const body = readFileSync(new URL(path, import.meta.url), "utf8");
+    assert.doesNotMatch(body, /chatgpt\.com\/auth|claude\.ai\/login/);
+  }
 });

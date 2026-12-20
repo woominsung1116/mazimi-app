@@ -59,15 +59,18 @@
                   <option value="430">큰 화면</option>
                 </select></label
               >
-              <section id="aiMenu">
-                <strong>내 AI 연결하기</strong>
-                <button id="loginChatGPT" type="button">
-                  ChatGPT 로그인 <span aria-hidden="true">↗</span>
+              <section id="aiMenu" aria-labelledby="aiTitle">
+                <div class="aiHeading">
+                  <strong id="aiTitle">이 PC의 내 AI</strong>
+                  <button type="button" id="checkAI">새로고침</button>
+                </div>
+                <button id="loginChatGPT" type="button" disabled>
+                  ChatGPT · Codex <span id="codexState">확인 중</span>
                 </button>
-                <button id="loginClaude" type="button">
-                  Claude Code 로그인 <span aria-hidden="true">↗</span>
+                <button id="loginClaude" type="button" disabled>
+                  Claude Code <span id="claudeState">확인 중</span>
                 </button>
-                <p>이 PC에서 Codex 또는 Claude Code를 열어요.</p>
+                <p id="aiHelp" role="status"></p>
               </section>
               <a class="adminLink" href="/admin">관리자 페이지 <span aria-hidden="true">›</span></a>
             </div>

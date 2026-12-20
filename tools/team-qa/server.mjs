@@ -99,7 +99,7 @@ export function createService({ origin: primary, funnel, secret, root, web, revi
       res.setHeader("X-Frame-Options", "DENY");
       res.setHeader(
         "Content-Security-Policy",
-        "default-src 'none'; script-src 'self'; connect-src 'self' http://127.0.0.1:8791; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        "default-src 'none'; script-src 'self'; connect-src 'self' http://127.0.0.1:8791 http://127.0.0.1:8792; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
       );
       try {
         const get = req.method === "GET";
