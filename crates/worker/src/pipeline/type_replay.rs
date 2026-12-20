@@ -95,92 +95,102 @@ pub async fn renormalize_changed_types(
     Ok(result)
 }
 
-#[tokio::test]
-async fn type_changes_filter_before_limit_and_recheck_availability() {
-    use serde_json::json;
-    use sqlx::Connection;
-    let url = std::env::var("TEST_DATABASE_URL")
-        .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
-    let mut conn = PgConnection::connect(&url).await.unwrap();
-    let mut tx = conn.begin().await.unwrap();
-    assert!(select(&mut tx, "local_welfare", 1).await.is_err());
-    assert!(select(&mut tx, "gov_benefits", 0).await.is_err());
-    for (source, previous, old, new, row) in [
-        (
-            "gov_benefits",
-            10,
-            "benefit",
-            "scholarship",
-            json!({"서비스명":"교육지원","지원대상":"대학생","서비스목적요약":"대학 등록금 지원"}),
-        ),
-        (
-            "gov_benefits",
-            11,
-            "benefit",
-            "scholarship",
-            json!({"서비스명":"학자금 지원","지원대상":"학생"}),
-        ),
-        (
-            "scholarship",
-            8,
-            "scholarship",
-            "financial_product",
-            json!({"상품명":"군인 자녀 대학 학자금 대부","상품구분":"학자금"}),
-        ),
-    ] {
-        let tag = Uuid::new_v4().simple().to_string();
-        let mut expected = Vec::new();
-        for (i, key) in ["archived", "unchanged", "current", "future", "new", "new2"]
-            .iter()
-            .enumerate()
-        {
-            let id = format!("{tag}-{i}");
-            let version = if *key == "current" {
-                normalizer_version(source)
-            } else {
-                previous
-            };
-            let snapshot: Uuid = sqlx::query_scalar(
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::stale_snapshots_sql;
+
+    #[tokio::test]
+    async fn type_changes_filter_before_limit_and_recheck_availability() {
+        use serde_json::json;
+        use sqlx::Connection;
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
+        let mut conn = PgConnection::connect(&url).await.unwrap();
+        let mut tx = conn.begin().await.unwrap();
+        assert!(select(&mut tx, "local_welfare", 1).await.is_err());
+        assert!(select(&mut tx, "gov_benefits", 0).await.is_err());
+        for (source, previous, old, new, row) in [
+            (
+                "gov_benefits",
+                10,
+                "benefit",
+                "scholarship",
+                json!({"서비스명":"교육지원","지원대상":"대학생","서비스목적요약":"대학 등록금 지원"}),
+            ),
+            (
+                "gov_benefits",
+                11,
+                "benefit",
+                "scholarship",
+                json!({"서비스명":"학자금 지원","지원대상":"학생"}),
+            ),
+            (
+                "scholarship",
+                8,
+                "scholarship",
+                "financial_product",
+                json!({"상품명":"군인 자녀 대학 학자금 대부","상품구분":"학자금"}),
+            ),
+        ] {
+            let tag = Uuid::new_v4().simple().to_string();
+            let mut expected = Vec::new();
+            for (i, key) in ["archived", "unchanged", "current", "future", "new", "new2"]
+                .iter()
+                .enumerate()
+            {
+                let id = format!("{tag}-{i}");
+                let version = if *key == "current" {
+                    normalizer_version(source)
+                } else {
+                    previous
+                };
+                let snapshot: Uuid = sqlx::query_scalar(
                 "INSERT INTO source_snapshots(source_name,source_id,content_hash,raw_payload,normalizer_version,fetched_at)
                  VALUES ($1,$2,'test',$3,$4,'1800-01-01') RETURNING id")
                 .bind(source).bind(&id).bind(&row).bind(version)
                 .fetch_one(&mut *tx).await.unwrap();
-            sqlx::query(
+                sqlx::query(
                 "INSERT INTO programs(source_type,source_id,program_type,benefit_category,title,normalizer_version,program_status,is_active,application_start_at)
                  VALUES ($1,$2,$3,$3,'분류 점검',$4,'open',$5,CASE WHEN $6 THEN now()+interval '1 day' END)")
                 .bind(source).bind(id).bind(if *key=="unchanged" {new} else {old})
                 .bind(version).bind(*key!="archived").bind(*key=="future")
                 .execute(&mut *tx).await.unwrap();
-            if key.starts_with("new") {
-                expected.push(snapshot);
+                if key.starts_with("new") {
+                    expected.push(snapshot);
+                }
             }
-        }
-        let changes = select(&mut tx, source, 1).await.unwrap();
-        assert_eq!(changes.ids, expected[..1]);
-        assert_eq!(changes.changes[&format!("{old} -> {new}")], 1);
-        // The second matching item must never replace a selected notice
-        // that was closed after preview.
-        sqlx::query("UPDATE programs SET is_active=false WHERE source_type=$1 AND source_id=$2")
+            let changes = select(&mut tx, source, 1).await.unwrap();
+            assert_eq!(changes.ids, expected[..1]);
+            assert_eq!(changes.changes[&format!("{old} -> {new}")], 1);
+            // The second matching item must never replace a selected notice
+            // that was closed after preview.
+            sqlx::query(
+                "UPDATE programs SET is_active=false WHERE source_type=$1 AND source_id=$2",
+            )
             .bind(source)
             .bind(format!("{tag}-4"))
             .execute(&mut *tx)
             .await
             .unwrap();
-        let rows: Vec<String> = sqlx::query_scalar(&super::stale_snapshots_sql(true))
-            .bind(source)
-            .bind(normalizer_version(source))
-            .bind(1_i64)
-            .bind(&changes.ids)
-            .fetch_all(&mut *tx)
-            .await
-            .unwrap();
-        assert!(rows.is_empty());
-        sqlx::query("UPDATE programs SET is_active=false WHERE source_type=$1 AND source_id=$2")
+            let rows: Vec<String> = sqlx::query_scalar(&stale_snapshots_sql(true))
+                .bind(source)
+                .bind(normalizer_version(source))
+                .bind(1_i64)
+                .bind(&changes.ids)
+                .fetch_all(&mut *tx)
+                .await
+                .unwrap();
+            assert!(rows.is_empty());
+            sqlx::query(
+                "UPDATE programs SET is_active=false WHERE source_type=$1 AND source_id=$2",
+            )
             .bind(source)
             .bind(format!("{tag}-5"))
             .execute(&mut *tx)
             .await
             .unwrap();
+        }
+        tx.rollback().await.unwrap();
     }
-    tx.rollback().await.unwrap();
 }
