@@ -3,19 +3,26 @@ export function requireThat(ok, reason) {
 }
 export class CheckError extends Error {}
 
+// App hydration can replace a visible node while Playwright waits for it to stop moving.
+// Re-resolve just the locator once. A tap, input, or submission must never be repeated.
+export async function show(el, hint) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await el.waitFor({ state: "visible" });
+      await el.scrollIntoViewIfNeeded();
+      return;
+    } catch (error) {
+      if (!error.message?.includes("Element is not attached to the DOM")) break;
+    }
+  }
+  throw new CheckError(`‘${hint}’ 항목을 찾지 못했어요.`);
+}
+
 // Only reviewed actions run. The chat never enters a field, URL or selector.
 export async function exercise({ key, page, base, state, check }) {
   const { items } = state;
   const text = (label) => page.getByText(label, { exact: true }).filter({ visible: true }).last();
   const named = (label) => page.getByLabel(label, { exact: true }).filter({ visible: true }).last();
-  const show = async (el, hint) => {
-    try {
-      await el.waitFor({ state: "visible" });
-      await el.scrollIntoViewIfNeeded();
-    } catch {
-      throw new CheckError(`‘${hint}’ 항목을 찾지 못했어요.`);
-    }
-  };
   const see = (label) => show(text(label), label);
   const go = async (route) => {
     await page.goto(base + route, { waitUntil: "domcontentloaded" });
