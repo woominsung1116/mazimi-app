@@ -119,11 +119,11 @@ try {
     results.push("홈: tab bar 34065:6364 (11/16 labels, White 98%, GrayF1 line, 12px corners), hero 34065:6169, 24 between blocks and the text button 166:1156 match.");
     await ctx.close();
   }
-  // Tab bar has the frame's four items (170:1027); the home banner carousel has its page dots.
+  // Tab bar has the frame's four items (121:3977); the home banner carousel has its page dots.
   {
     const { ctx, page } = await open("member", "/");
     const tabs = await page.getByRole("tab").or(page.getByRole("link")).filter({ hasText: /^(홈|탐색|비서|관심 혜택|서류 보관함|마이페이지)$/ }).allInnerTexts();
-    assert.deepEqual([...new Set(tabs.map(t => t.trim()))], ["홈", "탐색", "서류 보관함", "마이페이지"], "tab bar 170:1027");
+    assert.deepEqual([...new Set(tabs.map(t => t.trim()))], ["홈", "탐색", "서류 보관함", "마이페이지"], "tab bar 121:3977");
     results.push("탭 바: 홈, 탐색, 서류 보관함, 마이페이지 only.");
     await ctx.close();
   }
