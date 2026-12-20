@@ -15,17 +15,17 @@
 //! a form; guides and ordinances in the same list are dropped there. The API
 //! key travels only in the request query and never reaches a row or a log.
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use mazimi_core::{
     application_resources::public_url, models::Program, source_policy::registrable_domain,
 };
-use reqwest::{Client, Url};
+use reqwest::Url;
 use serde::Deserialize;
 use sqlx::PgPool;
 use std::time::Duration;
 
 use super::{discovery::Candidate, repository};
-use crate::sources::http;
+use crate::sources::{http, welfare_detail};
 
 /// Detail code of 서식/자료 attachments in `basfrmList`.
 const FORM_LIST_CODE: &str = "040";
@@ -163,13 +163,12 @@ pub async fn seed(pool: &PgPool, api: Api) -> Result<usize> {
     let Some(key) = api.key() else {
         return Ok(0);
     };
+    if welfare_detail::paused(api.source_type()) {
+        return Ok(0);
+    }
     let per_run = api.per_run();
     let programs = repository::welfare_programs_due(pool, api.source_type(), per_run).await?;
-    let client = Client::builder()
-        .timeout(Duration::from_secs(30))
-        .user_agent(http::public_api_user_agent())
-        .build()
-        .context("welfare forms client")?;
+    let client = http::key_in_query_client(Some(http::public_api_user_agent()));
     let mut added = 0;
     for (i, p) in programs.iter().enumerate() {
         let Some(id) = service_id(p) else {
@@ -183,8 +182,11 @@ pub async fn seed(pool: &PgPool, api: Api) -> Result<usize> {
         if api == Api::National {
             query.push(("callTp", "D"));
         }
-        let response = match http::send(client.get(api.endpoint()).query(&query), api.source_type())
-            .await
+        let text = match welfare_detail::read(
+            client.get(api.endpoint()).query(&query),
+            api.source_type(),
+        )
+        .await
         {
             Ok(response) => response,
             Err(error) => {
@@ -192,7 +194,6 @@ pub async fn seed(pool: &PgPool, api: Api) -> Result<usize> {
                 break;
             }
         };
-        let text = http::text(response, api.source_type()).await?;
         if api_error(&text) {
             // Quota, key or service error with HTTP 200: nothing was learned about
             // this programme, so it is not stamped; the next run retries.

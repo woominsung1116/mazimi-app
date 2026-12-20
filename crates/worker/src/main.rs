@@ -81,7 +81,15 @@ async fn main() -> anyhow::Result<()> {
                         .await
                     {
                         Ok(_) => match runtime::write_worker_heartbeat().await {
-                            Ok(()) => tracing::debug!("worker health check passed"),
+                            Ok(()) => {
+                                tracing::debug!("worker health check passed");
+                                // Keep the heartbeat independent of an admin's long fetch.
+                                tokio::spawn(async move {
+                                    if let Err(e) = mazimi_worker::daily::serve_requests(&pool).await {
+                                        tracing::error!(error=%mazimi_worker::error_safety::persisted_error(&e), "manual collection request failed");
+                                    }
+                                });
+                            }
                             Err(error) => {
                                 tracing::error!(error = %error, "worker heartbeat update failed")
                             }

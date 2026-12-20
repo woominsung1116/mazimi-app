@@ -164,65 +164,34 @@ fn canonicalize_regions(values: Option<Vec<String>>) -> Result<Option<Vec<String
     Ok(Some(regions))
 }
 
-/// POST /api/v1/admin/sync
-pub async fn trigger_sync(_admin: AdminUser, State(pool): State<PgPool>) -> Json<Value> {
-    tokio::spawn(async move {
-        tracing::info!("manual sync triggered via admin API");
+/// The worker is the sole owner of the collection schedule and its quotas.
+pub async fn trigger_sync(
+    _admin: AdminUser,
+    State(pool): State<PgPool>,
+) -> Result<Json<Value>, ApiError> {
+    let queued = mazimi_worker::daily::request_catalogue(&pool)
+        .await
+        .map_err(crate::errors::internal_error)?;
+    let message = if queued > 0 {
+        format!("{queued}개 수집처에 동기화를 요청했어요.")
+    } else {
+        "지금은 추가로 요청할 수 있는 수집처가 없어요. 진행 중이거나 최근에 실행된 작업을 확인해 주세요.".to_owned()
+    };
+    Ok(Json(
+        json!({"status":"sync_started","queued":queued,"message":message}),
+    ))
+}
 
-        match mazimi_worker::sources::youth_center::YouthCenterSource::from_env() {
-            Ok(src) => {
-                if let Err(e) = mazimi_worker::pipeline::run_ingestion(&pool, &src).await {
-                    tracing::error!(source = "youth_center", error = %e, "ingestion failed");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(source = "youth_center", error = %e, "source skipped (env not set)");
-            }
-        }
-
-        match mazimi_worker::sources::gov_benefits::GovBenefitsSource::from_env() {
-            Ok(src) => {
-                if let Err(e) = mazimi_worker::pipeline::run_ingestion(&pool, &src).await {
-                    tracing::error!(source = "gov_benefits", error = %e, "ingestion failed");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(source = "gov_benefits", error = %e, "source skipped (env not set)");
-            }
-        }
-
-        match mazimi_worker::sources::scholarship::ScholarshipSource::from_env() {
-            Ok(src) => {
-                if let Err(e) = mazimi_worker::pipeline::run_ingestion(&pool, &src).await {
-                    tracing::error!(source = "scholarship", error = %e, "ingestion failed");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(source = "scholarship", error = %e, "source skipped (env not set)");
-            }
-        }
-
-        match mazimi_worker::sources::brand_catalog::FtcBrandCatalogSource::from_env() {
-            Ok(src) => {
-                if let Err(e) =
-                    mazimi_worker::sources::brand_catalog::run_brand_catalog_ingestion(&pool, &src)
-                        .await
-                {
-                    tracing::error!(source = "ftc_brand_catalog", error = %e, "ingestion failed");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(source = "ftc_brand_catalog", error = %e, "source skipped (env not set)");
-            }
-        }
-
-        tracing::info!("manual sync complete");
-    });
-
-    Json(json!({
-        "status": "sync_started",
-        "message": "동기화 작업이 시작되었습니다"
-    }))
+/// Only counts and timestamps. Raw source errors and credentials stay out
+/// of this view. The previous run's counts are never a pending run's result.
+pub async fn sync_status(
+    _admin: AdminUser,
+    State(pool): State<PgPool>,
+) -> Result<Json<Value>, ApiError> {
+    let rows = mazimi_worker::daily::catalogue_status(&pool)
+        .await
+        .map_err(crate::errors::internal_error)?;
+    Ok(Json(json!({"sources":rows})))
 }
 
 #[derive(Debug, Deserialize)]

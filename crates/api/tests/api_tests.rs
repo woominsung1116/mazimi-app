@@ -3781,6 +3781,32 @@ async fn admin_sync_returns_started() {
         body["status"], "sync_started",
         "status must be sync_started: {body}"
     );
+    let status = client
+        .get(format!("{base}/api/v1/admin/sync"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(status.status(), 200);
+    let status: Value = status.json().await.unwrap();
+    let sources = status["sources"].as_array().unwrap();
+    for source in [
+        "daily:youth",
+        "daily:government",
+        "daily:scholarship",
+        "daily:national_welfare",
+        "daily:local_welfare",
+    ] {
+        assert!(sources
+            .iter()
+            .any(|s| s["name"] == source && s.get("details").is_none()));
+    }
+    let anon = client
+        .get(format!("{base}/api/v1/admin/sync"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anon.status(), 401);
 }
 
 #[tokio::test]

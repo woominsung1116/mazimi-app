@@ -225,3 +225,50 @@ async fn documents_follow_the_detail_row_without_a_content_change() {
     assert_eq!(fx.row().await.documents.as_deref(), Some("해당없음"));
     fx.cleanup().await;
 }
+
+/// A view-counter edit must refresh the retained record and one audit
+/// entry, without touching the programme or skipping a real edit.
+#[tokio::test]
+async fn government_batch_only_refreshes_unchanged_intact_rows() {
+    let mut fx = Fixture::new().await;
+    let list = list_row(&fx.source_id, "청년 지원");
+    let mut payload = with_detail(list.clone(), Some("  신분증  "));
+    fx.fetch(payload.clone()).await;
+    let before = fx.row().await;
+    payload["조회수"] = json!(731);
+    let id = fx.source_id.clone();
+    let record = |body: Value| RawRecord {
+        source_id: id.clone(),
+        payload: body,
+        content_hash: "caller-supplied hash ignored".into(),
+    };
+    let run = Uuid::new_v4();
+    sqlx::query("INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind) VALUES($1,'gov_benefits','running',now(),'ingestion')")
+        .bind(run).execute(&fx.pool).await.unwrap();
+    fx.runs.push(run);
+    let changed = list_row(&id, "실제 변경");
+    let edited = with_detail(list.clone(), Some("성적증명서"));
+    let records = [record(payload.clone()), record(list_row("new", "추가"))];
+    let done = unchanged_government::refresh(&fx.pool, run, &[&records[0], &records[1]]).await;
+    assert_eq!(done, HashSet::from([id.clone()]));
+    assert_eq!(before, fx.row().await);
+    let audit: (String, i32) = sqlx::query_as("SELECT i.status,(s.raw_payload->>'조회수')::int FROM ingestion_items i JOIN source_snapshots s ON s.source_name='gov_benefits' AND s.source_id=i.source_id WHERE i.run_id=$1").bind(run).fetch_one(&fx.pool).await.unwrap();
+    assert_eq!(audit, ("unchanged".into(), 731));
+    for body in [list, edited, with_detail(changed, Some("신분증"))] {
+        assert!(
+            unchanged_government::refresh(&fx.pool, run, &[&record(body)])
+                .await
+                .is_empty()
+        );
+    }
+    sqlx::query("UPDATE programs SET submission_documents=NULL WHERE source_type='gov_benefits' AND source_id=$1").bind(&id).execute(&fx.pool).await.unwrap();
+    assert!(unchanged_government::refresh(&fx.pool, run, &[&records[0]])
+        .await
+        .is_empty());
+    fx.fetch(payload.clone()).await;
+    sqlx::query("UPDATE source_snapshots SET normalizer_version=0 WHERE source_name='gov_benefits' AND source_id=$1").bind(&id).execute(&fx.pool).await.unwrap();
+    assert!(unchanged_government::refresh(&fx.pool, run, &[&records[0]])
+        .await
+        .is_empty());
+    fx.cleanup().await;
+}

@@ -15,6 +15,7 @@ use crate::{
 
 mod age_basis;
 mod region_replay;
+mod unchanged_government;
 pub use region_replay::renormalize_stored_regions;
 #[cfg(test)]
 mod side_documents_tests;
@@ -1201,7 +1202,20 @@ async fn process_source<S: DataSource>(
         ..ProcessingStats::default()
     };
 
-    for chunk in unique.chunks(4) {
+    // The service-pair matcher can change another programme even on a
+    // byte-identical record. Never bypass it when pair merging is enabled.
+    let mut pending = unique;
+    if source_name == "gov_benefits" && !SERVICE_PAIR_MERGE_ENABLED && caches.recheck {
+        let done = unchanged_government::refresh(pool, run_id, &pending).await;
+        pending.retain(|record| !done.contains(&record.source_id));
+        info!(
+            source = source_name,
+            refreshed = done.len(),
+            pending = pending.len(),
+            "unchanged government snapshots refreshed"
+        );
+    }
+    for chunk in pending.chunks(4) {
         let results = futures_util::future::join_all(chunk.iter().map(|record| {
             process_record(
                 pool,

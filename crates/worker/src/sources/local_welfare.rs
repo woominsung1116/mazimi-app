@@ -1,6 +1,6 @@
 //! 한국사회보장정보원 지자체 복지서비스 API client
 //!
-//! API: http://apis.data.go.kr/B554287/LocalGovernmentWelfareInformations/LcgvWelfarelist
+//! API: https://apis.data.go.kr/B554287/LocalGovernmentWelfareInformations/LcgvWelfarelist
 //! Env: LOCAL_WELFARE_API_KEY
 //!
 //! Response is XML with `<wantedList>` root. No JSON mode available.
@@ -14,10 +14,7 @@ use serde_json::json;
 use std::time::Duration;
 use tracing::info;
 
-use super::{
-    content_hash, effective_page_size, ensure_complete, http, life_stage_includes_youth,
-    DataSource, RawRecord, SourceFetch,
-};
+use super::{effective_page_size, ensure_complete, http, welfare_records, DataSource, SourceFetch};
 
 const BASE_URL: &str =
     "https://apis.data.go.kr/B554287/LocalGovernmentWelfareInformations/LcgvWelfarelist";
@@ -70,8 +67,6 @@ impl DataSource for LocalWelfareSource {
     async fn fetch_all(&self) -> Result<SourceFetch> {
         let mut records = Vec::new();
         let mut page = 1u32;
-        let mut total_filtered_out = 0usize;
-        let mut collected = 0usize;
         let mut reported_total: Option<u64> = None;
 
         loop {
@@ -89,33 +84,7 @@ impl DataSource for LocalWelfareSource {
             }
 
             let fetched = items.len();
-            collected += fetched;
-            let mut filtered_out = 0usize;
-            for item in &items {
-                // 청년(youth) 대상 필터: lifeNmArray 기준. 지자체 복지는 노인
-                // 대상 복지 비중이 매우 높아(4,600건 중 lifeNmArray에 "청년"
-                // 포함 건 1,202건 = 26.1%) 필터 없이는 추천 풀 대부분이
-                // 비청년 복지로 채워진다. See `is_youth_local_welfare`.
-                if !is_youth_local_welfare(item) {
-                    filtered_out += 1;
-                    continue;
-                }
-
-                let payload = item_payload(item);
-                let hash = content_hash(&payload);
-                let source_id = crate::sources::welfare_source_id(
-                    "local_welfare",
-                    item.serv_id.as_deref(),
-                    &hash,
-                );
-
-                records.push(RawRecord {
-                    source_id,
-                    payload,
-                    content_hash: hash,
-                });
-            }
-            total_filtered_out += filtered_out;
+            records.extend(welfare_records(self.name(), &items, item_payload));
 
             reported_total = Some(response.total_count);
             let page_size = effective_page_size(response.num_of_rows, fetched, PAGE_SIZE);
@@ -128,15 +97,14 @@ impl DataSource for LocalWelfareSource {
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
 
-        let complete = ensure_complete(self.name(), collected, reported_total);
+        let complete = ensure_complete(self.name(), records.len(), reported_total);
         info!(
             source = self.name(),
             total = records.len(),
-            filtered_out_non_youth = total_filtered_out,
             complete,
             "fetch complete"
         );
-        Ok(SourceFetch::filtered(records, collected, complete))
+        Ok(SourceFetch::unfiltered(records, complete))
     }
 }
 
@@ -195,6 +163,26 @@ impl LocalWelfareResponse {
 #[cfg(test)]
 mod response_tests {
     use super::*;
+
+    #[test]
+    fn every_welfare_row_is_collected_regardless_of_life_stage() {
+        let xml = r#"<wantedList><resultCode>0</resultCode><totalCount>4</totalCount>
+          <servList><servId>A</servId><servNm>전입대학생 지원</servNm></servList>
+          <servList><servId>B</servId><servNm>청년 자격증 시험 응시료 지원</servNm><lifeNmArray>중장년</lifeNmArray></servList>
+          <servList><servId>C</servId><servNm>노인 돌봄</servNm><lifeNmArray>노년</lifeNmArray></servList>
+          <servList><servId>D</servId><servNm>취업 지원</servNm><lifeNmArray>청년,중장년</lifeNmArray></servList>
+        </wantedList>"#;
+        let page: LocalWelfareResponse = quick_xml::de::from_str(xml).unwrap();
+        page.validate().unwrap();
+        let items = page.serv_list.unwrap();
+        let rows: Vec<_> = welfare_records("local_welfare", &items, item_payload).collect();
+        assert_eq!(rows.len() as u64, page.total_count);
+        assert_eq!(rows[0].source_id, "local_welfare_A");
+        assert!(rows[0].payload["lifeNmArray"].is_null());
+        assert_eq!(rows[1].payload["lifeNmArray"], "중장년");
+        assert_eq!(rows[2].payload["lifeNmArray"], "노년");
+        assert_eq!(rows[3].payload["lifeNmArray"], "청년,중장년");
+    }
 
     /// Audit M10: a list field the struct does not name is kept in the
     /// stored payload; an item without new fields keeps its payload.
@@ -380,43 +368,6 @@ fn infer_local_welfare_type(
     }
 }
 
-// ── Youth (청년) filter ───────────────────────────────────────────────────────
-//
-// 지자체 복지서비스는 노인 대상 복지 비중이 매우 높다 (2026-07 표본 4,600건
-// 중 lifeNmArray가 "청년"을 포함한 건 1,202건 = 26.1%). 필터 없이는 추천 풀
-// 대부분이 비청년(특히 노년) 복지로 채워진다.
-//
-// Primary signal: `lifeNmArray` (생애주기). Present on 3,205/4,600 표본
-// records (~70%).
-//
-// Fallback: 1,395/4,600 표본 records have no `lifeNmArray` tag at all.
-// Manually checked 2026-07 — 10/1,395 of those DO mention "청년" in
-// servNm/trgterIndvdlNmArray/intrsThemaNmArray/servDgst (e.g. "청년 시험응시료
-// 지원사업", "으뜸관악 청년통장") despite lacking the life-stage tag, so
-// (unlike national_welfare where the equivalent fallback measured 0/153) this
-// keyword fallback is an active, evidence-backed path here — dropping it
-// would silently discard real youth programs that the API forgot to tag.
-fn is_youth_local_welfare(item: &LocalWelfareItem) -> bool {
-    if life_stage_includes_youth(item.life_nm_array.as_deref()) {
-        return true;
-    }
-
-    // Only fall back to keyword matching when lifeNmArray is entirely absent
-    // (not merely present-but-not-containing-청년).
-    if item.life_nm_array.is_none() {
-        let combined = format!(
-            "{} {} {} {}",
-            item.serv_nm.as_deref().unwrap_or(""),
-            item.trgter_indvdl_nm_array.as_deref().unwrap_or(""),
-            item.intrs_thema_nm_array.as_deref().unwrap_or(""),
-            item.serv_dgst.as_deref().unwrap_or(""),
-        );
-        return combined.contains("청년");
-    }
-
-    false
-}
-
 #[cfg(test)]
 mod district_tests {
     use super::*;
@@ -533,93 +484,5 @@ mod district_tests {
                 "{sgg}"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod youth_filter_tests {
-    use super::*;
-
-    fn item(
-        life_nm_array: Option<&str>,
-        serv_nm: Option<&str>,
-        trgter: Option<&str>,
-        thema: Option<&str>,
-        dgst: Option<&str>,
-    ) -> LocalWelfareItem {
-        LocalWelfareItem {
-            serv_id: Some("WLF00000001".into()),
-            serv_nm: serv_nm.map(String::from),
-            serv_dgst: dgst.map(String::from),
-            biz_chr_dept_nm: None,
-            ctpv_nm: None,
-            sgg_nm: None,
-            srv_pvsn_nm: None,
-            sprt_cyc_nm: None,
-            aply_mtd_nm: None,
-            intrs_thema_nm_array: thema.map(String::from),
-            trgter_indvdl_nm_array: trgter.map(String::from),
-            life_nm_array: life_nm_array.map(String::from),
-            serv_dtl_link: None,
-            inq_num: None,
-            last_mod_ymd: None,
-            extra: Default::default(),
-        }
-    }
-
-    #[test]
-    fn life_nm_array_with_youth_passes() {
-        let it = item(Some("청년"), None, None, None, None);
-        assert!(is_youth_local_welfare(&it));
-    }
-
-    #[test]
-    fn life_nm_array_with_youth_among_others_passes() {
-        let it = item(Some("중장년, 노년, 청년"), None, None, None, None);
-        assert!(is_youth_local_welfare(&it));
-    }
-
-    #[test]
-    fn life_nm_array_elderly_only_is_excluded() {
-        let it = item(
-            Some("노년"),
-            Some("무주추모의집 운영"),
-            Some("장애인"),
-            Some("안전·위기"),
-            None,
-        );
-        assert!(!is_youth_local_welfare(&it));
-    }
-
-    #[test]
-    fn missing_life_nm_array_falls_back_to_keyword_and_passes() {
-        // Mirrors the real 2026-07 sample: "청년 시험응시료 지원사업" has no
-        // lifeNmArray tag but clearly targets youth.
-        let it = item(None, Some("청년 시험응시료 지원사업"), None, None, None);
-        assert!(is_youth_local_welfare(&it));
-    }
-
-    #[test]
-    fn missing_life_nm_array_falls_back_to_keyword_and_excludes() {
-        let it = item(
-            None,
-            Some("무주군 결식아동 지원사업"),
-            Some("아동"),
-            None,
-            None,
-        );
-        assert!(!is_youth_local_welfare(&it));
-    }
-
-    #[test]
-    fn present_but_non_youth_life_nm_array_does_not_use_keyword_fallback() {
-        let it = item(
-            Some("노년"),
-            Some("노인 돌봄 서비스"),
-            None,
-            None,
-            Some("청년 자녀가 신청을 대행할 수 있습니다"),
-        );
-        assert!(!is_youth_local_welfare(&it));
     }
 }

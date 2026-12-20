@@ -87,7 +87,11 @@ pub async fn send(request: RequestBuilder, source: &'static str) -> Result<Respo
             Ok(response) if response.status().is_success() => return Ok(response),
             Ok(response) => {
                 let status = response.status();
-                if attempt < MAX_ATTEMPTS && should_retry_status(status) {
+                // A 복지로 429 normally lasts for the quota window. Repeating
+                // the same key in a fraction of a second consumes more calls.
+                let limited = status == StatusCode::TOO_MANY_REQUESTS
+                    && matches!(source, "national_welfare" | "local_welfare");
+                if !limited && attempt < MAX_ATTEMPTS && should_retry_status(status) {
                     let delay = retry_delay(&response, attempt);
                     tracing::warn!(
                         source,

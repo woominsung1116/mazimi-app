@@ -666,7 +666,10 @@ fn build_app_with_options(
             "/api/v1/admin/surveys/{id}/report",
             get(routes::surveys::report),
         )
-        .route("/api/v1/admin/sync", post(routes::admin::trigger_sync))
+        .route(
+            "/api/v1/admin/sync",
+            get(routes::admin::sync_status).post(routes::admin::trigger_sync),
+        )
         // Inside auth_middleware, so the caller is already known.
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

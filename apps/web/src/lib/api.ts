@@ -935,6 +935,17 @@ export interface ProgramMaintenanceResponse {
   source_reviews: { total: number; items: SourceReviewItem[] };
 }
 
+export interface CollectionStatus {
+  name: string;
+  status: string;
+  last_success_at: string | null;
+  seen: number | null;
+  kept: number | null;
+  current: number | null;
+  dataset_date: string | null;
+  can_request: boolean;
+}
+
 export interface AdminQueueResponse<T> {
   total: number;
   limit: number;
@@ -1178,8 +1189,9 @@ export const adminApi = {
   getBehavior: (params: { from: string; to: string; cohort: "signup" | "app_open" }) =>
     authRequest<BehaviorSummary>(`/api/v1/admin/behavior?${new URLSearchParams(params)}`),
 
+  syncStatus: () => authRequest<{ sources: CollectionStatus[] }>("/api/v1/admin/sync"),
   triggerSync: () =>
-    authRequest<{ status: string; message: string }>("/api/v1/admin/sync", {
+    authRequest<{ status: string; message: string; queued: number }>("/api/v1/admin/sync", {
       method: "POST",
     }),
 

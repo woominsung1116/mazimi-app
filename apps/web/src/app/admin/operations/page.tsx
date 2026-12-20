@@ -249,7 +249,7 @@ export default function OperationsPage() {
                 {(job.details.error || job.details.reason) ? <p className="mt-1 text-xs text-red-700">{String(job.details.error || job.details.reason)}</p> : null}
               </div>
               <span className={job.stale || job.status === "failed" || job.status === "disabled" || job.status === "degraded" ? "text-amber-700" : "text-green-700"}>
-                {({ success: "완료", running: "진행 중", failed: "실패 · 자동 재시도", disabled: "키 또는 권한 설정 필요", degraded: "완료 · 결과 이상(공고 급감·전부 마감)", pending: "대기" } as Record<string,string>)[job.status] ?? job.status}{job.stale ? " · 26시간 내 성공 없음" : ""}
+                {({ success: "완료", running: "진행 중", failed: "실패 · 자동 재시도", disabled: "키 또는 권한 설정 필요", degraded: "완료 · 결과 이상(공고 급감·전부 마감)", pending: "대기", requested: "요청 대기" } as Record<string,string>)[job.status] ?? job.status}{job.stale ? " · 26시간 내 성공 없음" : ""}
               </span>
             </div>)}
           </div>
