@@ -3230,6 +3230,144 @@ async fn admin_list_programs_returns_list() {
 }
 
 #[tokio::test]
+async fn admin_program_search_precedes_pagination_and_excludes_raw_fields_in_compact_mode() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let (_, token) = create_test_admin(&base).await;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let marker = format!("batch-{}", Uuid::new_v4());
+    let ids:Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO programs(title,source_type,source_id,provider_name,program_type,program_status,is_active,created_at)
+         SELECT $1::text || '-' || n::text, 'manual', $1 || '-id-' || n::text,
+                CASE WHEN n=1 THEN $1 || '_기관%' ELSE $1 || 'X기관Y' END,
+                CASE WHEN n=1 THEN 'scholarship' ELSE 'policy' END,
+                'active', n<>1, '2001-01-01'::timestamptz
+           FROM generate_series(1,104) n RETURNING id"
+    ).bind(&marker).fetch_all(&pool).await.unwrap();
+    let client = Client::new();
+    let list = |params: &[(&str, &str)]| {
+        client
+            .get(format!("{base}/api/v1/admin/programs"))
+            .bearer_auth(&token)
+            .query(params)
+    };
+    let first: Value = list(&[("q", &marker), ("compact", "true"), ("limit", "200")])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rest: Value = list(&[("q", &marker), ("compact", "true"), ("offset", "100")])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first["total"], 104);
+    assert_eq!(first["items"].as_array().unwrap().len(), 100);
+    assert_eq!(rest["items"].as_array().unwrap().len(), 4);
+    let all = first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(rest["items"].as_array().unwrap())
+        .map(|p| p["id"].as_str().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(all.len(), 104);
+    assert!(first["items"][0].get("raw_payload").is_none());
+    let find: Value = list(&[
+        ("q", &format!("  {}_기관%  ", marker.to_ascii_uppercase())),
+        ("compact", "true"),
+        ("source_type", "manual"),
+        ("program_type", "scholarship"),
+        ("is_active", "false"),
+    ])
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(find["total"], 1);
+    assert_eq!(find["items"][0]["title"], format!("{marker}-1"));
+    let other: Value = list(&[
+        ("q", &marker),
+        ("source_type", "local_welfare"),
+        ("compact", "true"),
+    ])
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(other["total"], 0);
+    assert_eq!(other["items"], json!([]));
+    let legacy: Value = list(&[("q", &format!("{marker}-id-104"))])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(legacy["total"], 1);
+    assert_eq!(legacy["items"][0]["source_id"], format!("{marker}-id-104"));
+    let beyond: Value = list(&[
+        ("q", &marker),
+        ("compact", "true"),
+        ("is_active", "true"),
+        ("offset", "999"),
+    ])
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(beyond["total"], 103);
+    assert_eq!(beyond["items"], json!([]));
+    assert_eq!(
+        list(&[("q", &"가".repeat(161))])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        list(&[("program_type", "bad-key")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    sqlx::query("DELETE FROM programs WHERE id=ANY($1)")
+        .bind(&ids)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn admin_get_program_shows_hidden_listing_in_public_detail_shape() {
     let base = start_test_server().await;
     let client = Client::new();

@@ -162,6 +162,47 @@ try {
   assert.equal(await page.getByText("대기 중", { exact: true }).count(), 3);
   assert.equal(await page.getByText(/원본 1,944|자료 기준일|공개 10건/).count(), 0);
   results.push("Admin coverage flags skipped and duplicate IDs. A new queued attempt has no stale counters.");
+  const delayed = deferred(), release = deferred(), sent = [];
+  await page.route(base + "/bff/api/v1/admin/programs?*", async route => {
+    const request = route.request();
+    assert.equal(request.method(), "GET");
+    const p = new URL(request.url()).searchParams;
+    sent.push(Object.fromEntries(p));
+    const q = p.get("q"), offset = Number(p.get("offset"));
+    if (q === "이전") { delayed.resolve(); await release.promise; }
+    const item = {
+      id: String(offset + 1), title: q || (offset ? "다음 페이지" : "복지로 장학금"),
+      program_type: "scholarship", source_type: "local_welfare",
+      is_active: true, provider_name: "부산광역시", regions: ["busan"],
+    };
+    try {
+      await route.fulfill({ json: { offset, limit: 25, total: q ? 1 : 4001, items: [item] } });
+    } catch (error) {
+      if (q !== "이전") throw error;
+    }
+  });
+  await page.getByRole("link", { name: "복지로 · 지자체" }).click();
+  await page.getByText("복지로 장학금", { exact: true }).waitFor();
+  assert.equal(sent.at(-1).source_type, "local_welfare");
+  assert.equal(sent.at(-1).compact, "true");
+  await page.getByRole("button", { name: "다음", exact: true }).click();
+  await page.getByText("다음 페이지", { exact: true }).waitFor();
+  assert.equal(sent.at(-1).offset, "25");
+  await page.getByLabel("활성 상태").selectOption("false");
+  await page.getByText("복지로 장학금", { exact: true }).waitFor();
+  assert.equal(sent.at(-1).offset, "0");
+  assert.equal(sent.at(-1).is_active, "false");
+  const query = page.getByRole("searchbox", { name: "프로그램 검색" });
+  await query.fill("이전"); await delayed.promise;
+  await query.fill("기관 %");
+  await page.getByText("기관 %", { exact: true }).waitFor();
+  release.resolve();
+  await query.pressSequentially("abc", { delay: 10 });
+  await page.getByText("기관 %abc", { exact: true }).waitFor();
+  assert.equal(sent.at(-1).q, "기관 %abc");
+  assert.equal(await page.getByText("이전", { exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  results.push("Agency links, filters, pagination and Korean searches operate on the full admin catalogue. Old results cannot replace new ones.");
   assert.deepEqual(failures, []);
   console.log(JSON.stringify({ checked_at: new Date().toISOString(), scope: "Next apps/web only; isolated HTTP fixtures; no production writes", results, errors: failures }, null, 2));
 } finally {

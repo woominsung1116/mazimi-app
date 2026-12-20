@@ -198,6 +198,12 @@ pub async fn sync_status(
 pub struct Pagination {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    pub q: Option<String>,
+    pub program_type: Option<String>,
+    pub is_active: Option<bool>,
+    pub source_type: Option<String>,
+    #[serde(default)]
+    pub compact: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -290,14 +296,67 @@ pub async fn list_admin_programs(
     let limit = pagination.limit.unwrap_or(50).clamp(1, 100);
     let offset = pagination.offset.unwrap_or(0).max(0);
 
-    let total: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM programs")
+    let q = pagination
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    if q.is_some_and(|q| q.chars().count() > 160 || q.contains('\0')) {
+        return Err(bad_request("Invalid program query"));
+    }
+    let kind = pagination
+        .program_type
+        .map(validate_program_type)
+        .transpose()?;
+    let source = validate_optional_plain_text(pagination.source_type, "source_type", 100)?;
+
+    // Match the whole administrative catalogue before paginating. strpos
+    // treats '%' and '_' as text. A stable id breaks ties in batch imports.
+    const FILTER: &str = "FROM programs
+        WHERE ($1::text IS NULL OR strpos(lower(title),lower($1)) > 0
+            OR strpos(lower(provider_name),lower($1)) > 0
+            OR strpos(lower(source_id),lower($1)) > 0)
+          AND ($2::text IS NULL OR program_type = $2)
+          AND ($3::bool IS NULL OR is_active = $3)
+          AND ($4::text IS NULL OR source_type = $4)";
+    // The web list needs a few columns and a matching count, even if the
+    // requested page is now empty. Do not transfer raw snapshots or rules.
+    if pagination.compact {
+        let body: Value = sqlx::query_scalar(&format!(
+            "WITH matched AS (SELECT id,created_at {FILTER}),
+             page AS (
+                SELECT id FROM matched ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6
+             ), cards AS (
+                SELECT p.id,p.title,p.provider_name,p.program_type,p.source_type,p.program_status,
+                       p.is_active,p.regions,p.deadline_at,p.application_end_at,p.benefit_valid_until,
+                       p.application_start_at,p.created_at
+                  FROM programs p INNER JOIN page ON page.id=p.id
+             )
+             SELECT jsonb_build_object('total',(SELECT count(*) FROM matched),
+                 'offset',$6::bigint,'limit',$5::bigint,
+                 'items',coalesce(jsonb_agg(cards ORDER BY created_at DESC,id DESC),'[]'::jsonb))
+             FROM cards"
+        )).bind(q).bind(&kind).bind(pagination.is_active).bind(&source)
+          .bind(limit).bind(offset).fetch_one(&pool).await.map_err(crate::errors::internal_error)?;
+        return Ok(Json(body));
+    }
+
+    // Keep the original full Program response for existing API clients.
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {FILTER}"))
+        .bind(q)
+        .bind(&kind)
+        .bind(pagination.is_active)
+        .bind(&source)
         .fetch_one(&pool)
         .await
         .map_err(crate::errors::internal_error)?;
-
-    let programs = sqlx::query_as::<_, Program>(
-        "SELECT * FROM programs ORDER BY created_at DESC LIMIT $1 OFFSET $2",
-    )
+    let programs = sqlx::query_as::<_, Program>(&format!(
+        "SELECT * {FILTER} ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6"
+    ))
+    .bind(q)
+    .bind(&kind)
+    .bind(pagination.is_active)
+    .bind(&source)
     .bind(limit)
     .bind(offset)
     .fetch_all(&pool)
@@ -305,7 +364,7 @@ pub async fn list_admin_programs(
     .map_err(crate::errors::internal_error)?;
 
     Ok(Json(json!({
-        "total": total.0,
+        "total": total,
         "limit": limit,
         "offset": offset,
         "items": programs

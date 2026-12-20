@@ -3,15 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { adminApi, type CollectionStatus } from "@/lib/api";
-
-const providers: Record<string, string> = {
-  "daily:youth": "온통청년",
-  "daily:government": "정부24",
-  "daily:scholarship": "한국장학재단",
-  "daily:national_welfare": "복지로 · 중앙부처",
-  "daily:local_welfare": "복지로 · 지자체",
-  "daily:brand_catalog": "공정거래위원회",
-};
+import { listSources } from "../sourceLabels";
 
 const labels: Record<string, string> = {
   pending: "수집 전", requested: "대기 중", running: "수집 중",
@@ -34,6 +26,7 @@ function inProgress(row: CollectionStatus) {
 }
 
 function SourceRow({ source }: { source: CollectionStatus }) {
+  const provider = listSources.find(item => "job" in item && item.job === source.name);
   const date = datasetDate(source.dataset_date);
   const missing = Math.max(0, (source.seen ?? 0) - (source.kept ?? 0));
   const duplicate = source.duplicate_ids ?? 0;
@@ -46,7 +39,14 @@ function SourceRow({ source }: { source: CollectionStatus }) {
   return (
     <li className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-2 py-4">
       <div>
-        <h2 className="font-semibold text-gray-900">{providers[source.name] || "기타 기관"}</h2>
+        <h2 className="font-semibold text-gray-900">
+          {provider ? (
+            <Link className="inline-flex items-center gap-1 hover:text-emerald-800 hover:underline"
+              href={"/admin/programs?source=" + provider.key} prefetch={false}>
+              {provider.label}<span aria-hidden="true" className="text-gray-400">›</span>
+            </Link>
+          ) : source.name === "daily:brand_catalog" ? "공정거래위원회" : "기타 기관"}
+        </h2>
         <p className="mt-1 text-xs text-gray-500">
           {source.last_success_at ? "최근 완료 " + clock.format(new Date(source.last_success_at)) : "완료 기록 없음"}
         </p>

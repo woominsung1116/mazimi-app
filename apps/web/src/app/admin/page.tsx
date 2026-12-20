@@ -2,12 +2,12 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { adminApi, AdminStats, AdminProgram } from "@/lib/api";
+import { adminApi, AdminStats, AdminProgramRow } from "@/lib/api";
 import { programTypeLabel } from "@/lib/displayLabels";
 
 export default function AdminDashboard() {
   const [stats, setStats] = useState<AdminStats | null>(null);
-  const [recentPrograms, setRecentPrograms] = useState<AdminProgram[]>([]);
+  const [recentPrograms, setRecentPrograms] = useState<AdminProgramRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
