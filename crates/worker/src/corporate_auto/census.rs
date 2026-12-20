@@ -537,10 +537,12 @@ async fn load(pool: &PgPool) -> Result<(Vec<DomainRow>, Vec<UrlRow>)> {
          SELECT c.domain_id, c.id, c.url, NULL, NULL, NULL, NULL, NULL
          FROM benefit_source_candidates c
          WHERE c.status <> 'rejected'
+           AND {collect}
            AND NOT {hub}
            AND NOT EXISTS (SELECT 1 FROM program_source_monitors m
                            WHERE m.candidate_id = c.id AND m.verification_state <> 'retired')
          ORDER BY 1, 4 NULLS LAST, 2",
+        collect = crate::candidate_quality::collection_sql("c"),
         hub = policy::hub_owned("c")
     ))
     .fetch_all(pool)

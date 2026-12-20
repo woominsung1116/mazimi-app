@@ -203,6 +203,60 @@ try {
   assert.equal(await page.getByText("이전", { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   results.push("Agency links, filters, pagination and Korean searches operate on the full admin catalogue. Old results cannot replace new ones.");
+  const pendingDetail = deferred(), letDetailRespond = deferred(), confirm = deferred();
+  const touched = [];
+  let completed = false;
+  const blocked = { id: "hold", status: "change_review", title: "대학생 수강료 할인", program_ids: ["active-hold"], domain: "brand.example", review_at: "2026-12-19T10:00:00Z" };
+  const recent = { id: "new", status: "review", title: "토익 강의 무료 이용", program_ids: [], domain: "youth.example", review_at: "2026-12-20T09:00:00Z" };
+  await page.route(base + "/bff/api/v1/admin/source-review-queue?*", route => {
+    const p = new URL(route.request().url()).searchParams;
+    const key = p.get("status"), index = Number(p.get("page"));
+    assert.equal(p.get("per_page"), "30");
+    const counts = { all: completed ? 1 : 31, review: 1, change_review: completed ? 0 : 30, verification_due: 0, unreachable_review: 0 };
+    const items = counts[key] === 0 ? [] : [key === "review" || index === 2 || completed ? recent : blocked];
+    return route.fulfill({ json: { items, counts, total: counts[key], per_page: 30, page: index, has_next: index === 1 && counts[key] > 30 } });
+  });
+  await page.route(base + "/bff/api/v1/admin/benefit-candidates/*", async route => {
+    const id = new URL(route.request().url()).pathname.split("/").pop();
+    touched.push(id);
+    if (id === "hold" && touched.length === 1) { pendingDetail.resolve(); await letDetailRespond.promise; }
+    const row = id === "hold" ? blocked : recent;
+    const detail = {
+      ...row, page_title: row.title, url: "https://" + row.domain, organization_name: "공식 제공처",
+      status: id === "hold" ? "approved" : "review", monitored_programs: id === "hold" ? [
+        { program_id: "active-hold", title: "대학생 수강료 할인", verification_state: "change_detected" },
+        { program_id: "retired", title: "종료된 다른 혜택", verification_state: "retired" },
+      ] : [],
+    };
+    try { await route.fulfill({ json: detail }); } catch (e) { if (id !== "hold") throw e; }
+  });
+  await page.route(base + "/bff/api/v1/admin/programs/active-hold/source-verification", route => {
+    assert.equal(route.request().method(), "PUT");
+    assert.deepEqual(route.request().postDataJSON(), { candidate_id: "hold", resolution: "confirmed_unchanged", note: "공식 공고 대조" });
+    completed = true;
+    confirm.resolve();
+    return route.fulfill({ json: { is_active: true, candidate_status: "approved" } });
+  });
+  await page.goto(base + "/admin/sources");
+  await pendingDetail.promise;
+  await page.getByRole("button", { name: "전체 31", exact: true }).waitFor();
+  await page.getByRole("button", { name: "다음", exact: true }).click();
+  await page.getByText("신규 혜택 검수", { exact: true }).waitFor();
+  letDetailRespond.resolve();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.equal(await page.getByRole("checkbox", { name: /검수 완료 즉시 게시/ }).isChecked(), false);
+  await page.getByRole("button", { name: "접속 실패 0" }).click();
+  await page.getByText("검토할 출처가 없습니다.").waitFor();
+  assert.equal(await page.getByText("신규 혜택 검수").count(), 0);
+  await page.getByRole("button", { name: "내용 변경 30" }).click();
+  await page.getByText("검토 근거 메모", { exact: true }).waitFor();
+  assert.equal(await page.getByText("종료된 다른 혜택").count(), 0);
+  await page.getByPlaceholder(/공식 페이지에서 확인한 내용/).fill("공식 공고 대조");
+  await page.getByRole("button", { name: "변경 없음 확인", exact: true }).click();
+  await confirm.promise;
+  await page.getByText("검토할 출처가 없습니다.").waitFor();
+  assert.deepEqual(touched, ["hold", "new", "hold"]);
+  results.push("Only the selected review is shown. Paging, empty filters and independent review of an already-approved source all work.");
   assert.deepEqual(failures, []);
   console.log(JSON.stringify({ checked_at: new Date().toISOString(), scope: "Next apps/web only; isolated HTTP fixtures; no production writes", results, errors: failures }, null, 2));
 } finally {

@@ -1487,6 +1487,13 @@ fn has_past_end_at(text: &str, clock: &Clock) -> bool {
         })
 }
 
+/// Only the new listing's own headline is evaluated. Unrelated dates or
+/// end notices in the page footer are not a reason to discard other offers.
+pub(crate) fn listing_ended(title: &str, today: NaiveDate) -> bool {
+    matches!(text_ending(title), Some(Ending::Past | Ending::Stated))
+        || has_past_end_at(title, &Clock::at(today))
+}
+
 /// An end date before `today` (start of day, first seen today).
 #[cfg(test)]
 fn has_past_end_date(text: &str, today: NaiveDate) -> bool {

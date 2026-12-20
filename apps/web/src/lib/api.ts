@@ -932,7 +932,7 @@ export interface ProgramMaintenanceResponse {
   expired: { total: number; items: ProgramLifecycleItem[] };
   expiring: { total: number; items: ProgramLifecycleItem[] };
   duplicates: { total: number; items: DuplicateProgramGroup[] };
-  source_reviews: { total: number; items: SourceReviewItem[] };
+  source_reviews: { total: number; source_count?: number; items: SourceReviewItem[] };
 }
 
 export interface CollectionStatus {
@@ -1022,6 +1022,24 @@ export interface SourceCandidateDetail extends SourceCandidateListItem {
   http_status: number | null;
   fetched_bytes: number | null;
   content_hash: string | null;
+}
+
+export type ReviewQueueStatus = "review" | "change_review" | "unreachable_review" | "verification_due";
+export interface ReviewQueueItem {
+  id: string;
+  domain: string;
+  title: string;
+  status: ReviewQueueStatus;
+  review_at: string;
+  program_ids: string[];
+}
+export interface ReviewQueueResponse {
+  items: ReviewQueueItem[];
+  counts: Record<ReviewQueueStatus | "all", number>;
+  total: number;
+  page: number;
+  per_page: number;
+  has_next: boolean;
 }
 
 export interface SourceCandidateListResponse {
@@ -1243,6 +1261,12 @@ export const adminApi = {
       { method: "POST" }
     ),
 
+  reviewQueue: (status: ReviewQueueStatus | "all", page: number, signal: AbortSignal) =>
+    authRequest<ReviewQueueResponse>(
+      `/api/v1/admin/source-review-queue?status=${status}&page=${page}&per_page=30`,
+      { signal }
+    ),
+
   listSourceCandidates: (params?: {
     status?: SourceCandidateStatus;
     page?: number;
@@ -1260,9 +1284,9 @@ export const adminApi = {
     );
   },
 
-  getSourceCandidate: (id: string): Promise<SourceCandidateDetail> =>
+  getSourceCandidate: (id: string, signal?: AbortSignal): Promise<SourceCandidateDetail> =>
     authRequest<SourceCandidateDetail>(
-      `/api/v1/admin/benefit-candidates/${id}`
+      `/api/v1/admin/benefit-candidates/${id}`, { signal }
     ),
 
   reviewSourceCandidate: (

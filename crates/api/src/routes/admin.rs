@@ -898,12 +898,10 @@ pub async fn get_stats(
     .fetch_one(&pool)
     .await
     .map_err(crate::errors::internal_error)?;
-    let source_reviews_pending = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM program_source_holds WHERE resolved_at IS NULL",
-    )
-    .fetch_one(&pool)
-    .await
-    .map_err(crate::errors::internal_error)?;
+    let source_reviews_pending = super::source_queue::pending(&pool)
+        .await
+        .map_err(crate::errors::internal_error)?
+        .len();
     let overdue_source_monitors = sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM program_source_monitors
          WHERE verification_state = 'current' AND review_due_at <= now()",

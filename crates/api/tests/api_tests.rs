@@ -7897,3 +7897,119 @@ async fn user_documents_drop_keeps_rows_and_is_idempotent() {
     assert!(!exists().await, "an empty table is dropped");
     sqlx::raw_sql(migration).execute(&pool).await.unwrap();
 }
+
+#[tokio::test]
+async fn source_queue_filters_before_paging_and_keeps_approved_holds() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let client = Client::new();
+    let (_, admin) = create_test_admin(&base).await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let domain = format!("queue-{}.example.com", Uuid::new_v4().simple());
+    let url = format!("https://{domain}/");
+    let d = insert_manual_review_domain(&pool, &domain, &url).await;
+    let (pid, cid) = insert_monitored_program(&pool, d, &url, None, 1, 7).await;
+    let queue_url = format!("{base}/api/v1/admin/source-review-queue");
+    assert_eq!(client.get(&queue_url).send().await.unwrap().status(), 401);
+    let get = |query: &str| {
+        client
+            .get(format!("{queue_url}?{query}"))
+            .bearer_auth(&admin)
+    };
+    assert_eq!(get("status=approved").send().await.unwrap().status(), 400);
+    assert_eq!(get("page=0").send().await.unwrap().status(), 400);
+    let initial: Value = get("status=review")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let initial_total = initial["total"].as_i64().unwrap();
+    // Old search URLs sort above the one actual older lead if filtering
+    // is done on the first page in the browser. Also exclude a current
+    // store notice and the fresh title of an ended campaign.
+    let mut ids = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO benefit_source_candidates
+            (domain_id,url,canonical_url,discovered_via,status,candidate_kind,page_title,
+             discovered_at,last_discovered_at,last_checked_at,http_status)
+         SELECT $1,$2||n,$2||n,'search_api','review','detail',
+            CASE WHEN n=101 THEN '공차 선릉점 오픈'
+                 WHEN n=102 THEN '할인 이벤트 2020.01.01 ~ 2020.02.01'
+                 WHEN n=103 THEN '토익 준비 무료 강좌'
+                 WHEN n=104 THEN '기사시험 교재 할인' END,
+            now()-CASE WHEN n<101 OR n=104 THEN interval '50 days' ELSE interval '3 days' END,
+            now(),now(),404
+         FROM generate_series(1,104) AS n RETURNING id",
+    )
+    .bind(d)
+    .bind(&url)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE benefit_source_candidates SET last_successful_check_at=now(),http_status=200
+                 WHERE domain_id=$1 AND page_title='기사시험 교재 할인'",
+    )
+    .bind(d)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE program_source_monitors SET verification_state='change_detected' WHERE candidate_id=$1")
+        .bind(cid).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO program_source_holds(program_id,candidate_id,hold_reason,previous_is_active,previous_program_status)
+                 VALUES ($1,$2,'content_changed',true,'active')")
+        .bind(pid).bind(cid).execute(&pool).await.unwrap();
+    let current: Value = get("status=review&per_page=1")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(current["total"], initial_total + 2, "{current}");
+    assert_eq!(current["items"].as_array().unwrap().len(), 1);
+    assert_eq!(current["has_next"], true);
+    assert_eq!(current["items"][0]["title"], "기사시험 교재 할인");
+    assert!(current["items"][0].get("url").is_none());
+    let holds: Value = get("status=change_review&per_page=100")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let item = holds["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == cid.to_string())
+        .unwrap();
+    assert_eq!(item["program_ids"], json!([pid]));
+    assert_eq!(item["title"], "모니터 픽스처 혜택");
+    assert_eq!(current["counts"], holds["counts"]);
+    // A programme's real deadline, unlike its review due date, ends its
+    // review work. A read must never mutate the programme or the hold.
+    sqlx::query("UPDATE programs SET deadline_at=now()-interval '1 day' WHERE id=$1")
+        .bind(pid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after: Value = get("status=change_review&per_page=100")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after["total"].as_i64().unwrap() + 1, holds["total"]);
+    assert_eq!(candidate_state(&pool, cid).await.0, "approved");
+    let retained:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM program_source_holds WHERE program_id=$1 AND resolved_at IS NULL)").bind(pid).fetch_one(&pool).await.unwrap();
+    assert!(retained);
+    ids.push(cid);
+    cleanup_monitored_fixture(&pool, &[pid], &ids, d).await;
+}

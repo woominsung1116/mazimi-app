@@ -601,6 +601,10 @@ fn build_app_with_options(
             post(routes::discovery::preflight_source_domain_robots),
         )
         .route(
+            "/api/v1/admin/source-review-queue",
+            get(routes::source_queue::list),
+        )
+        .route(
             "/api/v1/admin/benefit-candidates",
             get(routes::discovery::list_candidates).post(routes::discovery::queue_candidate),
         )

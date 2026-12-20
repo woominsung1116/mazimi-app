@@ -30,6 +30,7 @@ pub mod profile;
 pub mod programs;
 pub mod push;
 pub mod recommend;
+pub mod source_queue;
 pub mod stack_check;
 pub mod state;
 pub mod surveys;

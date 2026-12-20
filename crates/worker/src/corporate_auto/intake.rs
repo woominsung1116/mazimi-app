@@ -908,6 +908,7 @@ fn sources_from_sql() -> String {
            AND (dr.id IS NULL OR (COALESCE(pdr.kind, dr.kind) = ANY($2) AND dr.state = 'active'))
            AND NOT EXISTS (SELECT 1 FROM corporate_doors hub WHERE hub.candidate_id = c.id AND hub.kind = 'hub_rows')
            AND c.status <> 'rejected'
+           AND {collect}
            AND ($1::uuid[] IS NULL OR c.id = ANY($1))
            AND (s.candidate_id IS NULL OR s.next_attempt_at <= now() - make_interval(secs => $3))
            AND (
@@ -931,6 +932,7 @@ fn sources_from_sql() -> String {
            )",
         eligible = policy::ELIGIBLE_DOMAIN_SQL,
         policy = policy::DOMAIN_POLICY_SQL,
+        collect = crate::candidate_quality::collection_sql("c"),
         held = HELD_FOR_REREADING_SQL,
     )
 }
@@ -2076,6 +2078,9 @@ pub fn same_host_links(html: &str, page: &Url) -> Vec<Url> {
             continue;
         }
         let text = anchor.text().collect::<String>();
+        if crate::candidate_quality::skip_title(&text, crate::candidate_quality::today()) {
+            continue;
+        }
         let offer_words = bootstrap::audience_codes(&text)
             .iter()
             .any(|code| STUDENT_YOUTH.contains(code));
@@ -2241,6 +2246,7 @@ pub(crate) async fn discover_with(
                  WHERE c2.domain_id = d.id GROUP BY cb.brand_id ORDER BY count(*) DESC, cb.brand_id LIMIT 1) AS brand_id,
                 ARRAY(SELECT c3.url FROM benefit_source_candidates c3
                       WHERE c3.domain_id = d.id AND c3.status <> 'rejected' AND NOT {hub}
+                        AND {collect}
                       ORDER BY c3.discovered_at, c3.id LIMIT 3) AS seeds,
                 ARRAY(SELECT c4.url FROM benefit_source_candidates c4 WHERE c4.domain_id = d.id) AS known,
                 ARRAY(SELECT hd.entry_url FROM corporate_doors hd
@@ -2256,6 +2262,7 @@ pub(crate) async fn discover_with(
          LIMIT $2",
         eligible = policy::ELIGIBLE_DOMAIN_SQL,
         hub = policy::hub_owned("c3"),
+        collect = crate::candidate_quality::collection_sql("c3"),
     ))
     .bind(only)
     .bind(DISCOVERY_DOMAINS_PER_RUN)
@@ -2329,6 +2336,10 @@ pub(crate) async fn discover_with(
         let mut tx = pool.begin().await?;
         let mut queued = 0;
         for page in &found {
+            if crate::candidate_quality::skip_title(&page.signal, crate::candidate_quality::today())
+            {
+                continue;
+            }
             let canonical = mazimi_core::source_policy::canonicalize_public_https_url(&page.url)
                 .map(|c| c.canonical_url)
                 .unwrap_or_else(|_| page.url.clone());
