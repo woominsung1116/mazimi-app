@@ -1,8 +1,29 @@
 # 마지미 테스트와 앱스토어 준비 상태
 
-2026-09-27 확인. **Windows 웹 테스트는 가능하며, App Store 정식 출시 준비가 모두 끝난 상태는 아닙니다.**
+## 2026년 12월 20일 확인
 
-## 지금 테스트
+| 대상 | 상태 |
+| --- | --- |
+| iOS 1.0.1 (14) | [TestFlight 내부 테스트](https://appstoreconnect.apple.com/apps/6819505468/testflight/ios) 진행 중 · [빌드](https://expo.dev/accounts/mazimi/projects/majimi/builds/419761f8-39bf-440c-a3d9-abf17fd3c70a) |
+| Android 1.0.1 (15) | [팀 설치용 APK](https://expo.dev/accounts/mazimi/projects/majimi/builds/4121420a-e794-4c10-91fd-d8231c5e5f98) 서명, 가상 기기 설치와 홈 로딩 확인 |
+| App Store | 심사 준비 중. 빌드 14, 지원 URL, 개인정보 처리방침 URL과 6.9형·6.5형 스크린샷 6장씩 연결 |
+| Google Play | 휴대전화 스크린샷 6장, 아이콘과 그래픽 준비. 기존 iOS 우선 출시 순서 유지 |
+| 웹 | [고객 지원](https://mazimi.168.138.36.235.sslip.io/support.html), [개인정보 처리방침](https://mazimi.168.138.36.235.sslip.io/privacy.html), [계정 삭제 안내](https://mazimi.168.138.36.235.sslip.io/delete-account.html) 공개 접근 확인 |
+
+[팀 설치 방법](mazimi-team-guide.md) · [스크린샷과 문안](design/store/ko-KR/) · [화면 점검과 수정](../tools/team-qa/)
+
+### 공개 전 확인 사항
+
+1. 실제 기기에서 소셜 로그인 후 복귀, 푸시, 서류 선택·보관·공유와 계정 삭제를 확인합니다.
+2. Apple 심사 연락처와 로그인 방법, 기존 6.1형 스크린샷 유지 여부와 앱 개인정보·연령 등급·콘텐츠 권리·수출 규정 응답을 확인합니다.
+3. 문의에 답변할 연락처, 운영자 정보, 데이터 접근 기록 보관과 설문 응답·즐겨찾기 정보의 고지 범위를 확인합니다.
+4. Play Console 계정과 권한, 서명된 정식 AAB, 데이터 보안과 [계정별 테스트 요건](https://support.google.com/googleplay/android-developer/answer/14151465?hl=ko)을 확인합니다.
+
+## 이전 기록
+
+아래 내용은 2026년 9월부터 12월 중순까지의 점검 이력입니다. 최신 설치 파일과 제출 상태는 위 표에서 확인할 수 있습니다.
+
+### 당시 테스트 방법
 
 - Windows Chrome/Edge: $MAZIMI_APP_URL
 - 같은 주소를 iPhone Safari/Android Chrome에서도 열 수 있습니다. 웹 테스트는 실제 네이티브 앱 테스트를 대체하지 않습니다.
@@ -10,28 +31,28 @@
 - 실제 신청처 열기는 외부 기관으로 이동합니다. 테스트할 때 접수 완료를 허위로 기록하거나 실제 기관에 시험 신청서를 보내지 않습니다.
 - 앱은 신청서를 대신 작성하거나 기관에 제출하지 않습니다. 2026-10-02에 기관 연결 제출(Google Forms 커넥터)과 "신청 자료 자동 준비" 화면을 제거했습니다. 이전 검증 기록(`audits/submission-*.json`, `audits/*application-kit*.json`)은 이력으로만 남습니다.
 
-## 현재 확인된 네이티브 설정
+### 이전 네이티브 설정
 
 - Expo SDK 54 / React Native 앱 구조, iOS bundle identifier `kr.mazimi.app`, Android package `kr.mazimi.app`.
 - `apps/mobile/eas.json`에 기기 테스트·preview·production 프로필이 있습니다.
 - 기기/preview/production 빌드는 현재 오라클 API 주소를 명시하고 `.env.local`의 localhost가 포함되지 않도록 설정했습니다.
 - 스토어 계정 상태(2026-12-08 확인).
   - App Store Connect에 마지미 앱(ascAppId `6819505468`)이 등록돼 있습니다. 역할은 우민성이 계정 소유자와 관리자, 박태정이 관리자, 이정서가 마케팅(마지미 앱만)입니다.
-  - TestFlight에서 쓸 수 있는 빌드는 11, 12, 13이고, Apple 로그인이 없는 빌드 2, 3, 5, 6, 7은 2026-12-11에 App Store Connect API로 만료시켰습니다. 2026-12-10에는 커밋 `3e3c74b7`로 만든 EAS production 빌드 1.0.1(빌드 12)을 EAS Submit으로 App Store Connect에 제출했습니다. 2026-12-18에는 커밋 `8c27181c`까지의 앱 코드로 EAS production 빌드 1.0.1(빌드 13, 빌드 ID `39a04d87`)을 만들어 EAS Submit으로 올렸습니다. 2026-12-13의 권한 축소와 개인정보 manifest 수정은 네이티브 설정이라 OTA로 보낼 수 없어서, 이 빌드부터 들어갑니다. 새 네이티브 모듈은 없어서 앱 버전은 1.0.1 그대로입니다. 빌드 13은 App Store Connect에서 처리를 마쳤고(VALID), 같은 날 App Store 버전 1.0.1에 연결했습니다. 심사에는 아직 제출하지 않았습니다. 빌드를 올리면 Apple이 "The uploaded build for 마지미 has one or more issues" 메일(ITMS-90725, SDK version issue)을 보냅니다. 이 메일은 업로드를 막지 않는 경고입니다. 지금 빌드는 iOS 26.0 SDK로 만들고, 2027년 4월부터는 iOS 27 SDK(Xcode 27) 이상으로 만든 빌드만 올리거나 심사에 낼 수 있습니다. 그 전에 EAS 빌드 이미지를 Xcode 27로 올리고, 필요하면 Expo SDK도 함께 올립니다. 같은 날 App Store Connect API(키 `A9QAZ8227Z`, `~/.appstoreconnect/private_keys/`)로 조회한 상태는 다음과 같습니다. iOS 앱 버전은 1.0.1이고 "제출 준비 중"이며, 출시 방식은 승인 후 자동 출시입니다. 한국어(ko) 제품 페이지에는 설명, 키워드, 프로모션 문구와 iPhone 6.1인치 스크린샷 7장이 있습니다. 심사 정보에는 심사 전용 Google 계정과 Google 로그인 안내 메모가 있습니다. 비어 있는 필수 항목은 Support URL, 개인정보처리방침 URL, 카테고리, 연령 등급 문답, 콘텐츠 권리 선언, 가격과 판매 국가, 심사 연락처(이름, 전화, 이메일)입니다. 앱의 기본 언어는 2026-12-18에 한국어(ko)로 바꾸고, 비어 있던 en-US 제품 페이지를 지워 한국어 페이지만 남겼습니다. 스크린샷은 6.1인치만 있어 제출에 필요한 6.9인치 또는 6.5인치 iPhone 크기가 없습니다. 앱 개인정보 라벨은 API로 조회되지 않아 콘솔에서 확인합니다. iPad는 지원하지 않습니다(`supportsTablet: false`).
+  - 12월 11일 당시 TestFlight에서 사용 가능했던 빌드는 11, 12, 13이고, Apple 로그인이 없는 빌드 2, 3, 5, 6, 7은 2026-12-11에 App Store Connect API로 만료시켰습니다. 2026-12-10에는 커밋 `3e3c74b7`로 만든 EAS production 빌드 1.0.1(빌드 12)을 EAS Submit으로 App Store Connect에 제출했습니다. 2026-12-18에는 커밋 `8c27181c`까지의 앱 코드로 EAS production 빌드 1.0.1(빌드 13, 빌드 ID `39a04d87`)을 만들어 EAS Submit으로 올렸습니다. 2026-12-13의 권한 축소와 개인정보 manifest 수정은 네이티브 설정이라 OTA로 보낼 수 없어서, 이 빌드부터 들어갑니다. 새 네이티브 모듈은 없어서 앱 버전은 1.0.1 그대로입니다. 빌드 13은 App Store Connect에서 처리를 마쳤고(VALID), 같은 날 App Store 버전 1.0.1에 연결했습니다. 심사에는 아직 제출하지 않았습니다. 빌드를 올리면 Apple이 "The uploaded build for 마지미 has one or more issues" 메일(ITMS-90725, SDK version issue)을 보냅니다. 이 메일은 업로드를 막지 않는 경고입니다. 지금 빌드는 iOS 26.0 SDK로 만들고, 2027년 4월부터는 iOS 27 SDK(Xcode 27) 이상으로 만든 빌드만 올리거나 심사에 낼 수 있습니다. 그 전에 EAS 빌드 이미지를 Xcode 27로 올리고, 필요하면 Expo SDK도 함께 올립니다. 같은 날 App Store Connect API(키 `A9QAZ8227Z`, `~/.appstoreconnect/private_keys/`)로 조회한 상태는 다음과 같습니다. iOS 앱 버전은 1.0.1이고 "제출 준비 중"이며, 출시 방식은 승인 후 자동 출시입니다. 한국어(ko) 제품 페이지에는 설명, 키워드, 프로모션 문구와 iPhone 6.1인치 스크린샷 7장이 있습니다. 심사 정보에는 심사 전용 Google 계정과 Google 로그인 안내 메모가 있습니다. 비어 있는 필수 항목은 Support URL, 개인정보처리방침 URL, 카테고리, 연령 등급 문답, 콘텐츠 권리 선언, 가격과 판매 국가, 심사 연락처(이름, 전화, 이메일)입니다. 앱의 기본 언어는 2026-12-18에 한국어(ko)로 바꾸고, 비어 있던 en-US 제품 페이지를 지워 한국어 페이지만 남겼습니다. 스크린샷은 6.1인치만 있어 제출에 필요한 6.9인치 또는 6.5인치 iPhone 크기가 없습니다. 앱 개인정보 라벨은 API로 조회되지 않아 콘솔에서 확인합니다. iPad는 지원하지 않습니다(`supportsTablet: false`).
   - Google Play Console에서 박태정 계정이 접근할 수 있는 개발자 계정은 "Taejeong Park" 개인 계정 하나이고, 마지미 앱은 아직 만들어지지 않았습니다. Android production AAB도 아직 빌드한 적이 없습니다. 개인 계정이라 비공개 테스트 요건(테스터 12명, 14일)이 적용되는 쪽으로 봅니다.
   - 이 개발자 계정에는 메디테이블 앱도 들어 있습니다. 이정서(2026-12-08)와 우민성(2026-12-09, 부산대 Google 계정)을 계정 관리자(전체 권한)로 초대했고, 각자 초대 메일을 수락하기 전까지 상태는 "초대 전송됨"입니다.
   - 출시는 App Store를 먼저 하고, Play 스토어 앱 생성과 비공개 테스트는 iOS 출시 뒤로 미룹니다(2026-12-08 결정).
 - iOS 시뮬레이터를 Windows에서 직접 실행하는 방식은 아닙니다. EAS 클라우드 빌드/제출은 Windows에서도 가능하며, 실제 설치 테스트에는 iPhone이 필요합니다. [Expo EAS 제출](https://docs.expo.dev/submit/ios/)
 
-## 팀원 Android APK 빌드 (2026-10-02 갱신)
+### 이전 Android APK 빌드
 
 Android preview 빌드를 배포하고 있습니다. 최신 버전은 팀원 문서에서 확인합니다. APK 다운로드 링크, 설치·테스트 순서와 팀원 재빌드 명령은 **[팀원 설치·테스트·개발 안내](mazimi-team-guide.md)**에서 관리합니다.
 
-가장 최근 APK는 2026-12-10에 커밋 `33930b2f`로 빌드한 preview APK 1.0.1(versionCode 14, 빌드 ID `ce86031a`)이고, 앱 코드는 TestFlight 빌드 12와 같습니다. 팀원 문서의 다운로드 링크는 아직 2026-10-02 APK(versionCode 4)를 가리킵니다.
+12월 10일 기준 APK는 2026-12-10에 커밋 `33930b2f`로 빌드한 preview APK 1.0.1(versionCode 14, 빌드 ID `ce86031a`)이고, 앱 코드는 TestFlight 빌드 12와 같습니다. 팀원 문서의 다운로드 링크는 아직 2026-10-02 APK(versionCode 4)를 가리킵니다.
 
 팀원 문서에 연결한 빌드 검증 기록에 빌드 ID, 소스 커밋과 파일 SHA-256을 남깁니다. 파일 무결성과 운영 API 주소 포함을 확인했으며 실기기 설치·로그인·신청 흐름 검증은 아직 남아 있습니다.
 
-## 출시 전 남은 실제 항목
+### 당시 출시 전 확인 항목
 
 1. Apple Developer 계정·서명·App Store Connect 설정, 배포 빌드, iPhone 실기기 로그인·파일 선택/공유·알림·계정 탈퇴 테스트.
 2. Apple 심사 4.8의 요건을 만족하는 로그인 수단. Sign in with Apple은 코드에 들어갔습니다(커밋 `711d485c`: iOS 로그인, 서버의 identity token 검증, 회원 탈퇴 시 Apple 권한 철회). 운영 서버 `.env.production`에는 `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` 값이 들어 있습니다(2026-12-09 확인). 서버 쪽은 운영에 배포됐고(5번), 남은 일은 Apple 로그인이 들어간 새 iOS 빌드를 iPhone에서 확인하는 것입니다. [Apple 4.8](https://developer.apple.com/app-store/review/guidelines/#login-services)

@@ -1,0 +1,19 @@
+{
+  "name": "mazimi-team-qa",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "edit": "node editor/start.mjs --open",
+    "prepare:editor": "node editor/prepare.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "check": "node check.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.60.0"
+  }
+}

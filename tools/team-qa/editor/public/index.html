@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="robots" content="noindex,noarchive" />
+    <title>마지미 화면 수정</title>
+    <link href="/style.css" rel="stylesheet" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <div class="logo"><img src="/mazimi.png" alt="마지미" width="84" /><strong>화면 수정</strong></div>
+        <a
+          id="repo"
+          href="https://github.com/woominsung1116/mazimi-app"
+          target="_blank"
+          rel="noopener noreferrer"
+          >GitHub 연결 확인 중</a
+        >
+      </div>
+    </header>
+    <main class="wrap">
+      <p id="notice" role="status">선택한 화면을 열고 있어요…</p>
+      <div id="session" hidden>
+        <div class="bar">
+          <div>
+            <p id="section"></p>
+            <h1 id="name"></h1>
+          </div>
+          <a id="back" rel="noopener noreferrer">테스트로 돌아가기</a>
+        </div>
+        <div id="grid">
+          <div id="pictures">
+            <figure>
+              <figcaption>수정 전</figcaption>
+              <button class="phone" type="button" aria-label="수정 전 크게 보기">
+                <img id="before" alt="수정 전" />
+              </button>
+            </figure>
+            <figure id="right" hidden>
+              <figcaption>수정 후</figcaption>
+              <button class="phone" type="button" aria-label="수정 후 크게 보기">
+                <img id="after" alt="수정 후" />
+              </button>
+            </figure>
+          </div>
+          <article>
+            <form id="request">
+              <div class="bar">
+                <label for="provider" class="title">어떻게 바꿀까요?</label>
+                <select id="provider" aria-label="수정 방식">
+                  <option value="codex">Codex</option>
+                  <option value="claude">Claude Code</option>
+                  <option value="direct">직접 수정</option>
+                </select>
+              </div>
+              <div id="natural">
+                <textarea
+                  id="instruction"
+                  aria-label="수정 요청"
+                  placeholder="예를 들어 ‘이 화면에서 배너 배경을 다른 배너와 같은 연회색으로 바꿔 줘’"
+                  maxlength="500"
+                  rows="4"
+                ></textarea>
+                <p class="sub">
+                  선택한 개인 CLI에 요청과 관련 코드를 보냅니다. 개인 정보는 입력하지 마세요.
+                </p>
+              </div>
+              <div id="direct" hidden>
+                <label
+                  >현재 문구<input
+                    id="old"
+                    autocomplete="off"
+                    maxlength="110"
+                    placeholder="화면에 보이는 문구 그대로"
+                /></label>
+                <label
+                  >새 문구<input
+                    id="replacement"
+                    autocomplete="off"
+                    maxlength="110"
+                    placeholder="바꾸고 싶은 문구"
+                /></label>
+                <p class="sub">공고 내용은 바꿀 수 없어요. 직접 수정은 AI를 쓰지 않아요.</p>
+              </div>
+              <button class="primary" type="submit" id="submit">수정안 만들기</button>
+            </form>
+            <section id="review" hidden>
+              <div class="bar">
+                <h2>변경 내용</h2>
+                <button type="button" id="again" class="textBtn">다시 수정</button>
+              </div>
+              <p id="summary"></p>
+              <div id="patch"></div>
+              <button id="test" class="primary">다시 검사하고 비교하기</button>
+              <p id="report" role="status" hidden></p>
+              <button class="primary" id="send" hidden>GitHub에 검토 요청</button>
+              <a class="primary" id="published" target="_blank" rel="noopener noreferrer" hidden
+                >GitHub에서 검토하기 ↗</a
+              >
+            </section>
+            <div id="pending" role="status" hidden>
+              <span id="task"></span><button type="button" class="textBtn" id="cancel">중지</button>
+            </div>
+            <p id="problem" role="alert" hidden></p>
+            <p id="policy" class="sub">
+              수정안은 내 컴퓨터에서 확인합니다. 검토 요청을 보내기 전까지 GitHub에 올라가지 않아요.
+            </p>
+          </article>
+        </div>
+      </div>
+    </main>
+    <dialog id="confirm">
+      <h2>GitHub에 올릴까요?</h2>
+      <p id="confirmBody"></p>
+      <p>확인한 코드만 새 브랜치에 올려 검토용 PR을 엽니다. 앱 배포와 main 반영은 별도입니다.</p>
+      <div class="buttons">
+        <button id="decline">취소</button><button class="primary" id="accept">검토 요청 보내기</button>
+      </div>
+    </dialog>
+    <dialog id="zoom">
+      <button id="close" class="textBtn">닫기</button><img id="large" alt="확대 화면" />
+    </dialog>
+  </body>
+</html>

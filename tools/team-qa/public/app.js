@@ -1,0 +1,390 @@
+import { interpret, cases, ids, roles } from "/catalog.mjs";
+const $ = (id) => document.getElementById(id);
+const set = (id, txt) => {
+  $(id).textContent = txt;
+};
+const hidden = (id, v = true) => {
+  $(id).hidden = v;
+};
+const element = (tag, txt, cls) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  n.textContent = txt;
+  return n;
+};
+const dateFormat = new Intl.DateTimeFormat("ko-KR", {
+  month: "numeric",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+  timeZone: "Asia/Seoul",
+});
+const statusText = {
+  passed: "통과",
+  failed: "확인 필요",
+  queued: "대기 중",
+  running: "진행 중",
+  review: "기록 확인 중",
+  blocked: "보류",
+  waiting: "대기",
+  cancelled: "중지",
+};
+const live = (r) => !!r && ["queued", "running", "review"].includes(r.status);
+const examples = [
+  ["전체", ids],
+  ["검색", ["search", "related"]],
+  ["내 지역", ["local"]],
+  ["조건", ["detail"]],
+  ["즐겨찾기", ["brand", "guest"]],
+  ["설문", ["survey", "branch", "popup"]],
+  ["비서", ["assistant"]],
+];
+let current = null,
+  detail = null,
+  index = -1,
+  state = { runs: [] },
+  sending = false,
+  watch = null;
+let pinned = false,
+  version = 0,
+  followKey = null,
+  historyValue = "",
+  frames = [];
+let teamKey = location.hash.slice(1);
+if (location.hash || location.search) history.replaceState(null, "", location.pathname);
+async function request(path, body, signal) {
+  const options = { credentials: "same-origin", cache: "no-store", signal };
+  if (body)
+    Object.assign(options, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const r = await fetch(path, options);
+  let data;
+  try {
+    data = await r.json();
+  } catch {
+    throw new Error("서버에 다시 연결해 주세요.");
+  }
+  if (!r.ok) throw Object.assign(new Error(data.error), { status: r.status });
+  return data;
+}
+function message(text = "") {
+  hidden("note", !text);
+  set("note", text);
+}
+function locked() {
+  hidden("board");
+  hidden("entry", false);
+  hidden("connection");
+}
+function toggleBusy() {
+  const blocked = sending || state.runs.some((r) => r.mine && live(r));
+  for (const b of document.querySelectorAll("#start,#examples button,#size,#repeat")) b.disabled = blocked;
+  $("cancel").disabled = sending;
+}
+async function submit(path, body = {}) {
+  if (sending) return;
+  sending = true;
+  toggleBusy();
+  message();
+  try {
+    const result = await request(path, body);
+    if (result.id) {
+      current = result.id;
+      pinned = false;
+      followKey = null;
+      index = -1;
+      detail = null;
+      $("phrase").value = "";
+      state.runs = [result, ...state.runs.filter((r) => r.id !== result.id)];
+      if (result.status === "queued" && state.current && state.current !== result.id)
+        message("앞선 검사가 끝나면 바로 시작해요.");
+    }
+    watch?.abort();
+    await refresh();
+  } catch (e) {
+    if (e.status === 401) locked();
+    else message(e.status ? e.message : "연결을 확인하고 다시 시도해 주세요.");
+  } finally {
+    sending = false;
+    toggleBusy();
+  }
+}
+function start(selected) {
+  if (!selected.length) {
+    message(
+      "아래 항목 중 하나를 골라 주세요. 예를 들어 ‘설문이 한 번만 뜨는지 확인해 줘’라고 쓸 수 있어요.",
+    );
+    return;
+  }
+  submit("/api/runs", { selected, width: Number($("size").value) });
+}
+for (const [label, selected] of examples) {
+  const button = element("button", label);
+  button.onclick = () => start(selected);
+  $("examples").append(button);
+}
+$("ask").onsubmit = (e) => {
+  e.preventDefault();
+  if ($("start").disabled) return;
+  const text = $("phrase").value.trim();
+  if (!text) {
+    $("phrase").focus();
+    message("확인하고 싶은 내용을 적거나 아래 항목을 골라 주세요.");
+    return;
+  }
+  if (/실패|다시검사/.test(text) && detail?.status === "failed") return $("repeat").click();
+  start(interpret(text));
+};
+$("phrase").oninput = () => message();
+$("history").onchange = () => {
+  current = $("history").value;
+  pinned = true;
+  index = -1;
+  followKey = null;
+  message();
+  watch?.abort();
+  refresh().catch(() => message("기록을 불러오지 못했어요."));
+};
+$("cancel").onclick = () => submit("/api/runs/" + current + "/stop");
+$("repeat").onclick = () => {
+  if (!detail) return;
+  if (detail.status === "failed") return submit("/api/runs/" + current + "/retry");
+  return submit("/api/runs", { selected: detail.jobs.map((j) => j.key), width: detail.width });
+};
+$("prev").onclick = () => pick(index - 1);
+$("next").onclick = () => pick(index + 1);
+$("zoom").onclick = () => {
+  if (!frames[index]) return;
+  $("largeFrame").src = $("frame").src;
+  $("largeFrame").alt = $("frame").alt;
+  $("enlarged").showModal();
+};
+$("shrink").onclick = () => $("enlarged").close();
+$("enlarged").onclick = (e) => {
+  if (e.target === $("enlarged")) $("enlarged").close();
+};
+$("enlarged").onkeydown = (e) => {
+  if (e.key === "ArrowLeft") pick(index - 1);
+  if (e.key === "ArrowRight") pick(index + 1);
+};
+$("follow").onclick = () => {
+  followKey = null;
+  index = -1;
+  renderFrames();
+};
+
+// A deep link passes only this test step and the optional request.
+// The local tool requires a separately paired browser and explicit confirmation.
+let editTarget;
+$("edit").onclick = () => {
+  const frame = frames[index];
+  if (!frame || !detail || live(detail)) return;
+  editTarget = { run: detail.id, key: frame.job.key, frame: frame.nn };
+  set("editStep", frame.job.label + " · " + frame.nn.replace(/^0+/, "") + "단계");
+  set("editNote", "내 컴퓨터에서 수정 전후를 비교하고 GitHub에 검토를 요청할 수 있어요.");
+  $("idea").value = "";
+  $("setup").open = false;
+  $("continue").href = "http://127.0.0.1:8791/#" + new URLSearchParams(editTarget);
+  $("modify").showModal();
+  $("idea").focus();
+};
+$("dismiss").onclick = () => $("modify").close();
+$("continue").onclick = (e) => {
+  const text = $("idea").value.trim();
+  if (!editTarget || /https?:\/\/|비밀번호|주민번호|개인키|계좌번호|[A-Za-z0-9_-]{42,}/i.test(text)) {
+    e.preventDefault();
+    set("editNote", "링크나 계정 정보는 빼고 바꿀 내용만 적어 주세요.");
+    return;
+  }
+  $("continue").href = "http://127.0.0.1:8791/#" + new URLSearchParams({ ...editTarget, text });
+  $("modify").close();
+};
+function pick(i) {
+  if (!frames.length || i < 0 || i >= frames.length) return;
+  followKey = frames[i].job.key;
+  index = i;
+  renderFrames();
+}
+function renderFrames() {
+  const busy = live(detail);
+  const active = detail.jobs.find((j) => j.status === "running");
+  const failed = detail.jobs.find((j) => j.status === "failed");
+  frames = detail.jobs.flatMap((job) => job.frames.map((f) => ({ ...f, job })));
+  if (!followKey) {
+    const bad = !busy && failed ? frames.findIndex((x) => x.job === failed && !x.success) : -1;
+    index = bad >= 0 ? bad : frames.length - 1;
+  }
+  const frame = frames[index];
+  $("prev").disabled = index <= 0;
+  $("next").disabled = index >= frames.length - 1;
+  hidden("frame", !frame);
+  hidden("pending", !!frame);
+  hidden("follow", !(busy && followKey));
+  hidden("edit", busy || !frame);
+  if (!frame) {
+    if ($("enlarged").open) $("enlarged").close();
+    set(
+      "pending",
+      detail.status === "queued"
+        ? "앞선 검사가 끝나길 기다리고 있어요"
+        : busy
+          ? "첫 화면을 여는 중이에요"
+          : "화면 기록이 없어요",
+    );
+    set("description", active?.label || failed?.reason || "");
+    set("where", "");
+    set("hint", statusText[detail.status]);
+  } else {
+    const file = "/screens/" + detail.id + "/" + frame.job.key + "/" + frame.nn + ".png";
+    if ($("frame").getAttribute("src") !== file) $("frame").src = file;
+    $("frame").alt = frame.label;
+    if ($("enlarged").open) {
+      $("largeFrame").src = file;
+      $("largeFrame").alt = frame.label;
+    }
+    set("where", index + 1 + " / " + frames.length);
+    set("description", frame.success ? frame.label : frame.job.reason);
+    set("hint", busy && !followKey ? "검사 중인 화면" : frame.job.label);
+  }
+  const selected = frame?.job.key;
+  for (const el of $("checks").children)
+    el.setAttribute("aria-current", String(el.dataset.key === selected));
+}
+function render() {
+  hidden("work", !detail);
+  if (!detail) return;
+  const active = live(detail);
+  const summary = {
+    queued: "차례를 기다리고 있어요",
+    review: "화면 기록을 확인하고 있어요",
+    running: detail.checked + " / " + detail.total + "단계 확인",
+    failed: detail.nfailed + "개 항목 확인 필요",
+    cancelled: "검사를 멈췄어요",
+    passed: detail.count + "개 항목 모두 통과",
+  };
+  set(
+    "title",
+    detail.title + (detail.retryOf ? " 재검사" : "") + " · " + dateFormat.format(detail.created),
+  );
+  set("summary", summary[detail.status]);
+  hidden("cancel", !active || !detail.mine);
+  hidden("repeat", active);
+  set("repeat", detail.status === "failed" ? "실패한 항목만 다시" : "다시 검사");
+  $("progress").max = detail.total;
+  $("progress").value = detail.checked;
+  const checks = $("checks");
+  const focus = checks.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  checks.replaceChildren();
+  for (const job of detail.jobs) {
+    const btn = element("button", "", "check " + job.status);
+    btn.dataset.key = job.key;
+    btn.type = "button";
+    btn.title = roles[job.role].duty;
+    const symbol =
+      job.status === "passed" ? "✓" : job.status === "failed" ? "!" : job.status === "running" ? "" : "·";
+    const badge = element("span", symbol, "icon");
+    badge.setAttribute("aria-hidden", "true");
+    const state =
+      job.status === "running"
+        ? Math.min(job.total, job.frames.length + 1) + " / " + job.total
+        : statusText[job.status];
+    btn.append(badge, element("span", job.label, "testLabel"), element("small", state));
+    if (job.reason && job.status === "failed") btn.append(element("em", job.reason));
+    if (job.frames.length)
+      btn.onclick = () => {
+        pick(frames.findLastIndex((f) => f.job.key === job.key));
+        if (matchMedia("(max-width:660px)").matches) $("viewer").scrollIntoView({ block: "start" });
+      };
+    else btn.disabled = true;
+    checks.append(btn);
+  }
+  if (focus) checks.querySelector('[data-key="' + focus + '"]')?.focus({ preventScroll: true });
+  renderFrames();
+}
+function updateList() {
+  hidden("history", state.runs.length < 2);
+  const value = state.runs.map((r) => r.id + r.status).join();
+  if (value !== historyValue) {
+    $("history").replaceChildren();
+    for (const r of state.runs) {
+      const opt = element(
+        "option",
+        dateFormat.format(r.created) + " · " + r.title + " · " + statusText[r.status],
+      );
+      opt.value = r.id;
+      $("history").append(opt);
+    }
+    historyValue = value;
+  }
+  $("history").value = current || "";
+}
+async function refresh(snapshot) {
+  const n = ++version;
+  const status = snapshot || (await request("/api/state"));
+  if (n !== version) return;
+  state = status;
+  const old = current;
+  const own = state.runs.find((r) => r.mine && live(r));
+  if (!pinned || !state.runs.some((r) => r.id === current)) {
+    current = own?.id || status.current || state.runs[0]?.id || null;
+  }
+  if (current !== old) {
+    followKey = null;
+    index = -1;
+    detail = null;
+  }
+  updateList();
+  toggleBusy();
+  const run = current ? await request("/api/runs/" + current) : null;
+  if (n !== version) return;
+  detail = run;
+  render();
+  hidden("connection");
+  hidden("board", false);
+}
+async function main() {
+  if (teamKey) {
+    try {
+      await request("/session", { code: teamKey });
+    } catch (e) {
+      if (e.status === 403) {
+        locked();
+        return;
+      }
+    } finally {
+      teamKey = null;
+    }
+  }
+  while (true) {
+    if (document.hidden)
+      await new Promise((resolve) =>
+        document.addEventListener("visibilitychange", resolve, { once: true }),
+      );
+    watch = new AbortController();
+    try {
+      const snapshot = await request(
+        "/api/state" + (state.cursor ? "?after=" + state.cursor : ""),
+        undefined,
+        watch.signal,
+      );
+      if (snapshot.cursor !== state.cursor || (!detail && snapshot.runs.length) || !$("connection").hidden)
+        await refresh(snapshot);
+    } catch (e) {
+      if (e.name === "AbortError") continue;
+      if (e.status === 401 || e.status === 403) {
+        locked();
+        return;
+      }
+      state.cursor = null;
+      hidden("connection", false);
+      set("connection", "다시 연결하고 있어요…");
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+}
+document.addEventListener("visibilitychange", () => watch?.abort());
+main();

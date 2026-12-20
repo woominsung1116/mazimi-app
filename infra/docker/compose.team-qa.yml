@@ -1,0 +1,11 @@
+# Optional override for compose.yml on the dedicated team QA host.
+# The team network is created independently and has no Internet gateway.
+services:
+  caddy:
+    networks:
+      - default
+      - mazimi-qa-private
+networks:
+  mazimi-qa-private:
+    external: true
+    name: mazimi-qa-private

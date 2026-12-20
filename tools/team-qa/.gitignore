@@ -1,0 +1,6 @@
+node_modules/
+.state/
+.bundle/
+.env*
+*.log
+__pycache__/

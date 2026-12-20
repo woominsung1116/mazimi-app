@@ -1,0 +1,239 @@
+import http from "node:http";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { config, request } from "../mcp.mjs";
+import { cases, widths } from "../catalog.mjs";
+import { checkout, connection, publish, check, Problem, task } from "./repository.mjs";
+import { replaceText, generate, applyChanges } from "./changes.mjs";
+import { verify } from "./verify.mjs";
+import { scope } from "./scope.mjs";
+
+const random = () => randomBytes(32).toString("base64url");
+const runPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const known = (value) => typeof value === "string" && Object.hasOwn(scope, value);
+const dataImage = (data) => "data:image/png;base64," + data;
+const assets = {
+  "/": ["./public/index.html", "text/html; charset=utf-8"],
+  "/style.css": ["./public/style.css", "text/css"],
+  "/app.js": ["./public/app.js", "text/javascript"],
+  "/mazimi.png": ["../public/mazimi.png", "image/png"],
+};
+const at = (id) => "/api/runs/" + id;
+async function selection(client, data) {
+  try {
+    let { id, key, nn } = data;
+    if (!id) {
+      const { runs } = await request(client, "/api/state");
+      id = runs.find((r) => r.checked > 0 && ["failed", "passed"].includes(r.status))?.id;
+      check(id, "먼저 팀 테스트를 한 번 실행해 주세요.");
+    }
+    check(typeof id === "string" && runPattern.test(id));
+    const run = await request(client, at(id));
+    check(run.id === id && widths.includes(run.width));
+    const jobs = run.jobs.filter((j) => known(j.key) && j.frames?.length);
+    const job = key
+      ? jobs.find((j) => j.key === key)
+      : jobs.find((j) => j.status === "failed") || jobs.at(-1);
+    check(job, "선택한 화면이 남아 있지 않아요. 검사 결과에서 다시 열어 주세요.");
+    key = job.key;
+    const frame = nn ? job.frames.find((f) => f.nn === nn) : job.frames.at(-1);
+    check(
+      frame &&
+        typeof frame.nn === "string" &&
+        /^\d{3}$/.test(frame.nn) &&
+        cases[key].steps[Number(frame.nn) - 1],
+    );
+    nn = frame.nn;
+    const png = await request(client, "/screens/" + id + "/" + key + "/" + nn + ".png");
+    return {
+      id,
+      key,
+      nn,
+      width: run.width,
+      label: cases[key].label,
+      step: cases[key].steps[Number(nn) - 1],
+      before: dataImage(png),
+      revision: run.revision,
+    };
+  } catch (e) {
+    if (e instanceof Problem) throw e;
+    throw new Problem("검사 기록을 열 수 없어요. 초대 링크와 보관 중인 결과를 확인해 주세요.");
+  }
+}
+
+export function createEditor({
+  client = config(),
+  port = 8791,
+  provider = generate,
+  inspect = connection,
+  load = checkout,
+  capture = selection,
+  recheck = verify,
+  submit = publish,
+  availability,
+} = {}) {
+  let draft,
+    active,
+    selected,
+    sequence = 0;
+  const token = random();
+  const origin = "http://127.0.0.1:" + port;
+  const tools =
+    availability ??
+    (async (name) => {
+      try {
+        await task(name, ["--version"], { timeout: 7000 });
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  async function action(path, data) {
+    if (path === "/stop") {
+      check(
+        active && active.job !== "/publish" && data.request === active.request,
+        "중지할 작업이 없어요.",
+      );
+      active.controller.abort();
+      return { stopped: true };
+    }
+    check(!active, "이미 작업 중이에요. 완료 후 다시 시도해 주세요.");
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const requestId = ++sequence;
+    active = { job: path, controller, request: data.request };
+    try {
+      if (path === "/open") {
+        const [screen, remote, codex, claude] = await Promise.all([
+          capture(client, data),
+          inspect().catch(() => null),
+          tools("codex"),
+          tools("claude"),
+        ]);
+        const nonce = random();
+        selected = { ...screen, nonce };
+        draft = null;
+        return { screen, nonce, connection: remote, tools: { codex, claude }, team: client.origin };
+      }
+      check(
+        selected && selected.nonce === data.nonce,
+        "다른 탭에서 새 화면을 열었어요. 여기에서 다시 시작해 주세요.",
+      );
+      if (path === "/propose") {
+        draft = null;
+        const { key, step, width, nn } = selected;
+        const { base, content } = await load(key);
+        signal.throwIfAborted();
+        const proposal =
+          data.provider === "direct"
+            ? replaceText(content, data.before, data.after)
+            : await provider({ key, phrase: data.phrase, content, provider: data.provider, step, signal });
+        signal.throwIfAborted();
+        const updated = applyChanges(key, content, proposal);
+        draft = { key, width, nn, ...updated, base, id: random(), status: "ready" };
+        return {
+          id: draft.id,
+          title: updated.summary,
+          changes: updated.changes,
+          revision: base.commit.slice(0, 8),
+        };
+      }
+      check(draft && draft.id === data.draft, "수정안을 다시 만들어 주세요.");
+      if (path === "/check") {
+        check(!draft.pushed && !draft.pull);
+        draft.status = "checking";
+        draft.proof = null;
+        const result = await recheck(draft, signal);
+        signal.throwIfAborted();
+        draft.status = result.status;
+        draft.steps = result.steps;
+        if (result.status === "passed") draft.proof = random();
+        return {
+          status: result.status,
+          after: result.image ? dataImage(result.image) : null,
+          proof: draft.proof,
+          steps: result.steps,
+          at: result.at,
+          reason: result.reason,
+        };
+      }
+      if (path === "/publish") {
+        check(
+          data.confirm === true && draft.status === "passed" && data.proof && data.proof === draft.proof,
+          "검사를 통과한 변경을 확인한 뒤 올려 주세요.",
+        );
+        return { url: await submit(draft, data.proof) };
+      }
+      throw new Problem("지원하지 않는 요청이에요.");
+    } catch (e) {
+      if (signal.aborted) throw new Problem("요청을 중지했어요.");
+      throw e;
+    } finally {
+      if (sequence === requestId) active = null;
+    }
+  }
+  const server = http.createServer(
+    { maxHeaderSize: 8192, requestTimeout: 8000, headersTimeout: 8000 },
+    async (req, res) => {
+      res.setHeader("Cache-Control", "no-store");
+      res.setHeader("Referrer-Policy", "no-referrer");
+      res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+      res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+      res.setHeader("X-Frame-Options", "DENY");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+      );
+      const reply = (status, content, type) => {
+        if (res.destroyed || res.writableEnded) return;
+        res.writeHead(status, { "Content-Type": type ?? "application/json; charset=utf-8" });
+        res.end(type ? content : JSON.stringify(content));
+      };
+      const no = () => reply(403, { error: "이 PC에서 마지미 수정 도구를 먼저 열어 주세요." });
+      try {
+        if (req.headers.host !== "127.0.0.1:" + port) return no();
+        if (req.method === "GET" && Object.hasOwn(assets, req.url)) {
+          const [file, type] = assets[req.url];
+          return reply(200, await readFile(new URL(file, import.meta.url)), type);
+        }
+        const key = req.headers["x-mazimi-editor"];
+        if (
+          req.method !== "POST" ||
+          req.headers.origin !== origin ||
+          req.headers["content-type"] !== "application/json" ||
+          (req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin") ||
+          !/^[\w-]{43}$/.test(key) ||
+          !timingSafeEqual(Buffer.from(key), Buffer.from(token))
+        )
+          return no();
+        const chunks = [];
+        let length = 0;
+        for await (const part of req) {
+          length += part.length;
+          if (length > 5000) return reply(413, { error: "요청이 너무 길어요." });
+          chunks.push(part);
+        }
+        const data = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        check(data && typeof data === "object" && !Array.isArray(data));
+        return reply(200, await action(req.url, data));
+      } catch (e) {
+        return reply(e instanceof Problem ? 400 : 500, {
+          error:
+            e instanceof Problem
+              ? e.message
+              : "작업을 완료하지 못했어요. 수정 도구가 실행 중인지 확인해 주세요.",
+        });
+      }
+    },
+  );
+  return {
+    server,
+    origin,
+    link: origin + "/#connect=" + token,
+    close() {
+      if (active?.job !== "/publish") active?.controller.abort();
+      server.close();
+    },
+  };
+}
