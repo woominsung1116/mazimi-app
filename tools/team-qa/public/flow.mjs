@@ -1,6 +1,7 @@
 // Captured states are local to a check. Each check starts with a fresh browser context.
 // A dashed connector records the shared home prerequisite, never a tap between checks.
 const titles = {
+  lookup: ["앱 시작", "비회원 홈", "혜택 탐색", "검색창", "검색어 입력", "검색 결과"],
   start: ["홈", "주요 메뉴"],
   search: ["혜택 탐색", "검색창", "추천 검색어", "검색 결과", "검색 닫기"],
   local: ["금정구 혜택", "지역 확인", "지역 검색"],
@@ -15,6 +16,7 @@ const titles = {
 };
 
 const shortTitles = {
+  lookup: ["시작", "홈", "탐색", "검색", "입력", "결과"],
   start: ["홈", "메뉴"],
   search: ["탐색", "검색", "추천", "결과", "닫기"],
   local: ["금정구", "지역", "검색"],

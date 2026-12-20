@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { accessFor, randomSecret, teamOrigin } from "./access.mjs";
 import { Refused, RunQueue } from "./queue.mjs";
 import { createDesignSync } from "./design-sync.mjs";
-import { interpret } from "./catalog.mjs";
+import { requestPlan } from "./catalog.mjs";
 
 const prefix = fileURLToPath(new URL("./", import.meta.url));
 const assets = {
@@ -198,8 +198,10 @@ export function createService({ origin: primary, funnel, secret, root, web, revi
           limited("submit:" + owner, 12);
           const data = await parse(req);
           if (p === "/api/runs") {
-            const selected = data.text === undefined ? data.selected : interpret(data.text);
-            return reply(res, 202, queue.start({ owner, selected, width: data.width }));
+            const modes = ["text", "selected", "query"].filter((k) => Object.hasOwn(data, k));
+            if (modes.length !== 1) badRequest();
+            const { selected, query } = modes[0] === "text" ? requestPlan(data.text) : data;
+            return reply(res, 202, queue.start({ owner, selected, query, width: data.width }));
           }
           if (parts?.[2] === "stop") {
             queue.cancel(parts[1], owner);

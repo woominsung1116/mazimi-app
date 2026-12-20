@@ -1,4 +1,4 @@
-"""Use the pinned mobile-agent-testers reader on local, synthetic evidence."""
+"""Use the pinned mobile-agent-testers reader on local browser evidence."""
 import hashlib
 import json
 import os

@@ -3,7 +3,7 @@ FROM node:22-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e7
 ENV NODE_ENV=production PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
     QA_WEB=/srv/web MAT_ROOT=/srv/testers QA_STATE=/data \
     QA_ENTRY_FILE=/run/keys/entry QA_BIND=0.0.0.0 PORT=8790 HOME=/tmp \
-    QA_CHROME=/usr/bin/chromium-headless-shell
+    QA_INTERNAL_CADDY=1 QA_CHROME=/usr/bin/chromium-headless-shell
 WORKDIR /srv/tools/team-qa
 RUN apt-get update && apt-get install -y --no-install-recommends \
     chromium-headless-shell fonts-noto-cjk python3 ca-certificates \

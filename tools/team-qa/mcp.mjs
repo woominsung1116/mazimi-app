@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { Writable } from "node:stream";
-import { cases, widths } from "./catalog.mjs";
+import { cases, lookupText, widths } from "./catalog.mjs";
 import { teamOrigin } from "./access.mjs";
 
 const here = fileURLToPath(import.meta.url);
@@ -165,6 +165,14 @@ const definitions = [
     ),
   },
   {
+    name: "search_app",
+    description: "마지미 모바일 웹에서 공개 혜택을 실제 검색합니다. 검색어와 화면이 팀에 공유됩니다. 개인정보를 보내지 마세요.",
+    inputSchema: schema({
+      query: { type: "string", minLength: 1, maxLength: 80 },
+      width: { type: "integer", enum: widths, default: 390 },
+    }, ["query"]),
+  },
+  {
     name: "check_results",
     description: "ID로 진행과 실패 이유를 조회합니다. 생략하면 최근 3건을 요약합니다.",
     inputSchema: schema({ id: idSchema }),
@@ -187,6 +195,7 @@ function summary(run) {
     passed,
     count,
     nfailed,
+    ...(Number.isSafeInteger(run.hits) ? { hits: run.hits } : {}),
     issues: run.jobs
       ?.filter((j) => ["failed", "blocked"].includes(j.status))
       .map(({ key, status, at, reason }) => ({ key, status, at, reason })),
@@ -203,6 +212,11 @@ async function call({ name, arguments: args = {} }) {
   const { id, items, width = 390 } = args;
   if (id !== undefined) requireValid(typeof id === "string" && uuid.test(id));
   if (name === "list_checks") return catalog;
+  if (name === "search_app") {
+    const query = lookupText(args.query);
+    requireValid(query && widths.includes(width), "개인정보나 링크를 빼고 80자 안으로 적어 주세요.");
+    return summary(await request(config(), "/api/runs", { query, width }));
+  }
   if (name === "run_checks") {
     requireValid(
       Array.isArray(items) &&

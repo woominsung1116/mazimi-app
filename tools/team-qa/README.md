@@ -7,11 +7,13 @@
 ## 검사하기
 
 1. 관리자 주소 또는 받은 초대 링크를 브라우저에서 엽니다. Tailscale 설치는 필요 없습니다. 초대 링크를 가진 사람은 검사 기록을 보고 새 검사를 요청할 수 있으니 팀 안에서만 전달하세요. 입장 후 주소창에서 초대 코드가 사라집니다.
-2. ‘부산 금정구 혜택만 잘 뜨는지 봐 줘’, ‘검색 중에 필터가 숨겨지는지 확인해 줘’처럼 적고 **시작**을 누릅니다. **빠른 검사**에서도 항목을 고를 수 있습니다.
+2. ‘토익 준비 어떻게 싸게 하지?’처럼 입력하고 **검색**을 누릅니다. 검색어와 화면이 팀 기록에 남으므로 개인정보는 빼세요. ‘검색 중에 필터가 숨겨지는지 확인해 줘’, ‘부산 금정구 혜택만 잘 뜨는지 봐 줘’처럼 화면 검사를 요청하면 버튼이 **검사**로 바뀝니다.
 3. **흐름도**에서 진행 중인 검사를 함께 봅니다. **목록**을 누르면 각 항목의 상태를 볼 수 있습니다. 검사 중 다른 단계를 살펴본 뒤 **현재 화면**을 누르면 진행 중인 단계로 돌아옵니다. 검사를 요청한 브라우저에서 중지할 수 있습니다.
 4. 실패했다면 **실패한 항목만 다시**를 누릅니다. 홈을 열지 못해 보류했던 검사는 홈과 함께 다시 확인합니다.
 
-한국어 요청은 등록된 시나리오를 고릅니다. 기본 검사는 AI 사용량이 들지 않고 팀 서버가 실행하므로 개인 PC를 닫아도 계속됩니다. 실제 모바일 웹 코드에 예시 계정과 가상 공고를 연결합니다. 화면은 단계별 캡처입니다. 운영 계정과 실제 제출, 알림 수신, 네이티브 로그인은 [기기에서 따로 확인합니다](../../docs/mazimi-team-guide.md).
+**검색**은 모바일 웹에서 ‘로그인 없이 둘러보기’를 누르고 탐색에 입력한 문장을 그대로 검색합니다. 최대 80자로, 로그인 없는 앱의 공개 API 응답과 화면의 건수 및 첫 결과를 비교합니다. 0건과 서버 오류는 따로 표시합니다. 본인의 맞춤 추천이나 비서 답변을 검사하는 기능은 제공하지 않습니다.
+
+**빠른 검사**와 지정한 화면 검사는 예시 계정과 가상 공고를 사용합니다. 두 방식 모두 개인 AI 사용량이 들지 않고 팀 서버가 실행하므로 개인 PC를 닫아도 계속됩니다. 화면은 단계별 캡처입니다. 운영 계정과 실제 제출, 알림 수신, 네이티브 로그인은 [기기에서 따로 확인합니다](../../docs/mazimi-team-guide.md).
 
 ## 화면 흐름 읽기
 
@@ -69,7 +71,7 @@ node mcp.mjs --install codex
 node mcp.mjs --install claude
 ```
 
-새 대화에서 ‘마지미 설문을 테스트해 줘’라고 요청하세요. MCP 도구는 검사 목록, 검사 시작, 결과 요약, 실패 재검사 네 개입니다. 이 연결로 코드를 쓰거나 GitHub에 올릴 수 없습니다. [Codex MCP](https://developers.openai.com/codex/mcp/)와 [Claude Code MCP](https://code.claude.com/docs/en/mcp)를 참고하세요.
+새 대화에서 ‘마지미 설문을 테스트해 줘’라고 요청하세요. 실제 검색은 ‘마지미 앱에서 국가장학금을 검색하고 결과를 확인해 줘’라고 요청하면 됩니다. `search_app`은 검색어 하나만 팀 서버에 보내고 `check_results`로 건수를 확인합니다. 이 연결로 코드를 쓰거나 GitHub에 올릴 수 없습니다. [Codex MCP](https://developers.openai.com/codex/mcp/)와 [Claude Code MCP](https://code.claude.com/docs/en/mcp)를 참고하세요.
 
 `~/.config/mazimi-team-qa/client.json`은 개인 연결 파일입니다. 링크를 바꿨다면 다시 등록합니다. 연결 해제는 `codex mcp remove mazimi` 또는 `claude mcp remove --scope user mazimi`로 진행하고 본인 PC의 개인 연결 파일도 정리합니다.
 
@@ -101,7 +103,7 @@ git -C ../mobile-agent-testers checkout --detach ad04f686d8f77e7829456315e48384c
 export MAT_ROOT="$(cd ../mobile-agent-testers && pwd)"
 export QA_WEB="$(pwd)/releases/mobile-figma"
 export QA_REVISION="$(git rev-parse --short HEAD)"
-(cd apps/mobile && npm ci && EXPO_NO_DOTENV=1 EXPO_PUBLIC_API_URL=http://127.0.0.1:8080 npx expo export --platform web --output-dir "$QA_WEB")
+(cd apps/mobile && npm ci && EXPO_NO_DOTENV=1 EXPO_PUBLIC_API_URL=http://127.0.0.1:8080 npx expo export --clear --platform web --output-dir "$QA_WEB")
 cd tools/team-qa
 npm ci
 npx playwright install chromium

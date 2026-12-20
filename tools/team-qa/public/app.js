@@ -1,4 +1,4 @@
-import { interpret, ids, roles } from "./catalog.mjs";
+import { requestPlan, ids, roles } from "./catalog.mjs";
 import { setupMap } from "./map.mjs";
 import { adminBase, imageURL } from "./flow.mjs";
 const $ = (id) => document.getElementById(id);
@@ -112,6 +112,7 @@ async function submit(path, body = {}) {
       index = -1;
       detail = null;
       $("phrase").value = "";
+      updateIntent();
       state.runs = [result, ...state.runs.filter((r) => r.id !== result.id)];
     }
     watch?.abort();
@@ -149,9 +150,26 @@ $("ask").onsubmit = (e) => {
     return;
   }
   if (/실패|다시검사/.test(text) && detail?.status === "failed") return $("repeat").click();
-  start(interpret(text));
+  const plan = requestPlan(text);
+  if (plan.selected) return start(plan.selected);
+  if (!plan.query) {
+    hidden("scope");
+    message("개인정보나 링크를 빼고 80자 안으로 적어 주세요.");
+    return;
+  }
+  submit("/api/runs", { query: plan.query, width: Number($("size").value) });
 };
-$("phrase").oninput = () => message();
+function updateIntent() {
+  const text = $("phrase").value.trim();
+  const { selected } = requestPlan(text);
+  set("start", selected ? "검사" : "검색");
+  set("scope", selected
+    ? "예시 데이터로 화면을 검사해요."
+    : "검색어와 화면은 팀에 공유돼요. 개인정보는 빼주세요.");
+  hidden("scope", !text);
+}
+$("phrase").oninput = () => { message(); updateIntent(); };
+// Keep controls still when focus moves from the search field to a button.
 for (const popup of document.querySelectorAll(".popup")) {
   document.addEventListener("pointerdown", (event) => {
     if (!popup.contains(event.target)) popup.open = false;
@@ -183,6 +201,7 @@ $("cancel").onclick = () => submit("/api/runs/" + current + "/stop");
 $("repeat").onclick = () => {
   if (!detail) return;
   if (detail.status === "failed") return submit("/api/runs/" + current + "/retry");
+  if (detail.query) return submit("/api/runs", { query: detail.query, width: detail.width });
   return submit("/api/runs", { selected: detail.jobs.map((j) => j.key), width: detail.width });
 };
 let optionKey = "";
@@ -240,7 +259,7 @@ $("follow").onclick = () => {
 let editTarget;
 $("edit").onclick = () => {
   const frame = frames[index];
-  if (!frame || !detail || live(detail)) return;
+  if (!frame || !detail || live(detail) || detail.query) return;
   editTarget = { run: detail.id, key: frame.job.key, frame: frame.nn };
   set("editStep", frame.job.label + " · " + frame.nn.replace(/^0+/, "") + "단계");
   set("editNote", "내 컴퓨터에서 수정 전후를 비교하고 GitHub에 검토를 요청할 수 있어요.");
@@ -308,7 +327,7 @@ function renderFrames() {
   const frame = frames[index];
   hidden("frame", !frame);
   hidden("follow", !(busy && followKey));
-  hidden("edit", busy || !frame);
+  hidden("edit", busy || !frame || !!detail.query);
   if (!frame) {
     if ($("enlarged").open) $("enlarged").close();
     set("where", "");
@@ -321,7 +340,7 @@ function renderFrames() {
       $("largeFrame").src = file;
       $("largeFrame").alt = frame.label;
     }
-    set("hint", frame.job.label);
+    set("hint", detail.query ? frame.label : frame.job.label + " · 예시");
   }
   flow.update(detail, index, busy && !followKey);
   renderPosition();
@@ -338,6 +357,11 @@ function render() {
   const active = live(detail);
   const issue = detail.jobs.find((j) => j.status === "failed");
   const empty = detail.checked === 0;
+  hidden("lookupResult", !detail.query);
+  if (detail.query) {
+    set("searched", "실제 앱 검색 · " + detail.query);
+    set("hits", Number.isSafeInteger(detail.hits) ? "검색 결과 " + detail.hits.toLocaleString("ko-KR") + "건" : "");
+  }
   if (empty && $("wideMap").open) $("wideMap").close();
   hidden("results", empty);
   const issueText = issue ? issue.label + " · " + (issue.reason || "확인이 필요해요") : "";
