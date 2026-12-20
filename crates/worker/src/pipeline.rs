@@ -293,6 +293,11 @@ pub struct IngestionOutcome {
     /// Records kept after client-side filtering.
     pub fetched: usize,
     pub upstream_seen: usize,
+    /// Unduplicated, complete list for purposes of absence reconciliation.
+    pub fetch_complete: bool,
+    pub duplicate_ids: usize,
+    pub rejected: usize,
+    pub quarantined: usize,
     /// `empty` on a source that is not allowed to be empty.
     pub unexpectedly_empty: bool,
     /// Unsettled parts that need attention (programmes still shown under
@@ -400,10 +405,12 @@ pub async fn run_ingestion<S: DataSource>(pool: &PgPool, source: &S) -> Result<I
                         event_type: "ingestion_incomplete_fetch",
                         subject_type: Some("ingestion_run"),
                         subject_id: Some(&run_id_text),
-                        message: "A source reported more records than its pages delivered; records were ingested, lifecycle reconciliation was skipped",
+                        message: "Complete source coverage could not be verified; received records were ingested without marking others missing",
                         details: serde_json::json!({
                             "source": source_name,
                             "total": stats.total,
+                            "upstream_seen": stats.upstream_seen,
+                            "duplicate_ids": stats.duplicate_ids,
                             "skipped_reason": INCOMPLETE_FETCH_REASON
                         }),
                     },
@@ -531,6 +538,10 @@ pub async fn run_ingestion<S: DataSource>(pool: &PgPool, source: &S) -> Result<I
             status: run_status,
             fetched: stats.total,
             upstream_seen: stats.upstream_seen,
+            fetch_complete: stats.fetch_complete,
+            duplicate_ids: stats.duplicate_ids,
+            rejected: stats.rejected,
+            quarantined: stats.quarantined,
             unexpectedly_empty: run_status == "empty" && !allow_empty,
             alerting_parts: stats
                 .parts
@@ -1161,7 +1172,7 @@ async fn process_source<S: DataSource>(
         &fetch.set_aside_ids,
     )
     .await;
-    let fetch_complete = fetch.whole_settled();
+    let pages_complete = fetch.whole_settled();
     let superseded = fetch.superseded;
     let records = fetch.records;
     let total = records.len();
@@ -1197,7 +1208,8 @@ async fn process_source<S: DataSource>(
             .iter()
             .map(|record| record.source_id.clone())
             .collect(),
-        fetch_complete,
+        fetch_complete: pages_complete
+            && identities_complete(source_name, upstream_seen, unique.len()),
         parts,
         ..ProcessingStats::default()
     };
@@ -1369,14 +1381,16 @@ pub(crate) struct LifecycleSummary {
     pub(crate) restored: u64,
 }
 
-/// `LifecycleSummary::skipped_reason` when the source itself reported that
-/// the page loop delivered fewer records than its total.
+/// A repeated page can reach the advertised total even though other rows
+/// were never seen. Keep the last copy and all valid rows, but never let
+/// a duplicate or a new local filter retire unrelated benefits.
+fn identities_complete(source: &str, upstream_seen: usize, unique: usize) -> bool {
+    !crate::sources::full_catalogue(source) || unique == upstream_seen
+}
+
+/// `LifecycleSummary::skipped_reason` when provider coverage is unverified.
 const INCOMPLETE_FETCH_REASON: &str = "provider total mismatch";
 
-/// A fetch may drive closures only when it is plausibly complete: the
-/// provider's own total was reached (`fetch_complete`), at least one record,
-/// a previous successful run to compare against, and no more than a 20% drop
-/// from that run.
 /// The last record of each source id, in fetch order, and how many earlier
 /// ones were dropped. Keeping the last matches sequential upsert semantics;
 /// bounded concurrency then never runs two writes for one upstream identity.
@@ -1412,9 +1426,29 @@ mod duplicate_id_tests {
         assert_eq!(dropped, 1);
         assert_eq!(unique.len(), 2);
         assert_eq!(unique[1].payload["모집종료일"], "2026-11-30");
+        for name in [
+            "scholarship",
+            "gov_benefits",
+            "youth_center",
+            "local_welfare",
+            "national_welfare",
+        ] {
+            let complete = identities_complete(name, records.len(), unique.len());
+            assert!(!complete);
+            assert_eq!(
+                fetch_qualifies_for_reconciliation(complete, records.len(), Some(3)),
+                Err(INCOMPLETE_FETCH_REASON)
+            );
+            assert!(identities_complete(name, 3, 3));
+            assert!(!identities_complete(name, 4841, 1273));
+        }
+        assert!(identities_complete("fss_financial", 100, 7));
     }
 }
 
+/// A fetch may drive closures only when it is plausibly complete: the
+/// provider's total was reached with all identities, at least one record,
+/// a previous successful run to compare against, and no more than a 20% drop.
 fn fetch_qualifies_for_reconciliation(
     fetch_complete: bool,
     fetched: usize,

@@ -29,12 +29,22 @@ function datasetDate(value: string | null) {
     : null;
 }
 
+function inProgress(row: CollectionStatus) {
+  return row.status === "requested" || (row.status === "running" && !row.can_request);
+}
+
 function SourceRow({ source }: { source: CollectionStatus }) {
   const date = datasetDate(source.dataset_date);
-  const tone = source.status === "success" ? "text-emerald-700" :
-    ["failed", "degraded"].includes(source.status) ? "text-amber-700" : "text-gray-500";
+  const missing = Math.max(0, (source.seen ?? 0) - (source.kept ?? 0));
+  const duplicate = source.duplicate_ids ?? 0;
+  const held = (source.quarantined ?? 0) + (source.rejected ?? 0);
+  const incomplete = source.complete === false || missing > 0 || duplicate > 0;
+  const stalled = source.status === "running" && source.can_request;
+  const status = incomplete || stalled ? "degraded" : source.status;
+  const tone = status === "success" ? "text-emerald-700" :
+    ["failed", "degraded"].includes(status) ? "text-amber-700" : "text-gray-500";
   return (
-    <li className="flex flex-wrap items-center justify-between gap-3 py-5">
+    <li className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-2 py-4">
       <div>
         <h2 className="font-semibold text-gray-900">{providers[source.name] || "기타 기관"}</h2>
         <p className="mt-1 text-xs text-gray-500">
@@ -42,14 +52,26 @@ function SourceRow({ source }: { source: CollectionStatus }) {
         </p>
         {date && <p className="mt-1 text-xs font-medium text-gray-700">자료 기준일 {date}</p>}
       </div>
-      <div className="sm:text-right">
-        <span className={"text-sm font-semibold " + tone}>{labels[source.status] || "확인 필요"}</span>
-        {source.seen != null && source.kept != null && (
-          <p className="mt-1 text-xs tabular-nums text-gray-600">
-            원본 {source.seen.toLocaleString("ko-KR")} · 수집 {source.kept.toLocaleString("ko-KR")}
-          </p>
+      <div className="text-right">
+        <span className={"text-sm font-semibold " + tone}>{labels[status] || "확인 필요"}</span>
+        {source.current != null && (
+          <p className="mt-1 text-xs tabular-nums text-gray-700">공개 {source.current.toLocaleString("ko-KR")}건</p>
         )}
       </div>
+      {source.seen != null && source.kept != null && (
+        <p className="col-span-2 text-xs tabular-nums text-gray-600">
+          원본 {source.seen.toLocaleString("ko-KR")} · 수집 {source.kept.toLocaleString("ko-KR")}
+          {held > 0 && <span className="ml-2 text-amber-800">검토 보류 {held.toLocaleString("ko-KR")}건</span>}
+        </p>
+      )}
+      {(incomplete || stalled) && (
+        <p className="col-span-2 text-xs text-amber-800">
+          {stalled ? "수집이 중단됐어요. 다시 요청할 수 있어요." :
+            duplicate ? "원본 번호가 " + duplicate.toLocaleString("ko-KR") + "건 겹쳐요." :
+            missing ? "수집하지 않은 자료가 " + missing.toLocaleString("ko-KR") + "건 있어요." :
+            "기관이 제공한 전체 건수와 대조하지 못했어요."}
+        </p>
+      )}
     </li>
   );
 }
@@ -70,7 +92,7 @@ export default function AdminSyncPage() {
         if (!active) return;
         setRows(sources);
         setError("");
-        const busy = sources.some((s) => ["running", "requested"].includes(s.status));
+        const busy = sources.some(inProgress);
         if (!busy) setNotice("");
         timer = setTimeout(refresh, busy ? 15000 : 60000);
       } catch {
@@ -99,7 +121,7 @@ export default function AdminSyncPage() {
   }
 
   const ready = rows?.some((row) => row.can_request);
-  const busy = rows?.some((row) => ["running", "requested"].includes(row.status));
+  const busy = rows?.some(inProgress);
   return (
     <section className="max-w-2xl">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -116,7 +138,7 @@ export default function AdminSyncPage() {
       ) : (
         <p role="status" className="mt-3 text-sm text-gray-600">
           {notice || (!rows ? "수집 상태를 확인하고 있어요." : busy ? "작업이 끝나면 자동으로 갱신돼요." :
-            !ready ? "지금은 수집처별 재요청 제한이 적용돼요." : "수집 건수에는 중복되거나 마감된 항목도 포함돼요.")}
+            !ready ? "지금은 수집처별 재요청 제한이 적용돼요." : "수집에는 중복·마감 자료가, 공개에는 신청 예정 혜택도 포함돼요.")}
         </p>
       )}
       <ul className="mt-5 divide-y divide-gray-100 rounded-2xl border border-gray-200 bg-white px-5">

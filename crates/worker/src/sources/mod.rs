@@ -38,7 +38,7 @@ pub struct RawRecord {
 pub struct SourceFetch {
     pub records: Vec<RawRecord>,
     /// Records the provider returned before any client-side filter (the
-    /// youth filters of the welfare and financial sources). Zero means the
+    /// optional filter of the financial source, for example). Zero means the
     /// provider itself returned nothing, which the pipeline fails unless the
     /// source may legitimately be empty; `records` empty with a non-zero
     /// count means every record was filtered out.
@@ -147,7 +147,7 @@ impl SourceFetch {
         } else {
             PartState::Unsettled(Unsettled {
                 code: SHORT_READ,
-                detail: "the page loop did not reach the provider's total".into(),
+                detail: "the page count could not be reconciled with the provider's total".into(),
             })
         };
         Self {
@@ -319,6 +319,16 @@ fn fnv1a(data: &[u8], seed: u64) -> u64 {
     hash
 }
 
+/// These public lists promise one stable identity per row and a total.
+/// Eligibility is evaluated after ingestion. Do not extend this contract
+/// to partitioned feeds which intentionally withhold products or notices.
+pub(crate) fn full_catalogue(source: &str) -> bool {
+    matches!(
+        source,
+        "gov_benefits" | "youth_center" | "scholarship" | "local_welfare" | "national_welfare"
+    )
+}
+
 /// Whether the page loop delivered the provider's own total. A provider that
 /// silently caps the page size (50 instead of the requested 100) ends the
 /// loop after one short page; a provider whose `totCount` includes rows it
@@ -326,10 +336,13 @@ fn fnv1a(data: &[u8], seed: u64) -> u64 {
 /// both cases the records are real and are ingested, but the fetch must not
 /// drive lifecycle reconciliation, which would close every program it never
 /// saw. `collected` counts records before any client-side filtering. Without
-/// a provider total the collection is accepted and the gap is logged.
+/// a provider total only sources without a full-list contract can reconcile.
 pub(crate) fn ensure_complete(source: &str, collected: usize, total: Option<u64>) -> bool {
     match total {
-        Some(total) if (collected as u64) < total => {
+        Some(total)
+            if (collected as u64) < total
+                || (full_catalogue(source) && collected as u64 != total) =>
+        {
             tracing::warn!(
                 source,
                 collected,
@@ -345,7 +358,7 @@ pub(crate) fn ensure_complete(source: &str, collected: usize, total: Option<u64>
                 collected,
                 "provider reported no total; completeness unverified"
             );
-            true
+            !full_catalogue(source)
         }
     }
 }
@@ -457,6 +470,18 @@ mod pagination_tests {
         assert!(ensure_complete("fixture", 1830, Some(1828)));
         assert!(ensure_complete("fixture", 0, Some(0)));
         assert!(ensure_complete("fixture", 7, None));
+        for source in [
+            "gov_benefits",
+            "youth_center",
+            "scholarship",
+            "local_welfare",
+            "national_welfare",
+        ] {
+            assert!(ensure_complete(source, 100, Some(100)));
+            assert!(!ensure_complete(source, 100, None));
+            assert!(!ensure_complete(source, 101, Some(100)));
+            assert!(!ensure_complete(source, 99, Some(100)));
+        }
     }
 
     #[test]

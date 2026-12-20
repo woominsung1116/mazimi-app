@@ -127,6 +127,41 @@ try {
   assert.equal(await stale.count(), 0, "a new choice clears the error");
   assert.deepEqual(previewBodies.map(b => b.city_code ?? null), [null, "26500", "26410"]);
   results.push("Preview district change shows loading, labels the fetched district, and keeps the choice when a refetch fails.");
+  // The coverage screen distinguishes records read from those published.
+  // Only the local page fixture handles the request. No provider is contacted.
+  let submitted = 0;
+  await page.route(base + "/bff/api/v1/auth/me", route => route.fulfill({ json: { role: "admin" } }));
+  await page.route(base + "/bff/api/v1/admin/sync", route => {
+    if (route.request().method() === "POST") {
+      submitted++;
+      return route.fulfill({ json: { queued: 3, message: "동기화를 요청했어요." } });
+    }
+    const rows = [
+      { name: "daily:scholarship", seen: 1944, kept: 1944, current: 10, dataset_date: "20261110" },
+      { name: "daily:national_welfare", seen: 461, kept: 461, complete: false, duplicate_ids: 1 },
+      { name: "daily:local_welfare", seen: 4841, kept: 1273 },
+    ];
+    return route.fulfill({ json: {
+      sources: rows.map(row => submitted ? { name: row.name, status: "requested", can_request: false }
+        : { ...row, status: "success", can_request: true }),
+    } });
+  });
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto(base + "/admin/sync");
+  await page.getByText("자료 기준일 2026.11.10").waitFor();
+  await page.getByText("공개 10건", { exact: true }).waitFor();
+  await page.getByText("원본 번호가 1건 겹쳐요.").waitFor();
+  await page.getByText("수집하지 않은 자료가 3,568건 있어요.").waitFor();
+  assert.equal(await page.getByText("확인 필요", { exact: true }).count(), 2);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.getByRole("button", { name: "지금 동기화" }).click();
+  const busy = page.getByRole("button", { name: "동기화 중" });
+  await busy.waitFor();
+  assert.equal(await busy.isDisabled(), true);
+  assert.equal(submitted, 1);
+  assert.equal(await page.getByText("대기 중", { exact: true }).count(), 3);
+  assert.equal(await page.getByText(/원본 1,944|자료 기준일|공개 10건/).count(), 0);
+  results.push("Admin coverage flags skipped and duplicate IDs. A new queued attempt has no stale counters.");
   assert.deepEqual(failures, []);
   console.log(JSON.stringify({ checked_at: new Date().toISOString(), scope: "Next apps/web only; isolated HTTP fixtures; no production writes", results, errors: failures }, null, 2));
 } finally {

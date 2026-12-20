@@ -261,7 +261,11 @@ async fn ingest_ref<S: DataSource>(pool: &PgPool, source: &S) -> Result<Value> {
     let mut details = json!({
         "source": name,
         "output": output,
-        "run": {"status": run.status, "kept": run.fetched, "upstream_seen": run.upstream_seen},
+        "run": {
+            "status": run.status, "kept": run.fetched, "upstream_seen": run.upstream_seen,
+            "complete": run.fetch_complete, "duplicate_ids": run.duplicate_ids,
+            "rejected": run.rejected, "quarantined": run.quarantined,
+        },
     });
     if !run.alerting_parts.is_empty() {
         details["run"]["unsettled"] = json!(run.alerting_parts);
@@ -270,6 +274,12 @@ async fn ingest_ref<S: DataSource>(pool: &PgPool, source: &S) -> Result<Value> {
         details["run"]["blocked"] = json!(run.blocked_parts);
     }
     let mut reasons = Vec::new();
+    if crate::sources::full_catalogue(name) && !run.fetch_complete {
+        reasons.push(format!(
+            "full list unverified: {} received, {} kept, {} duplicate identifiers",
+            run.upstream_seen, run.fetched, run.duplicate_ids
+        ));
+    }
     if run.unexpectedly_empty {
         reasons.push(format!(
             "run kept no record: {} upstream record(s), none passed the source filter",
@@ -512,7 +522,12 @@ pub async fn catalogue_status(pool: &PgPool) -> Result<Vec<Value>> {
             'seen',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'upstream_seen' END,
             'kept',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'kept' END,
             'current',CASE WHEN j.status IN ('success','degraded') THEN j.details->'output'->'current' END,
-            'dataset_date',CASE WHEN s.name='daily:scholarship' THEN j.details->'dataset'->'dataset_date' END,
+            'complete',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'complete' END,
+            'duplicate_ids',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'duplicate_ids' END,
+            'rejected',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'rejected' END,
+            'quarantined',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'quarantined' END,
+            'dataset_date',CASE WHEN j.status IN ('success','degraded') AND s.name='daily:scholarship'
+                THEN j.details->'dataset'->'dataset_date' END,
             'can_request', {REQUESTABLE})
          FROM unnest($1::text[]) WITH ORDINALITY AS s(name,pos)
          LEFT JOIN worker_daily_jobs j ON j.job_name=s.name
@@ -761,6 +776,13 @@ mod tests {
             assert!(sources
                 .iter()
                 .any(|row| row["name"] == key && row["can_request"].is_boolean()));
+            let row = sources.iter().find(|row| row["name"] == key).unwrap();
+            for k in ["complete", "duplicate_ids", "quarantined", "rejected"] {
+                assert!(row.get(k).is_some());
+                if !matches!(row["status"].as_str(), Some("degraded" | "success")) {
+                    assert!(row[k].is_null());
+                }
+            }
         }
     }
 

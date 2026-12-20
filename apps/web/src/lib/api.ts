@@ -942,6 +942,10 @@ export interface CollectionStatus {
   seen: number | null;
   kept: number | null;
   current: number | null;
+  complete?: boolean | null;
+  duplicate_ids?: number | null;
+  quarantined?: number | null;
+  rejected?: number | null;
   dataset_date: string | null;
   can_request: boolean;
 }
