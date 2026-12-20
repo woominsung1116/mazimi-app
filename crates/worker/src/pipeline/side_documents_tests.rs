@@ -272,3 +272,69 @@ async fn government_batch_only_refreshes_unchanged_intact_rows() {
         .is_empty());
     fx.cleanup().await;
 }
+
+#[tokio::test]
+async fn government_batch_only_advances_current_classifications_from_v10() {
+    for (title, kind, old, new) in [
+        (
+            "지역 대학 장학금",
+            "현금(장학금)",
+            "scholarship",
+            "scholarship",
+        ),
+        (
+            "제대군인 대부지원",
+            "현금(융자)",
+            "scholarship",
+            "financial_product",
+        ),
+        ("평생교육이용권", "이용권", "scholarship", "benefit"),
+    ] {
+        let mut fx = Fixture::new().await;
+        let mut body = list_row(&fx.source_id, title);
+        body["지원대상"] = json!("학자금 대출자");
+        body["지원유형"] = json!(kind);
+        fx.fetch(body.clone()).await;
+        sqlx::query(
+            "UPDATE source_snapshots SET normalizer_version=10
+                     WHERE source_name='gov_benefits' AND source_id=$1",
+        )
+        .bind(&fx.source_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE programs SET normalizer_version=10,program_type=$2,benefit_category=$2,
+                     normalized_payload=normalized_payload||jsonb_build_object('program_type',$2::text,'benefit_category',$2::text)
+                     WHERE source_type='gov_benefits' AND source_id=$1")
+            .bind(&fx.source_id).bind(old).execute(&fx.pool).await.unwrap();
+        let run = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind)
+                     VALUES($1,'gov_benefits','running',now(),'ingestion')",
+        )
+        .bind(run)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        fx.runs.push(run);
+        body["조회수"] = json!(22);
+        let record = RawRecord {
+            source_id: fx.source_id.clone(),
+            payload: body.clone(),
+            content_hash: String::new(),
+        };
+        let done = unchanged_government::refresh(&fx.pool, run, &[&record]).await;
+        assert_eq!(done.contains(&fx.source_id), old == new, "{title}");
+        if old != new {
+            assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
+        }
+        let row: (i32, i32, String, String, String) = sqlx::query_as(
+            "SELECT s.normalizer_version,p.normalizer_version,p.program_type,p.benefit_category,
+                    p.normalized_payload->>'program_type'
+             FROM source_snapshots s JOIN programs p ON p.source_id=s.source_id AND p.source_type=s.source_name
+             WHERE s.source_name='gov_benefits' AND s.source_id=$1")
+            .bind(&fx.source_id).fetch_one(&fx.pool).await.unwrap();
+        assert_eq!(row, (11, 11, new.into(), new.into(), new.into()));
+        fx.cleanup().await;
+    }
+}

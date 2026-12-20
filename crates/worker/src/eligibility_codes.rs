@@ -549,11 +549,45 @@ pub fn scholarship_conditions(p: &Value) -> Vec<Value> {
     out
 }
 
-/// Whether a 학자금지원정보 row is a loan (`상품구분` 학자금대출), not a grant.
+/// KOSAF also uses the broad 학자금 code for loans, grants and interest
+/// relief. A mention of another loan in the description is insufficient.
 pub fn scholarship_is_loan(p: &Value) -> bool {
-    p["상품구분"]
-        .as_str()
-        .is_some_and(|kind| kind.contains("대출"))
+    let Some(kind) = p["상품구분"].as_str() else {
+        return false;
+    };
+    let compact = |s: &str| s.split_whitespace().collect::<String>();
+    let kind = compact(kind);
+    if kind != "학자금" && !kind.contains("대출") {
+        return false;
+    }
+    let name = compact(p["상품명"].as_str().unwrap_or_default());
+    if [
+        "이자지원",
+        "이자액지원",
+        "이자보전",
+        "이자면제",
+        "원금상환",
+        "상환지원",
+        "상환유예",
+        "장학금",
+        "신용회복",
+        "연체자",
+    ]
+    .iter()
+    .any(|s| name.contains(s) || kind.contains(s))
+    {
+        return false;
+    }
+    if kind.contains("대출") {
+        return true;
+    }
+    // A direct loan can have a parenthesized product name at the end.
+    let product = name.trim_end_matches([')', '）']);
+    product.ends_with("학자금대출")
+        || product.ends_with("학자금대부")
+        || product.ends_with("자금융자")
+        || product == "대여학자금"
+        || (product.contains("대부지원") && product.ends_with("대출"))
 }
 
 // ── Rules ────────────────────────────────────────────────────────────────────

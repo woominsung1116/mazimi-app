@@ -88,7 +88,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // 출연기관) takes its districts from its parent government's
         // 소관기관코드: collected and sido-wide under the sido's own code,
         // the 시·군·구 under that district's code, undetermined otherwise.
-        "gov_benefits" => 10,
+        // v11 changes only program_type and benefit_category. An incidental
+        // mention of scholarships in the audience is not a scholarship.
+        "gov_benefits" => 11,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
         // into the source rule and types a 상품구분 학자금대출 row as a
@@ -99,7 +101,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // a reviewed applicant deadline when the foundation has a later one.
         // v8 consumes the whole school and year list, including lists
         // whose source stripped the separators.
-        "scholarship" => 8,
+        // v9 distinguishes direct loans under the broader 학자금 code
+        // from grants and assistance with an existing loan.
+        "scholarship" => 9,
         "local_scraper" => 2,
         // v4 (fss_financial) reads "만19세~만34세" (만 repeated after the
         // separator) as 19–34 instead of no age bound.
@@ -7034,6 +7038,89 @@ mod normalization_golden_tests {
         }
     }
 
+    #[test]
+    fn scholarship_loans_need_product_evidence_not_just_a_loan_reference() {
+        for (kind, name, expected) in [
+            (
+                "학자금",
+                "제대군인대부지원(나라사랑대출)",
+                "financial_product",
+            ),
+            ("학자금", "군인 자녀 대학 학자금 대부", "financial_product"),
+            ("학자금", "취업 후 상환 학자금대출", "financial_product"),
+            ("학자금", "생활안정자금 융자", "financial_product"),
+            ("학자금", "대여학자금", "financial_product"),
+            ("학자금", "학자금 대출이자 지원", "scholarship"),
+            ("학자금", "학자금 대출 상환 지원", "scholarship"),
+            ("학자금", "도전인재 장학금", "scholarship"),
+            ("장학금", "학자금대출 원금상환", "scholarship"),
+            ("학자금대출", "대출 이자 지원", "scholarship"),
+            ("학자금대출", "대학생 지원", "financial_product"),
+        ] {
+            let row = serde_json::json!({"상품구분": kind, "상품명": name,
+                "운영기관명": "교육재단", "지원내역 상세내용": "기존 학자금대출 내역 확인"});
+            let norm = normalize_scholarship(&row);
+            assert_eq!(norm.program_type, expected, "{kind} / {name}");
+            assert_eq!(norm.benefit_category.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn government_audience_does_not_determine_scholarship_alone() {
+        for (name, support, summary, expected) in [
+            (
+                "제대군인 대부지원",
+                "상담/법률지원||현금(융자)",
+                "장기 저리 대출",
+                "financial_product",
+            ),
+            (
+                "건설노동자 대부금 지원",
+                "현금(융자)",
+                "대부금 지원",
+                "financial_product",
+            ),
+            (
+                "평생교육이용권 지원",
+                "이용권",
+                "수강료 및 교재비 지원",
+                "benefit",
+            ),
+            (
+                "테마식 현장학습비 지원",
+                "현금",
+                "현장학습 학생 지원",
+                "benefit",
+            ),
+            (
+                "채무 상환 유예",
+                "기타",
+                "한국장학재단 대출 채무자",
+                "benefit",
+            ),
+            (
+                "취득세 감면",
+                "현금(감면)",
+                "대부금으로 취득한 주택",
+                "benefit",
+            ),
+            (
+                "학업 장려",
+                "현금(장학금)",
+                "1인당 정액 지원",
+                "scholarship",
+            ),
+            ("인재 육성", "현금", "장학금 지급", "scholarship"),
+            ("대학생 등록금 지원", "현금", "학기별 지급", "scholarship"),
+        ] {
+            let row = serde_json::json!({"서비스명": name, "지원유형": support,
+                "서비스목적요약": summary, "지원대상": "학자금 대출자 또는 타 장학금 수혜자 제외"});
+            let norm = normalize_gov_benefits(&row);
+            assert_eq!(norm.program_type, expected, "{name}");
+            assert_eq!(norm.benefit_category.as_deref(), Some(expected));
+        }
+    }
+
     /// Review B1: the app's "대학 (전문대 포함)" answer is stored as
     /// `university` and cannot tell 4년제 from 전문대. A 전문대-only row is
     /// never hidden from it and a 4년제-only row never passes it; only the
@@ -7740,12 +7827,7 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
     let provider_name = p["소관기관명"].as_str().map(|s| s.to_string());
     let official_url = p["상세조회URL"].as_str().map(|s| s.to_string());
 
-    // 지원대상 and 서비스분야 used to infer program_type
-    let program_type = if is_financial_support_title(&title) {
-        "financial_product".into()
-    } else {
-        infer_gov_program_type(p["지원대상"].as_str(), p["서비스분야"].as_str())
-    };
+    let program_type = infer_gov_program_type(p);
 
     // 신청기한 is free text. Only explicit dated rounds become dates; "상시"
     // and anything ambiguous stay undated. The current round is stored; all
@@ -8152,11 +8234,33 @@ pub(crate) fn is_financial_support_title(title: &str) -> bool {
     .any(|word| title.contains(word))
 }
 
-/// Crude heuristic: inspect target/theme text to assign program_type.
-fn infer_gov_program_type(target: Option<&str>, theme: Option<&str>) -> String {
-    let combined = format!("{} {}", target.unwrap_or(""), theme.unwrap_or("")).to_lowercase();
-
-    if combined.contains("장학") || combined.contains("학자금") {
+/// The audience can mention excluded scholarship recipients or a previous
+/// student loan. Look for evidence in what the agency actually offers.
+fn infer_gov_program_type(p: &serde_json::Value) -> String {
+    let field = |key: &str| p[key].as_str().unwrap_or_default();
+    let title = field("서비스명");
+    let support = field("지원유형");
+    let theme = field("서비스분야");
+    let combined = format!("{} {}", field("지원대상"), theme);
+    let subject = format!("{title} {} {theme}", field("서비스목적요약"))
+        .split_whitespace()
+        .collect::<String>();
+    let mentions_aid = combined.contains("장학") || combined.contains("학자금");
+    let scholarship = [
+        "장학금",
+        "장학생",
+        "장학사업",
+        "장학지원",
+        "등록금지원",
+        "학자금지원",
+    ]
+    .iter()
+    .any(|word| subject.contains(word));
+    if is_financial_support_title(title)
+        || (support.contains("현금(융자)") && title.contains("대부"))
+    {
+        "financial_product".into()
+    } else if mentions_aid && (support.contains("현금(장학금)") || scholarship) {
         "scholarship".into()
     } else if combined.contains("주거") || combined.contains("임대") || combined.contains("전세")
     {
