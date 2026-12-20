@@ -80,14 +80,13 @@ WITH availability AS (
              WHEN p.retirement_reason = 'duplicate' THEN 'duplicate'
              WHEN p.program_status = 'closed'
                OR LEAST(p.benefit_valid_until, p.application_end_at, p.deadline_at) <= now() THEN 'closed'
-             WHEN v.id IS NULL THEN 'held'
+             WHEN p.id NOT IN (SELECT id FROM current_programs) THEN 'held'
              WHEN p.application_start_at > now() OR p.program_status = 'upcoming' THEN 'future'
              WHEN p.program_type = 'campus_benefit' THEN 'school'
              WHEN p.program_status NOT IN ('active','always_open','open') THEN 'other'
              WHEN coalesce(yf.reviewed_verdict,yf.verdict,'fit') NOT IN ('fit','disability_only','veteran_only') THEN 'search'
              ELSE 'default' END AS stage
     FROM programs p
-    LEFT JOIN current_programs v ON v.id = p.id
     LEFT JOIN program_youth_fit yf ON yf.program_id = p.id
 )
 SELECT coalesce(source_type, '합계') AS "출처",

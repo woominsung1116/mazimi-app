@@ -135,6 +135,8 @@ pub struct StorageConfig {
     /// deletion only; the size and disk readings still run.
     pub retention_enabled: bool,
     pub retention_days: i32,
+    /// Shorter window only for repeated, successful no-change observations.
+    pub unchanged_days: i32,
     pub batch_size: i64,
     pub db_warn_mb: i64,
     pub db_error_mb: i64,
@@ -159,6 +161,12 @@ impl StorageConfig {
             retention_days: env_i64(
                 "INGESTION_ITEMS_RETENTION_DAYS",
                 DEFAULT_RETENTION_DAYS.into(),
+                MIN_RETENTION_DAYS.into(),
+                365,
+            )? as i32,
+            unchanged_days: env_i64(
+                "INGESTION_ITEMS_UNCHANGED_DAYS",
+                MIN_RETENTION_DAYS.into(),
                 MIN_RETENTION_DAYS.into(),
                 365,
             )? as i32,
@@ -205,6 +213,8 @@ pub struct PruneSummary {
     pub table: &'static str,
     pub retention_days: i32,
     pub deleted: u64,
+    /// Included in deleted. No run summary or source snapshot is removed.
+    pub repeated_unchanged: u64,
     pub runs_cleared: usize,
     pub max_rows: i64,
     /// Planner estimate after the run.
@@ -223,7 +233,49 @@ pub async fn prune(
     retention_days: i32,
     max_rows: i64,
 ) -> Result<PruneSummary> {
+    prune_with_copies(pool, table, retention_days, max_rows, None).await
+}
+
+// A later URL discovery is insufficient. Require the same ID on the same
+// source's most recent successful run, also marked unchanged. Workers usually
+// omit program_id for unchanged records, so compare it null-safely. Changed,
+// failed and quarantined observations retain their normal audit window.
+const REPEATED_UNCHANGED: &str = "WITH latest AS MATERIALIZED (
+        SELECT DISTINCT ON (source_name) source_name, id
+        FROM ingestion_runs
+        WHERE status='success' AND finished_at > now()-make_interval(days => $1)
+          AND finished_at<=now()
+        ORDER BY source_name,finished_at DESC,id DESC
+    ), copies AS MATERIALIZED (
+        SELECT i.id
+        FROM ingestion_runs r
+        JOIN ingestion_items i ON i.run_id=r.id
+        JOIN latest l ON l.source_name=r.source_name AND l.id<>r.id
+        JOIN ingestion_items n ON n.run_id=l.id AND n.source_id=i.source_id
+                              AND n.program_id IS NOT DISTINCT FROM i.program_id
+        WHERE r.status='success' AND r.finished_at < now()-make_interval(days => $1)
+          AND r.started_at>=now()-make_interval(days => $2)
+          AND i.created_at < now()-make_interval(days => $1)
+          AND i.status='unchanged' AND i.error_message IS NULL
+          AND n.status='unchanged' AND n.error_message IS NULL
+        ORDER BY r.finished_at,i.id LIMIT $3
+    )
+    DELETE FROM ingestion_items i USING copies c WHERE i.id=c.id";
+
+async fn prune_with_copies(
+    pool: &PgPool,
+    table: &str,
+    retention_days: i32,
+    max_rows: i64,
+    copy_window: Option<(i32, i64)>,
+) -> Result<PruneSummary> {
     let policy = policy_for(table)?;
+    if let Some((days, batch)) = copy_window {
+        anyhow::ensure!(
+            policy.table == "ingestion_items" && days >= MIN_RETENTION_DAYS && batch > 0,
+            "invalid unchanged retention policy"
+        );
+    }
     anyhow::ensure!(
         retention_days >= MIN_RETENTION_DAYS,
         "retention below the {MIN_RETENTION_DAYS}-day minimum refused"
@@ -249,6 +301,22 @@ pub async fn prune(
             .rows_affected();
         runs_cleared += 1;
     }
+    // The normal window always takes priority. Spend at most one extra
+    // batch from the remaining daily allowance and reuse the same VACUUM.
+    let repeated_unchanged = match copy_window {
+        Some((days, batch)) if days < retention_days && deleted < max_rows as u64 => {
+            sqlx::query(REPEATED_UNCHANGED)
+                .bind(days)
+                .bind(retention_days)
+                .bind(batch.min(max_rows - deleted as i64))
+                .execute(pool)
+                .await
+                .context("unchanged observation retention failed")?
+                .rows_affected()
+        }
+        _ => 0,
+    };
+    deleted += repeated_unchanged;
     let vacuumed = deleted > 0;
     if vacuumed {
         sqlx::query(policy.vacuum)
@@ -262,6 +330,7 @@ pub async fn prune(
         table: policy.table,
         retention_days,
         deleted,
+        repeated_unchanged,
         runs_cleared,
         max_rows,
         remaining_rows_estimate,
@@ -777,11 +846,12 @@ pub async fn run_daily(pool: &PgPool, config: &StorageConfig) -> Result<Value> {
     };
     let pruned = if config.retention_enabled {
         Some(
-            prune(
+            prune_with_copies(
                 pool,
                 "ingestion_items",
                 retention_days,
                 config.batch_size * MAX_BATCHES_PER_DAY,
+                Some((config.unchanged_days, config.batch_size)),
             )
             .await?,
         )
@@ -962,6 +1032,7 @@ pub async fn run_daily(pool: &PgPool, config: &StorageConfig) -> Result<Value> {
         "retention": pruned,
         "retention_enabled": config.retention_enabled,
         "retention_tightened": tightened,
+        "unchanged_days": config.unchanged_days.min(retention_days),
         "reindex": reindexed,
         "projection": projection,
         "database_mb_before": before.database_mb,
@@ -1360,6 +1431,7 @@ mod tests {
         let config = StorageConfig {
             retention_enabled: true,
             retention_days: 14,
+            unchanged_days: 7,
             batch_size: 1_000,
             db_warn_mb: 1,
             db_error_mb: 1_000_000,
@@ -1464,6 +1536,85 @@ mod tests {
         assert_eq!(items, 1);
         sqlx::query("DELETE FROM ingestion_runs WHERE id=$1")
             .bind(run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn repeat_cleanup_keeps_run_summaries_changes_errors_latest_and_missing_keys() {
+        let pool = test_pool().await;
+        let key = format!("unchanged_test_{}", Uuid::new_v4().simple());
+        let mut runs = Vec::new();
+        for (status, age) in [
+            ("success", 12),
+            ("failed", 11),
+            ("success", 6),
+            ("success", 1),
+        ] {
+            let run:Uuid = sqlx::query_scalar(
+                "INSERT INTO ingestion_runs(source_name,status,started_at,finished_at)
+                 VALUES ($1,$2,now()-make_interval(days=>$3)-interval '1 hour',now()-make_interval(days=>$3))
+                 RETURNING id",
+            ).bind(&key).bind(status).bind(age).fetch_one(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO ingestion_items (run_id,source_id,status,error_message,created_at)
+                 SELECT $1,k,
+                   CASE WHEN k='changed' AND $2=12 THEN 'upserted'
+                        WHEN k='new_change' AND $2=1 THEN 'upserted' ELSE 'unchanged' END,
+                   CASE WHEN k='warning' AND $2=12 OR k='new_warning' AND $2=1 THEN 'note' END,
+                   CASE WHEN k='recent_entry' THEN now() ELSE now()-make_interval(days=>$2) END
+                 FROM unnest(ARRAY['same1','same2','changed','new_change','warning','new_warning','absent','recent_entry']) AS k
+                 WHERE k<>'absent' OR $2<>1"
+            ).bind(run).bind(age).execute(&pool).await.unwrap();
+            runs.push(run);
+        }
+        let rows = || {
+            sqlx::query_as::<_,(Uuid,String)>(
+            "SELECT run_id,source_id FROM ingestion_items WHERE run_id=ANY($1) ORDER BY run_id,source_id"
+        ).bind(&runs).fetch_all(&pool)
+        };
+        let mut expected = rows().await.unwrap();
+        assert!(
+            prune_with_copies(&pool, "corporate_door_reads", 180, 300, Some((7, 500)))
+                .await
+                .is_err()
+        );
+        assert!(
+            prune_with_copies(&pool, "ingestion_items", 14, 300, Some((6, 500)))
+                .await
+                .is_err()
+        );
+        let off = prune_with_copies(&pool, "ingestion_items", 14, 300, Some((14, 10)))
+            .await
+            .unwrap();
+        assert_eq!(off.repeated_unchanged, 0);
+        assert_eq!(rows().await.unwrap(), expected);
+        for (cap, batch) in [(1, 100), (100, 1)] {
+            let result = prune_with_copies(&pool, "ingestion_items", 14, cap, Some((7, batch)))
+                .await
+                .unwrap();
+            assert_eq!(result.repeated_unchanged, 1);
+            assert_eq!(result.deleted, 1);
+            assert_eq!(result.runs_cleared, 0);
+            assert!(result.vacuumed);
+        }
+        expected.retain(|(run, item)| *run != runs[0] || !item.starts_with("same"));
+        assert_eq!(rows().await.unwrap(), expected);
+        let again = prune_with_copies(&pool, "ingestion_items", 14, 100, Some((7, 10)))
+            .await
+            .unwrap();
+        assert_eq!(again.repeated_unchanged, 0);
+        let summaries: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM ingestion_runs WHERE source_name=$1")
+                .bind(&key)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(summaries, 4);
+        sqlx::query("DELETE FROM ingestion_runs WHERE source_name=$1")
+            .bind(&key)
             .execute(&pool)
             .await
             .unwrap();
@@ -1820,11 +1971,20 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO ingestion_items(run_id,source_id,status) SELECT $1, 's'||g, 'unchanged' FROM generate_series(1,50) g")
-            .bind(run)
-            .execute(&pool)
-            .await
-            .unwrap();
+        // A reused catalogue may contain tens of thousands of fresh rows.
+        // Size this old run to exceed the 10% trigger on that database too.
+        let seeded_items = sqlx::query(
+            "INSERT INTO ingestion_items(run_id,source_id,status)
+             SELECT $1, 's'||g, 'unchanged' FROM generate_series(1::bigint,
+                (SELECT least($2::bigint,greatest(50,count(*)/8+1)) FROM ingestion_items)) g",
+        )
+        .bind(run)
+        .bind(REINDEX_MIN_DELETED_ROWS as i64)
+        .execute(&pool)
+        .await
+        .unwrap()
+        .rows_affected();
+        assert!(seeded_items >= 50);
         let rows_before: i64 = sqlx::query_scalar("SELECT count(*) FROM storage_size_history")
             .fetch_one(&pool)
             .await
@@ -1832,6 +1992,7 @@ mod tests {
         let config = StorageConfig {
             retention_enabled: true,
             retention_days: 14,
+            unchanged_days: 7,
             batch_size: 1_000,
             db_warn_mb: 1,
             db_error_mb: 1_000_000,
@@ -1841,7 +2002,7 @@ mod tests {
         };
         let details = run_daily(&pool, &config).await.unwrap();
         assert!(
-            details["retention"]["deleted"].as_u64().unwrap() >= 50,
+            details["retention"]["deleted"].as_u64().unwrap() >= seeded_items,
             "{details}"
         );
         assert!(
