@@ -67,14 +67,14 @@ export default function ApplicationsScreen() {
   const sorted = [...cards].sort((a, b) => (sort === "stage" ? stage(a.item) - stage(b.item) : sort === "documents" ? ratio(b.docs) - ratio(a.docs) : 0) || shown(b.item) - shown(a.item));
 
   return <View style={ui.screen}><ScreenHeader title="신청 이력" back />
-    {!!user && <View style={a.tabs}>{([["progress", "신청 중"], ["done", "신청 완료"]] as const).map(([value, label]) => { const selected = tab === value; return <Tappable key={value} accessibilityRole="tab" accessibilityState={{ selected }} accessibilityLabel={`${label} ${groups[value].length}건`} onPress={() => setTab(value)} style={[a.tab, selected && a.tabSelected]}><Text style={selected ? a.tabTextSelected : a.tabText}>{label} {groups[value].length}</Text></Tappable>; })}</View>}
+    {!!user && <View style={a.tabs}>{([["progress", "신청 중"], ["done", "신청 완료"]] as const).map(([value, label]) => { const selected = tab === value; return <Tappable key={value} accessibilityRole="tab" accessibilityState={{ selected }} accessibilityLabel={query.isLoading ? label : `${label} ${groups[value].length}건`} onPress={() => setTab(value)} style={[a.tab, selected && a.tabSelected]}><Text style={selected ? a.tabTextSelected : a.tabText}>{query.isLoading ? label : `${label} ${groups[value].length}`}</Text></Tappable>; })}</View>}
     {!!user && records.length > 0 && <View style={a.toolbar}>
       <Dropdown accessibilityLabel="정렬" accessibilityValue={{ text: SORTS.find(o => o.value === sort)?.label ?? "" }} options={SORTS} value={sort} onSelect={value => setSort(value as Sort)} style={a.sort}><Text style={a.sortText}>{SORTS.find(o => o.value === sort)?.label}</Text><FigmaIcon name="arrow" size={12} color={fig.color.primary} rotate={90} /></Dropdown>
       <Tappable accessibilityRole="button" accessibilityState={{ selected: editing }} onPress={() => setEditing(e => !e)} style={a.edit}><Text style={a.editText}>{editing ? "완료" : "편집"}</Text></Tappable>
     </View>}
     <ScrollView contentContainerStyle={a.list} refreshControl={<RefreshControl refreshing={query.isRefetching} onRefresh={() => { if (user) void query.refetch(); }} />}>
       {sorted.map(({ item, docs }) => <ApplicationCard key={item.program_id} item={item} docs={docs} done={tab === "done"} editing={editing} onOpen={() => router.push(`/application/${item.program_id}`)} onHide={() => remove(item)} />)}
-      {!user ? <NonMemberState title="로그인하고 신청 이력을 모아보세요" /> : !sorted.length && <EmptyState loading={query.isLoading} title={query.isError ? "신청 이력을 불러오지 못했어요" : !records.length ? "아직 신청 이력이 없어요" : tab === "progress" ? "신청 중인 혜택이 없어요" : "신청을 마친 혜택이 없어요"} action={query.isError ? "다시 시도" : "혜택 탐색하기"} onAction={() => { if (query.isError) void query.refetch(); else router.push("/explore"); }} />}
+      {!user ? <NonMemberState title="로그인하고 신청 이력을 모아보세요" /> : query.isLoading ? <EmptyState loading title="신청 이력을 불러오고 있어요" /> : !sorted.length && <EmptyState title={query.isError ? "신청 이력을 불러오지 못했어요" : !records.length ? "아직 신청 이력이 없어요" : tab === "progress" ? "신청 중인 혜택이 없어요" : "신청을 마친 혜택이 없어요"} action={query.isError ? "다시 시도" : "혜택 탐색하기"} onAction={() => { if (query.isError) void query.refetch(); else router.push("/explore"); }} />}
     </ScrollView>
     <UndoToast toast={toast.toast} onHide={toast.hide} style={{ bottom: bottomGap(insets.bottom, 12) + 12 }} />
   </View>;
