@@ -243,3 +243,77 @@ test("로컬에서 별도 연결된 브라우저만 수정할 수 있고 검토 
   await post("/open");
   assert.equal((await post("/check", latest)).status, 400);
 });
+
+test("개인 로그인은 허용된 출처의 일회성 요청과 이 PC의 연결이 모두 필요하다", async (t) => {
+  const reserve = createServer();
+  reserve.listen(0, "127.0.0.1");
+  await once(reserve, "listening");
+  const port = reserve.address().port;
+  await new Promise((done) => reserve.close(done));
+  const site = "https://mazimi-qa.tail874359.ts.net";
+  const sessions = [],
+    sent = [];
+  let passed = false;
+  const editor = createEditor({
+    client: { origin: site },
+    port,
+    capture: async () => ({ key, nn: "002", width: 390 }),
+    inspect: async () => ({ write: true }),
+    availability: async () => false,
+    login: async (provider) => {
+      sessions.push(provider);
+    },
+    load: async () => ({ base, content }),
+    recheck: async () => ({ status: passed ? "passed" : "failed", image: "example", steps: 6 }),
+    sync: async (selection, image) => {
+      sent.push([selection.ticket, image]);
+      return true;
+    },
+  });
+  editor.server.listen(port, "127.0.0.1");
+  await once(editor.server, "listening");
+  t.after(() => {
+    editor.close();
+    editor.server.closeAllConnections();
+  });
+  const token = new URL(editor.link).hash.split("=")[1];
+  const post = (path, body = {}, origin = editor.origin, credential = token) =>
+    fetch(editor.origin + path, {
+      method: "POST",
+      headers: {
+        Origin: origin,
+        "Content-Type": "application/json",
+        ...(credential ? { "X-Mazimi-Editor": credential } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+  const intent = (provider) => post("/ai-intent/" + provider, {}, site, null).then((r) => r.json());
+  assert.equal((await post("/ai-intent/codex", {}, "https://example.com", null)).status, 403);
+  assert.equal((await post("/ai-intent/other", {}, site, null)).status, 403);
+  const a = await intent("codex");
+  assert.match(a.intent, /^[\w-]{43}$/);
+  assert.equal((await post("/ai-login", { ...a, provider: "codex" }, editor.origin, null)).status, 403);
+  assert.equal((await post("/ai-login", { ...a, provider: "claude" })).status, 400);
+  assert.deepEqual(sessions, []);
+  for (const provider of ["codex", "claude"]) {
+    const payload = { ...(await intent(provider)), provider };
+    assert.equal((await post("/ai-login", payload)).status, 200);
+    assert.equal((await post("/ai-login", payload)).status, 400);
+  }
+  assert.deepEqual(sessions, ["codex", "claude"]);
+  const ticket = "z".repeat(43);
+  const start = async (extra) => {
+    const { nonce } = await (await post("/open", extra)).json();
+    const { id } = await (await post("/propose", { nonce, provider: "direct", before, after })).json();
+    return { nonce, draft: id };
+  };
+  const selected = await start({ ticket });
+  const checked = async (data) => (await post("/check", data)).json();
+  assert.equal((await checked(selected)).proof, null);
+  assert.deepEqual(sent, []);
+  passed = true;
+  assert.equal((await checked(selected)).design, "queued");
+  assert.deepEqual(sent, [[ticket, "example"]]);
+  assert.equal((await checked(await start({}))).design, undefined);
+  assert.equal(sent.length, 1);
+});

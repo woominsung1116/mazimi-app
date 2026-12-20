@@ -1,0 +1,13 @@
+# The dedicated client only speaks MCP to Figma. It runs no model turns.
+mcp_oauth_credentials_store = "file"
+mcp_oauth_callback_port = 18472
+check_for_update_on_startup = false
+[analytics]
+enabled = false
+[history]
+persistence = "none"
+[mcp_servers.figma]
+url = "https://mcp.figma.com/mcp"
+enabled_tools = ["whoami","use_figma","upload_assets","get_metadata","get_screenshot"]
+startup_timeout_sec = 25
+tool_timeout_sec = 90

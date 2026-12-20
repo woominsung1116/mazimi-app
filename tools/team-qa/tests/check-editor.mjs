@@ -83,7 +83,7 @@ try {
   if (await page.locator("#problem").isVisible()) throw Error(await page.locator("#problem").textContent());
   const report = await page.locator("#report").innerText();
   console.log("check", report);
-  assert.match(report, /6단계 검사 통과/);
+  assert.match(report, /^재검사 완료(?: · 피그마에 보냈어요\.)?$/);
   await page.waitForFunction(() => document.querySelector("#after").naturalWidth === 390);
   assert(
     await page.evaluate(

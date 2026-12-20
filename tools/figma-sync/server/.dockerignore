@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!client.mjs
+!render.mjs
+!sync.mjs
+!worker.mjs
+!entry.sh
+!config.toml
+!package.json
+!package-lock.json
