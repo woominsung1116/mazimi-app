@@ -3,19 +3,21 @@
 // redirects. Never calls a production host. Run npm run build first.
 import assert from "node:assert/strict";
 import net from "node:net";
+import { get as getHttp } from "node:http";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const APP = "app.example.test";
+const TEAM = "https://mazimi-qa.tail874359.ts.net";
 const freePort = net.createServer();
 await new Promise(resolve => freePort.listen(0, "127.0.0.1", resolve));
 const port = freePort.address().port;
 await new Promise(resolve => freePort.close(resolve));
 // API_INTERNAL_URL points nowhere: the kept /bff and /auth routes answer with their own errors.
 const server = spawn(process.execPath, [path.join(web, "node_modules/next/dist/bin/next"), "start", "--hostname", "127.0.0.1", "--port", String(port)], {
-  cwd: web, stdio: "ignore", env: { ...process.env, APP_DOMAIN: APP, API_INTERNAL_URL: "http://127.0.0.1:9" },
+  cwd: web, stdio: "ignore", env: { ...process.env, APP_DOMAIN: APP, MAZIMI_TEAM_SITE: TEAM, API_INTERNAL_URL: "http://127.0.0.1:9" },
 });
 const base = `http://127.0.0.1:${port}`;
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -64,6 +66,15 @@ try {
     if (!ready) await delay(100);
   }
   assert(ready, "Local Next server should start");
+  for (const path of ["/login", "/login?callbackUrl=%2Fdashboard", "/login?callbackUrl=%2Fadmin%2Ftests"]) {
+    const code = await new Promise((resolve, reject) => {
+      getHttp(base + path, { headers: { host: new URL(TEAM).host } }, response => {
+        response.resume();
+        resolve(response.statusCode);
+      }).on("error", reject);
+    });
+    assert.equal(code, 200, "Team login should always stay on the team site");
+  }
   for (const [from, to] of moved) {
     const response = await get(from);
     const location = response.headers.get("location");
