@@ -2,17 +2,20 @@
 
 [아이폰 한눈에 보기](아이폰_한눈에.png) · [안드로이드 한눈에 보기](안드로이드_한눈에.png) · [한국어 등록 문안](스토어_등록문안.md)
 
-첫 두 장은 맞춤 혜택과 비서가 어떻게 쓰이는지 보여 줍니다. 지역, 조건별 대안, 마감 알림, 서류 보관함 순으로 이어집니다. [팁스터의 스토어 스크린샷 글](https://maily.so/tipster/posts/6g0zmdq9zql)을 참고했습니다. 흰 배경에 짧은 제목을 두고 한 가지 핵심 단어에만 색을 넣었습니다.
+iPhone은 App Store Connect에 등록돼 있던 6.1형 팀 이미지 7장을 사용합니다. 브랜드 소개, 홈, 탐색, 맞춤 추천, 저장 및 알림, 신청 도우미, AI 비서 순서입니다. 6.5형과 6.9형도 같은 순서로 맞췄습니다.
+
+Android는 [팁스터의 스토어 스크린샷 글](https://maily.so/tipster/posts/6g0zmdq9zql)을 참고해 흰 배경에 핵심 단어를 강조한 6장을 사용합니다.
 
 | 업로드 위치 | 파일 | 크기 |
 | --- | --- | --- |
-| App Store iPhone 6.9형 | [6장](iPhone_6.9/) | 1320 × 2868 |
-| App Store iPhone 6.5형 | [6장](iPhone_6.5/) | 1284 × 2778 |
+| App Store iPhone 6.9형 | [7장](iPhone_6.9/) | 1320 × 2868 |
+| App Store iPhone 6.5형 | [7장](iPhone_6.5/) | 1284 × 2778 |
+| App Store iPhone 6.1형 | [7장](iPhone_6.1/) | 1206 × 2622 |
 | Google Play 휴대전화 | [6장](Android/) | 1080 × 1920 |
 | Google Play 앱 아이콘 | [PNG](Google_Play/앱_아이콘.png) | 512 × 512 |
 | Google Play 그래픽 이미지 | [PNG](Google_Play/그래픽_이미지.png) | 1024 × 500 |
 
-앱 화면은 별도 테스트 빌드에서 예시 데이터로 촬영했습니다. iOS 시뮬레이터와 Android 가상 기기의 [캡처 원본](원본/)을 플랫폼별로 사용했습니다. 작은 일러스트 여섯 개에만 내장 ImageGen을 사용했습니다. [생성 문구](원본/imagegen-prompt.txt)와 [원본 시트](원본/마지미_일러스트.png)도 함께 보관합니다. 미리보기와 원본은 업로드하지 않습니다.
+[캡처 원본](원본/)에는 Android 제작용 가상 기기 화면과 보관용 iOS 테스트 화면이 있습니다. Android에 들어간 일러스트의 [생성 문구](원본/imagegen-prompt.txt)와 [원본 시트](원본/마지미_일러스트.png)도 보관합니다. 플랫폼별 폴더의 번호가 붙은 파일만 스크린샷으로 등록합니다.
 
 ## 다시 만들기
 
@@ -24,6 +27,6 @@ npm ci --prefix tools/design
 node tools/design/render-store.mjs docs/design/store/ko-KR/원본 releases/store-ko-KR
 ```
 
-스크립트는 외부 요청을 차단하고 글꼴 로드, 제목과 아이콘 겹침, PNG 크기, 색공간, 알파 채널을 확인합니다. 결과물은 크기별 스크린샷 18장, Google Play 이미지 2장과 비교용 미리보기 2장입니다.
+스크립트가 세 iPhone 폴더에서 파일 순서, 수량, 크기와 알파 채널을 확인하고 등록본을 그대로 복사합니다. Android 화면은 외부 요청을 차단한 채 글꼴과 제목 배치를 확인하며 만듭니다. 새 폴더에 iPhone 21장, Android 6장, Google Play 이미지 2장과 플랫폼별 미리보기 2장을 출력합니다.
 
 [Apple 화면 규격](https://developer.apple.com/help/app-store-connect/reference/app-information/screenshot-specifications/) · [Google Play 이미지 안내](https://support.google.com/googleplay/android-developer/answer/9866151?hl=ko)
