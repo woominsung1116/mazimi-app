@@ -5,7 +5,7 @@ import { fig } from "@/constants/theme";
 
 export default function TabLayout() {
   const insets = useSafeAreaInsets();
-  // Tab bar 170:1027: four items 51 high (padding 5, 24px icon box with a 16px icon, 11px label),
+  // Tab bar 121:3977: four items 51 high (padding 5, 24px icon box with a 16px icon, 11px label),
   // 6 above and 9 below; inactive items are Gray66 at 60%. 비서 and 관심 혜택 have no tab: /agent opens
   // from the home banner carousel (lib/useAgentEntry), /manage from 마이페이지.
   // The item's padding 5 comes from the library's tab button.
