@@ -197,9 +197,13 @@ try {
   await query.fill("기관 %");
   await page.getByText("기관 %", { exact: true }).waitFor();
   release.resolve();
-  await query.pressSequentially("abc", { delay: 10 });
+  await query.pressSequentially("abc");
+  assert.equal(await query.inputValue(), "기관 %abc");
   await page.getByText("기관 %abc", { exact: true }).waitFor();
   assert.equal(sent.at(-1).q, "기관 %abc");
+  await page.evaluate(() => history.replaceState(null, "", "?q=부산&source=local_welfare"));
+  await page.getByText("부산", { exact: true }).waitFor();
+  assert.equal(await query.inputValue(), "부산");
   assert.equal(await page.getByText("이전", { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   results.push("Agency links, filters, pagination and Korean searches operate on the full admin catalogue. Old results cannot replace new ones.");

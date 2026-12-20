@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { adminApi, type AdminProgramListResponse, type AdminProgramRow } from "@/lib/api";
 import { PROGRAM_TYPES, programTypeLabel, regionsLabel } from "@/lib/displayLabels";
 import { listSources, sourceLabel } from "../sourceLabels";
@@ -55,6 +55,14 @@ function List() {
   const type = PROGRAM_TYPES.find(t => t.value === params.get("type"))?.value ?? "";
   const state = ["true", "false"].find(value => value === params.get("active")) ?? "";
   const search = (params.get("q") || "").slice(0, 160);
+  // Next updates useSearchParams in a transition. Do not feed an older
+  // value back to the input while a user is typing or composing Korean.
+  const queryInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const input = queryInput.current;
+    const current = (new URLSearchParams(window.location.search).get("q") || "").slice(0, 160);
+    if (input && search === current && input.value !== current) input.value = current;
+  }, [search]);
   const index = Number(params.get("page"));
   const page = Number.isSafeInteger(index) && index > 0 && index <= 1000000 ? index : 1;
   const [retry, setRetry] = useState(0);
@@ -102,7 +110,7 @@ function List() {
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         <input type="search" aria-label="프로그램 검색" maxLength={160}
           className={field + " col-span-full w-full"} placeholder="제목, 기관명, 원본 번호 검색"
-          value={search} onChange={event => change("q", event.target.value)} />
+          ref={queryInput} defaultValue={search} onChange={event => change("q", event.target.value)} />
         <select value={source} aria-label="수집처" onChange={event => change("source",event.target.value)}
           className={field + " col-span-full sm:col-span-1"}>
           <option value="">전체 수집처</option>
