@@ -6,11 +6,18 @@
 | --- | --- |
 | iOS 1.0.1 (14) | [TestFlight 내부 테스트](https://appstoreconnect.apple.com/apps/6819505468/testflight/ios) 진행 중 · [빌드](https://expo.dev/accounts/mazimi/projects/majimi/builds/419761f8-39bf-440c-a3d9-abf17fd3c70a) |
 | Android 1.0.1 (15) | [팀 설치용 APK](https://expo.dev/accounts/mazimi/projects/majimi/builds/4121420a-e794-4c10-91fd-d8231c5e5f98) 서명, 가상 기기 설치와 홈 로딩 확인 |
+| OTA 업데이트 | 2026-12-20에 커밋 `b48cde53`을 production 채널에 게시(그룹 `0a9cab6d`). 관심 혜택, 알림, 신청 이력과 신청 상세의 불러오는 중 화면이 들어 있고, 앱 버전 1.0.1 빌드가 모두 받음. 실제 기기 확인 전 |
 | App Store | 심사 준비 중. 빌드 14, 지원 URL, 개인정보 처리방침 URL과 6.9형·6.5형 스크린샷 6장씩 연결 |
 | Google Play | 휴대전화 스크린샷 6장, 아이콘과 그래픽 준비. 기존 iOS 우선 출시 순서 유지 |
 | 웹 | [고객 지원](https://mazimi.168.138.36.235.sslip.io/support.html), [개인정보 처리방침](https://mazimi.168.138.36.235.sslip.io/privacy.html), [계정 삭제 안내](https://mazimi.168.138.36.235.sslip.io/delete-account.html) 공개 접근 확인 |
 
 [팀 설치 방법](mazimi-team-guide.md) · [스크린샷과 문안](design/store/ko-KR/) · [화면 점검과 수정](../tools/team-qa/)
+
+### OTA 업데이트 올리는 방법
+
+- 푸시한 커밋을 `core.autocrlf=false`로 새로 받은 폴더에서 `npm ci`를 하고 올립니다. 개발 폴더에는 로컬 API 주소가 든 `apps/mobile/.env`가 있고, Windows에서는 줄바꿈이 바뀌어 pdf.js 파일이 원본과 달라집니다.
+- `EXPO_NO_DOTENV=1`과 `EXPO_PUBLIC_API_URL`을 지정해 `npx expo export --platform ios --platform android`로 묶고, 결과 파일에 운영 API 주소만 있는지 확인합니다.
+- 확인한 파일을 `eas update --branch production --environment production --input-dir dist --skip-bundler`로 게시합니다.
 
 ### 공개 전 확인 사항
 
