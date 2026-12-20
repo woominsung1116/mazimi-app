@@ -59,15 +59,18 @@
                   <option value="430">큰 화면</option>
                 </select></label
               >
-              <section id="aiMenu">
-                <strong>내 AI 연결하기</strong>
-                <button id="loginChatGPT" type="button">
-                  ChatGPT 로그인 <span aria-hidden="true">↗</span>
+              <section id="aiMenu" aria-labelledby="aiTitle">
+                <div class="aiHeading">
+                  <strong id="aiTitle">이 PC의 내 AI</strong>
+                  <button type="button" id="checkAI">새로고침</button>
+                </div>
+                <button id="loginChatGPT" type="button" disabled>
+                  ChatGPT · Codex <span id="codexState">확인 중</span>
                 </button>
-                <button id="loginClaude" type="button">
-                  Claude Code 로그인 <span aria-hidden="true">↗</span>
+                <button id="loginClaude" type="button" disabled>
+                  Claude Code <span id="claudeState">확인 중</span>
                 </button>
-                <p>이 PC에서 Codex 또는 Claude Code를 열어요.</p>
+                <p id="aiHelp" role="status"></p>
               </section>
               <a class="adminLink" href="/admin">관리자 페이지 <span aria-hidden="true">›</span></a>
             </div>
@@ -89,11 +92,12 @@
             <input
               id="phrase"
               aria-label="테스트 요청"
-              placeholder="어디를 확인할까요?"
+              placeholder="앱에 검색할 문장"
+              aria-describedby="scope"
               autocomplete="off"
               maxlength="160"
             />
-            <button id="start" class="mainBtn" type="submit">시작</button>
+            <button id="start" class="mainBtn" type="submit">검색</button>
           </form>
           <details class="popup" id="quick">
             <summary>
@@ -103,9 +107,14 @@
             </summary>
             <div id="examples" class="popupBody" aria-label="바로 검사하기"></div>
           </details>
+          <p id="scope" hidden></p>
           <p id="note" role="status" hidden></p>
         </section>
         <section id="work" aria-label="검사 결과" hidden>
+          <div id="lookupResult" aria-live="polite" hidden>
+            <span id="searched"></span>
+            <strong id="hits"></strong>
+          </div>
           <div id="overview" hidden>
             <div class="line" id="activity" hidden>
               <span id="summary" aria-live="polite"></span

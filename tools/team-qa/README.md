@@ -7,11 +7,13 @@
 ## 검사하기
 
 1. 관리자 주소 또는 받은 초대 링크를 브라우저에서 엽니다. Tailscale 설치는 필요 없습니다. 초대 링크를 가진 사람은 검사 기록을 보고 새 검사를 요청할 수 있으니 팀 안에서만 전달하세요. 입장 후 주소창에서 초대 코드가 사라집니다.
-2. ‘부산 금정구 혜택만 잘 뜨는지 봐 줘’, ‘검색 중에 필터가 숨겨지는지 확인해 줘’처럼 적고 **시작**을 누릅니다. **빠른 검사**에서도 항목을 고를 수 있습니다.
+2. ‘토익 준비 어떻게 싸게 하지?’처럼 입력하고 **검색**을 누릅니다. 검색어와 화면이 팀 기록에 남으므로 개인정보는 빼세요. ‘검색 중에 필터가 숨겨지는지 확인해 줘’, ‘부산 금정구 혜택만 잘 뜨는지 봐 줘’처럼 화면 검사를 요청하면 버튼이 **검사**로 바뀝니다.
 3. **흐름도**에서 진행 중인 검사를 함께 봅니다. **목록**을 누르면 각 항목의 상태를 볼 수 있습니다. 검사 중 다른 단계를 살펴본 뒤 **현재 화면**을 누르면 진행 중인 단계로 돌아옵니다. 검사를 요청한 브라우저에서 중지할 수 있습니다.
 4. 실패했다면 **실패한 항목만 다시**를 누릅니다. 홈을 열지 못해 보류했던 검사는 홈과 함께 다시 확인합니다.
 
-한국어 요청은 등록된 시나리오를 고릅니다. 기본 검사는 AI 사용량이 들지 않고 팀 서버가 실행하므로 개인 PC를 닫아도 계속됩니다. 실제 모바일 웹 코드에 예시 계정과 가상 공고를 연결합니다. 화면은 단계별 캡처입니다. 운영 계정과 실제 제출, 알림 수신, 네이티브 로그인은 [기기에서 따로 확인합니다](../../docs/mazimi-team-guide.md).
+**검색**은 모바일 웹에서 ‘로그인 없이 둘러보기’를 누르고 탐색에 입력한 문장을 그대로 검색합니다. 최대 80자로, 로그인 없는 앱의 공개 API 응답과 화면의 건수 및 첫 결과를 비교합니다. 0건과 서버 오류는 따로 표시합니다. 본인의 맞춤 추천이나 비서 답변을 검사하는 기능은 제공하지 않습니다.
+
+**빠른 검사**와 지정한 화면 검사는 예시 계정과 가상 공고를 사용합니다. 두 방식 모두 개인 AI 사용량이 들지 않고 팀 서버가 실행하므로 개인 PC를 닫아도 계속됩니다. 화면은 단계별 캡처입니다. 운영 계정과 실제 제출, 알림 수신, 네이티브 로그인은 [기기에서 따로 확인합니다](../../docs/mazimi-team-guide.md).
 
 ## 화면 흐름 읽기
 
@@ -34,7 +36,9 @@ npm run edit
 
 이미 받은 저장소와 로그인한 계정은 그대로 사용할 수 있습니다. 처음 실행하면 초대 링크를 터미널에 붙여 넣습니다. 연결 창이 열리면 이 컴퓨터에서 팀 화면을 수정할 수 있습니다. 다음에 PC를 다시 켜면 같은 폴더에서 `npm run edit`만 실행합니다.
 
-**내 AI 연결하기**에서 ChatGPT 또는 Claude Code를 고르면 같은 브라우저에 연결해 둔 개인 PC의 공식 로그인 절차가 열립니다. 수정 도구를 열지 않은 PC에서 웹 로그인만 했다면 PC 도구에 연결되지 않습니다. 제공자의 인증 정보를 팀 서버에 붙여 넣지 마세요.
+테스트 화면의 **⋯ → 이 PC의 내 AI**에서 각자 로그인합니다. 브라우저가 이 PC의 네트워크 접근을 요청하면 마지미 팀 주소에서 허용하세요. **CLI 로그인**을 누르면 해당 PC의 `codex login` 또는 `claude auth login --claudeai`가 시작됩니다. **연결됨**은 CLI가 개인 계정 로그인을 확인한 상태입니다. 계정을 바꾸려면 이름을 다시 누르세요. 로그인 후 상태가 그대로면 **새로고침**을 누릅니다.
+
+로그인 상태는 이 PC에서만 확인합니다. 토큰이나 계정명, 이메일을 팀 서버에 보내지 않습니다. 다른 PC에서는 별도로 연결해야 합니다. CLI가 없으면 해당 프로그램을 설치하세요. 환경 변수의 API 키는 수정 요청에 쓰지 않습니다. CLI 로그인만으로 남은 사용량이나 특정 구독의 결제 조건을 확인할 수는 없습니다.
 
 관리자로 연 테스트에서 수정한 화면은 재검사를 통과하면 [피그마 미리보기](https://www.figma.com/design/ZRSB1RNlOKD7arLZUOL9OU/Mazimi?node-id=346-1420)에 전후 화면이 반영됩니다. 초대 링크만으로 연 화면에서는 이 전송이 일어나지 않습니다. [배너·퀵 팝업](https://mazimi-qa.tail874359.ts.net/admin/campaigns)에서 저장한 문구와 선택지는 같은 위치에 표시됩니다. 공용 피그마 연결은 [서버에서 관리](../figma-sync/server/README.md)합니다.
 
@@ -49,7 +53,7 @@ npm run edit
 ### 수정 과정과 제한
 
 - 팀 서버에서 개인 PC로 검사 번호, 항목, 단계 및 직접 적은 문구만 주소의 `#` 뒤에 전달합니다. 개인 PC가 팀 서버에서 해당 단계의 예시 이미지를 읽습니다. 입력한 문구는 열어 본 다음 확인해야 실행됩니다.
-- 로컬 서버는 `127.0.0.1:8791`에만 열립니다. 임시 연결 파일 `.state/editor-start.html`을 공유하지 마세요. `Ctrl+C`로 종료하면 해당 실행의 연결 권한도 끝납니다.
+- 로컬 서버는 기본적으로 `127.0.0.1:8791`에 열립니다. 구버전을 켠 채 새 버전을 검증하려면 `npm run edit -- --alternate`로 별도 창을 열 수 있습니다. 이때만 `127.0.0.1:8792`를 사용합니다. **이 PC의 내 AI**를 열어 새 연결을 확인하세요. 임시 연결 파일 `.state/editor-start.html`, `.state/editor-alternate.html`은 공유하지 마세요. `Ctrl+C`로 종료하면 해당 실행의 연결 권한도 끝납니다.
 - GitHub의 최신 `main`에서 [화면별로 정한 파일](editor/scope.mjs)을 읽습니다. 화면 문구·스타일·배치 범위에서 바꾸며 원본 문자열 한 곳과 정확히 일치하는 작은 변경만 받습니다. 로컬 작업 디렉터리나 브랜치를 변경하지 않습니다.
 - 별도 Docker 이미지에서 타입 검사, Expo 웹 빌드, 같은 화면 크기의 관련 검사를 수행합니다. 첫 준비 시 공개 빌드 의존성과 고정한 테스트 도구를 내려받습니다. 수정 코드를 실행할 컨테이너는 네트워크와 호스트 마운트 없이 실행합니다. 검사가 실패하거나 기준 커밋이 바뀌면 다시 검토해야 합니다.
 - [Codex 비대화형 사용](https://developers.openai.com/codex/noninteractive/)과 [Claude Code CLI](https://code.claude.com/docs/en/cli-reference)는 PC에 설치한 프로그램을 사용합니다. 제공자 로그인 정보는 팀 서버에서 저장하지 않습니다. 기존 CLI가 없다면 직접 수정으로 시작할 수 있습니다.
@@ -69,7 +73,7 @@ node mcp.mjs --install codex
 node mcp.mjs --install claude
 ```
 
-새 대화에서 ‘마지미 설문을 테스트해 줘’라고 요청하세요. MCP 도구는 검사 목록, 검사 시작, 결과 요약, 실패 재검사 네 개입니다. 이 연결로 코드를 쓰거나 GitHub에 올릴 수 없습니다. [Codex MCP](https://developers.openai.com/codex/mcp/)와 [Claude Code MCP](https://code.claude.com/docs/en/mcp)를 참고하세요.
+새 대화에서 ‘마지미 설문을 테스트해 줘’라고 요청하세요. 실제 검색은 ‘마지미 앱에서 국가장학금을 검색하고 결과를 확인해 줘’라고 요청하면 됩니다. `search_app`은 검색어 하나만 팀 서버에 보내고 `check_results`로 건수를 확인합니다. 이 연결로 코드를 쓰거나 GitHub에 올릴 수 없습니다. [Codex MCP](https://developers.openai.com/codex/mcp/)와 [Claude Code MCP](https://code.claude.com/docs/en/mcp)를 참고하세요.
 
 `~/.config/mazimi-team-qa/client.json`은 개인 연결 파일입니다. 링크를 바꿨다면 다시 등록합니다. 연결 해제는 `codex mcp remove mazimi` 또는 `claude mcp remove --scope user mazimi`로 진행하고 본인 PC의 개인 연결 파일도 정리합니다.
 
@@ -101,7 +105,7 @@ git -C ../mobile-agent-testers checkout --detach ad04f686d8f77e7829456315e48384c
 export MAT_ROOT="$(cd ../mobile-agent-testers && pwd)"
 export QA_WEB="$(pwd)/releases/mobile-figma"
 export QA_REVISION="$(git rev-parse --short HEAD)"
-(cd apps/mobile && npm ci && EXPO_NO_DOTENV=1 EXPO_PUBLIC_API_URL=http://127.0.0.1:8080 npx expo export --platform web --output-dir "$QA_WEB")
+(cd apps/mobile && npm ci && EXPO_NO_DOTENV=1 EXPO_PUBLIC_API_URL=http://127.0.0.1:8080 npx expo export --clear --platform web --output-dir "$QA_WEB")
 cd tools/team-qa
 npm ci
 npx playwright install chromium

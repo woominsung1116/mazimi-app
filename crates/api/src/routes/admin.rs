@@ -164,71 +164,47 @@ fn canonicalize_regions(values: Option<Vec<String>>) -> Result<Option<Vec<String
     Ok(Some(regions))
 }
 
-/// POST /api/v1/admin/sync
-pub async fn trigger_sync(_admin: AdminUser, State(pool): State<PgPool>) -> Json<Value> {
-    tokio::spawn(async move {
-        tracing::info!("manual sync triggered via admin API");
+/// The worker is the sole owner of the collection schedule and its quotas.
+pub async fn trigger_sync(
+    _admin: AdminUser,
+    State(pool): State<PgPool>,
+) -> Result<Json<Value>, ApiError> {
+    let queued = mazimi_worker::daily::request_catalogue(&pool)
+        .await
+        .map_err(crate::errors::internal_error)?;
+    let message = if queued > 0 {
+        format!("{queued}개 수집처에 동기화를 요청했어요.")
+    } else {
+        "지금은 추가로 요청할 수 있는 수집처가 없어요. 진행 중이거나 최근에 실행된 작업을 확인해 주세요.".to_owned()
+    };
+    Ok(Json(
+        json!({"status":"sync_started","queued":queued,"message":message}),
+    ))
+}
 
-        match mazimi_worker::sources::youth_center::YouthCenterSource::from_env() {
-            Ok(src) => {
-                if let Err(e) = mazimi_worker::pipeline::run_ingestion(&pool, &src).await {
-                    tracing::error!(source = "youth_center", error = %e, "ingestion failed");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(source = "youth_center", error = %e, "source skipped (env not set)");
-            }
-        }
-
-        match mazimi_worker::sources::gov_benefits::GovBenefitsSource::from_env() {
-            Ok(src) => {
-                if let Err(e) = mazimi_worker::pipeline::run_ingestion(&pool, &src).await {
-                    tracing::error!(source = "gov_benefits", error = %e, "ingestion failed");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(source = "gov_benefits", error = %e, "source skipped (env not set)");
-            }
-        }
-
-        match mazimi_worker::sources::scholarship::ScholarshipSource::from_env() {
-            Ok(src) => {
-                if let Err(e) = mazimi_worker::pipeline::run_ingestion(&pool, &src).await {
-                    tracing::error!(source = "scholarship", error = %e, "ingestion failed");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(source = "scholarship", error = %e, "source skipped (env not set)");
-            }
-        }
-
-        match mazimi_worker::sources::brand_catalog::FtcBrandCatalogSource::from_env() {
-            Ok(src) => {
-                if let Err(e) =
-                    mazimi_worker::sources::brand_catalog::run_brand_catalog_ingestion(&pool, &src)
-                        .await
-                {
-                    tracing::error!(source = "ftc_brand_catalog", error = %e, "ingestion failed");
-                }
-            }
-            Err(e) => {
-                tracing::warn!(source = "ftc_brand_catalog", error = %e, "source skipped (env not set)");
-            }
-        }
-
-        tracing::info!("manual sync complete");
-    });
-
-    Json(json!({
-        "status": "sync_started",
-        "message": "동기화 작업이 시작되었습니다"
-    }))
+/// Only counts and timestamps. Raw source errors and credentials stay out
+/// of this view. The previous run's counts are never a pending run's result.
+pub async fn sync_status(
+    _admin: AdminUser,
+    State(pool): State<PgPool>,
+) -> Result<Json<Value>, ApiError> {
+    let rows = mazimi_worker::daily::catalogue_status(&pool)
+        .await
+        .map_err(crate::errors::internal_error)?;
+    Ok(Json(json!({"sources":rows})))
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Pagination {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
+    pub q: Option<String>,
+    pub program_type: Option<String>,
+    pub is_active: Option<bool>,
+    pub source_type: Option<String>,
+    pub lifecycle: Option<String>,
+    #[serde(default)]
+    pub compact: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -321,14 +297,102 @@ pub async fn list_admin_programs(
     let limit = pagination.limit.unwrap_or(50).clamp(1, 100);
     let offset = pagination.offset.unwrap_or(0).max(0);
 
-    let total: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM programs")
+    let q = pagination
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty());
+    if q.is_some_and(|q| q.chars().count() > 160 || q.contains('\0')) {
+        return Err(bad_request("Invalid program query"));
+    }
+    let kind = pagination
+        .program_type
+        .map(validate_program_type)
+        .transpose()?;
+    let source = validate_optional_plain_text(pagination.source_type, "source_type", 100)?;
+
+    if let Some(filter) = pagination.lifecycle.as_deref() {
+        if !pagination.compact
+            || !matches!(
+                filter,
+                "working" | "published" | "upcoming" | "review" | "archived" | "merged" | "hidden"
+            )
+        {
+            return Err(bad_request("Invalid compact programme lifecycle"));
+        }
+    }
+
+    // Match the whole administrative catalogue before paginating. strpos
+    // treats '%' and '_' as text. A stable id breaks ties in batch imports.
+    const FILTER: &str = "FROM programs
+        WHERE ($1::text IS NULL OR strpos(lower(title),lower($1)) > 0
+            OR strpos(lower(provider_name),lower($1)) > 0
+            OR strpos(lower(source_id),lower($1)) > 0)
+          AND ($2::text IS NULL OR program_type = $2)
+          AND ($3::bool IS NULL OR is_active = $3)
+          AND ($4::text IS NULL OR source_type = $4)";
+    // The web list needs a few columns and a matching count, even if the
+    // requested page is now empty. Do not transfer raw snapshots or rules.
+    // IDs are non-null. Membership subplans let PostgreSQL hash the view once.
+    // A left join can scan the entire visible catalogue once per program when
+    // the withheld-source anti-join is estimated as a single row.
+    if pagination.compact {
+        let body: Value = sqlx::query_scalar(&format!(
+            "WITH classified AS MATERIALIZED (
+                SELECT p.id, p.created_at, CASE
+                     WHEN p.retirement_reason='duplicate' THEN 'merged'
+                     WHEN p.program_status='closed'
+                       OR p.retirement_reason IN ('expired','source_removed','provider_withdrawn')
+                       OR least(p.benefit_valid_until,p.deadline_at,p.application_end_at)<=now() THEN 'archived'
+                     WHEN p.retirement_reason IS NULL AND p.id IN (
+                       SELECT h.program_id FROM program_source_holds h
+                       JOIN program_source_monitors m USING (program_id,candidate_id)
+                       WHERE h.resolved_at IS NULL AND h.hold_reason<>'publisher_optout'
+                         AND m.verification_state IN ('change_detected','unreachable','review_due')
+                     ) THEN 'review'
+                     WHEN p.id NOT IN (SELECT id FROM current_programs) THEN 'hidden'
+                     WHEN p.application_start_at>now() OR p.program_status='upcoming' THEN 'upcoming'
+                     ELSE 'published'
+                   END AS lifecycle
+                FROM (SELECT id, created_at, retirement_reason, program_status, benefit_valid_until,
+                             deadline_at, application_end_at, application_start_at {FILTER}) p
+             ), matched AS (
+                SELECT id,created_at,lifecycle FROM classified
+                WHERE $7::text IS NULL OR lifecycle=$7
+                   OR ($7='working' AND lifecycle NOT IN ('archived','merged'))
+             ), page AS (
+                SELECT id,lifecycle FROM matched ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6
+             ), cards AS (
+                SELECT p.id,p.title,p.provider_name,p.program_type,p.source_type,p.program_status,
+                       p.is_active,p.regions,p.deadline_at,p.application_end_at,p.benefit_valid_until,
+                       p.application_start_at,p.created_at,page.lifecycle
+                  FROM programs p INNER JOIN page ON page.id=p.id
+             )
+             SELECT jsonb_build_object('total',(SELECT count(*) FROM matched),
+                 'offset',$6::bigint,'limit',$5::bigint,
+                 'items',coalesce(jsonb_agg(cards ORDER BY created_at DESC,id DESC),'[]'::jsonb))
+             FROM cards"
+        )).bind(q).bind(&kind).bind(pagination.is_active).bind(&source)
+          .bind(limit).bind(offset).bind(&pagination.lifecycle).fetch_one(&pool).await.map_err(crate::errors::internal_error)?;
+        return Ok(Json(body));
+    }
+
+    // Keep the original full Program response for existing API clients.
+    let total: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) {FILTER}"))
+        .bind(q)
+        .bind(&kind)
+        .bind(pagination.is_active)
+        .bind(&source)
         .fetch_one(&pool)
         .await
         .map_err(crate::errors::internal_error)?;
-
-    let programs = sqlx::query_as::<_, Program>(
-        "SELECT * FROM programs ORDER BY created_at DESC LIMIT $1 OFFSET $2",
-    )
+    let programs = sqlx::query_as::<_, Program>(&format!(
+        "SELECT * {FILTER} ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6"
+    ))
+    .bind(q)
+    .bind(&kind)
+    .bind(pagination.is_active)
+    .bind(&source)
     .bind(limit)
     .bind(offset)
     .fetch_all(&pool)
@@ -336,7 +400,7 @@ pub async fn list_admin_programs(
     .map_err(crate::errors::internal_error)?;
 
     Ok(Json(json!({
-        "total": total.0,
+        "total": total,
         "limit": limit,
         "offset": offset,
         "items": programs
@@ -870,12 +934,10 @@ pub async fn get_stats(
     .fetch_one(&pool)
     .await
     .map_err(crate::errors::internal_error)?;
-    let source_reviews_pending = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM program_source_holds WHERE resolved_at IS NULL",
-    )
-    .fetch_one(&pool)
-    .await
-    .map_err(crate::errors::internal_error)?;
+    let source_reviews_pending = super::source_queue::pending(&pool)
+        .await
+        .map_err(crate::errors::internal_error)?
+        .len();
     let overdue_source_monitors = sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM program_source_monitors
          WHERE verification_state = 'current' AND review_due_at <= now()",

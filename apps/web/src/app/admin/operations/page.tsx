@@ -231,9 +231,9 @@ export default function OperationsPage() {
               href="/admin/sources"
               className="rounded-xl border border-blue-200 bg-white p-4 hover:border-blue-400"
             >
-              <p className="text-xs text-gray-500">출처 재검토 필요</p>
+              <p className="text-xs text-gray-500">출처 검토 대기</p>
               <p className="mt-1 text-xl font-bold text-blue-600">
-                {maintenance?.source_reviews.total.toLocaleString() ?? "-"}
+                {(maintenance?.source_reviews.source_count ?? maintenance?.source_reviews.total)?.toLocaleString() ?? "-"}
               </p>
             </Link>
           </div>
@@ -249,7 +249,7 @@ export default function OperationsPage() {
                 {(job.details.error || job.details.reason) ? <p className="mt-1 text-xs text-red-700">{String(job.details.error || job.details.reason)}</p> : null}
               </div>
               <span className={job.stale || job.status === "failed" || job.status === "disabled" || job.status === "degraded" ? "text-amber-700" : "text-green-700"}>
-                {({ success: "완료", running: "진행 중", failed: "실패 · 자동 재시도", disabled: "키 또는 권한 설정 필요", degraded: "완료 · 결과 이상(공고 급감·전부 마감)", pending: "대기" } as Record<string,string>)[job.status] ?? job.status}{job.stale ? " · 26시간 내 성공 없음" : ""}
+                {({ success: "완료", running: "진행 중", failed: "실패 · 자동 재시도", disabled: "키 또는 권한 설정 필요", degraded: "완료 · 결과 이상(공고 급감·전부 마감)", pending: "대기", requested: "요청 대기" } as Record<string,string>)[job.status] ?? job.status}{job.stale ? " · 26시간 내 성공 없음" : ""}
               </span>
             </div>)}
           </div>
@@ -319,25 +319,6 @@ export default function OperationsPage() {
               </article>
             ))
           )}
-        </section>
-      )}
-
-      {!loading && maintenance && maintenance.source_reviews.total > 0 && (
-        <section className="rounded-xl border border-blue-200 bg-blue-50 p-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="font-semibold text-blue-900">출처 재검토 필요</h2>
-              <p className="mt-1 text-sm text-blue-700">
-                검증 기한 초과 또는 출처 보류 상태 {maintenance.source_reviews.total.toLocaleString()}건이 있습니다.
-              </p>
-            </div>
-            <Link
-              href="/admin/sources"
-              className="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800"
-            >
-              출처 검토로 이동
-            </Link>
-          </div>
         </section>
       )}
 

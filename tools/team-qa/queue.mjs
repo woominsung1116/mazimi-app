@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import * as fs from "node:fs";
 import { join, resolve } from "node:path";
-import { buildRun, cases, retrySelection } from "./catalog.mjs";
+import { buildRun, cases, lookupText, retrySelection } from "./catalog.mjs";
 import { execute, failRun, cancelRun } from "./runner.mjs";
 
 export const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -23,7 +23,7 @@ function visibleFrames(folder, key, frames) {
     if (!images.has(frame)) {
       let fingerprint;
       try {
-        if (/^\d{3}$/.test(nn) && typeof nn === "string" && Object.hasOwn(cases, key)) {
+        if (/^\d{3}$/.test(nn) && typeof nn === "string" && (key === "lookup" || Object.hasOwn(cases, key))) {
           const path = join(folder, key, nn + ".png");
           const stat = fs.lstatSync(path);
           if (stat.isFile() && stat.size > 0 && stat.size <= 2_500_000)
@@ -61,6 +61,8 @@ function publicRun(run, owner, folder) {
     count: jobs.length,
     retryOf,
     mine: owner === run.owner,
+    ...(run.query ? { query: run.query } : {}),
+    ...(run.query && status === "passed" && Number.isSafeInteger(run.hits) ? { hits: run.hits } : {}),
   };
   if (folder)
     item.jobs = jobs.map(({ key, label, status, total, frames, reason, owner: role, at }) => ({
@@ -97,7 +99,10 @@ export class RunQueue {
         if (
           rec.id !== entry.name ||
           !Array.isArray(rec.jobs) ||
-          rec.jobs.some((j) => !Object.hasOwn(cases, j.key) || !Array.isArray(j.frames))
+          (rec.query !== undefined
+            ? !lookupText(rec.query) || rec.jobs.length !== 1 || rec.jobs[0].key !== "lookup"
+            : rec.jobs.some((j) => !Object.hasOwn(cases, j.key))) ||
+          rec.jobs.some((j) => !Array.isArray(j.frames))
         )
           continue;
         if (live(rec.status)) {
@@ -148,7 +153,7 @@ export class RunQueue {
     const run = this.get(id);
     return publicRun(run, owner, this.folder(run));
   }
-  start({ owner, selected, width = 390, previous }) {
+  start({ owner, selected, query, width = 390, previous }) {
     if (this.stopped) throw new Refused(503, "테스트를 다시 준비하고 있어요.");
     const liveRuns = this.records.filter((r) => live(r.status));
     if (liveRuns.some((r) => r.owner === owner))
@@ -156,14 +161,15 @@ export class RunQueue {
     if (liveRuns.length >= 4) throw new Refused(429, "대기가 길어요. 잠시 후에 다시 시도해 주세요.");
     if (previous) {
       if (previous.status !== "failed") throw new Refused(409, "다시 확인할 실패 항목이 없어요.");
-      selected = retrySelection(previous);
+      query = previous.query;
+      selected = query ? undefined : retrySelection(previous);
       width = previous.width;
     }
     let run;
     try {
-      run = buildRun({ id: randomUUID(), owner, width, previous, selected, revision: this.revision });
+      run = buildRun({ id: randomUUID(), owner, width, previous, selected, query, revision: this.revision });
     } catch {
-      throw new Refused(400, "확인할 항목을 골라 주세요.");
+      throw new Refused(400, query !== undefined ? "개인정보나 링크를 빼고 검색어를 80자 안으로 적어 주세요." : "확인할 항목을 골라 주세요.");
     }
     fs.mkdirSync(this.folder(run), { mode: 0o700 });
     this.save(run);

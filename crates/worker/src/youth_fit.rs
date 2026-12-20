@@ -70,6 +70,14 @@ struct Write {
 }
 
 pub async fn refresh(pool: &PgPool) -> Result<RefreshSummary> {
+    refresh_rows(pool, None).await
+}
+
+pub(crate) async fn refresh_source(pool: &PgPool, source: &str) -> Result<RefreshSummary> {
+    refresh_rows(pool, Some(source)).await
+}
+
+async fn refresh_rows(pool: &PgPool, source: Option<&str>) -> Result<RefreshSummary> {
     let rows = sqlx::query_as::<_, InputRow>(&format!(
         "SELECT p.id, p.source_type, p.title, left(p.summary, 600) AS summary,
                 p.min_age, p.max_age,
@@ -77,9 +85,10 @@ pub async fn refresh(pool: &PgPool) -> Result<RefreshSummary> {
                 {raw} AS raw,
                 f.classifier_version AS stored_version, f.input_hash AS stored_hash
          FROM current_programs p
-         LEFT JOIN program_youth_fit f ON f.program_id = p.id",
+         LEFT JOIN program_youth_fit f ON f.program_id = p.id WHERE $1::text IS NULL OR p.source_type = $1",
         raw = raw_keys_sql()
     ))
+    .bind(source)
     .fetch_all(pool)
     .await
     .context("youth_fit inputs query failed")?;

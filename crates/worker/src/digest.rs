@@ -37,10 +37,10 @@ struct JobRow {
 /// current notice text and are served.
 async fn verified_health(pool: &PgPool) -> Result<Value> {
     let rows: Vec<(String, String, String, Option<Value>, bool)> = sqlx::query_as(
-        "SELECT r.source_type, r.status, r.text_hash, p.raw_payload, c.id IS NOT NULL
+        "SELECT r.source_type, r.status, r.text_hash, p.raw_payload,
+                coalesce(p.id IN (SELECT id FROM current_programs),false)
          FROM program_condition_reviews r
-         LEFT JOIN programs p ON p.source_type = r.source_type AND p.source_id = r.source_id
-         LEFT JOIN current_programs c ON c.id = p.id",
+         LEFT JOIN programs p ON p.source_type = r.source_type AND p.source_id = r.source_id",
     )
     .fetch_all(pool)
     .await?;
@@ -79,8 +79,8 @@ pub async fn build(pool: &PgPool, now: DateTime<Utc>) -> Result<Digest> {
     .fetch_all(pool)
     .await?;
     let per_source: Vec<(String, i64, i64)> = sqlx::query_as(
-        "SELECT p.source_type, count(*), count(c.id)
-         FROM programs p LEFT JOIN current_programs c ON c.id = p.id
+        "SELECT p.source_type, count(*), count(*) FILTER (WHERE p.id IN (SELECT id FROM current_programs))
+         FROM programs p
          GROUP BY 1 ORDER BY 3 DESC, 1",
     )
     .fetch_all(pool)

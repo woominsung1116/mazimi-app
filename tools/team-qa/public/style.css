@@ -294,6 +294,13 @@ pre {
 #examples {
   min-width: 168px;
 }
+#examples::before {
+  content: "예시 데이터로 검사";
+  display: block;
+  padding: 8px 14px;
+  color: var(--soft);
+  font-size: 12px;
+}
 #examples button {
   width: 100%;
   text-align: left;
@@ -308,6 +315,17 @@ pre {
   font-weight: 650;
   color: var(--brand);
 }
+#lookupResult {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  align-items: baseline;
+  margin: 0 2px 12px;
+  font-size: 15px;
+  font-weight: 600;
+}
+#hits { color: var(--brand); }
+#scope,
 #note {
   grid-column: 1/-1;
   color: var(--soft);
@@ -738,9 +756,46 @@ progress::-moz-progress-bar {
 .adminLink:hover {
   background: #edf3f0;
 }
-#options #aiMenu p {
-  margin: 0 0 6px;
+#options .aiHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#options #checkAI {
+  color: #536171;
   font-size: 12px;
+  background: transparent;
+  padding: 6px 2px 6px 10px;
+}
+#options #aiMenu p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+#aiMenu p:empty {
+  display: none;
+}
+#aiMenu button span {
+  font-size: 12px;
+  font-weight: 600;
+}
+#aiMenu button:disabled {
+  cursor: default;
+  color: #596575;
+}
+#aiMenu [data-state="connected"] span {
+  color: #067753;
+}
+#aiMenu [data-state="connected"] span::before {
+  content: "";
+  display: inline-block;
+  margin-right: 5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
 }
 .adminLink {
   color: var(--brand);

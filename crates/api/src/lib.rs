@@ -601,6 +601,10 @@ fn build_app_with_options(
             post(routes::discovery::preflight_source_domain_robots),
         )
         .route(
+            "/api/v1/admin/source-review-queue",
+            get(routes::source_queue::list),
+        )
+        .route(
             "/api/v1/admin/benefit-candidates",
             get(routes::discovery::list_candidates).post(routes::discovery::queue_candidate),
         )
@@ -666,7 +670,10 @@ fn build_app_with_options(
             "/api/v1/admin/surveys/{id}/report",
             get(routes::surveys::report),
         )
-        .route("/api/v1/admin/sync", post(routes::admin::trigger_sync))
+        .route(
+            "/api/v1/admin/sync",
+            get(routes::admin::sync_status).post(routes::admin::trigger_sync),
+        )
         // Inside auth_middleware, so the caller is already known.
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

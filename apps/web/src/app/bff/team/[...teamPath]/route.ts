@@ -71,7 +71,7 @@ async function handle(request: NextRequest, { params }: { params: Promise<{ team
       "Referrer-Policy": "no-referrer",
       "Cross-Origin-Resource-Policy": "same-origin",
       "Content-Security-Policy":
-        "default-src 'none'; script-src 'self'; connect-src 'self' http://127.0.0.1:8791; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'",
+        "default-src 'none'; script-src 'self'; connect-src 'self' http://127.0.0.1:8791 http://127.0.0.1:8792; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'",
     };
     return new NextResponse(origin.data, { status: origin.status, headers });
   } catch {

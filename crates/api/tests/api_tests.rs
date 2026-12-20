@@ -3230,6 +3230,212 @@ async fn admin_list_programs_returns_list() {
 }
 
 #[tokio::test]
+async fn admin_program_search_precedes_pagination_and_excludes_raw_fields_in_compact_mode() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let (_, token) = create_test_admin(&base).await;
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let marker = format!("batch-{}", Uuid::new_v4());
+    let ids:Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO programs(title,source_type,source_id,provider_name,program_type,program_status,is_active,created_at)
+         SELECT $1::text || '-' || n::text, 'manual', $1 || '-id-' || n::text,
+                CASE WHEN n=1 THEN $1 || '_기관%' ELSE $1 || 'X기관Y' END,
+                CASE WHEN n=1 THEN 'scholarship' ELSE 'policy' END,
+                'active', n<>1, '2001-01-01'::timestamptz
+           FROM generate_series(1,104) n RETURNING id"
+    ).bind(&marker).fetch_all(&pool).await.unwrap();
+    let client = Client::new();
+    let list = |params: &[(&str, &str)]| {
+        client
+            .get(format!("{base}/api/v1/admin/programs"))
+            .bearer_auth(&token)
+            .query(params)
+    };
+    let first: Value = list(&[("q", &marker), ("compact", "true"), ("limit", "200")])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rest: Value = list(&[("q", &marker), ("compact", "true"), ("offset", "100")])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(first["total"], 104);
+    assert_eq!(first["items"].as_array().unwrap().len(), 100);
+    assert_eq!(rest["items"].as_array().unwrap().len(), 4);
+    let all = first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(rest["items"].as_array().unwrap())
+        .map(|p| p["id"].as_str().unwrap())
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(all.len(), 104);
+    assert!(first["items"][0].get("raw_payload").is_none());
+    let find: Value = list(&[
+        ("q", &format!("  {}_기관%  ", marker.to_ascii_uppercase())),
+        ("compact", "true"),
+        ("source_type", "manual"),
+        ("program_type", "scholarship"),
+        ("is_active", "false"),
+    ])
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(find["total"], 1);
+    assert_eq!(find["items"][0]["title"], format!("{marker}-1"));
+    assert_eq!(find["items"][0]["lifecycle"], "hidden");
+    let other: Value = list(&[
+        ("q", &marker),
+        ("source_type", "local_welfare"),
+        ("compact", "true"),
+    ])
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(other["total"], 0);
+    assert_eq!(other["items"], json!([]));
+    let legacy: Value = list(&[("q", &format!("{marker}-id-104"))])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(legacy["total"], 1);
+    assert_eq!(legacy["items"][0]["source_id"], format!("{marker}-id-104"));
+    let beyond: Value = list(&[
+        ("q", &marker),
+        ("compact", "true"),
+        ("is_active", "true"),
+        ("offset", "999"),
+    ])
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(beyond["total"], 103);
+    assert_eq!(beyond["items"], json!([]));
+    // The publication toggle is deliberately left on for the closed
+    // fixtures. All three deadlines and a status-only closure outrank it.
+    sqlx::query("UPDATE programs SET deadline_at=CASE WHEN title LIKE '%-2' THEN now()-interval '1 hour' END,
+            application_end_at=CASE WHEN title LIKE '%-3' THEN now()-interval '1 hour' END,
+            benefit_valid_until=CASE WHEN title LIKE '%-4' THEN now()-interval '1 hour' END,
+            program_status=CASE WHEN title LIKE '%-5' THEN 'closed' ELSE 'active' END,
+            application_start_at=CASE WHEN title LIKE '%-6' THEN now()+interval '1 day' END,
+            retirement_reason=CASE WHEN title LIKE '%-7' THEN 'duplicate' END,
+            is_active=CASE WHEN title LIKE '%-7' THEN false ELSE is_active END
+            WHERE source_type='manual' AND id=ANY($1)")
+        .bind(&ids).execute(&pool).await.unwrap();
+    for (state, count) in [
+        ("working", 99),
+        ("published", 97),
+        ("hidden", 1),
+        ("upcoming", 1),
+        ("review", 0),
+        ("archived", 4),
+        ("merged", 1),
+    ] {
+        let result: Value = list(&[
+            ("q", &marker),
+            ("compact", "true"),
+            ("lifecycle", state),
+            ("limit", "2"),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(result["total"], count, "{state}: {result}");
+        let cards = result["items"].as_array().unwrap();
+        assert_eq!(cards.len(), usize::min(2, count));
+        for card in cards {
+            if state == "working" {
+                assert!(!matches!(
+                    card["lifecycle"].as_str(),
+                    Some("archived" | "merged")
+                ));
+            } else {
+                assert_eq!(card["lifecycle"], state);
+            }
+            if state == "archived" {
+                assert_eq!(card["is_active"], true);
+            }
+        }
+    }
+    assert_eq!(
+        list(&[("compact", "true"), ("lifecycle", "bad-state")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        list(&[("lifecycle", "working")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        list(&[("q", &"가".repeat(161))])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        list(&[("program_type", "bad-key")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    sqlx::query("DELETE FROM programs WHERE id=ANY($1)")
+        .bind(&ids)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn admin_get_program_shows_hidden_listing_in_public_detail_shape() {
     let base = start_test_server().await;
     let client = Client::new();
@@ -3781,6 +3987,32 @@ async fn admin_sync_returns_started() {
         body["status"], "sync_started",
         "status must be sync_started: {body}"
     );
+    let status = client
+        .get(format!("{base}/api/v1/admin/sync"))
+        .bearer_auth(&admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(status.status(), 200);
+    let status: Value = status.json().await.unwrap();
+    let sources = status["sources"].as_array().unwrap();
+    for source in [
+        "daily:youth",
+        "daily:government",
+        "daily:scholarship",
+        "daily:national_welfare",
+        "daily:local_welfare",
+    ] {
+        assert!(sources
+            .iter()
+            .any(|s| s["name"] == source && s.get("details").is_none()));
+    }
+    let anon = client
+        .get(format!("{base}/api/v1/admin/sync"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anon.status(), 401);
 }
 
 #[tokio::test]
@@ -7732,4 +7964,159 @@ async fn user_documents_drop_keeps_rows_and_is_idempotent() {
     sqlx::raw_sql(migration).execute(&pool).await.unwrap();
     assert!(!exists().await, "an empty table is dropped");
     sqlx::raw_sql(migration).execute(&pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn source_queue_filters_before_paging_and_keeps_approved_holds() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let client = Client::new();
+    let (_, admin) = create_test_admin(&base).await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let domain = format!("queue-{}.example.com", Uuid::new_v4().simple());
+    let url = format!("https://{domain}/");
+    let d = insert_manual_review_domain(&pool, &domain, &url).await;
+    let (pid, cid) = insert_monitored_program(&pool, d, &url, None, 1, 7).await;
+    let queue_url = format!("{base}/api/v1/admin/source-review-queue");
+    assert_eq!(client.get(&queue_url).send().await.unwrap().status(), 401);
+    let get = |query: &str| {
+        client
+            .get(format!("{queue_url}?{query}"))
+            .bearer_auth(&admin)
+    };
+    assert_eq!(get("status=approved").send().await.unwrap().status(), 400);
+    assert_eq!(get("page=0").send().await.unwrap().status(), 400);
+    let initial: Value = get("status=review")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let initial_total = initial["total"].as_i64().unwrap();
+    // Old search URLs sort above the one actual older lead if filtering
+    // is done on the first page in the browser. Also exclude a current
+    // store notice and the fresh title of an ended campaign.
+    let mut ids = sqlx::query_scalar::<_, Uuid>(
+        "INSERT INTO benefit_source_candidates
+            (domain_id,url,canonical_url,discovered_via,status,candidate_kind,page_title,
+             discovered_at,last_discovered_at,last_checked_at,http_status)
+         SELECT $1,$2||n,$2||n,'search_api','review','detail',
+            CASE WHEN n=101 THEN '공차 선릉점 오픈'
+                 WHEN n=102 THEN '할인 이벤트 2020.01.01 ~ 2020.02.01'
+                 WHEN n=103 THEN '토익 준비 무료 강좌'
+                 WHEN n=104 THEN '기사시험 교재 할인' END,
+            now()-CASE WHEN n<101 OR n=104 THEN interval '50 days' ELSE interval '3 days' END,
+            now(),now(),404
+         FROM generate_series(1,104) AS n RETURNING id",
+    )
+    .bind(d)
+    .bind(&url)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE benefit_source_candidates SET last_successful_check_at=now(),http_status=200
+                 WHERE domain_id=$1 AND page_title='기사시험 교재 할인'",
+    )
+    .bind(d)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE program_source_monitors SET verification_state='change_detected' WHERE candidate_id=$1")
+        .bind(cid).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO program_source_holds(program_id,candidate_id,hold_reason,previous_is_active,previous_program_status)
+                 VALUES ($1,$2,'content_changed',true,'active')")
+        .bind(pid).bind(cid).execute(&pool).await.unwrap();
+    let current: Value = get("status=review&per_page=1")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(current["total"], initial_total + 2, "{current}");
+    assert_eq!(current["items"].as_array().unwrap().len(), 1);
+    assert_eq!(current["has_next"], true);
+    assert_eq!(current["items"][0]["title"], "기사시험 교재 할인");
+    assert!(current["items"][0].get("url").is_none());
+    let holds: Value = get("status=change_review&per_page=100")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let item = holds["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == cid.to_string())
+        .unwrap();
+    assert_eq!(item["program_ids"], json!([pid]));
+    assert_eq!(item["title"], "모니터 픽스처 혜택");
+    assert_eq!(current["counts"], holds["counts"]);
+    let by_state = |state: &str| {
+        client
+            .get(format!("{base}/api/v1/admin/programs"))
+            .bearer_auth(&admin)
+            .query(&[
+                ("compact", "true"),
+                ("q", "모니터 픽스처 혜택"),
+                ("lifecycle", state),
+                ("limit", "100"),
+            ])
+    };
+    let listed: Value = by_state("review")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["id"] == pid.to_string() && v["lifecycle"] == "review"));
+    // A programme's real deadline, unlike its review due date, ends its
+    // review work. A read must never mutate the programme or the hold.
+    sqlx::query("UPDATE programs SET deadline_at=now()-interval '1 day' WHERE id=$1")
+        .bind(pid)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after: Value = get("status=change_review&per_page=100")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after["total"].as_i64().unwrap() + 1, holds["total"]);
+    let expired: Value = by_state("archived")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(expired["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["id"] == pid.to_string() && v["lifecycle"] == "archived"));
+    assert_eq!(candidate_state(&pool, cid).await.0, "approved");
+    let retained:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM program_source_holds WHERE program_id=$1 AND resolved_at IS NULL)").bind(pid).fetch_one(&pool).await.unwrap();
+    assert!(retained);
+    ids.push(cid);
+    cleanup_monitored_fixture(&pool, &[pid], &ids, d).await;
 }

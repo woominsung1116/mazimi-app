@@ -1,4 +1,4 @@
-// The coordinator hands off IDs, never user text or executable commands.
+// Only a validated guest search enters the real app. Fixture actions receive fixed IDs.
 // Each specialist owns its checks, gets a fresh session and returns evidence.
 export const roles = {
   plan: { name: "진행", duty: "요청을 나누고 순서와 동시 실행 수를 조절해요." },
@@ -14,6 +14,16 @@ export const roles = {
 };
 
 const role = (owner, label, steps, needs = ["start"]) => ({ owner, label, steps, needs });
+// Live search never participates in a fixture suite or a Figma/edit request.
+export const lookup = role("search", "실제 앱 검색", [
+  "마지미를 열어요",
+  "로그인 없이 둘러봐요",
+  "탐색으로 이동해요",
+  "검색창을 열어요",
+  "입력한 문장을 그대로 넣어요",
+  "서버 응답과 앱 결과를 비교해요",
+], []);
+
 export const cases = {
   start: role("start", "홈 열기", ["홈이 열려요", "주요 메뉴를 사용할 수 있어요"], []),
   search: role("search", "검색 중 필터 숨김", [
@@ -122,6 +132,35 @@ export function interpret(input) {
   if (/홈화면|첫화면|앱실행|앱열기|홈열기/.test(text) && !result.size) return ["start"];
   return [...result];
 }
+// Match the catalogue's 80-character limit. Reject private identifiers and links
+// before saving anything or launching a browser. Never rewrite the search text.
+export function lookupText(input) {
+  if (typeof input !== "string" || input.length > 160 || /[\p{C}]/u.test(input)) return null;
+  const q = input.trim();
+  const flat = q.normalize("NFKC").replace(/\s/g, "");
+  if (
+    !q || [...q].length > 80 || !/[\p{L}]/u.test(flat) ||
+    !/^[\p{L}\p{M}\p{N} ?!.,·()~'’%&+-]+$/u.test(q) ||
+    /www\.|[a-z0-9-]+\.[a-z]{2,}|https?|[a-z0-9_-]{24,}/i.test(flat) ||
+    /\d{6,}/.test(flat.replace(/[^\d]/g, "")) ||
+    /비밀번호|비번|인증번호|주민번호|주민등록번호|전화번호|계좌번호|개인키|연락처|이메일|로그인해|실제신청|신청해줘|자동신청|탈퇴|배포해|결제해|삭제해|운영서버|토큰|password|apikey|bearer|secret/i.test(flat)
+  ) return null;
+  return q;
+}
+
+// Keep explicit UI-inspection requests separate from catalogue searches, even
+// when a benefit keyword also happens to be the name of a fixed example.
+export function requestPlan(input) {
+  if (typeof input !== "string") return {};
+  const hint = input.normalize("NFC").toLowerCase().replace(/\s+/g, "");
+  const selected = interpret(input);
+  const scenario = /테스트|검사|점검|필터|숨겨|숨는|확인해|표시되|보이는지|되는지|뜨는지|봐줘|검증|동작|회귀/.test(hint)
+    || /^(?:all|전체|전부|모두|검색|지역|금정구|설문|한문항|브랜드|비서|로그인|비회원|홈열기|홈화면|즐겨찾기|팝업|앱실행)$/.test(hint);
+  if (scenario) return selected.length ? { selected } : {};
+  const query = lookupText(input);
+  return query === null ? {} : { query };
+}
+
 export function plan(selected) {
   if (!Array.isArray(selected) || !selected.length || selected.length > ids.length + 1)
     throw new Error("selection");
@@ -151,8 +190,18 @@ export function retrySelection(previous) {
     .map((j) => j.key);
 }
 
-export function buildRun({ id, selected, width, previous, revision, owner }) {
+export function buildRun({ id, selected, query, width, previous, revision, owner }) {
   if (!widths.includes(width)) throw new Error("width");
+  if (query !== undefined) {
+    const q = lookupText(query);
+    if (q === null || selected !== undefined) throw new Error("query");
+    const { owner: role, needs, steps, label } = lookup;
+    return {
+      id, owner, width, revision, query: q, title: "검색 · " + q, created: Date.now(), status: "queued",
+      jobs: [{ key: "lookup", owner: role, needs, label, total: steps.length, status: "waiting", frames: [] }],
+      ...(previous ? { retryOf: previous.id } : {}),
+    };
+  }
   let jobs = plan(selected);
   const reuse =
     previous?.status === "failed" &&

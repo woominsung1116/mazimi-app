@@ -1216,7 +1216,7 @@ fn discover_benefit_links(
         let canonical_url = canonical_url_string(&url);
         if canonical_url == page_key
             || canonical_url.chars().count() > 2_000
-            || !seen.insert(canonical_url.clone())
+            || seen.contains(&canonical_url)
         {
             continue;
         }
@@ -1235,9 +1235,13 @@ fn discover_benefit_links(
             );
         }
         let label = clean_fragment(&label_parts.join(" "));
-        if !looks_like_benefit_link(&label, &url) || looks_like_account_or_purchase_link(&url) {
+        if !looks_like_benefit_link(&label, &url)
+            || looks_like_account_or_purchase_link(&url)
+            || crate::candidate_quality::skip_title(&label, crate::candidate_quality::today())
+        {
             continue;
         }
+        seen.insert(canonical_url.clone());
 
         output.push(DiscoveredLink {
             url: url.to_string(),

@@ -7,7 +7,8 @@ import { chromium } from "playwright";
 import { serve } from "../design/fixtures.mjs";
 import { device } from "./fixture.mjs";
 import { CheckError, exercise } from "./scenarios.mjs";
-import { cases } from "./catalog.mjs";
+import { cases, lookup } from "./catalog.mjs";
+import { guestDevice, searchGuest } from "./lookup.mjs";
 
 const auditScript = fileURLToPath(new URL("audit.py", import.meta.url));
 const exec = promisify(execFile);
@@ -74,7 +75,7 @@ async function collect(page, folder, job, action, success) {
     writeFile(join(folder, nn + ".png"), bytes, { flag: "wx" }),
     writeFile(join(folder, nn + ".xml"), xml, { flag: "wx" }),
   ]);
-  job.frames.push({ nn, label: cases[job.key].steps[seq] || job.label, action, success, time: now() });
+  job.frames.push({ nn, label: (job.key === "lookup" ? lookup : cases[job.key]).steps[seq] || job.label, action, success, time: now() });
 }
 
 async function trace(folder, job) {
@@ -120,6 +121,7 @@ export async function review(run, folder) {
 
 async function task({ browser, base, job, run, folder, signal, update }) {
   const dir = join(folder, job.key);
+  const real = job.key === "lookup";
   let state,
     page,
     expired = false,
@@ -131,7 +133,7 @@ async function task({ browser, base, job, run, folder, signal, update }) {
   const timer = setTimeout(() => {
     expired = true;
     stop();
-  }, 35_000);
+  }, real ? 60_000 : 35_000);
   const ensure = () => {
     if (signal.aborted) throw abort();
     if (expired) throw new CheckError("이 화면을 여는 데 시간이 오래 걸렸어요.");
@@ -142,12 +144,14 @@ async function task({ browser, base, job, run, folder, signal, update }) {
   update();
   try {
     await mkdir(dir);
-    state = await device(browser, base, job.key, run.width);
+    state = real ? await guestDevice(browser, base, run.width, run.query) : await device(browser, base, job.key, run.width);
     ensure();
     page = await state.ctx.newPage();
     page.setDefaultTimeout(5800);
     page.setDefaultNavigationTimeout(11500);
-    await exercise({
+    const scenario = real ? searchGuest : exercise;
+    await scenario({
+      run,
       key: job.key,
       base,
       state,
@@ -211,7 +215,7 @@ export function cancelRun(run) {
   run.ended = now();
 }
 
-/** One isolated context at a time. No model, account, prompt or production API. */
+/** One isolated context at a time. Only the guest search can access public catalogue data. */
 export async function execute(
   run,
   { folder, web, update = () => {}, signal = new AbortController().signal },

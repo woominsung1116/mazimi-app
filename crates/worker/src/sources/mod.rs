@@ -10,6 +10,7 @@ pub mod national_welfare;
 pub mod official_seeds;
 pub mod scholarship;
 pub(crate) mod source_access;
+pub(crate) mod welfare_detail;
 pub mod youth_center;
 
 use anyhow::Result;
@@ -37,7 +38,7 @@ pub struct RawRecord {
 pub struct SourceFetch {
     pub records: Vec<RawRecord>,
     /// Records the provider returned before any client-side filter (the
-    /// youth filters of the welfare and financial sources). Zero means the
+    /// optional filter of the financial source, for example). Zero means the
     /// provider itself returned nothing, which the pipeline fails unless the
     /// source may legitimately be empty; `records` empty with a non-zero
     /// count means every record was filtered out.
@@ -146,7 +147,7 @@ impl SourceFetch {
         } else {
             PartState::Unsettled(Unsettled {
                 code: SHORT_READ,
-                detail: "the page loop did not reach the provider's total".into(),
+                detail: "the page count could not be reconciled with the provider's total".into(),
             })
         };
         Self {
@@ -248,6 +249,25 @@ pub(crate) fn welfare_source_id(source: &str, serv_id: Option<&str>, hash: &str)
     }
 }
 
+/// A 복지로 page is stored in full. A missing or even contradictory life stage
+/// is common (e.g. 국가장학금), so it is evidence for ranking, never an intake gate.
+/// Hash the list record before the optional national service detail is attached.
+fn welfare_records<'a, T>(
+    source: &'a str,
+    items: &'a [T],
+    project: fn(&T) -> Value,
+) -> impl Iterator<Item = RawRecord> + 'a {
+    items.iter().map(move |item| {
+        let payload = project(item);
+        let hash = content_hash(&payload);
+        RawRecord {
+            source_id: welfare_source_id(source, payload["servId"].as_str(), &hash),
+            payload,
+            content_hash: hash,
+        }
+    })
+}
+
 /// An XML element read through a flattened serde map, as plain JSON: the
 /// element's text (`$text`/`$value`) for a leaf, the map otherwise.
 pub(crate) fn xml_text(value: &Value) -> Value {
@@ -299,6 +319,16 @@ fn fnv1a(data: &[u8], seed: u64) -> u64 {
     hash
 }
 
+/// These public lists promise one stable identity per row and a total.
+/// Eligibility is evaluated after ingestion. Do not extend this contract
+/// to partitioned feeds which intentionally withhold products or notices.
+pub(crate) fn full_catalogue(source: &str) -> bool {
+    matches!(
+        source,
+        "gov_benefits" | "youth_center" | "scholarship" | "local_welfare" | "national_welfare"
+    )
+}
+
 /// Whether the page loop delivered the provider's own total. A provider that
 /// silently caps the page size (50 instead of the requested 100) ends the
 /// loop after one short page; a provider whose `totCount` includes rows it
@@ -306,10 +336,13 @@ fn fnv1a(data: &[u8], seed: u64) -> u64 {
 /// both cases the records are real and are ingested, but the fetch must not
 /// drive lifecycle reconciliation, which would close every program it never
 /// saw. `collected` counts records before any client-side filtering. Without
-/// a provider total the collection is accepted and the gap is logged.
+/// a provider total only sources without a full-list contract can reconcile.
 pub(crate) fn ensure_complete(source: &str, collected: usize, total: Option<u64>) -> bool {
     match total {
-        Some(total) if (collected as u64) < total => {
+        Some(total)
+            if (collected as u64) < total
+                || (full_catalogue(source) && collected as u64 != total) =>
+        {
             tracing::warn!(
                 source,
                 collected,
@@ -325,7 +358,7 @@ pub(crate) fn ensure_complete(source: &str, collected: usize, total: Option<u64>
                 collected,
                 "provider reported no total; completeness unverified"
             );
-            true
+            !full_catalogue(source)
         }
     }
 }
@@ -437,6 +470,18 @@ mod pagination_tests {
         assert!(ensure_complete("fixture", 1830, Some(1828)));
         assert!(ensure_complete("fixture", 0, Some(0)));
         assert!(ensure_complete("fixture", 7, None));
+        for source in [
+            "gov_benefits",
+            "youth_center",
+            "scholarship",
+            "local_welfare",
+            "national_welfare",
+        ] {
+            assert!(ensure_complete(source, 100, Some(100)));
+            assert!(!ensure_complete(source, 100, None));
+            assert!(!ensure_complete(source, 101, Some(100)));
+            assert!(!ensure_complete(source, 99, Some(100)));
+        }
     }
 
     #[test]
@@ -446,67 +491,6 @@ mod pagination_tests {
         assert_eq!(effective_page_size(Some(0), 100, 100), 100);
         assert_eq!(effective_page_size(Some(500), 100, 100), 100);
         assert_eq!(effective_page_size(None, 0, 100), 1);
-    }
-}
-
-/// Returns true if a comma-separated life-stage array field (e.g.
-/// `"청년,중장년,노년"` or `"노년, 아동, 청소년, 청년"`) contains the exact
-/// token "청년" (youth).
-///
-/// Shared by `national_welfare` (`lifeArray`) and `local_welfare`
-/// (`lifeNmArray`) to keep non-youth welfare records (노인/영유아/장애인 전용
-/// 등) out of the recommendation pool. Token-based equality (not raw
-/// substring) so the check stays correct even if the API's life-stage
-/// vocabulary grows — e.g. "청소년" (teen) must never match "청년" (youth).
-pub fn life_stage_includes_youth(field: Option<&str>) -> bool {
-    field
-        .map(|s| s.split(',').any(|tok| tok.trim() == "청년"))
-        .unwrap_or(false)
-}
-
-#[cfg(test)]
-mod life_stage_tests {
-    use super::*;
-
-    #[test]
-    fn none_is_not_youth() {
-        assert!(!life_stage_includes_youth(None));
-    }
-
-    #[test]
-    fn empty_string_is_not_youth() {
-        assert!(!life_stage_includes_youth(Some("")));
-    }
-
-    #[test]
-    fn exact_youth_token_matches() {
-        assert!(life_stage_includes_youth(Some("청년")));
-    }
-
-    #[test]
-    fn youth_among_other_tokens_matches_no_space() {
-        assert!(life_stage_includes_youth(Some("청년,중장년,노년")));
-    }
-
-    #[test]
-    fn youth_among_other_tokens_matches_with_space() {
-        assert!(life_stage_includes_youth(Some("노년, 아동, 청소년, 청년")));
-    }
-
-    #[test]
-    fn teen_only_does_not_match_youth() {
-        // "청소년" (teen) must never be conflated with "청년" (youth).
-        assert!(!life_stage_includes_youth(Some("영유아,아동,청소년")));
-    }
-
-    #[test]
-    fn elderly_and_infant_only_does_not_match() {
-        assert!(!life_stage_includes_youth(Some("영유아,노년")));
-    }
-
-    #[test]
-    fn pregnancy_only_does_not_match() {
-        assert!(!life_stage_includes_youth(Some("임신 · 출산")));
     }
 }
 

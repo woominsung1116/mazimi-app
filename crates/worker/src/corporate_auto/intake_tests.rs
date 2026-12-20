@@ -3093,3 +3093,61 @@ async fn a_curated_held_source_is_handed_to_a_person_not_refused() {
     assert_eq!(pending().await.unwrap(), before);
     retire(&pool, &f).await;
 }
+
+#[tokio::test]
+async fn a_search_hit_is_not_renewed_by_rediscovery_or_a_failed_check() {
+    let Some(pool) = db().await else {
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let f = domain(&pool).await;
+    let old = candidate(&pool, &f, "https://example.com/event/old", true).await;
+    let fresh = candidate(&pool, &f, "https://example.com/event/fresh", true).await;
+    let ended = candidate(&pool, &f, "https://example.com/event/ended", true).await;
+    sqlx::query(
+        "UPDATE benefit_source_candidates SET discovered_via='search_api',
+        discovered_at=now()-interval '45 days', last_discovered_at=now(),
+        last_checked_at=now(), http_status=404 WHERE id=$1",
+    )
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO corporate_intake_state
+        (candidate_id, attempts, consecutive_failures, next_attempt_at, last_attempt_at, last_outcome)
+        VALUES ($1, 1, 1, now(),now(),'offer_ended_scan')")
+        .bind(ended).execute(&pool).await.unwrap();
+    let ids = vec![old, fresh, ended];
+    let rows = select_sources(&pool, Some(ids.clone()), 100).await.unwrap();
+    assert_eq!(
+        rows.iter().map(|s| s.candidate_id).collect::<Vec<_>>(),
+        vec![fresh]
+    );
+    // A new successful fetch, independent of the old search result, revives it.
+    sqlx::query(
+        "UPDATE benefit_source_candidates SET last_successful_check_at=now(),http_status=200
+                WHERE id=$1",
+    )
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let rows = select_sources(&pool, Some(ids), 100).await.unwrap();
+    assert!(rows.iter().any(|s| s.candidate_id == old));
+    assert_eq!(rows.len(), 2);
+    retire(&pool, &f).await;
+}
+
+#[test]
+fn discovery_follows_deals_but_skips_grand_opening_notices() {
+    let page = Url::parse("https://example.com/").unwrap();
+    let links = same_host_links(
+        r#"
+        <a href="/event/old">공차 선릉점 오픈</a>
+        <a href="/event/deal">공차 선릉점 오픈 기념 1+1</a>
+        <a href="/students">대학생 토익 인터넷 강의 무료</a>"#,
+        &page,
+    );
+    assert_eq!(links.len(), 2);
+    assert!(!links.iter().any(|u| u.path() == "/event/old"));
+}

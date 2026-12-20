@@ -1,4 +1,4 @@
-import { interpret, ids, roles } from "./catalog.mjs";
+import { requestPlan, ids, roles } from "./catalog.mjs";
 import { setupMap } from "./map.mjs";
 import { adminBase, imageURL } from "./flow.mjs";
 const $ = (id) => document.getElementById(id);
@@ -112,6 +112,7 @@ async function submit(path, body = {}) {
       index = -1;
       detail = null;
       $("phrase").value = "";
+      updateIntent();
       state.runs = [result, ...state.runs.filter((r) => r.id !== result.id)];
     }
     watch?.abort();
@@ -149,9 +150,26 @@ $("ask").onsubmit = (e) => {
     return;
   }
   if (/실패|다시검사/.test(text) && detail?.status === "failed") return $("repeat").click();
-  start(interpret(text));
+  const plan = requestPlan(text);
+  if (plan.selected) return start(plan.selected);
+  if (!plan.query) {
+    hidden("scope");
+    message("개인정보나 링크를 빼고 80자 안으로 적어 주세요.");
+    return;
+  }
+  submit("/api/runs", { query: plan.query, width: Number($("size").value) });
 };
-$("phrase").oninput = () => message();
+function updateIntent() {
+  const text = $("phrase").value.trim();
+  const { selected } = requestPlan(text);
+  set("start", selected ? "검사" : "검색");
+  set("scope", selected
+    ? "예시 데이터로 화면을 검사해요."
+    : "검색어와 화면은 팀에 공유돼요. 개인정보는 빼주세요.");
+  hidden("scope", !text);
+}
+$("phrase").oninput = () => { message(); updateIntent(); };
+// Keep controls still when focus moves from the search field to a button.
 for (const popup of document.querySelectorAll(".popup")) {
   document.addEventListener("pointerdown", (event) => {
     if (!popup.contains(event.target)) popup.open = false;
@@ -183,6 +201,7 @@ $("cancel").onclick = () => submit("/api/runs/" + current + "/stop");
 $("repeat").onclick = () => {
   if (!detail) return;
   if (detail.status === "failed") return submit("/api/runs/" + current + "/retry");
+  if (detail.query) return submit("/api/runs", { query: detail.query, width: detail.width });
   return submit("/api/runs", { selected: detail.jobs.map((j) => j.key), width: detail.width });
 };
 let optionKey = "";
@@ -240,13 +259,13 @@ $("follow").onclick = () => {
 let editTarget;
 $("edit").onclick = () => {
   const frame = frames[index];
-  if (!frame || !detail || live(detail)) return;
+  if (!frame || !detail || live(detail) || detail.query) return;
   editTarget = { run: detail.id, key: frame.job.key, frame: frame.nn };
   set("editStep", frame.job.label + " · " + frame.nn.replace(/^0+/, "") + "단계");
   set("editNote", "내 컴퓨터에서 수정 전후를 비교하고 GitHub에 검토를 요청할 수 있어요.");
   $("idea").value = "";
   $("setup").open = false;
-  $("continue").href = "http://127.0.0.1:8791/#" + new URLSearchParams(editTarget);
+  $("continue").href = localEditor + "/#" + new URLSearchParams(editTarget);
   $("modify").showModal();
   $("idea").focus();
   if (embedded) {
@@ -270,7 +289,7 @@ $("edit").onclick = () => {
       })
       .finally(() => {
         if (editTarget !== target) return;
-        link.href = "http://127.0.0.1:8791/#" + new URLSearchParams(target);
+        link.href = localEditor + "/#" + new URLSearchParams(target);
         link.removeAttribute("aria-disabled");
       });
   }
@@ -287,7 +306,7 @@ $("continue").onclick = (e) => {
     set("editNote", "링크나 계정 정보는 빼고 바꿀 내용만 적어 주세요.");
     return;
   }
-  $("continue").href = "http://127.0.0.1:8791/#" + new URLSearchParams({ ...editTarget, text });
+  $("continue").href = localEditor + "/#" + new URLSearchParams({ ...editTarget, text });
   $("modify").close();
 };
 function pick(i) {
@@ -308,7 +327,7 @@ function renderFrames() {
   const frame = frames[index];
   hidden("frame", !frame);
   hidden("follow", !(busy && followKey));
-  hidden("edit", busy || !frame);
+  hidden("edit", busy || !frame || !!detail.query);
   if (!frame) {
     if ($("enlarged").open) $("enlarged").close();
     set("where", "");
@@ -321,7 +340,7 @@ function renderFrames() {
       $("largeFrame").src = file;
       $("largeFrame").alt = frame.label;
     }
-    set("hint", frame.job.label);
+    set("hint", detail.query ? frame.label : frame.job.label + " · 예시");
   }
   flow.update(detail, index, busy && !followKey);
   renderPosition();
@@ -338,6 +357,11 @@ function render() {
   const active = live(detail);
   const issue = detail.jobs.find((j) => j.status === "failed");
   const empty = detail.checked === 0;
+  hidden("lookupResult", !detail.query);
+  if (detail.query) {
+    set("searched", "실제 앱 검색 · " + detail.query);
+    set("hits", Number.isSafeInteger(detail.hits) ? "검색 결과 " + detail.hits.toLocaleString("ko-KR") + "건" : "");
+  }
   if (empty && $("wideMap").open) $("wideMap").close();
   hidden("results", empty);
   const issueText = issue ? issue.label + " · " + (issue.reason || "확인이 필요해요") : "";
@@ -517,40 +541,102 @@ document.addEventListener("visibilitychange", () => watch?.abort());
 window.addEventListener("hashchange", () => {
   if (/^#[\w-]{43}$/.test(location.hash)) location.reload();
 });
+// The second loopback port is reserved for a separately paired update
+// while an older editor is still open. Never follow a remote redirect.
+const pcEditors = ["http://127.0.0.1:8791", "http://127.0.0.1:8792"];
+let localEditor = pcEditors[0];
+const aiNames = { codex: "ChatGPT · Codex", claude: "Claude Code" };
+const aiButtons = { codex: $("loginChatGPT"), claude: $("loginClaude") };
+const aiStates = {
+  connected: "연결됨", signed_out: "CLI 로그인", install: "설치 필요",
+  other: "CLI 로그인", unknown: "확인 필요", offline: "연결 안 됨", loading: "확인 중",
+};
+let checking, loginInProgress;
+async function localRequest(path, origin = localEditor) {
+  const r = await fetch(origin + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+    credentials: "omit",
+    redirect: "error",
+    cache: "no-store",
+    signal: AbortSignal.timeout(9500),
+  });
+  if (!r.ok) throw new Error("bridge");
+  return r.json();
+}
+function paintAI(data, hint = "") {
+  for (const [name, button] of Object.entries(aiButtons)) {
+    const state = Object.hasOwn(aiStates, data[name]) ? data[name] : "unknown";
+    button.dataset.state = state;
+    button.disabled = ["offline", "loading", "install"].includes(state);
+    set(name + "State", aiStates[state]);
+    const label = aiNames[name] + " " + aiStates[state] + (state === "connected" ? " · 다시 로그인" : "");
+    button.setAttribute("aria-label", label);
+    button.title = label;
+  }
+  set("aiHelp", hint);
+}
+function unavailable() {
+  localEditor = pcEditors[0];
+  paintAI({ codex: "offline", claude: "offline" },
+    "이 PC에서 tools/team-qa 폴더의 npm run edit을 실행하고 브라우저의 로컬 네트워크 접근을 허용해 주세요.");
+}
+async function checkAI() {
+  if (!$("options").open || document.hidden || checking || loginInProgress) return;
+  checking = true;
+  $("checkAI").disabled = true;
+  paintAI({ codex: "loading", claude: "loading" });
+  try {
+    let data;
+    for (const origin of pcEditors) {
+      const result = await localRequest("/ai-status", origin).catch(() => null);
+      if (result && [result.codex, result.claude].every(s => Object.hasOwn(aiStates, s))) {
+        localEditor = origin;
+        data = result;
+        break;
+      }
+    }
+    if (!data) throw new Error("bridge");
+    const states = [data.codex, data.claude];
+    const hints = [];
+    if (states.includes("other")) hints.push("개인 계정으로 CLI에 로그인해 주세요.");
+    if (states.includes("install")) hints.push("사용할 CLI를 이 PC에 설치한 뒤 다시 확인해 주세요.");
+    if (states.includes("unknown")) hints.push("로그인 상태를 확인하지 못했어요. 다시 로그인해 주세요.");
+    paintAI(data, hints.join(" "));
+  } catch {
+    unavailable();
+  } finally {
+    checking = false;
+    $("checkAI").disabled = false;
+  }
+}
 async function personalLogin(provider) {
-  $("options").open = false;
-  const label = provider === "codex" ? "ChatGPT" : "Claude";
+  if (loginInProgress || checking || aiButtons[provider].disabled) return;
   const popup = window.open("about:blank", "_blank");
   if (!popup) {
-    message("로그인 창을 열 수 있도록 팝업을 허용해 주세요.");
+    set("aiHelp", "CLI 로그인 창을 열 수 있도록 팝업을 허용해 주세요.");
     return;
   }
   popup.opener = null;
-  popup.document.title = label + " 로그인";
-  popup.document.body.textContent = "로그인 창을 열고 있어요…";
+  popup.document.title = aiNames[provider] + " 로그인";
+  popup.document.body.textContent = "이 PC에서 CLI 로그인을 시작하고 있어요…";
+  loginInProgress = true;
   try {
-    const r = await fetch("http://127.0.0.1:8791/ai-intent/" + provider, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider }),
-      credentials: "omit",
-      redirect: "error",
-      cache: "no-store",
-      signal: AbortSignal.timeout(8500),
-    });
-    const { intent } = await r.json();
-    if (!r.ok || !/^[\w-]{43}$/.test(intent)) throw new Error("unavailable");
-    popup.location.replace("http://127.0.0.1:8791/#" + new URLSearchParams({ login: provider, intent }));
-    message();
+    const { intent } = await localRequest("/ai-intent/" + provider);
+    if (!/^[\w-]{43}$/.test(intent)) throw new Error("unavailable");
+    popup.location.replace(localEditor + "/#" + new URLSearchParams({ login: provider, intent }));
+    set("aiHelp", "CLI 로그인을 마치고 이 창으로 돌아오세요.");
   } catch {
-    popup.location.replace(
-      provider === "codex" ? "https://chatgpt.com/auth/login" : "https://claude.ai/login",
-    );
-    message(
-      "웹 로그인 화면을 열었어요. 앱 수정에 연결하려면 이 PC에서 마지미 수정 도구를 켜고 다시 눌러 주세요.",
-    );
+    popup.close();
+    unavailable();
+  } finally {
+    loginInProgress = false;
   }
 }
-$("loginChatGPT").onclick = () => personalLogin("codex");
-$("loginClaude").onclick = () => personalLogin("claude");
+$("options").addEventListener("toggle", checkAI);
+window.addEventListener("focus", checkAI);
+document.addEventListener("visibilitychange", checkAI);
+$("checkAI").onclick = checkAI;
+for (const name of Object.keys(aiButtons)) aiButtons[name].onclick = () => personalLogin(name);
 main();

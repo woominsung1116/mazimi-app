@@ -54,6 +54,7 @@ for (const f of [
   "queue.mjs",
   "catalog.mjs",
   "runner.mjs",
+  "lookup.mjs",
   "scenarios.mjs",
   "fixture.mjs",
   "audit.py",
@@ -73,4 +74,4 @@ cpSync(web, join(root, "web"), {
   recursive: true,
   filter: (src) => !/(^|\/)\.[^/]+|\.(?:map|env|key|p8|p12|pem)$/i.test(src),
 });
-console.log("Staged synthetic web app and checker.");
+console.log("Staged mobile web app and checker.");

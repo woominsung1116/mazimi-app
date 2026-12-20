@@ -630,16 +630,17 @@ pub async fn run_pending<P: EnrichmentProvider>(
     if !(1..=100).contains(&limit) {
         bail!("enrichment limit must be between 1 and 100");
     }
-    let candidates = sqlx::query_as::<_, CandidateInput>(
+    let candidates = sqlx::query_as::<_, CandidateInput>(&format!(
         "SELECT id, page_title, raw_text AS review_text, content_hash
-         FROM benefit_source_candidates
-         WHERE status = 'review'
+         FROM benefit_source_candidates c
+         WHERE status = 'review' AND {fresh}
            AND raw_text IS NOT NULL
            AND content_hash IS NOT NULL
            AND extracted_payload IS NULL
          ORDER BY last_checked_at NULLS LAST, discovered_at
          LIMIT $1",
-    )
+        fresh = crate::candidate_quality::fresh_lead_sql()
+    ))
     .bind(limit)
     .fetch_all(pool)
     .await?;

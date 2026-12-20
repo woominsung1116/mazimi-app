@@ -932,7 +932,22 @@ export interface ProgramMaintenanceResponse {
   expired: { total: number; items: ProgramLifecycleItem[] };
   expiring: { total: number; items: ProgramLifecycleItem[] };
   duplicates: { total: number; items: DuplicateProgramGroup[] };
-  source_reviews: { total: number; items: SourceReviewItem[] };
+  source_reviews: { total: number; source_count?: number; items: SourceReviewItem[] };
+}
+
+export interface CollectionStatus {
+  name: string;
+  status: string;
+  last_success_at: string | null;
+  seen: number | null;
+  kept: number | null;
+  current: number | null;
+  complete?: boolean | null;
+  duplicate_ids?: number | null;
+  quarantined?: number | null;
+  rejected?: number | null;
+  dataset_date: string | null;
+  can_request: boolean;
 }
 
 export interface AdminQueueResponse<T> {
@@ -1009,6 +1024,24 @@ export interface SourceCandidateDetail extends SourceCandidateListItem {
   content_hash: string | null;
 }
 
+export type ReviewQueueStatus = "review" | "change_review" | "unreachable_review" | "verification_due";
+export interface ReviewQueueItem {
+  id: string;
+  domain: string;
+  title: string;
+  status: ReviewQueueStatus;
+  review_at: string;
+  program_ids: string[];
+}
+export interface ReviewQueueResponse {
+  items: ReviewQueueItem[];
+  counts: Record<ReviewQueueStatus | "all", number>;
+  total: number;
+  page: number;
+  per_page: number;
+  has_next: boolean;
+}
+
 export interface SourceCandidateListResponse {
   items: SourceCandidateListItem[];
   total: number;
@@ -1054,12 +1087,21 @@ export interface ReviewSourceCandidateInput {
   publish?: boolean;
 }
 
-// Backend list response shape for GET /api/v1/admin/programs
+// The compact administrative list omits raw snapshots, rules and descriptions.
+export type ProgramLifecycle = "published" | "upcoming" | "review" | "hidden" | "archived" | "merged";
+export type AdminProgramRow = Pick<AdminProgram,
+  "id" | "program_type" | "title" | "provider_name" | "program_status" |
+  "is_active" | "regions" | "deadline_at" | "application_start_at" |
+  "application_end_at" | "benefit_valid_until" | "created_at"> & {
+    source_type: string;
+    lifecycle: ProgramLifecycle;
+  };
+
 export interface AdminProgramListResponse {
   total: number;
   limit: number;
   offset: number;
-  items: AdminProgram[];
+  items: AdminProgramRow[];
 }
 
 export interface CreateProgramInput {
@@ -1178,21 +1220,27 @@ export const adminApi = {
   getBehavior: (params: { from: string; to: string; cohort: "signup" | "app_open" }) =>
     authRequest<BehaviorSummary>(`/api/v1/admin/behavior?${new URLSearchParams(params)}`),
 
+  syncStatus: () => authRequest<{ sources: CollectionStatus[] }>("/api/v1/admin/sync"),
   triggerSync: () =>
-    authRequest<{ status: string; message: string }>("/api/v1/admin/sync", {
+    authRequest<{ status: string; message: string; queued: number }>("/api/v1/admin/sync", {
       method: "POST",
     }),
 
   listPrograms: (params?: {
     limit?: number;
     offset?: number;
-  }): Promise<AdminProgramListResponse> => {
-    const query = new URLSearchParams();
-    if (params?.limit != null) query.set("limit", String(params.limit));
-    if (params?.offset != null) query.set("offset", String(params.offset));
-    const qs = query.toString();
+    q?: string;
+    source_type?: string;
+    program_type?: string;
+    is_active?: boolean;
+    lifecycle?: "working" | ProgramLifecycle;
+  }, signal?: AbortSignal): Promise<AdminProgramListResponse> => {
+    const query = new URLSearchParams({ compact: "true" });
+    for (const [key, value] of Object.entries(params ?? {})) {
+      if (value != null && value !== "") query.set(key, String(value));
+    }
     return authRequest<AdminProgramListResponse>(
-      `/api/v1/admin/programs${qs ? `?${qs}` : ""}`
+      `/api/v1/admin/programs?${query}`, { signal }
     );
   },
 
@@ -1218,6 +1266,12 @@ export const adminApi = {
       { method: "POST" }
     ),
 
+  reviewQueue: (status: ReviewQueueStatus | "all", page: number, signal: AbortSignal) =>
+    authRequest<ReviewQueueResponse>(
+      `/api/v1/admin/source-review-queue?status=${status}&page=${page}&per_page=30`,
+      { signal }
+    ),
+
   listSourceCandidates: (params?: {
     status?: SourceCandidateStatus;
     page?: number;
@@ -1235,9 +1289,9 @@ export const adminApi = {
     );
   },
 
-  getSourceCandidate: (id: string): Promise<SourceCandidateDetail> =>
+  getSourceCandidate: (id: string, signal?: AbortSignal): Promise<SourceCandidateDetail> =>
     authRequest<SourceCandidateDetail>(
-      `/api/v1/admin/benefit-candidates/${id}`
+      `/api/v1/admin/benefit-candidates/${id}`, { signal }
     ),
 
   reviewSourceCandidate: (

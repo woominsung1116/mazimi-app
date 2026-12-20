@@ -176,7 +176,7 @@ test("개인 AI 연결은 정해진 도구만 노출하고 별도 설정에 초�
   ]);
   assert.equal(init.result.protocolVersion, "2025-06-18");
   assert.deepEqual(pong.result, {});
-  assert.equal(list.result.tools.length, 4);
+  assert.equal(list.result.tools.length, 5);
   const value = (m) => JSON.parse(m.result.content[0].text);
   assert.equal(value(keys).local, "부산 금정구 혜택");
   assert(invalid.result.isError && invalid2.result.isError);
@@ -192,6 +192,12 @@ test("개인 AI 연결은 정해진 도구만 노출하고 별도 설정에 초�
   assert.equal(value(detail).issues[0].key, "local");
   assert.equal(value(retry).count, 1);
   assert.equal(value(recent)[0].status, "passed");
+  const [privateText, real] = await run([
+    call(12, "search_app", { query: "id@example.com" }),
+    call(13, "search_app", { query: "국가장학금" }),
+  ]);
+  assert.equal(privateText.result.isError, true);
+  assert.equal(value(real).count, 1);
 });
 
 test("두 팀 주소에서 기록은 공유하되 초대와 세션은 서로 바꿔 쓸 수 없다", async (t) => {

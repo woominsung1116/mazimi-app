@@ -54,8 +54,8 @@
 //! There is no title deny-list. The relevance review proposed one (farm,
 //! business, elder and facility words), but across holdouts 4-9 it was wrong
 //! for 10 of the 21 rows it demoted, against 0.5-6.3% for the structured
-//! rules (S2 lowest, S3 highest), and 복지로 rows already pass a youth
-//! life-stage filter at ingestion.
+//! rules (S2 lowest, S3 highest). 복지로 is collected in full. An explicit
+//! older-only or child-only stage affects ranking here, never ingestion.
 //!
 //! Every [`Decision`] carries the rule that fired and the evidence it read,
 //! so a stored verdict can be audited. The stored version
@@ -101,6 +101,8 @@ fn rule_words() -> Vec<String> {
     };
     list("raw_keys", RAW_KEYS);
     list("keep_sources", KEEP_SOURCES);
+    list("welfare_older", WELFARE_OLDER);
+    list("welfare_child", WELFARE_CHILD);
     list("extra_youth_terms", EXTRA_YOUTH_TERMS);
     list("pre_founder_words", PRE_FOUNDER_WORDS);
     list("general_public", GENERAL_PUBLIC);
@@ -677,6 +679,39 @@ pub fn program_audience(program: &crate::models::Program) -> audience::Audience 
     audience
 }
 
+const WELFARE_OLDER: &[&str] = &["노년", "중장년"];
+// 청소년 can include university students. Pregnancy is not age-specific.
+const WELFARE_CHILD: &[&str] = &["영유아", "아동"];
+
+/// Only a non-empty, consistently restricted life-stage list is enough.
+/// Keep missing, mixed or unknown tags open. A positive youth signal in
+/// the notice takes precedence, including when the upstream tag is wrong.
+fn welfare_stage(stages: &str) -> Option<Decision> {
+    let mut listed = stages
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .peekable();
+    listed.peek()?;
+    if listed.clone().all(|s| WELFARE_OLDER.contains(&s)) {
+        Some(Decision::demote(
+            Verdict::OffTarget,
+            Target::Elder,
+            "W1",
+            "older life stages only".into(),
+        ))
+    } else if listed.all(|s| WELFARE_CHILD.contains(&s)) {
+        Some(Decision::demote(
+            Verdict::ChildOnly,
+            Target::Child,
+            "W2",
+            "child life stages only".into(),
+        ))
+    } else {
+        None
+    }
+}
+
 pub fn classify(p: &ProgramFacts) -> Decision {
     if KEEP_SOURCES.contains(&p.source_type) {
         return Decision::keep("K0");
@@ -711,6 +746,9 @@ pub fn classify(p: &ProgramFacts) -> Decision {
         || youth_age_span(&lead);
     if youth_named || recommender_youth(p, &f) {
         return Decision::keep("K1");
+    }
+    if let Some(decision) = f.life.as_deref().and_then(welfare_stage) {
+        return decision;
     }
     if contains_any(&target_all, GENERAL_PUBLIC) {
         return Decision::keep("K2");
@@ -1557,6 +1595,47 @@ mod tests {
             raw: &json!({}),
         });
         assert_eq!(scholarship.rule, "K0");
+    }
+
+    #[test]
+    fn welfare_life_stage_changes_relevance_only_on_strong_evidence() {
+        let check = |title: &str, summary: &str, stage: Option<&str>, expected| {
+            for (source_type, key) in [
+                ("local_welfare", "lifeNmArray"),
+                ("national_welfare", "lifeArray"),
+            ] {
+                let d = classify(&ProgramFacts {
+                    source_type,
+                    title,
+                    summary: Some(summary),
+                    raw: &json!({(key): stage}),
+                    min_age: None,
+                    max_age: None,
+                    curated_youth: false,
+                });
+                assert_eq!(d.verdict, expected, "{source_type} {title} {stage:?}");
+            }
+        };
+        check("국가장학금(Ⅰ, Ⅱ유형)", "", None, Verdict::Fit);
+        check(
+            "청년 자격증 시험 응시료 지원",
+            "",
+            Some("중장년"),
+            Verdict::Fit,
+        );
+        check("장학금", "재학 중인 대학생", Some("중장년"), Verdict::Fit);
+        check("돌봄", "", Some("노년, 중장년"), Verdict::OffTarget);
+        check("돌봄", "", Some("아동, 영유아"), Verdict::ChildOnly);
+        for stage in [
+            "",
+            " , ",
+            "아동,청소년",
+            "영유아,임신 · 출산",
+            "청년,노년",
+            "중장년,기타",
+        ] {
+            check("생활비", "", Some(stage), Verdict::Fit);
+        }
     }
 
     #[test]

@@ -243,21 +243,16 @@ pub async fn get_program_maintenance(
     .await
     .map_err(crate::errors::internal_error)?;
 
-    let source_review_count = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM programs program
-         WHERE program.source_type IN ('corporate_official','university_official')
-           AND (
-               program.source_health <> 'current'
-               OR program.source_review_due_at <= now()
-               OR EXISTS (
-                   SELECT 1 FROM program_source_holds hold
-                   WHERE hold.program_id = program.id AND hold.resolved_at IS NULL
-               )
-           )",
-    )
-    .fetch_one(&pool)
-    .await
-    .map_err(crate::errors::internal_error)?;
+    let pending = super::source_queue::pending(&pool)
+        .await
+        .map_err(crate::errors::internal_error)?;
+    let mut linked: Vec<Uuid> = pending
+        .iter()
+        .flat_map(|row| row.program_ids.iter().copied())
+        .collect();
+    linked.sort_unstable();
+    linked.dedup();
+    let source_review_count = linked.len();
 
     let source_reviews = sqlx::query_as::<_, SourceReviewResponse>(
         "SELECT program.id AS program_id, program.title, program.provider_name,
@@ -267,19 +262,12 @@ pub async fn get_program_maintenance(
                 program.normalized_payload->>'display' AS display,
                 program.normalized_payload->>'display_evidence' AS display_evidence
          FROM programs program
-         WHERE program.source_type IN ('corporate_official','university_official')
-           AND (
-               program.source_health <> 'current'
-               OR program.source_review_due_at <= now()
-               OR EXISTS (
-                   SELECT 1 FROM program_source_holds hold
-                   WHERE hold.program_id = program.id AND hold.resolved_at IS NULL
-               )
-           )
+         WHERE program.id=ANY($2::uuid[])
          ORDER BY open_hold_count DESC, program.source_review_due_at ASC NULLS FIRST, program.id
          LIMIT $1",
     )
     .bind(limit)
+    .bind(&linked)
     .fetch_all(&pool)
     .await
     .map_err(crate::errors::internal_error)?;
@@ -292,7 +280,7 @@ pub async fn get_program_maintenance(
         "expired": { "total": expired_count, "items": expired },
         "expiring": { "total": expiring_count, "items": expiring },
         "duplicates": { "total": duplicate_group_count, "items": duplicate_groups },
-        "source_reviews": { "total": source_review_count, "items": source_reviews },
+        "source_reviews": { "total": source_review_count, "source_count": pending.len(), "items": source_reviews },
         "limit": limit
     })))
 }

@@ -11,7 +11,9 @@ import { check, Problem } from "./repository.mjs";
 
 process.umask(0o077);
 const state = fileURLToPath(new URL("../.state/", import.meta.url));
-const entry = state + "editor-start.html";
+const alternate = process.argv.includes("--alternate");
+const port = alternate ? 8792 : 8791;
+const entry = state + (alternate ? "editor-alternate.html" : "editor-start.html");
 async function getClient() {
   const arg = process.argv.indexOf("--invite-file");
   if (arg >= 0) {
@@ -40,14 +42,14 @@ function openLocal() {
 }
 async function start() {
   const client = await getClient();
-  const editor = createEditor({ client });
+  const editor = createEditor({ client, port });
   mkdirSync(state, { recursive: true, mode: 0o700 });
-  editor.server.listen(8791, "127.0.0.1");
+  editor.server.listen(port, "127.0.0.1");
   try {
     await once(editor.server, "listening");
   } catch (e) {
     if (e.code === "EADDRINUSE")
-      throw new Problem("8791 포트를 이미 사용하고 있어요. 열어 둔 수정 도구를 확인해 주세요.");
+      throw new Problem(port + " 포트를 이미 사용하고 있어요. 열어 둔 수정 도구를 확인해 주세요.");
     throw e;
   }
   try {

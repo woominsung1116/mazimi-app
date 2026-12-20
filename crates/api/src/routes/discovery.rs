@@ -50,7 +50,7 @@ const CANDIDATE_STATUSES: &[&str] = &[
     "error",
 ];
 
-fn bad_request(message: &str) -> ApiError {
+pub(super) fn bad_request(message: &str) -> ApiError {
     (StatusCode::BAD_REQUEST, Json(json!({ "error": message })))
 }
 
@@ -64,7 +64,7 @@ fn validate_text(value: &str, field: &str, max_chars: usize) -> Result<String, A
     Ok(value.to_string())
 }
 
-fn validate_pagination(
+pub(super) fn validate_pagination(
     page: Option<i64>,
     per_page: Option<i64>,
     default_per_page: i64,

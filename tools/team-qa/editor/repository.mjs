@@ -11,6 +11,24 @@ export class Problem extends Error {}
 export function check(value, message = "변경할 화면과 내용을 확인해 주세요.") {
   if (!value) throw new Problem(message);
 }
+export function commandEnv(command) {
+  const env = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: "0",
+    GH_PROMPT_DISABLED: "1",
+    GH_NO_UPDATE_NOTIFIER: "1",
+  };
+  // Personal AI commands use the local CLI login only. Never pass inherited
+  // keys or endpoint overrides through to them, Docker builds or previews.
+  for (const k of Object.keys(env)) {
+    if (/^(?:GH_|GITHUB_)/.test(k) && command !== "gh") delete env[k];
+    if (/^(?:OPENAI_|ANTHROPIC_|CODEX_API_KEY|CLAUDE_CODE_(?:OAUTH_TOKEN|USE_|API_KEY))/.test(k))
+      delete env[k];
+    if (/^(?:QA_|MAT_ROOT|DATABASE_URL|SUPABASE_|EXPO_TOKEN)/.test(k)) delete env[k];
+  }
+  if (command === "gh") env.GH_HOST = "github.com";
+  return env;
+}
 export function task(
   command,
   args,
@@ -18,30 +36,7 @@ export function task(
 ) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Problem("요청이 중지됐어요."));
-    const env = {
-      ...process.env,
-      GIT_TERMINAL_PROMPT: "0",
-      GH_PROMPT_DISABLED: "1",
-      GH_NO_UPDATE_NOTIFIER: "1",
-    };
-    // Keep tokens for the owning CLI only. Docker builds and previews receive none.
-    for (const k of Object.keys(env)) {
-      if (/^(?:GH_|GITHUB_)/.test(k) && command !== "gh") delete env[k];
-      if (/^(?:OPENAI_|CODEX_API_KEY)/.test(k) && command !== "codex") delete env[k];
-      if (/^(?:ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN)/.test(k) && command !== "claude") delete env[k];
-      if (/^(?:QA_|MAT_ROOT|DATABASE_URL|SUPABASE_|EXPO_TOKEN)/.test(k)) delete env[k];
-    }
-    if (interactiveLogin) {
-      for (const key of [
-        "OPENAI_API_KEY",
-        "CODEX_API_KEY",
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-      ])
-        delete env[key];
-    }
-    if (command === "gh") env.GH_HOST = "github.com";
+    const env = commandEnv(command);
     const child = spawn(command, args, {
       cwd,
       stdio: ["pipe", interactiveLogin ? "ignore" : "pipe", "ignore"],

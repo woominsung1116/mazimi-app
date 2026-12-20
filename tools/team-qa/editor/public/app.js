@@ -225,20 +225,20 @@ for (const button of document.querySelectorAll(".phone")) {
 $("close").onclick = () => $("zoom").close();
 async function openLogin(provider) {
   const label = provider === "codex" ? "ChatGPT · Codex" : "Claude Code";
-  const site = provider === "codex" ? "https://chatgpt.com/auth/login" : "https://claude.ai/login";
-  if (!token) {
-    location.replace(site);
-    return;
-  }
   hide("repo");
   document.title = label + " 로그인";
   document.querySelector(".logo strong").textContent = label;
-  set("notice", "공식 로그인 창에서 계속해 주세요.");
+  const pair = "이 브라우저에서 마지미 수정 도구의 연결 파일을 먼저 연 뒤 다시 시도해 주세요.";
+  if (!token) {
+    set("notice", pair);
+    return;
+  }
+  set("notice", label + " CLI에서 연 로그인 창을 확인해 주세요.");
   try {
     await send("/ai-login", { provider, intent: args.get("intent"), request: crypto.randomUUID() });
-    set("notice", "이 PC에서 " + label + " 로그인을 마쳤어요. 이 창을 닫고 팀 테스트로 돌아가세요.");
+    set("notice", "이 PC에서 " + label + " CLI에 연결됐어요. 팀 테스트로 돌아가세요.");
   } catch (e) {
-    if (e.status === 403) location.replace(site);
+    if (e.status === 403) set("notice", pair);
     else set("notice", e instanceof TypeError ? "마지미 수정 도구를 다시 열어 주세요." : e.message);
   }
 }

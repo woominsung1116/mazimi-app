@@ -92,7 +92,7 @@ where
                           OR worker_daily_jobs.last_attempt_at < (date_trunc('day',$4 AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')
                         THEN 1 ELSE worker_daily_jobs.attempts+1 END,
           lease_token=excluded.lease_token,lease_until=excluded.lease_until
-      WHERE (worker_daily_jobs.last_success_at IS NULL OR worker_daily_jobs.last_success_at < (date_trunc('day',$4 AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul'))
+      WHERE (worker_daily_jobs.status='requested' OR worker_daily_jobs.last_success_at IS NULL OR worker_daily_jobs.last_success_at < (date_trunc('day',$4 AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul'))
         AND (worker_daily_jobs.lease_until IS NULL OR worker_daily_jobs.lease_until<$4)
         AND (worker_daily_jobs.last_attempt_at IS NULL OR worker_daily_jobs.last_attempt_at<$4-interval '50 minutes')
         AND (worker_daily_jobs.last_attempt_at IS NULL
@@ -248,12 +248,24 @@ async fn ingest_ref<S: DataSource>(pool: &PgPool, source: &S) -> Result<Value> {
     let name = source.name();
     let previous = crate::source_health::previous_current(pool, name).await?;
     let run = pipeline::run_ingestion(pool, source).await?;
+    // Expiry maintenance runs before ingestion. Newly collected rows
+    // need their audience verdict before the next nightly pass.
+    if matches!(name, "local_welfare" | "national_welfare") {
+        if let Err(error) = crate::youth_fit::refresh_source(pool, name).await {
+            tracing::warn!(source=name, error=%crate::error_safety::persisted_error(&error),
+                "audience refresh deferred to data maintenance");
+        }
+    }
     let policy = crate::source_health::OutputPolicy::from_env(name)?;
     let output = crate::source_health::check(pool, name, previous, &policy).await?;
     let mut details = json!({
         "source": name,
         "output": output,
-        "run": {"status": run.status, "kept": run.fetched, "upstream_seen": run.upstream_seen},
+        "run": {
+            "status": run.status, "kept": run.fetched, "upstream_seen": run.upstream_seen,
+            "complete": run.fetch_complete, "duplicate_ids": run.duplicate_ids,
+            "rejected": run.rejected, "quarantined": run.quarantined,
+        },
     });
     if !run.alerting_parts.is_empty() {
         details["run"]["unsettled"] = json!(run.alerting_parts);
@@ -262,6 +274,12 @@ async fn ingest_ref<S: DataSource>(pool: &PgPool, source: &S) -> Result<Value> {
         details["run"]["blocked"] = json!(run.blocked_parts);
     }
     let mut reasons = Vec::new();
+    if crate::sources::full_catalogue(name) && !run.fetch_complete {
+        reasons.push(format!(
+            "full list unverified: {} received, {} kept, {} duplicate identifiers",
+            run.upstream_seen, run.fetched, run.duplicate_ids
+        ));
+    }
     if run.unexpectedly_empty {
         reasons.push(format!(
             "run kept no record: {} upstream record(s), none passed the source filter",
@@ -460,6 +478,127 @@ async fn run_ops_digest_at(pool: &PgPool, now: chrono::DateTime<chrono::Utc>) ->
     .await
 }
 
+/// The credentials stay with the worker. Manual and scheduled reads compete
+/// for the same per-source lease, retry interval and Korean-day attempt cap.
+const CATALOGUE_JOBS: &[&str] = &[
+    "daily:youth",
+    "daily:government",
+    "daily:scholarship",
+    "daily:national_welfare",
+    "daily:local_welfare",
+    "daily:brand_catalog",
+];
+
+pub async fn request_catalogue(pool: &PgPool) -> Result<u64> {
+    request_sources(pool, CATALOGUE_JOBS).await
+}
+
+// The status page and the write use the same predicate, including in
+// the absence of a job row. Values are bound, never supplied by a client.
+const REQUESTABLE: &str = "(j.status IS NULL OR j.status NOT IN ('requested','disabled'))
+    AND (j.lease_until IS NULL OR j.lease_until < now())
+    AND (j.last_attempt_at IS NULL OR j.last_attempt_at < now() - interval '50 minutes')
+    AND (j.last_attempt_at IS NULL OR j.attempts < $2
+         OR j.last_attempt_at < (date_trunc('day', now() AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul'))";
+
+async fn request_sources(pool: &PgPool, jobs: &[&str]) -> Result<u64> {
+    let result = sqlx::query(&format!(
+        "INSERT INTO worker_daily_jobs AS j(job_name,status)
+         SELECT name, 'requested' FROM unnest($1::text[]) AS jobs(name)
+         WHERE name <> 'daily:brand_catalog' OR EXISTS (
+             SELECT 1 FROM worker_daily_jobs old WHERE old.job_name=name AND old.status <> 'disabled'
+         )
+         ON CONFLICT(job_name) DO UPDATE SET status='requested'
+         WHERE {REQUESTABLE}",
+    )).bind(jobs).bind(MAX_ATTEMPTS_PER_DAY).execute(pool).await?;
+    Ok(result.rows_affected())
+}
+
+pub async fn catalogue_status(pool: &PgPool) -> Result<Vec<Value>> {
+    Ok(sqlx::query_scalar::<_,Value>(&format!(
+        "SELECT jsonb_build_object(
+            'name',s.name,'status',coalesce(j.status,'pending'),
+            'last_success_at',j.last_success_at,
+            'seen',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'upstream_seen' END,
+            'kept',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'kept' END,
+            'current',CASE WHEN j.status IN ('success','degraded') THEN j.details->'output'->'current' END,
+            'complete',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'complete' END,
+            'duplicate_ids',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'duplicate_ids' END,
+            'rejected',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'rejected' END,
+            'quarantined',CASE WHEN j.status IN ('success','degraded') THEN j.details->'run'->'quarantined' END,
+            'dataset_date',CASE WHEN j.status IN ('success','degraded') AND s.name='daily:scholarship'
+                THEN j.details->'dataset'->'dataset_date' END,
+            'can_request', {REQUESTABLE})
+         FROM unnest($1::text[]) WITH ORDINALITY AS s(name,pos)
+         LEFT JOIN worker_daily_jobs j ON j.job_name=s.name
+         WHERE s.name <> 'daily:brand_catalog' OR coalesce(j.status,'disabled') <> 'disabled'
+         ORDER BY s.pos"))
+        .bind(CATALOGUE_JOBS)
+        .bind(MAX_ATTEMPTS_PER_DAY)
+        .fetch_all(pool).await?)
+}
+
+/// Only jobs explicitly requested by an administrator. A worker restart
+/// cannot lose a pending request. The regular due pass can claim it too.
+pub async fn serve_requests(pool: &PgPool) -> Result<()> {
+    static DRAIN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let Ok(_guard) = DRAIN.try_lock() else {
+        return Ok(());
+    };
+    let requested = sqlx::query_scalar::<_, String>(
+        "SELECT job_name FROM worker_daily_jobs WHERE status='requested' AND job_name = ANY($1)",
+    )
+    .bind(CATALOGUE_JOBS)
+    .fetch_all(pool)
+    .await?;
+    for &name in CATALOGUE_JOBS {
+        if requested.iter().any(|n| n == name) {
+            catalogue_job(pool, name).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn catalogue_job(pool: &PgPool, name: &str) -> Result<()> {
+    job(pool, name, || async {
+        macro_rules! source {
+            ($source:expr) => {
+                match $source {
+                    Some(s) => ingest(pool, s).await,
+                    None => Ok(disabled()),
+                }
+            };
+        }
+        match name {
+            "daily:youth" => source!(YouthCenterSource::from_env().ok()),
+            "daily:government" => source!(GovBenefitsSource::from_env().ok()),
+            "daily:scholarship" => {
+                let Ok(source) = ScholarshipSource::from_env() else {
+                    return Ok(disabled());
+                };
+                let source = source.with_last_used(last_scholarship_dataset(pool).await?);
+                let mut details = ingest_ref(pool, &source).await?;
+                if let Some(choice) = source.dataset_choice() {
+                    record_dataset_switch(pool, &choice).await?;
+                    details["dataset"] = serde_json::to_value(choice)?;
+                }
+                Ok(details)
+            }
+            "daily:national_welfare" => source!(NationalWelfareSource::from_env()),
+            "daily:local_welfare" => source!(LocalWelfareSource::from_env()),
+            "daily:brand_catalog" => match FtcBrandCatalogSource::from_env() {
+                Ok(s) => {
+                    run_brand_catalog_ingestion(pool, &s).await?;
+                    Ok(json!({"source":"ftc"}))
+                }
+                Err(_) => Ok(disabled()),
+            },
+            _ => anyhow::bail!("unknown catalogue job"),
+        }
+    })
+    .await
+}
+
 /// Missing credentials are explicitly disabled, never reported as a successful collection.
 pub async fn run_due(pool: &PgPool) -> Result<()> {
     // A run left `running` by a restart or an aborted job must not look alive.
@@ -477,25 +616,7 @@ pub async fn run_due(pool: &PgPool) -> Result<()> {
         Ok(json!({"expired":s.programs_expired,"refresh_tokens_pruned":refresh_tokens_pruned}))
     })
     .await?;
-    macro_rules! optional_source {
-        ($name:literal,$source:expr) => {
-            job(pool, $name, || async {
-                match $source {
-                    Some(s) => ingest(pool, s).await,
-                    None => Ok(disabled()),
-                }
-            })
-            .await?;
-        };
-    }
-    // from_env errors distinguish invalid configuration in the persisted job result.
-    job(pool, "daily:youth", || async {
-        match YouthCenterSource::from_env() {
-            Ok(s) => ingest(pool, s).await,
-            Err(_) => Ok(disabled()),
-        }
-    })
-    .await?;
+    catalogue_job(pool, "daily:youth").await?;
     // After the 온통청년 sync: confirm 상시 windows of reviewed programmes
     // from the payloads that sync stored, with no network request (off
     // unless ROLLING_WINDOW_CONFIRMATION_ENABLED).
@@ -517,29 +638,17 @@ pub async fn run_due(pool: &PgPool) -> Result<()> {
         }
     })
     .await?;
-    job(pool, "daily:government", || async {
-        match GovBenefitsSource::from_env() {
-            Ok(s) => ingest(pool, s).await,
-            Err(_) => Ok(disabled()),
+    catalogue_job(pool, "daily:government").await?;
+    catalogue_job(pool, "daily:scholarship").await?;
+    job(pool, "daily:financial", || async {
+        match FssFinancialSource::from_env() {
+            Some(s) => ingest(pool, s).await,
+            None => Ok(disabled()),
         }
     })
     .await?;
-    job(pool, "daily:scholarship", || async {
-        let Ok(source) = ScholarshipSource::from_env() else {
-            return Ok(disabled());
-        };
-        let source = source.with_last_used(last_scholarship_dataset(pool).await?);
-        let mut details = ingest_ref(pool, &source).await?;
-        if let Some(choice) = source.dataset_choice() {
-            record_dataset_switch(pool, &choice).await?;
-            details["dataset"] = serde_json::to_value(choice)?;
-        }
-        Ok(details)
-    })
-    .await?;
-    optional_source!("daily:financial", FssFinancialSource::from_env());
-    optional_source!("daily:national_welfare", NationalWelfareSource::from_env());
-    optional_source!("daily:local_welfare", LocalWelfareSource::from_env());
+    catalogue_job(pool, "daily:national_welfare").await?;
+    catalogue_job(pool, "daily:local_welfare").await?;
     // 마이홈 공공임대주택 모집공고: off unless MYHOME_NOTICES_ENABLED; enabled
     // without a key fails the job, recording the invalid configuration.
     job(pool, "daily:myhome_notice", || async {
@@ -549,16 +658,7 @@ pub async fn run_due(pool: &PgPool) -> Result<()> {
         }
     })
     .await?;
-    job(pool, "daily:brand_catalog", || async {
-        match FtcBrandCatalogSource::from_env() {
-            Ok(s) => {
-                run_brand_catalog_ingestion(pool, &s).await?;
-                Ok(json!({"source":"ftc"}))
-            }
-            Err(_) => Ok(disabled()),
-        }
-    })
-    .await?;
+    catalogue_job(pool, "daily:brand_catalog").await?;
     // Every due corporate/university target is serviced in bounded batches.
     job(pool, "daily:corporate_and_campus_discovery", || async {
         // Official seeds only. Search-engine APIs are no source: their terms
@@ -628,6 +728,63 @@ mod tests {
         atomic::{AtomicUsize, Ordering},
         Arc,
     };
+
+    #[tokio::test]
+    async fn manual_catalogue_requests_share_the_daily_lease() {
+        let pool = test_pool().await;
+        let name = format!("check:manual-{}", Uuid::new_v4());
+        let jobs = &[name.as_str()];
+        let (a, b) = tokio::join!(request_sources(&pool, jobs), request_sources(&pool, jobs));
+        assert_eq!(a.unwrap() + b.unwrap(), 1);
+        assert_eq!(job_row(&pool, &name).await.0, "requested");
+        job(&pool, &name, || async { Ok(json!({"pass":1})) })
+            .await
+            .unwrap();
+        assert_eq!(request_sources(&pool, jobs).await.unwrap(), 0);
+        age_last_attempt(&pool, &name, chrono::Utc::now(), "51 minutes").await;
+        assert_eq!(request_sources(&pool, jobs).await.unwrap(), 1);
+        job(&pool, &name, || async { Ok(json!({"pass":2})) })
+            .await
+            .unwrap();
+        let (state, output, _) = job_row(&pool, &name).await;
+        assert_eq!(state, "success");
+        assert_eq!(output["pass"], 2);
+        sqlx::query("UPDATE worker_daily_jobs SET last_attempt_at=now()-interval '2 hours', status='running', lease_until=now()+interval '10 minutes' WHERE job_name=$1")
+            .bind(&name).execute(&pool).await.unwrap();
+        assert_eq!(request_sources(&pool, jobs).await.unwrap(), 0);
+        sqlx::query(
+            "UPDATE worker_daily_jobs SET status='disabled', lease_until=NULL WHERE job_name=$1",
+        )
+        .bind(&name)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(request_sources(&pool, jobs).await.unwrap(), 0);
+        sqlx::query("DELETE FROM worker_daily_jobs WHERE job_name=$1")
+            .bind(&name)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let sources = catalogue_status(&pool).await.unwrap();
+        for key in [
+            "daily:youth",
+            "daily:government",
+            "daily:scholarship",
+            "daily:local_welfare",
+            "daily:national_welfare",
+        ] {
+            assert!(sources
+                .iter()
+                .any(|row| row["name"] == key && row["can_request"].is_boolean()));
+            let row = sources.iter().find(|row| row["name"] == key).unwrap();
+            for k in ["complete", "duplicate_ids", "quarantined", "rejected"] {
+                assert!(row.get(k).is_some());
+                if !matches!(row["status"].as_str(), Some("degraded" | "success")) {
+                    assert!(row[k].is_null());
+                }
+            }
+        }
+    }
 
     async fn job_row(pool: &PgPool, name: &str) -> (String, Value, i32) {
         sqlx::query_as("SELECT status,details,attempts FROM worker_daily_jobs WHERE job_name=$1")

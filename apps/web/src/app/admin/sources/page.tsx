@@ -1,31 +1,21 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   adminApi,
   ApiError,
   MonitoredSourceProgram,
   SourceCandidateDetail,
-  SourceCandidateListItem,
-  SourceCandidateStatus,
+  ReviewQueueItem,
+  ReviewQueueResponse,
+  ReviewQueueStatus,
   SourceReviewResolution,
 } from "@/lib/api";
 import CandidateApprovalForm from "./CandidateApprovalForm";
 
-type MonitorReviewStatus =
-  | "change_review"
-  | "unreachable_review"
-  | "verification_due";
-type QueueStatus = "review" | MonitorReviewStatus;
+type QueueStatus = ReviewQueueStatus;
 type QueueFilter = "all" | QueueStatus;
-
-const QUEUE_STATUSES: QueueStatus[] = [
-  "review",
-  "change_review",
-  "unreachable_review",
-  "verification_due",
-];
 
 const STATUS_META: Record<
   QueueStatus,
@@ -34,12 +24,12 @@ const STATUS_META: Record<
   review: {
     label: "신규 후보",
     badge: "bg-violet-100 text-violet-700",
-    description: "공식 페이지에서 발견한 신규 혜택 후보입니다.",
+    description: "최근 30일 안에 발견하거나 다시 확인한 후보입니다.",
   },
   change_review: {
     label: "내용 변경",
     badge: "bg-amber-100 text-amber-800",
-    description: "공식 페이지 내용이 이전 검증본과 달라졌습니다.",
+    description: "공식 페이지의 혜택 조건과 등록 내용을 대조해 주세요.",
   },
   unreachable_review: {
     label: "접속 실패",
@@ -49,26 +39,15 @@ const STATUS_META: Record<
   verification_due: {
     label: "정기 검증",
     badge: "bg-blue-100 text-blue-700",
-    description: "정기 재검증 기한이 지났습니다.",
+    description: "기존 혜택이 계속 제공되는지 확인해 주세요.",
   },
 };
-
-function statusMeta(status: SourceCandidateStatus) {
-  if (status in STATUS_META) {
-    return STATUS_META[status as QueueStatus];
-  }
-  return {
-    label: status,
-    badge: "bg-gray-100 text-gray-700",
-    description: "검토 상태를 확인하세요.",
-  };
-}
 
 function formatDate(value: string | null): string {
   if (!value) return "-";
   return new Intl.DateTimeFormat("ko-KR", {
     dateStyle: "medium",
-    timeStyle: "short",
+    timeZone: "Asia/Seoul",
   }).format(new Date(value));
 }
 
@@ -82,11 +61,6 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
-function shortHash(value: string | null): string {
-  if (!value) return "-";
-  return value.length > 14 ? value.slice(0, 14) + "…" : value;
-}
-
 function getErrorMessage(error: unknown): string {
   if (error instanceof ApiError) {
     const body = error.body as { error?: string } | undefined;
@@ -95,8 +69,8 @@ function getErrorMessage(error: unknown): string {
   return "요청을 처리하지 못했습니다.";
 }
 
-function StatusBadge({ status }: { status: SourceCandidateStatus }) {
-  const meta = statusMeta(status);
+function StatusBadge({ status }: { status: QueueStatus }) {
+  const meta = STATUS_META[status];
   return (
     <span
       className={
@@ -159,14 +133,14 @@ function ProgramReviewCard({
           target="_blank"
           className="shrink-0 text-sm font-medium text-teal-700 hover:text-teal-900"
         >
-          프로그램 편집 ↗
+          혜택 편집 ↗
         </Link>
       </div>
 
       {program.summary && (
         <div className="mt-4 rounded-lg bg-gray-50 p-3">
           <p className="mb-1 text-xs font-semibold text-gray-500">
-            현재 게시된 요약
+            등록된 내용
           </p>
           <p className="whitespace-pre-wrap text-sm leading-6 text-gray-700">
             {program.summary}
@@ -178,7 +152,7 @@ function ProgramReviewCard({
         <div>
           <dt className="text-gray-400">검증 상태</dt>
           <dd className="mt-0.5 font-medium text-gray-700">
-            {program.verification_state}
+            {program.verification_state === "change_detected" ? "내용 변경" : program.verification_state === "unreachable" ? "접속 실패" : "정기 검증"}
           </dd>
         </div>
         <div>
@@ -247,423 +221,195 @@ function ProgramReviewCard({
         </div>
       ) : (
         <p className="mt-4 border-t border-gray-100 pt-3 text-xs text-gray-500">
-          이 프로그램 출처는 현재 {program.verification_state} 상태입니다.
+          이 출처는 검토를 마쳤습니다.
         </p>
       )}
     </article>
   );
 }
 
-export default function SourceReviewPage() {
-  const [items, setItems] = useState<SourceCandidateListItem[]>([]);
-  const [filter, setFilter] = useState<QueueFilter>("all");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<SourceCandidateDetail | null>(null);
+const filters: QueueFilter[] = ["all", "review", "change_review", "unreachable_review", "verification_due"];
+
+function Detail({ item, onDone }: {
+  item: ReviewQueueItem;
+  onDone: (message: string) => void;
+}) {
+  const [detail, setDetail] = useState<SourceCandidateDetail>();
+  const [error, setError] = useState<string>();
   const [notes, setNotes] = useState<Record<string, string>>({});
-  const [busyProgramId, setBusyProgramId] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [detailFor, setDetailFor] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [message, setMessage] = useState<string | null>(null);
-
-  // Both loaders change state only in the request's callbacks, so the
-  // effects below set none synchronously; the refresh button and the review
-  // actions reset loading and errors themselves (`reloadQueue`).
-  const loadQueue = useCallback(
-    () =>
-      Promise.all(
-        QUEUE_STATUSES.map((status) =>
-          adminApi.listSourceCandidates({ status, page: 1, per_page: 100 })
-        )
-      )
-        .then(
-          (responses) => {
-            const unique = new Map<string, SourceCandidateListItem>();
-            responses.flatMap((response) => response.items).forEach((item) => {
-              unique.set(item.id, item);
-            });
-            const next = Array.from(unique.values()).sort((left, right) => {
-              const leftDate = left.last_checked_at || left.discovered_at;
-              const rightDate = right.last_checked_at || right.discovered_at;
-              return new Date(rightDate).getTime() - new Date(leftDate).getTime();
-            });
-            setItems(next);
-            setSelectedId((current) => current || next[0]?.id || null);
-            setError(null);
-          },
-          (loadError) => setError(getErrorMessage(loadError))
-        )
-        .finally(() => setLoading(false)),
-    []
-  );
-
-  const reloadQueue = () => {
-    setLoading(true);
-    setError(null);
-    return loadQueue();
-  };
-
-  // `detailFor` is the candidate the shown detail (or its error) belongs to:
-  // a selection that differs from it is still loading. Only the latest
-  // request may land, so a slow answer for an earlier selection is dropped.
-  const latestDetail = useRef<string | null>(null);
-  const loadDetail = useCallback((candidateId: string) => {
-    latestDetail.current = candidateId;
-    const current = () => latestDetail.current === candidateId;
-    return adminApi
-      .getSourceCandidate(candidateId)
-      .then(
-        (loaded) => {
-          if (!current()) return;
-          setDetail(loaded);
-          setError(null);
-        },
-        (loadError) => {
-          if (!current()) return;
-          setDetail(null);
-          setError(getErrorMessage(loadError));
-        }
-      )
-      .finally(() => {
-        if (current()) setDetailFor(candidateId);
-      });
-  }, []);
-  const detailLoading = selectedId !== null && detailFor !== selectedId;
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    void loadQueue();
-  }, [loadQueue]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    adminApi.getSourceCandidate(item.id, signal).then(
+      value => { if (!signal.aborted) setDetail(value); },
+      reason => { if (!signal.aborted) setError(getErrorMessage(reason)); },
+    );
+    return () => controller.abort();
+  }, [item.id]);
 
-  useEffect(() => {
-    if (selectedId) void loadDetail(selectedId);
-  }, [loadDetail, selectedId]);
-
-  const filteredItems = useMemo(
-    () =>
-      filter === "all"
-        ? items
-        : items.filter((item) => item.status === filter),
-    [filter, items]
-  );
-
-  const counts = useMemo(() => {
-    const result: Record<QueueFilter, number> = {
-      all: items.length,
-      review: 0,
-      change_review: 0,
-      unreachable_review: 0,
-      verification_due: 0,
-    };
-    for (const item of items) {
-      if (item.status in STATUS_META) {
-        result[item.status as QueueStatus] += 1;
-      }
-    }
-    return result;
-  }, [items]);
-
-  const resolveSource = async (
-    programId: string,
-    candidateId: string,
-    resolution: SourceReviewResolution
-  ) => {
+  const resolveSource = async (programId: string, candidateId: string, resolution: SourceReviewResolution) => {
+    if (busy) return;
     const note = (notes[programId] || "").trim();
     if (note.length < 2) {
-      setError("판단 근거 메모를 2자 이상 입력해주세요.");
+      setError("판단 근거를 두 글자 이상 남겨주세요.");
       return;
     }
-    if (
-      resolution === "program_updated" &&
-      !window.confirm("프로그램 내용을 먼저 수정했는지 확인하셨나요?")
-    ) {
-      return;
-    }
-    if (
-      resolution === "retired" &&
-      !window.confirm("이 출처의 혜택을 종료 처리할까요?")
-    ) {
-      return;
-    }
-
-    setBusyProgramId(programId);
-    setError(null);
-    setMessage(null);
+    if (resolution === "program_updated" && !window.confirm("혜택 내용을 먼저 수정했나요?")) return;
+    if (resolution === "retired" && !window.confirm("이 출처의 혜택을 종료할까요?")) return;
+    setBusy(true);
+    setError(undefined);
     try {
       const outcome = await adminApi.reviewProgramSource(programId, {
-        candidate_id: candidateId,
-        resolution,
-        note,
+        candidate_id: candidateId, resolution, note,
       });
-      setNotes((current) => ({ ...current, [programId]: "" }));
-      setMessage(
-        outcome.is_active
-          ? "검토가 기록되었고 프로그램이 다시 게시되었습니다."
-          : "검토가 기록되었습니다. 다른 출처 보류가 있으면 게시 보류가 유지됩니다."
-      );
-      await reloadQueue();
-      if (QUEUE_STATUSES.includes(outcome.candidate_status as QueueStatus)) {
-        await loadDetail(candidateId);
-      } else {
-        setSelectedId(null);
-        setDetail(null);
-        setDetailFor(null);
-      }
-    } catch (reviewError) {
-      setError(getErrorMessage(reviewError));
+      onDone(outcome.is_active ? "검토한 혜택을 다시 게시했습니다."
+        : resolution === "retired" ? "이 출처의 혜택을 종료했습니다."
+        : "검토를 저장했습니다. 아직 게시 보류 중입니다.");
+    } catch (reason) {
+      setError(getErrorMessage(reason));
     } finally {
-      setBusyProgramId(null);
+      setBusy(false);
     }
   };
 
-  const completeCandidateReview = async () => {
-    setMessage("신규 혜택 후보 검토가 기록되었습니다.");
-    setSelectedId(null);
-    setDetail(null);
-    setDetailFor(null);
-    await reloadQueue();
+  if (!detail) return (
+    <p role={error ? "alert" : "status"} className="p-6 text-sm text-gray-600">
+      {error || "출처를 불러오는 중…"}
+    </p>
+  );
+  const programs = detail.monitored_programs.filter(program =>
+    item.program_ids.includes(program.program_id) && !["current", "retired"].includes(program.verification_state)
+  );
+  const isNew = item.status === "review";
+  const changed = detail.id !== item.id || (isNew
+    ? detail.status !== "review" || detail.monitored_programs.length > 0 || detail.program_id
+    : programs.length === 0);
+  if (changed) return <p className="p-5 text-sm text-gray-600">검토 상태가 바뀌었습니다. 목록을 새로고침해 주세요.</p>;
+  return (
+    <div className="space-y-4 p-4 sm:p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <StatusBadge status={item.status} />
+        {isHttpUrl(detail.url) && <a href={detail.url} target="_blank" rel="noreferrer"
+          className="ml-auto text-sm font-semibold text-teal-700 hover:underline">공식 페이지 열기 ↗</a>}
+      </div>
+      <div>
+        <h2 className="break-words text-lg font-bold">{isNew ? item.title : detail.organization_name || item.domain}</h2>
+        <p className="mt-1 text-sm text-gray-600">{STATUS_META[item.status].description}</p>
+      </div>
+      {detail.review_text && <details className="rounded-lg bg-gray-50 p-3">
+        <summary className="cursor-pointer text-sm font-medium">공식 페이지 내용</summary>
+        <p className="mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap break-words text-sm leading-6">{detail.review_text}</p>
+      </details>}
+      {detail.last_error && <details className="break-words text-sm text-amber-800">
+        <summary className="cursor-pointer">최근 확인 오류</summary>{detail.last_error}
+      </details>}
+      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
+      {isNew ? (
+        <CandidateApprovalForm candidate={detail} onCompleted={() => onDone("후보 검토를 저장했습니다.")} />
+      ) : programs.map(program => (
+        <ProgramReviewCard key={program.program_id} candidateId={detail.id} program={program}
+          note={notes[program.program_id] || ""} busy={busy}
+          onNoteChange={value => setNotes(current => ({ ...current, [program.program_id]: value }))}
+          onResolve={(programId, candidateId, resolution) => void resolveSource(programId, candidateId, resolution)}
+        />
+      ))}
+    </div>
+  );
+}
+
+export default function SourceReviewPage() {
+  const [filter, setFilter] = useState<QueueFilter>("all");
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const [selectedId, setSelectedId] = useState<string>();
+  const [message, setMessage] = useState<string>();
+  const [answer, setAnswer] = useState<{ key: string; data?: ReviewQueueResponse; error?: string }>();
+  const key = [filter, page, revision].join("/");
+  const current = answer?.key === key ? answer : undefined;
+  const data = current?.data;
+  const selected = data && (data.items.find(row => row.id === selectedId) || data.items[0]);
+  const reload = (message?: string) => {
+    setMessage(message);
+    setRevision(previous => previous + 1);
   };
 
-  const filters: Array<{ value: QueueFilter; label: string }> = [
-    { value: "all", label: "전체" },
-    { value: "review", label: "신규 후보" },
-    { value: "change_review", label: "내용 변경" },
-    { value: "unreachable_review", label: "접속 실패" },
-    { value: "verification_due", label: "정기 검증" },
-  ];
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    adminApi.reviewQueue(filter, page, signal).then(
+      value => { if (!signal.aborted) setAnswer({ key, data: value }); },
+      reason => { if (!signal.aborted) setAnswer({ key, error: getErrorMessage(reason) }); },
+    );
+    return () => controller.abort();
+  }, [key, filter, page]);
 
+  function move(next: number, status: QueueFilter) {
+    setFilter(status);
+    setPage(next);
+    setSelectedId(undefined);
+    setMessage(undefined);
+  }
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-gray-900">공식 출처 검토</h1>
-          <p className="mt-1 text-sm text-gray-500">
-            변경되거나 만료된 공식 페이지를 확인한 뒤 프로그램 게시 상태를
-            복구하거나 종료합니다.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void reloadQueue()}
-          disabled={loading}
-          className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-        >
-          {loading ? "새로고침 중…" : "새로고침"}
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="text-xl font-bold text-gray-900">출처 검토</h1>
+        <button type="button" onClick={() => reload()} disabled={!current}
+          className="rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-700 disabled:opacity-50">
+          새로고침
         </button>
       </div>
-
-      {error && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          {error}
-        </div>
-      )}
-      {message && (
-        <div className="rounded-lg border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800">
-          {message}
-        </div>
-      )}
-
-      <div className="flex gap-2 overflow-x-auto pb-1">
-        {filters.map((item) => (
-          <button
-            key={item.value}
-            type="button"
-            onClick={() => setFilter(item.value)}
-            className={
-              "whitespace-nowrap rounded-full px-3 py-2 text-xs font-semibold transition " +
-              (filter === item.value
-                ? "bg-gray-900 text-white"
-                : "border border-gray-200 bg-white text-gray-600 hover:bg-gray-50")
-            }
-          >
-            {item.label} {counts[item.value]}
+      <div className="flex flex-wrap gap-2">
+        {filters.map(status => (
+          <button key={status} type="button" aria-pressed={filter === status}
+            onClick={() => move(1, status)} className={
+              "whitespace-nowrap rounded-full px-3 py-2 text-xs font-semibold " +
+              (status === filter ? "bg-gray-900 text-white" : "border border-gray-200 bg-white text-gray-700 hover:bg-gray-50")
+            }>
+            {status === "all" ? "전체" : STATUS_META[status].label} {data?.counts[status]?.toLocaleString()}
           </button>
         ))}
       </div>
-
-      <div className="grid min-h-[560px] gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
-        <section className="overflow-hidden rounded-xl border border-gray-200 bg-white">
-          <div className="border-b border-gray-100 px-4 py-3">
-            <h2 className="text-sm font-semibold text-gray-900">검토 대기 목록</h2>
-          </div>
-          {loading ? (
-            <p className="p-5 text-sm text-gray-500">목록을 불러오는 중...</p>
-          ) : filteredItems.length === 0 ? (
-            <div className="p-8 text-center">
-              <p className="font-medium text-gray-700">검토할 출처가 없습니다.</p>
-              <p className="mt-1 text-xs text-gray-400">
-                워커가 변경이나 만료를 감지하면 여기에 표시됩니다.
-              </p>
-            </div>
-          ) : (
-            <ul className="max-h-[680px] divide-y divide-gray-100 overflow-y-auto">
-              {filteredItems.map((item) => (
+      {message && <p role="status" className="text-sm text-emerald-700">{message}</p>}
+      {current?.error && <p role="alert" className="text-sm text-red-700">{current.error}</p>}
+      {!current && <p role="status" className="p-5 text-sm text-gray-600">목록을 불러오는 중…</p>}
+      {data && !selected && <p className="rounded-xl border bg-white p-10 text-center text-sm text-gray-600">
+        검토할 출처가 없습니다.
+      </p>}
+      {data && selected && (
+        <div className="grid items-start gap-4 lg:grid-cols-[340px_minmax(0,1fr)]">
+          <section className="min-w-0 overflow-hidden rounded-xl border border-gray-200 bg-white">
+            <ul key={key} aria-label="검토 대기 목록"
+              className="max-h-60 divide-y divide-gray-100 overflow-y-auto lg:max-h-[680px]">
+              {data.items.map(item => (
                 <li key={item.id}>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedId(item.id)}
-                    className={
-                      "w-full px-4 py-4 text-left transition hover:bg-gray-50 " +
-                      (selectedId === item.id ? "bg-teal-50" : "")
-                    }
-                  >
-                    <div className="flex items-center justify-between gap-2">
+                  <button type="button" aria-pressed={selected.id === item.id}
+                    onClick={() => { setSelectedId(item.id); setMessage(undefined); }}
+                    className={"w-full p-4 text-left transition hover:bg-gray-50 " + (selected.id === item.id ? "bg-teal-50" : "")}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <StatusBadge status={item.status} />
-                      <span className="text-[11px] text-gray-400">
-                        {formatDate(item.last_checked_at)}
-                      </span>
+                      <time dateTime={item.review_at} className="text-xs text-gray-500">{formatDate(item.review_at)}</time>
                     </div>
-                    <p className="mt-2 line-clamp-2 text-sm font-semibold text-gray-900">
-                      {item.page_title || item.organization_name}
-                    </p>
-                    <p className="mt-1 truncate text-xs text-gray-500">
-                      {item.domain}
-                    </p>
-                    <p className="mt-2 text-xs text-gray-400">
-                      연결 프로그램 {item.monitored_programs.length}개
+                    <p className="mt-2 line-clamp-2 break-words text-sm font-semibold text-gray-900">{item.title}</p>
+                    <p className="mt-1 truncate text-xs text-gray-500">{item.domain}
+                      {item.program_ids.length > 1 && " · 혜택 " + item.program_ids.length + "개"}
                     </p>
                   </button>
                 </li>
               ))}
             </ul>
-          )}
-        </section>
-
-        <section className="min-w-0 rounded-xl border border-gray-200 bg-white">
-          {detailLoading ? (
-            <p className="p-6 text-sm text-gray-500">출처 상세를 불러오는 중...</p>
-          ) : !detail ? (
-            <div className="flex min-h-[360px] items-center justify-center p-8 text-sm text-gray-400">
-              왼쪽에서 검토할 출처를 선택하세요.
-            </div>
-          ) : (
-            <div>
-              <div className="border-b border-gray-100 p-5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <StatusBadge status={detail.status} />
-                  <span className="text-xs text-gray-400">
-                    HTTP {detail.http_status ?? "-"} · 실패{" "}
-                    {detail.consecutive_failures}회
-                  </span>
-                </div>
-                <h2 className="mt-3 text-lg font-bold text-gray-900">
-                  {detail.page_title || detail.organization_name}
-                </h2>
-                <p className="mt-1 text-sm text-gray-500">
-                  {statusMeta(detail.status).description}
-                </p>
-                {isHttpUrl(detail.url) ? (
-                  <a
-                    href={detail.url}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="mt-3 block break-all text-sm font-medium text-teal-700 hover:underline"
-                  >
-                    공식 페이지 열기 ↗
-                  </a>
-                ) : (
-                  <p className="mt-3 break-all text-sm text-gray-500">
-                    열 수 없는 주소: {detail.url}
-                  </p>
-                )}
-
-                <dl className="mt-4 grid grid-cols-2 gap-3 rounded-lg bg-gray-50 p-3 text-xs sm:grid-cols-4">
-                  <div>
-                    <dt className="text-gray-400">이전 해시</dt>
-                    <dd className="mt-1 font-mono text-gray-700">
-                      {shortHash(detail.previous_content_hash)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-gray-400">현재 해시</dt>
-                    <dd className="mt-1 font-mono text-gray-700">
-                      {shortHash(detail.content_hash)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-gray-400">최근 성공</dt>
-                    <dd className="mt-1 text-gray-700">
-                      {formatDate(detail.last_successful_check_at)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt className="text-gray-400">다음 확인</dt>
-                    <dd className="mt-1 text-gray-700">
-                      {formatDate(detail.next_check_at)}
-                    </dd>
-                  </div>
-                </dl>
-
-                {detail.last_error && (
-                  <p className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-xs text-red-700">
-                    {detail.last_error}
-                  </p>
-                )}
-              </div>
-
-              <div className="space-y-5 p-5">
-                {detail.review_text && (
-                  <div>
-                    <h3 className="text-sm font-semibold text-gray-900">
-                      현재 공식 페이지 검토 텍스트
-                    </h3>
-                    <p className="mt-1 text-xs text-gray-400">
-                      아래 원문과 각 프로그램의 현재 요약을 대조해 사실만
-                      갱신하세요.
-                    </p>
-                    <pre className="mt-3 max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-gray-200 bg-gray-50 p-4 font-sans text-xs leading-6 text-gray-700">
-                      {detail.review_text}
-                    </pre>
-                  </div>
-                )}
-
-                {detail.status === "review" && (
-                  <CandidateApprovalForm
-                    candidate={detail}
-                    onCompleted={completeCandidateReview}
-                  />
-                )}
-
-                {detail.status !== "review" && (
-                  <div>
-                  <h3 className="text-sm font-semibold text-gray-900">
-                    연결 프로그램 {detail.monitored_programs.length}개
-                  </h3>
-                  <div className="mt-3 space-y-3">
-                    {detail.monitored_programs.map((program) => (
-                      <ProgramReviewCard
-                        key={program.program_id}
-                        candidateId={detail.id}
-                        program={program}
-                        note={notes[program.program_id] || ""}
-                        busy={busyProgramId === program.program_id}
-                        onNoteChange={(value) =>
-                          setNotes((current) => ({
-                            ...current,
-                            [program.program_id]: value,
-                          }))
-                        }
-                        onResolve={(programId, candidateId, resolution) =>
-                          void resolveSource(
-                            programId,
-                            candidateId,
-                            resolution
-                          )
-                        }
-                      />
-                    ))}
-                    {detail.monitored_programs.length === 0 && (
-                      <p className="rounded-lg bg-gray-50 p-4 text-sm text-gray-500">
-                        이 출처에 연결된 프로그램이 없습니다.
-                      </p>
-                    )}
-                  </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </section>
-      </div>
+            {data.total > data.per_page && <nav aria-label="출처 목록 페이지" className="flex items-center justify-between border-t p-3 text-sm">
+              <button type="button" disabled={data.page <= 1} className="px-2 py-1 disabled:opacity-40" onClick={() => move(data.page - 1, filter)}>이전</button>
+              <span>{data.page} / {Math.ceil(data.total / data.per_page)}</span>
+              <button type="button" disabled={!data.has_next} className="px-2 py-1 disabled:opacity-40" onClick={() => move(data.page + 1, filter)}>다음</button>
+            </nav>}
+          </section>
+          <section className="min-w-0 rounded-xl border border-gray-200 bg-white">
+            <Detail key={key + selected.id} item={selected} onDone={reload} />
+          </section>
+        </div>
+      )}
     </div>
   );
 }
