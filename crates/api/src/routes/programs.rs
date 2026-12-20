@@ -855,10 +855,15 @@ pub(crate) fn list_filter(
     })
 }
 
-/// The join the usefulness orders read the stored reach through
-/// ([`BENEFIT_ORDER`], [`DEADLINE_ORDER`]); one row per programme at most.
-static REACH_JOIN: std::sync::LazyLock<String> =
-    std::sync::LazyLock::new(|| mazimi_core::usefulness::reach_join_sql("programs"));
+/// Look up a single percentile by its unique programme ID after filtering.
+/// A plain left join can make PostgreSQL scan the whole reach table for each
+/// notice before applying the search predicate when it estimates one match.
+static USEFULNESS_SCORE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    mazimi_core::usefulness::score_sql(
+        &mazimi_core::usefulness::reach_sql("programs.id"),
+        &categories::field_sql("programs"),
+    )
+});
 
 /// `sort=benefit_desc`: the larger support amount first (a corporate offer
 /// states none); rows of one amount by usefulness, then the earlier
@@ -868,7 +873,7 @@ static BENEFIT_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| 
         "(CASE WHEN program_type = 'corporate_benefit' THEN 0 ELSE COALESCE(benefit_amount_monthly, 0) + COALESCE(benefit_amount_semester, 0) END) DESC NULLS LAST, \
          {usefulness} DESC, \
          LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
-        usefulness = mazimi_core::usefulness::joined_score_sql("programs")
+        usefulness = &*USEFULNESS_SCORE
     )
 });
 
@@ -885,7 +890,7 @@ static DEADLINE_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(||
          LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
         deadline_date = mazimi_core::deadline_date_sql(""),
         today = mazimi_core::SEOUL_TODAY_SQL,
-        usefulness = mazimi_core::usefulness::joined_score_sql("programs")
+        usefulness = &*USEFULNESS_SCORE
     )
 });
 
@@ -921,10 +926,6 @@ pub async fn list_programs(
 
     // "relevance" is only meaningful when a FTS query is present; fall back to
     // deadline_asc otherwise to keep results deterministic.
-    let reach_join = match params.sort.as_deref() {
-        Some("benefit_desc" | "deadline") => REACH_JOIN.as_str(),
-        _ => "",
-    };
     let order_clause = match params.sort.as_deref() {
         Some("benefit_desc") => &*BENEFIT_ORDER,
         // Title matches first; the word index only breaks ties.
@@ -949,12 +950,19 @@ pub async fn list_programs(
     };
     let category_columns = categories::columns_sql("programs");
     let list_columns = &*LIST_COLUMNS;
+    // Rank IDs in the same snapshot and fetch wide text/JSON columns only
+    // for this page. Every sort ends in the unique ID so pagination and the
+    // final output share exactly the same order, including ties.
     let items_sql = format!(
-        "SELECT {list_columns}, {YOUTH_FIT_SQL} AS youth_fit, {category_columns}, \
-                count(*) OVER () AS total_rows \
-         FROM current_programs programs {reach_join} {where_clause} \
-         ORDER BY {demoted_last}{order_clause} \
-         LIMIT ${limit_param} OFFSET ${offset_param}"
+        "WITH page AS MATERIALIZED ( \
+            SELECT programs.id AS page_id, count(*) OVER () AS total_rows, \
+                   row_number() OVER (ORDER BY {demoted_last}{order_clause}) AS page_order \
+              FROM current_programs programs {where_clause} \
+             ORDER BY page_order LIMIT ${limit_param} OFFSET ${offset_param} \
+         ) \
+         SELECT {list_columns}, {YOUTH_FIT_SQL} AS youth_fit, {category_columns}, page.total_rows \
+           FROM page JOIN current_programs programs ON programs.id = page.page_id \
+          ORDER BY page.page_order"
     );
 
     let rows: Vec<ListRow> = {
@@ -965,6 +973,7 @@ pub async fn list_programs(
     };
     let total: i64 = match rows.first() {
         Some(row) => row.total_rows,
+        None if offset == 0 => 0,
         None => {
             let q = sqlx::query_scalar::<_, i64>(&count_sql);
             let q = bind_all!(q, filter.binds);
