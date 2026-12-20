@@ -840,6 +840,12 @@ export interface BehaviorSummary {
   funnel: { step: string; users: SuppressedCount; through: SuppressedCount }[];
   /** d7 / d30 are null until the window has ended for the whole cohort week. */
   retention: { cohort_week: string; users: SuppressedCount; d7: SuppressedCount | null; d30: SuppressedCount | null }[];
+  /** Absent when an older API is still serving a rolling deployment. */
+  exact_retention?: BehaviorSummary["retention"];
+  active?: SuppressedCount;
+  signup_day?: { save: SuppressedCount; outbound_click: SuppressedCount };
+  interests?: { label: string; users: SuppressedCount }[];
+  brands?: { label: string; users: SuppressedCount }[];
   search_failures: { dimension: string; events: SuppressedCount }[];
   outbound_by_source: { source: string; events: SuppressedCount }[];
 }
@@ -1105,7 +1111,47 @@ export interface AssistantRunAudit {
   last_7_days: { status: string; count: number }[];
 }
 
+export interface SurveyQuestion {
+  text: string;
+  options: string[];
+  next: (number | null)[];
+}
+export interface SurveyDraft {
+  starts: string;
+  ends: string;
+  payload: {
+    name: string;
+    title: string;
+    caption: string;
+    art: "policy" | "benefit" | "books" | "welcome";
+    questions: SurveyQuestion[];
+    interest: { program_id: string; days: number; min_days: number; gap_days: number } | null;
+  };
+}
+export interface AdminSurvey extends SurveyDraft {
+  id: string;
+  family: string;
+  version: number;
+  revision: number;
+  state: "draft" | "published" | "ended";
+  surface: "home" | "interest";
+}
+export type SurveyChange =
+  | (SurveyDraft & { action: "draft" | "publish"; id?: string; revision?: number; copy_from?: string })
+  | { action: "end"; id: string; revision: number };
+export interface SurveyReport {
+  seen: SuppressedCount;
+  started: SuppressedCount;
+  completed: SuppressedCount;
+  dismissed: SuppressedCount;
+  questions: { answered: SuppressedCount; options: SuppressedCount[] }[];
+}
 export const adminApi = {
+  surveys: () => authRequest<{ items: AdminSurvey[]; interest_enabled: boolean }>("/api/v1/admin/surveys", { cache: "no-store" }),
+  changeSurvey: (change: SurveyChange) =>
+    authRequest<{ id: string; revision: number }>("/api/v1/admin/surveys", { method: "POST", body: JSON.stringify(change) }),
+  surveyReport: (id: string) =>
+    authRequest<SurveyReport>(`/api/v1/admin/surveys/${encodeURIComponent(id)}/report`, { cache: "no-store" }),
   listApplicationResources: (id: string) => authRequest<ApplicationResourceReviewList>(`/api/v1/admin/programs/${id}/application-resources`),
   queueApplicationResource: (id: string, input: {kind: string;url: string;source_url: string;label: string}) =>
     authRequest<AdminApplicationResource>(`/api/v1/admin/programs/${id}/application-resources`, {method:'POST',body:JSON.stringify(input)}),

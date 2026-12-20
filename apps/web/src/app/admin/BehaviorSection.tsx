@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { adminApi, BehaviorSummary, SuppressedCount } from "@/lib/api";
+import { count, share } from "./surveyModel";
+import s from "./survey.module.css";
 
 // App behaviour, from the server's daily counts and pseudonymous events.
 // Counts of 1-4 arrive as "<5" and the rest rounded to a multiple of 5;
@@ -20,6 +22,8 @@ const STEP_LABELS: Record<string, string> = {
 };
 const EVENT_LABELS: Record<string, string> = {
   signup: "가입",
+  brand_favorite: "브랜드 즐겨찾기",
+  brand_unfavorite: "브랜드 즐겨찾기 해제",
   app_open: "앱 열기",
   detail_view: "상세 조회",
   search: "검색",
@@ -44,7 +48,7 @@ function rate(part: SuppressedCount | null, whole: SuppressedCount) {
   return typeof part === "number" && typeof whole === "number" && whole > 0 ? ` (${Math.round((part / whole) * 100)}%)` : "";
 }
 
-const card = "bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden";
+const card = "bg-white rounded-xl border border-gray-200 shadow-sm overflow-x-auto";
 const head = "flex items-center justify-between px-5 py-4 border-b border-gray-100";
 const th = "text-left px-5 py-3 font-medium text-gray-500";
 const td = "px-5 py-3 text-gray-900";
@@ -53,7 +57,8 @@ const control = "border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outli
 export default function BehaviorSection() {
   const [days, setDays] = useState(28);
   const [cohort, setCohort] = useState<"signup" | "app_open">("signup");
-  const [data, setData] = useState<BehaviorSummary | null>(null);
+  const [summary, setData] = useState<BehaviorSummary | null>(null);
+  const data = summary && summary.from === kstDay(days - 1) && summary.cohort === cohort ? summary : null;
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -73,8 +78,8 @@ export default function BehaviorSection() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h2 className="text-lg font-bold text-gray-900">앱 이용 통계</h2>
-        <div className="flex gap-3">
+        <h3>혜택을 찾고 다시 방문한 회원</h3>
+        <div className={s.tools}>
           <select value={days} onChange={(e) => setDays(Number(e.target.value))} className={control} aria-label="기간">
             {PERIODS.map((p) => <option key={p.days} value={p.days}>{p.label}</option>)}
           </select>
@@ -91,7 +96,11 @@ export default function BehaviorSection() {
       {error && <p className="text-red-500 text-sm">{error}</p>}
 
       {data && (
-        <div className="grid gap-4 lg:grid-cols-2">
+        <>
+          {data.active !== undefined && <BehaviorOverview summary={data} />}
+          <details className={s.drawer}>
+            <summary>전환 단계, 주간 유지율과 이벤트별 상세 통계</summary>
+            <div className="grid gap-4 lg:grid-cols-2">
           <div className={card}>
             <div className={head}><h3 className="text-sm font-semibold text-gray-900">전환 단계 (회원)</h3></div>
             <table className="w-full text-sm">
@@ -175,8 +184,71 @@ export default function BehaviorSection() {
               </tbody>
             </table>
           </div>
-        </div>
+            </div>
+          </details>
+        </>
       )}
+      {!data && !error && <p role="status">통계를 불러오는 중입니다.</p>}
     </div>
   );
+}
+
+function BehaviorOverview({ summary: d }: { summary: BehaviorSummary }) {
+  const people = (type: string) => d.members.find(r => r.event_type === type)?.users ?? 0;
+  const events = (type: string, audience: "anonymous" | "member" = "anonymous") =>
+    count(d.totals.find(r => r.event_type === type && r.audience === audience)?.events ?? 0, "회");
+  const returned = (n: SuppressedCount | null, users: SuppressedCount) => {
+    if (n === null) return "관찰 중";
+    const ratio = share(n, users);
+    return ratio == null ? count(n) : `${count(n)} · ${ratio}%`;
+  };
+  const rank = (rows: BehaviorSummary["brands"]) => !rows?.length ? <p className={s.note}>집계된 회원이 없습니다.</p> :
+    rows.map(({ label, users }, i) => <div key={i} className={s.listRow}><span>{label}</span><strong>{count(users)}</strong></div>);
+  const facts = [
+    ["기간 신규 가입", count(people("signup")), "중복 가입 제외"],
+    ["유효 활성 회원", count(d.active ?? 0), "기간 내 중복 제외"],
+    ["공식 사이트 이동", count(people("outbound_click")), `회원 ${events("outbound_click", "member")}`],
+    ["신청 완료 직접 기록", count(people("self_reported_applied")), "회원 자기 보고"],
+  ];
+  const first = d.cohort === "signup" ? "가입" : "첫 앱 열기";
+  return <div className={s.stack}>
+    <div className={s.metrics}>{facts.map(([label, value, note]) =>
+      <div key={label} className={s.metric}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</div>
+    <div className={s.columns}>
+      <div className={s.card}>
+        <h3>{first} 후 다시 방문한 회원</h3>
+        <p className={s.note}>{first} 기준 정확히 7일째와 30일째 앱을 연 회원</p>
+        <div className={s.table}><table>
+          <thead><tr><th>시작 주</th><th>회원</th><th>7일째</th><th>30일째</th></tr></thead>
+          <tbody>
+            {!d.exact_retention?.length && <tr><td colSpan={4}>해당 기간의 기록이 없습니다.</td></tr>}
+            {d.exact_retention?.map(r => <tr key={r.cohort_week}>
+              <td>{r.cohort_week}</td><td>{count(r.users)}</td><td>{returned(r.d7, r.users)}</td><td>{returned(r.d30, r.users)}</td>
+            </tr>)}
+          </tbody>
+        </table></div>
+        <p className={s.notice}>해당 주의 모든 회원이 관찰 기간을 지나야 집계합니다.</p>
+      </div>
+      <div className={s.stack}>
+        <div className={s.card}><h3>검색 분야별 관심 회원</h3>
+          <p className={s.note}>검색할 때 선택한 분류별로 같은 회원을 한 번만 셉니다.</p>{rank(d.interests)}</div>
+        <div className={s.card}><h3>비회원 이용</h3>
+          <div className={s.listRow}>결과가 있는 검색<strong>{events("search")}</strong></div>
+          <div className={s.listRow}>결과가 없는 검색<strong>{events("search_failed")}</strong></div>
+          <div className={s.listRow}>공식 사이트 이동<strong>{events("outbound_click")}</strong></div>
+        </div>
+      </div>
+    </div>
+    <p className={s.note}>유효 활성 회원은 검색, 상세 조회, 저장, 공식 사이트 이동 중 하나 이상을 한 회원입니다. 비회원은 건수만 따로 셉니다.</p>
+    <details className={s.drawer}><summary>가입 당일 행동과 브랜드별 관심 보기</summary>
+      <div className={s.columns}>
+        {d.signup_day && <div className={s.card}><h3>가입 당일 행동</h3>
+          <p className={s.note}>가입 후 당일 자정까지 · 두 행동을 모두 할 수 있습니다.</p>
+          <div className={s.listRow}>혜택 저장<strong>{returned(d.signup_day.save, people("signup"))}</strong></div>
+          <div className={s.listRow}>공식 사이트 이동<strong>{returned(d.signup_day.outbound_click, people("signup"))}</strong></div>
+        </div>}
+        <div className={s.card}><h3>브랜드별 관심 회원</h3><p className={s.note}>현재 공개된 혜택을 열거나 저장한 회원을 브랜드별로 한 번만 셉니다.</p>{rank(d.brands)}</div>
+      </div>
+    </details>
+  </div>;
 }
