@@ -5,12 +5,13 @@
 #        ./scripts/host-cleanup.sh --apply    # remove it
 #
 # What it removes:
-#   - rollback image tags (pre-*) of the app images beyond the newest
-#     HOST_CLEANUP_KEEP_TAGS (default 4) per image, newest by image creation
-#     time; a tag whose image is used by any container (running or stopped)
-#     or is also the image's :latest is always kept. Only the tag is removed
-#     (docker image rm without --force); the image layers go only when no
-#     other tag references them.
+#   - every old version of the app and test board images, whatever its tag
+#     name, beyond the newest HOST_CLEANUP_KEEP_TAGS (default 3) per image,
+#     newest by image creation time. Tags of one image count once. A tag
+#     whose image is used by any container (running or stopped) or is also
+#     the image's :latest is always kept and does not count. Only the tag is
+#     removed (docker image rm without --force); the image layers go only
+#     when no other tag references them.
 #   - dangling build cache older than 7 days (docker builder prune, never
 #     --all).
 # What it never touches: volumes (named or anonymous), running or stopped
@@ -26,8 +27,8 @@ case "${1:-}" in
     *) echo "Usage: $0 [--dry-run|--apply]" >&2; exit 2 ;;
 esac
 
-KEEP_TAGS="${HOST_CLEANUP_KEEP_TAGS:-4}"
-REPOS="${HOST_CLEANUP_REPOS:-mazimi-api mazimi-worker mazimi-web}"
+KEEP_TAGS="${HOST_CLEANUP_KEEP_TAGS:-3}"
+REPOS="${HOST_CLEANUP_REPOS:-mazimi-api mazimi-worker mazimi-web mazimi-team-qa}"
 CACHE_UNTIL="${HOST_CLEANUP_CACHE_UNTIL:-168h}"
 [[ "$KEEP_TAGS" =~ ^[1-9][0-9]*$ ]] || { echo "HOST_CLEANUP_KEEP_TAGS must be a positive integer" >&2; exit 2; }
 [[ "$CACHE_UNTIL" =~ ^[0-9]+h$ ]] || { echo "HOST_CLEANUP_CACHE_UNTIL must look like 168h" >&2; exit 2; }
@@ -46,20 +47,16 @@ IN_USE="$(docker ps -aq | xargs -r docker inspect --format '{{.Image}}' 2>/dev/n
 removed=0
 for repo in $REPOS; do
     latest_id="$(docker image inspect --format '{{.Id}}' "${repo}:latest" 2>/dev/null || true)"
-    # "<created> <tag>" for pre-* tags, newest first.
+    # Tags other than :latest, newest image first.
     tags="$(
         docker image ls "$repo" --format '{{.CreatedAt}}|{{.Tag}}' 2>/dev/null \
-            | awk -F'|' '$2 ~ /^pre-/' | sort -r | cut -d'|' -f2 || true
+            | awk -F'|' '$2 != "latest" && $2 != "<none>"' | sort -r | cut -d'|' -f2 || true
     )"
     count=0
+    kept_ids=""
     while IFS= read -r tag; do
         [[ -n "$tag" ]] || continue
-        count=$((count + 1))
         ref="${repo}:${tag}"
-        if (( count <= KEEP_TAGS )); then
-            log "keep  $ref (newest $KEEP_TAGS)"
-            continue
-        fi
         id="$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null || true)"
         if [[ -z "$id" ]]; then
             continue
@@ -70,6 +67,16 @@ for repo in $REPOS; do
         fi
         if [[ -n "$latest_id" && "$id" == "$latest_id" ]]; then
             log "keep  $ref (same image as ${repo}:latest)"
+            continue
+        fi
+        if grep -qxF "$id" <<<"$kept_ids"; then
+            log "keep  $ref (same image as a kept version)"
+            continue
+        fi
+        if (( count < KEEP_TAGS )); then
+            count=$((count + 1))
+            kept_ids+="$id"$'\n'
+            log "keep  $ref (newest $KEEP_TAGS old versions)"
             continue
         fi
         if [[ "$APPLY" == true ]]; then
