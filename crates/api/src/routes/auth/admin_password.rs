@@ -1,0 +1,213 @@
+//! Passwords are a sign-in method for an existing admin, never a source of
+//! permissions. Enrolment and reset require a fresh, single-use site handoff.
+use super::{auth_error, handoff_hash, issue_session, random_code, AuthError};
+use crate::{errors::internal_error, AppState};
+use argon2::{
+    password_hash::{rand_core::OsRng, SaltString},
+    Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
+};
+use axum::{extract::State, http::StatusCode, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::sync::Semaphore;
+use unicode_normalization::UnicodeNormalization;
+use uuid::Uuid;
+
+pub(super) async fn begin(state: &AppState, id: Uuid) -> Result<Json<Value>, AuthError> {
+    let proof = random_code();
+    let row = sqlx::query(
+        "INSERT INTO admin_password_setups(user_id,proof_hash,expires_at)
+         SELECT id,$2,now()+interval '10 minutes' FROM users WHERE id=$1 AND role='admin'
+         ON CONFLICT (user_id) DO UPDATE SET proof_hash=excluded.proof_hash,expires_at=excluded.expires_at",
+    )
+    .bind(id)
+    .bind(handoff_hash(&proof))
+    .execute(&state.pool)
+    .await
+    .map_err(internal_error)?;
+    if row.rows_affected() != 1 {
+        return Err(auth_error(
+            StatusCode::FORBIDDEN,
+            "관리자 계정만 설정할 수 있어요.",
+        ));
+    }
+    Ok(Json(json!({"setup":proof})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Credentials {
+    login_id: String,
+    password: String,
+    proof: Option<String>,
+}
+
+fn login_id(input: &str) -> Result<String, AuthError> {
+    let id = input.trim().to_ascii_lowercase();
+    if !(4..=40).contains(&id.len())
+        || !id.as_bytes()[0].is_ascii_alphanumeric()
+        || !id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+    {
+        return Err(auth_error(
+            StatusCode::BAD_REQUEST,
+            "아이디 형식을 확인해 주세요.",
+        ));
+    }
+    Ok(id)
+}
+
+fn denied() -> AuthError {
+    auth_error(
+        StatusCode::UNAUTHORIZED,
+        "아이디 또는 비밀번호를 확인해 주세요.",
+    )
+}
+
+fn expired() -> AuthError {
+    auth_error(StatusCode::UNAUTHORIZED, "본인 확인을 다시 해 주세요.")
+}
+
+// The permit stays with the blocking task even if the HTTP request is cancelled.
+// Argon2id v19 defaults to 19 MiB, two passes and one lane per operation.
+async fn password_work<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, argon2::password_hash::Error> + Send + 'static,
+) -> Result<T, AuthError> {
+    static SLOTS: Semaphore = Semaphore::const_new(2);
+    let permit = SLOTS
+        .try_acquire()
+        .map_err(|_| auth_error(StatusCode::TOO_MANY_REQUESTS, "잠시 후 다시 시도해 주세요."))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or_else(|| auth_error(StatusCode::INTERNAL_SERVER_ERROR, "인증 오류"))
+}
+
+fn encode(password: &str) -> Result<String, argon2::password_hash::Error> {
+    Argon2::default()
+        .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
+        .map(|hash| hash.to_string())
+}
+
+fn acceptable(id: &str, password: &str) -> bool {
+    let lower = password.to_lowercase();
+    (15..=128).contains(&password.chars().count())
+        && password
+            .split_whitespace()
+            .collect::<String>()
+            .chars()
+            .take(8)
+            .count()
+            >= 8
+        && !password.chars().any(char::is_control)
+        && !lower.contains(id)
+        && !["password", "12345678", "qwertyui", "mazimi", "마지미"]
+            .iter()
+            .any(|s| lower.contains(s))
+        && password
+            .chars()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            >= 4
+}
+
+pub async fn setup(
+    State(state): State<AppState>,
+    Json(q): Json<Credentials>,
+) -> Result<Json<Value>, AuthError> {
+    let proof = handoff_hash(&q.proof.filter(|s| s.len() == 64).ok_or_else(expired)?);
+    let id = login_id(&q.login_id)?;
+    let password: String = q.password.nfc().collect();
+    if !acceptable(&id, &password) {
+        return Err(auth_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "더 안전한 비밀번호를 설정해 주세요.",
+        ));
+    }
+    // Reject missing, stale and revoked grants before doing expensive work.
+    sqlx::query(
+        "SELECT 1 FROM admin_password_setups s JOIN users u ON u.id=s.user_id
+        WHERE s.proof_hash=$1 AND s.expires_at>now() AND u.role='admin'",
+    )
+    .bind(&proof)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(internal_error)?
+    .ok_or_else(expired)?;
+    let hash = password_work(move || encode(&password)).await?;
+    let mut tx = state.pool.begin().await.map_err(internal_error)?;
+    let user: Uuid = sqlx::query_scalar(
+        "DELETE FROM admin_password_setups s USING users u
+        WHERE s.proof_hash=$1 AND s.expires_at>now() AND u.id=s.user_id AND u.role='admin'
+        RETURNING s.user_id",
+    )
+    .bind(&proof)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(internal_error)?
+    .ok_or_else(expired)?;
+    sqlx::query("INSERT INTO admin_passwords(user_id,login_id,password_hash) VALUES ($1,$2,$3)
+        ON CONFLICT (user_id) DO UPDATE SET login_id=excluded.login_id, password_hash=excluded.password_hash,
+        failures=0, locked_until=NULL, updated_at=now()")
+        .bind(user).bind(id).bind(hash).execute(&mut *tx).await
+        .map_err(|e| {
+            if e.as_database_error().is_some_and(|e| e.is_unique_violation()) {
+                auth_error(StatusCode::CONFLICT, "다른 아이디를 사용해 주세요.")
+            } else {
+                internal_error(e)
+            }
+        })?;
+    tx.commit().await.map_err(internal_error)?;
+    issue_session(&state, user, false).await
+}
+
+pub async fn login(
+    State(state): State<AppState>,
+    Json(q): Json<Credentials>,
+) -> Result<Json<Value>, AuthError> {
+    let id = login_id(&q.login_id).map_err(|_| denied())?;
+    let password: String = q.password.nfc().collect();
+    if password.chars().count() > 128 || password.is_empty() {
+        return Err(denied());
+    }
+    let row = sqlx::query_as::<_,(Uuid,String)>(
+        "SELECT p.user_id,p.password_hash FROM admin_passwords p JOIN users u ON u.id=p.user_id
+         WHERE p.login_id=$1 AND u.role='admin' AND (p.locked_until IS NULL OR p.locked_until<=now())")
+        .bind(&id).fetch_optional(&state.pool).await.map_err(internal_error)?;
+    let Some((user, hash)) = row else {
+        // Unknown, locked and demoted accounts do the same amount of work.
+        password_work(move || encode(&password)).await?;
+        return Err(denied());
+    };
+    let expected = hash.clone();
+    let valid = password_work(move || {
+        let parsed = PasswordHash::new(&expected)?;
+        Ok(Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok())
+    })
+    .await?;
+    // A concurrent reset, role change or lockout invalidates this attempt.
+    let updated = sqlx::query(
+        "UPDATE admin_passwords p SET
+           failures=CASE WHEN $3 OR p.failures>=4 THEN 0 ELSE p.failures+1 END,
+           locked_until=CASE WHEN NOT $3 AND p.failures>=4 THEN now()+interval '5 minutes' END
+         FROM users u WHERE u.id=p.user_id AND u.role='admin' AND p.user_id=$1
+           AND p.password_hash=$2 AND (p.locked_until IS NULL OR p.locked_until<=now())",
+    )
+    .bind(user)
+    .bind(hash)
+    .bind(valid)
+    .execute(&state.pool)
+    .await
+    .map_err(internal_error)?;
+    if !valid || updated.rows_affected() != 1 {
+        return Err(denied());
+    }
+    issue_session(&state, user, false).await
+}

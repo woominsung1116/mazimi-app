@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import AdminLogin from "../login/AdminLogin";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { signOut } from "@/lib/api";
@@ -80,28 +81,8 @@ export default function AdminLayout({
     return <div className="min-h-screen bg-gray-50 flex items-center justify-center"><div className="bg-white rounded-xl border border-gray-200 p-8 max-w-sm text-center"><h2 className="text-lg font-bold text-gray-900 mb-2">권한을 확인하지 못했어요</h2><p className="text-sm text-gray-500 mb-6">연결을 확인한 뒤 다시 시도해 주세요.</p><button type="button" onClick={() => setRetry(value => value + 1)} className="w-full px-4 py-2.5 bg-teal-600 text-white text-sm font-medium rounded-lg">다시 시도</button></div></div>;
   }
 
-  // ── Unauthenticated: redirect to login ──
   if (authState === "unauthenticated") {
-    return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-8 max-w-sm text-center">
-          <svg className="w-12 h-12 mx-auto text-gray-400 mb-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
-              d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z" />
-          </svg>
-          <h2 className="text-lg font-bold text-gray-900 mb-2">로그인 필요</h2>
-          <p className="text-sm text-gray-500 mb-6">
-            관리자 페이지에 접근하려면 로그인이 필요합니다.
-          </p>
-          <button
-            onClick={() => router.push(`/login?callbackUrl=${encodeURIComponent(pathname)}`)}
-            className="w-full px-4 py-2.5 bg-teal-600 text-white text-sm font-medium rounded-lg hover:bg-teal-700 transition-colors"
-          >
-            로그인하기
-          </button>
-        </div>
-      </div>
-    );
+    return <AdminLogin callbackUrl={pathname} />;
   }
 
   // ── Forbidden: not an admin ──

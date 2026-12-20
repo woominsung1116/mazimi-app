@@ -1,12 +1,14 @@
 "use client";
 
-import Image from "next/image";
+import AdminLogin from "./AdminLogin";
+import { teamSite } from "@/lib/teamSite";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, Suspense } from "react";
 import { safeReturnPath } from "@/lib/returnPath";
 import { useAuthSession } from "@/lib/session";
 
 const LOGIN_ERRORS: Record<string, string> = {
+  forbidden: "관리자 권한이 있는 계정으로 본인 확인을 해 주세요.",
   cancelled: "로그인을 취소했어요. 다시 시도할 수 있어요.",
   expired: "로그인이 만료됐어요. 다시 시도해 주세요.",
   restart: "로그인을 시작한 브라우저에서 다시 시도해 주세요.",
@@ -17,17 +19,20 @@ function LoginContent() {
   const session = useAuthSession();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const callbackUrl = safeReturnPath(searchParams.get("callbackUrl"));
+  const target = safeReturnPath(searchParams.get("callbackUrl"));
+  const team = typeof window !== "undefined" && window.location.origin === teamSite;
+  const callbackUrl = team && !/^\/admin(?:[/?#]|$)/.test(target) ? "/admin/tests" : target;
+  const verified = searchParams.get("setup") === "verified" && /^\/admin(?:[/?#]|$)/.test(callbackUrl);
   const errorParam = searchParams.get("error");
   const error = errorParam ? LOGIN_ERRORS[errorParam] ?? LOGIN_ERRORS.failed : null;
 
   useEffect(() => {
-    if (session.status === "authenticated") {
+    if (!verified && session.status === "authenticated") {
       router.replace(callbackUrl);
     }
-  }, [session.status, router, callbackUrl]);
+  }, [session.status, router, callbackUrl, verified]);
 
-  if (session.status === "loading" || session.status === "authenticated") {
+  if (session.status === "loading" || (!verified && session.status === "authenticated")) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-gray-50">
         <div className="h-8 w-8 animate-spin rounded-full border-2 border-teal-600 border-t-transparent" />
@@ -36,22 +41,7 @@ function LoginContent() {
   }
 
   if (/^\/admin(?:[/?#]|$)/.test(callbackUrl)) {
-    return <main className="flex min-h-dvh items-center justify-center bg-white p-6">
-      <section className="w-full max-w-[344px] pb-10 text-center" aria-labelledby="admin-login">
-        <Image src="/mazimi-favicon.png" width={64} height={64} className="mx-auto mb-5 rounded-2xl" unoptimized alt="" />
-        <h1 id="admin-login" className="text-[27px] font-bold tracking-tight text-gray-900">마지미 관리자</h1>
-        <p className="mt-2 mb-8 text-sm text-gray-500">관리자 계정으로 로그인해 주세요.</p>
-        {error && <p role="alert" className="mb-4 rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-        <a href={`/auth/login/kakao?callbackUrl=${encodeURIComponent(callbackUrl)}`}
-          className="flex min-h-14 items-center justify-center gap-2.5 rounded-2xl bg-[#FEE500] text-[15px] font-semibold text-[#251b16] hover:bg-[#f3db00]">
-          <KakaoLoginIcon />카카오로 로그인
-        </a>
-        <a href={`/auth/login/google?callbackUrl=${encodeURIComponent(callbackUrl)}`}
-          className="mt-3 flex min-h-14 items-center justify-center gap-2 rounded-2xl border border-gray-200 bg-white text-[15px] font-semibold text-gray-900 hover:bg-gray-50">
-          <Image src="/google-signin.png" alt="" width={30} height={30} unoptimized />Google로 로그인
-        </a>
-      </section>
-    </main>;
+    return <AdminLogin callbackUrl={callbackUrl} error={error} verified={verified} />;
   }
 
   return (

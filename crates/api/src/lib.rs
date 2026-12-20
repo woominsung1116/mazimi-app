@@ -436,6 +436,25 @@ fn build_app_with_options(
         )
         .layer(GovernorLayer::new(Arc::clone(&oauth_governor_conf)));
 
+    // Keep credential attempts separate from mobile refresh/logout requests.
+    let password_limits = GovernorConfigBuilder::default()
+        .per_second(12)
+        .burst_size(5)
+        .key_extractor(SmartIpKeyExtractor)
+        .finish()
+        .expect("admin login rate limit");
+    let password_routes = Router::new()
+        .route(
+            "/api/v1/auth/admin/login",
+            post(routes::auth::admin_password::login),
+        )
+        .route(
+            "/api/v1/auth/admin/setup",
+            post(routes::auth::admin_password::setup),
+        )
+        .route_layer(DefaultBodyLimit::max(4096))
+        .layer(GovernorLayer::new(Arc::new(password_limits)));
+
     // ── Session token routes: strict limit (5 burst, then 1 per 12 s per IP) ──
     let auth_routes = Router::new()
         .route("/api/v1/auth/refresh", post(routes::auth::refresh))
@@ -939,6 +958,7 @@ fn build_app_with_options(
     Router::new()
         .merge(oauth_routes)
         .merge(auth_routes)
+        .merge(password_routes)
         .merge(publisher_routes)
         .merge(admin_routes)
         .merge(public_routes)

@@ -17,6 +17,7 @@ static DATABASE_URL: LazyLock<String> = LazyLock::new(|| {
         .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into())
 });
 const JWT_SECRET: &str = "test-secret";
+mod admin_login_cases;
 mod agent_cases;
 mod agent_tools_cases;
 mod ai_extraction_cases;

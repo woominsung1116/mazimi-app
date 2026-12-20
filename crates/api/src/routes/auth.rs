@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+pub mod admin_password;
+
 use crate::{
     auth::{create_token, issue_refresh_token, verify_token, AuthUser},
     AppState,
@@ -33,7 +35,7 @@ struct KakaoProfile {
     profile_image_url: Option<String>,
 }
 
-// Sign-in happens only through the server-side OAuth handoff below
+// Kakao sign-in happens only through the server-side OAuth handoff below
 // (`/auth/{provider}/start` → `/callback` → `/exchange`). The former
 // `POST /auth/kakao`, which accepted a client-supplied Kakao access token,
 // was removed: no client used it and it never checked the token's app_id.
@@ -900,6 +902,8 @@ async fn provider_keys(
 pub struct LoginExchange {
     code: String,
     verifier: String,
+    #[serde(default)]
+    admin_setup: bool,
 }
 pub async fn kakao_exchange(
     State(state): State<AppState>,
@@ -921,10 +925,19 @@ async fn exchange(
     if q.code.len() != 64 || q.verifier.len() != 64 {
         return Err(auth_error(StatusCode::BAD_REQUEST, "Invalid exchange"));
     }
-    let row = sqlx::query_as::<_,(Uuid,bool)>("DELETE FROM oauth_handoffs WHERE exchange_hash=$1 AND challenge=$2 AND provider=$3 AND expires_at>now() AND callback_used AND user_id IS NOT NULL RETURNING user_id,is_new")
+    let row = sqlx::query_as::<_,(Uuid,bool,String)>("DELETE FROM oauth_handoffs WHERE exchange_hash=$1 AND challenge=$2 AND provider=$3 AND expires_at>now() AND callback_used AND user_id IS NOT NULL RETURNING user_id,is_new,client")
         .bind(handoff_hash(&q.code)).bind(handoff_hash(&q.verifier)).bind(provider)
         .fetch_optional(&state.pool).await.map_err(crate::errors::internal_error)?
         .ok_or_else(|| auth_error(StatusCode::UNAUTHORIZED, "로그인이 만료되었거나 이미 사용됐어요."))?;
+    if q.admin_setup {
+        if !matches!(row.2.as_str(), "site" | "team_site") {
+            return Err(auth_error(
+                StatusCode::FORBIDDEN,
+                "관리자 웹에서 시작해 주세요.",
+            ));
+        }
+        return admin_password::begin(state, row.0).await;
+    }
     issue_session(state, row.0, row.1).await
 }
 /// The sign-in response every provider returns: an access and refresh pair

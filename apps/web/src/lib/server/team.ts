@@ -4,7 +4,8 @@ import { request as send } from "node:http";
 import type { NextRequest } from "next/server";
 import { ACCESS_COOKIE, apiInternalBase, forwardedFor } from "./session";
 
-export const teamSite = "https://mazimi-qa.tail874359.ts.net";
+import { teamSite } from "../teamSite";
+export { teamSite };
 
 export function isTeamHost(request: NextRequest) {
   return process.env.MAZIMI_TEAM_SITE === teamSite && request.headers.get("host") === new URL(teamSite).host;

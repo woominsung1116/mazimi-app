@@ -10,6 +10,7 @@ import { NextResponse, type NextRequest } from "next/server";
 export const ACCESS_COOKIE = "__Secure-mazimi_at";
 export const REFRESH_COOKIE = "__Secure-mazimi_rt";
 export const OAUTH_COOKIE = "__Secure-mazimi_oauth";
+export const SETUP_COOKIE = "__Secure-mazimi_setup";
 
 // Expire the access cookie a minute before the 30-minute JWT so the proxy
 // answers 401 (and the page refreshes) before the API would.
@@ -43,6 +44,10 @@ export function setSessionCookies(response: NextResponse, token: string, refresh
 export function clearSessionCookies(response: NextResponse) {
   response.cookies.set(ACCESS_COOKIE, "", { ...base, path: "/bff", maxAge: 0 });
   response.cookies.set(REFRESH_COOKIE, "", { ...base, path: "/auth", maxAge: 0 });
+}
+
+export function setAdminSetupCookie(response: NextResponse, grant: string) {
+  response.cookies.set(SETUP_COOKIE, grant, { ...base, path: "/auth/admin/setup", maxAge: grant ? 600 : 0 });
 }
 
 export function setOAuthCookie(response: NextResponse, value: string) {

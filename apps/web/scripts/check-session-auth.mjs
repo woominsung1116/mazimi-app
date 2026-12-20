@@ -36,6 +36,8 @@ const results = [];
 // Fresh client IPs per run: the API's auth limiter allows 5 calls per IP.
 const net = `10.${1 + (process.pid % 250)}.${Math.floor(Math.random() * 250)}`;
 const admin = seedUser("admin"), member = seedUser("user");
+const adminId = `tester-${randomBytes(7).toString("hex")}`;
+const password = randomBytes(24).toString("hex");
 const server = spawn(process.execPath, [path.join(web, "node_modules/next/dist/bin/next"), "start", "--hostname", "localhost", "--port", "3000"], { cwd: web, stdio: "ignore", env: { ...process.env, NEXT_PUBLIC_API_BASE_URL: API, API_INTERNAL_URL: API } });
 let browser;
 try {
@@ -68,8 +70,22 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
     await page.goto(`${base}/login?callbackUrl=${encodeURIComponent(returnTo)}`);
-    const login = returnTo.startsWith("/admin") ? "카카오로 로그인" : "카카오 1-Tap 로그인";
-    await page.getByRole("link", { name: login, exact: true }).click();
+    if (userId === admin) {
+      await page.getByRole("button", { name: "로그인", exact: true }).waitFor();
+      assert.equal(await page.locator('a[href^="/auth/login/"]').count(), 0);
+      await page.getByRole("button", { name: "계정 설정" }).click();
+      await page.getByRole("link", { name: "카카오로 본인 확인" }).click();
+      await page.getByRole("button", { name: "저장하고 로그인" }).waitFor();
+      const grant = (await cookieMap(context))["__Secure-mazimi_setup"];
+      assert.ok(grant.httpOnly && grant.secure && grant.path === "/auth/admin/setup");
+      assert.ok(!page.url().includes(grant.value));
+      await page.locator('[name=login_id]').fill(adminId);
+      await page.locator('[name=password]').fill(password);
+      await page.locator('[name=confirm]').fill(password);
+      await page.getByRole("button", { name: "저장하고 로그인" }).click();
+    } else {
+      await page.getByRole("link", { name: "카카오 1-Tap 로그인", exact: true }).click();
+    }
     await page.waitForURL(`${base}${returnTo}`);
     return { context, page, seen };
   }
@@ -89,8 +105,8 @@ try {
 
   // ── Admin signs in and lands on the admin console ──
   const a = await signIn(admin, `${net}.1`, "/admin");
-  await a.page.getByText("Admin", { exact: true }).waitFor();
-  assert.equal(await a.page.getByRole("heading", { name: "로그인 필요" }).count(), 0);
+  await a.page.getByRole("banner").getByRole("button", { name: "로그아웃" }).waitFor();
+  assert.equal(await a.page.getByRole("heading", { name: "마지미 관리자" }).count(), 0);
   const jar = await cookieMap(a.context);
   for (const name of ["__Secure-mazimi_at", "__Secure-mazimi_rt"]) {
     assert.ok(jar[name]?.httpOnly && jar[name].secure && jar[name].sameSite === "Lax", `${name} is httpOnly, Secure, SameSite=Lax`);
@@ -98,6 +114,7 @@ try {
   assert.equal(jar["__Secure-mazimi_at"].path, "/bff");
   assert.equal(jar["__Secure-mazimi_rt"].path, "/auth");
   assert.equal(jar["__Secure-mazimi_oauth"], undefined, "the verifier cookie is consumed");
+  assert.equal(jar["__Secure-mazimi_setup"], undefined, "the setup cookie is consumed");
   assert.deepEqual(await a.page.evaluate(() => [document.cookie, Object.keys(localStorage)]), ["", []], "no token is readable by page scripts");
   assert.ok(a.seen.some(r => r.url === `${base}/bff/api/v1/auth/me`), "the guard asks through the proxy");
   assert.ok(a.seen.every(r => r.authorization === null), "the browser never sends a bearer token");
@@ -133,7 +150,8 @@ try {
   results.push("A missing access cookie triggers one refresh (rotation) and the original call is retried successfully.");
 
   // ── Member: the admin console says forbidden and the API answers 403 ──
-  const m = await signIn(member, `${net}.2`, "/admin");
+  const m = await signIn(member, `${net}.2`, "/dashboard");
+  await m.page.goto(`${base}/admin`);
   await m.page.getByRole("heading", { name: "접근 권한 없음" }).waitFor();
   assert.equal(await m.page.getByRole("link", { name: "데이터 동기화" }).count(), 0);
   assert.equal(await m.page.evaluate(() => fetch("/bff/api/v1/admin/stats", { headers: { "X-Mazimi-Csrf": "1" } }).then(r => r.status)), 403);
@@ -195,8 +213,24 @@ try {
   assert.equal(after["__Secure-mazimi_rt"], undefined);
   assert.equal(sql(`SELECT count(*) FROM refresh_tokens WHERE user_id='${admin}' AND revoked_at IS NULL`), "0", "no live refresh token after logout");
   await a.page.goto(`${base}/admin`);
-  await a.page.getByRole("heading", { name: "로그인 필요" }).waitFor();
+  await a.page.getByRole("heading", { name: "마지미 관리자" }).waitFor();
   results.push("The header 로그아웃 revokes the refresh token at the API, clears both cookies, and the admin guard closes.");
+
+  const creds = { login_id: adminId, password };
+  const bypass = await a.context.request.post(`${base}/auth/admin/setup`, {
+    headers: { "x-mazimi-csrf": "1" }, data: { ...creds, proof: randomBytes(32).toString("hex") },
+  });
+  assert.equal(bypass.status(), 401);
+  assert.equal((await a.context.request.post(`${base}/auth/admin/login`, { data: creds })).status(), 403);
+  await a.page.getByLabel("아이디", { exact: true }).fill(adminId);
+  await a.page.getByLabel("비밀번호", { exact: true }).fill("wrong");
+  await a.page.getByRole("button", { name: "로그인", exact: true }).click();
+  await a.page.getByRole("alert").filter({ hasText: "비밀번호" }).waitFor();
+  await a.page.getByLabel("비밀번호", { exact: true }).fill(password);
+  await a.page.getByRole("button", { name: "로그인", exact: true }).click();
+  await a.page.getByRole("banner").getByRole("button", { name: "로그아웃" }).waitFor();
+  assert.ok(a.seen.every(r => !r.url.includes(password) && !r.url.includes(adminId)));
+  results.push("Admin ID and password reopen the console after logout. Invalid passwords, forged grants and missing CSRF headers fail.");
 
   // ── Hostile inputs on the login routes ──
   const probe = await browser.newContext({ extraHTTPHeaders: { "x-real-ip": `${net}.3` } });

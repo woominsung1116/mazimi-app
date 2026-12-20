@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { REFRESH_COOKIE, clearSessionCookies, isSameOriginCall, noStore, postToApi } from "@/lib/server/session";
+import { REFRESH_COOKIE, clearSessionCookies, setAdminSetupCookie, isSameOriginCall, noStore, postToApi } from "@/lib/server/session";
 
 export const dynamic = "force-dynamic";
 
@@ -19,5 +19,6 @@ export async function POST(request: NextRequest) {
   }
   const response = noStore(new NextResponse(null, { status: 204 }));
   clearSessionCookies(response);
+  setAdminSetupCookie(response, "");
   return response;
 }

@@ -7,6 +7,7 @@ import {
   postToApi,
   redirectTo,
   safeReturnPath,
+  setAdminSetupCookie,
   setSessionCookies,
 } from "@/lib/server/session";
 
@@ -14,7 +15,7 @@ import { isTeamHost } from "@/lib/server/team";
 
 export const dynamic = "force-dynamic";
 
-interface PendingLogin { v: string; p: string; r: string }
+interface PendingLogin { v: string; p: string; r: string; setup?: boolean }
 
 function readPending(raw: string | undefined): PendingLogin | null {
   if (!raw) return null;
@@ -56,11 +57,23 @@ export async function GET(request: NextRequest) {
 
   let issued: unknown;
   try {
-    const exchange = await postToApi(request, `/api/v1/auth/${provider}/exchange`, { code, verifier: pending.v });
+    const exchange = await postToApi(request, `/api/v1/auth/${provider}/exchange`, {
+      code, verifier: pending.v, admin_setup: pending.setup === true,
+    });
+    if (pending.setup && exchange.status === 403) return fail("forbidden");
     if (!exchange.ok) return fail("expired");
     issued = await exchange.json();
   } catch {
     return fail("failed");
+  }
+  if (pending.setup === true) {
+    const grant = (issued as { setup?: unknown } | null)?.setup;
+    if (typeof grant !== "string" || !/^[a-f0-9]{64}$/.test(grant)) return fail("failed");
+    const target = new URLSearchParams({ callbackUrl: safeReturnPath(pending.r), setup: "verified" });
+    const response = redirectTo(`/login?${target}`);
+    clearOAuthCookie(response);
+    setAdminSetupCookie(response, grant);
+    return response;
   }
   if (!isTokenPair(issued)) return fail("failed");
 

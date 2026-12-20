@@ -98,7 +98,7 @@ try {
   adminResponse.resolve(); await adminCompleted.promise; await page.waitForTimeout(100);
   assert.equal(await page.getByRole("heading", { name: "접근 권한 없음", exact: true }).count(), 1);
   assert.equal(await page.getByRole("link", { name: "데이터 동기화", exact: true }).count(), 0);
-  await changeSession("signed-out"); await page.getByRole("heading", { name: "로그인 필요", exact: true }).waitFor();
+  await changeSession("signed-out"); await page.getByRole("heading", { name: "마지미 관리자", exact: true }).waitFor();
   results.push("Late admin response cannot authorize a different member; signing out elsewhere closes the admin guard on focus.");
   await changeSession("outage"); await page.getByRole("heading", { name: "권한을 확인하지 못했어요", exact: true }).waitFor();
   failAdmin = false; await page.getByRole("button", { name: "다시 시도", exact: true }).click(); await page.getByRole("heading", { name: "접근 권한 없음", exact: true }).waitFor();

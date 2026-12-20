@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
-import { apiPublicBase, isProvider, noStore, redirectTo, safeReturnPath, setOAuthCookie } from "@/lib/server/session";
+import { apiPublicBase, isProvider, noStore, redirectTo, safeReturnPath, setAdminSetupCookie, setOAuthCookie } from "@/lib/server/session";
 
 import { isTeamHost } from "@/lib/server/team";
 
@@ -25,6 +25,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   start.searchParams.set("client", team ? "team_site" : "site");
   start.searchParams.set("challenge", challenge);
   const response = NextResponse.redirect(start);
-  setOAuthCookie(response, JSON.stringify({ v: verifier, p: provider, r: returnTo }));
+  const setup = request.nextUrl.searchParams.get("intent") === "admin-setup" && /^\/admin(?:[/?#]|$)/.test(returnTo);
+  setAdminSetupCookie(response, "");
+  setOAuthCookie(response, JSON.stringify({ v: verifier, p: provider, r: returnTo, ...(setup && { setup }) }));
   return noStore(response);
 }
