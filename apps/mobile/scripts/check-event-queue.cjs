@@ -161,7 +161,7 @@ test("before collection starts nothing is queued or sent (review round 2, L-b)",
 
 test("the operator's details show only filled rows, never a placeholder (owner values 2026-12-09)", () => {
   const L = loadLegal();
-  assert.equal(L.OPERATOR.name, "이정서");
+  assert.equal(L.OPERATOR.name, "마지미팀");
   assert.equal(L.OPERATOR.representative, "이정서");
   assert.equal(L.OPERATOR.privacyOfficer, "박태정");
   assert.equal(L.OPERATOR.email, "mazimizimi@gmail.com");

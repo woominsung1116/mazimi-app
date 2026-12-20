@@ -3,9 +3,11 @@
  * 제1항 제6호, 제31조). 운영자 결정 2026-12-09. 빈 값의 줄은 화면에 나오지 않는다(legalRows).
  */
 export const OPERATOR = {
-  /** 운영 주체: 법인이면 상호, 개인이면 대표자 이름 */
-  name: "이정서",
+  /** 운영 주체: 법인이면 상호, 개인이나 팀이면 이름. 책임자는 representative가 밝힌다 */
+  name: "마지미팀",
   representative: "이정서",
+  /** Apple 개발자 계정 소유자: App Store 판매자 이름 */
+  appStoreSeller: "우민성",
   address: "",
   /** 문의와 권리 행사를 받는 이메일과 전화번호 */
   email: "mazimizimi@gmail.com",

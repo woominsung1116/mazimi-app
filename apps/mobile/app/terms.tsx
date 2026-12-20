@@ -56,6 +56,10 @@ export default function TermsScreen() {
             ))}
           </View>
           <Para>
+            iOS 앱은 팀원 {OPERATOR.appStoreSeller}의 Apple 개발자 계정으로 배포하므로 App Store 판매자 이름에
+            {" "}{OPERATOR.appStoreSeller}이 표시됩니다. 서비스 운영과 문의 답변은 운영자가 맡습니다.
+          </Para>
+          <Para>
             이 약관과 개인정보처리방침은 앱의 내 정보 화면에서 언제든 볼 수 있으며,
             이용자가 요청하면 사본을 보내 드립니다.
           </Para>
