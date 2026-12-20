@@ -5,8 +5,10 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { adminApi, type AdminProgramListResponse, type AdminProgramRow } from "@/lib/api";
 import { PROGRAM_TYPES, programTypeLabel, regionsLabel } from "@/lib/displayLabels";
-import { listSources, sourceLabel } from "../sourceLabels";
+import { lifecycleLabels, listSources, sourceLabel } from "../sourceLabels";
 
+const filters = { working: "관리 중", ...lifecycleLabels, all: "전체 상태" } as const;
+const filterKeys = Object.keys(filters) as (keyof typeof filters)[];
 const pageSize = 25;
 const field = "min-w-0 rounded-xl border border-gray-200 bg-white px-3 py-2.5 text-sm text-gray-800 focus:border-emerald-600 focus:outline-none";
 const day = new Intl.DateTimeFormat("ko-KR", {
@@ -35,8 +37,9 @@ function ProgramRow({ program }: { program: AdminProgramRow }) {
           </p>
         </div>
         <span className="flex items-center gap-2">
-          <span className={program.is_active ? "text-xs text-emerald-700" : "text-xs text-gray-500"}>
-            {program.is_active ? "활성" : "비활성"}
+          <span className={program.lifecycle === "published" ? "text-xs text-emerald-700" :
+            program.lifecycle === "review" ? "text-xs text-amber-700" : "text-xs text-gray-500"}>
+            {lifecycleLabels[program.lifecycle] ?? "상태 확인"}
           </span>
           <span aria-hidden="true" className="text-gray-400">›</span>
           <span className="sr-only">편집</span>
@@ -53,7 +56,9 @@ function List() {
   const params = useSearchParams();
   const source = listSources.find(s => s.key === params.get("source"))?.key ?? "";
   const type = PROGRAM_TYPES.find(t => t.value === params.get("type"))?.value ?? "";
-  const state = ["true", "false"].find(value => value === params.get("active")) ?? "";
+  // Old bookmarks used the raw toggle. Keep them readable until a new filter is chosen.
+  const legacy = params.has("state") ? undefined : ["true", "false"].find(v => v === params.get("active"));
+  const state = filterKeys.find(value => value === params.get("state")) ?? (legacy ? "all" : "working");
   const search = (params.get("q") || "").slice(0, 160);
   // Next updates useSearchParams in a transition. Do not feed an older
   // value back to the input while a user is typing or composing Korean.
@@ -66,12 +71,13 @@ function List() {
   const index = Number(params.get("page"));
   const page = Number.isSafeInteger(index) && index > 0 && index <= 1000000 ? index : 1;
   const [retry, setRetry] = useState(0);
-  const key = JSON.stringify([source, type, state, search, page, retry]);
+  const key = JSON.stringify([source, type, state, legacy, search, page, retry]);
   const [answer, setAnswer] = useState<{ key: string; result: AdminProgramListResponse | null }>();
 
   function change(name: string, value: string) {
     const next = new URLSearchParams(window.location.search);
     if (name !== "page") next.delete("page");
+    if (name === "state") next.delete("active");
     if (value) next.set(name, value);
     else next.delete(name);
     const qs = next.toString();
@@ -86,7 +92,9 @@ function List() {
       try {
         const result = await adminApi.listPrograms({
           limit: pageSize, offset: (page - 1) * pageSize, q: search.trim(),
-          program_type: type, source_type: source, is_active: state ? state === "true" : undefined,
+          program_type: type, source_type: source,
+          lifecycle: state === "all" ? undefined : state,
+          is_active: legacy ? legacy === "true" : undefined,
         }, signal);
         if (!signal.aborted) setAnswer({ key, result });
       } catch {
@@ -94,7 +102,7 @@ function List() {
       }
     }, search ? 230 : 0);
     return () => { clearTimeout(timeout); controller.abort(); };
-  }, [key, page, search, source, state, type]);
+  }, [key, legacy, page, search, source, state, type]);
 
   const result = answer?.key === key ? answer.result : undefined;
   const lastPage = result ? Math.max(1, Math.ceil(result.total / pageSize)) : 1;
@@ -120,10 +128,9 @@ function List() {
           <option value="">전체 유형</option>
           {PROGRAM_TYPES.map(t => <option key={t.value} value={t.value}>{t.label}</option>)}
         </select>
-        <select value={state} aria-label="활성 상태" onChange={event => change("active",event.target.value)} className={field}>
-          <option value="">전체 상태</option>
-          <option value="true">활성</option>
-          <option value="false">비활성</option>
+        <select value={legacy ? "legacy" : state} aria-label="게시 상태" onChange={event => change("state",event.target.value)} className={field}>
+          {legacy && <option value="legacy">{legacy === "true" ? "활성 설정" : "비활성 설정"}</option>}
+          {filterKeys.map(key => <option key={key} value={key}>{filters[key]}</option>)}
         </select>
       </div>
       {result === undefined && <p role="status" className="py-6 text-sm text-gray-600">불러오는 중</p>}
@@ -149,6 +156,9 @@ function List() {
           {result.items.length === 0 ? (
             <p className="rounded-2xl bg-white p-8 text-center text-sm text-gray-600">
               {page > lastPage ? "이 페이지에 남은 프로그램이 없어요." : "검색 결과가 없어요."}
+              {state === "working" && page === 1 && search && (
+                <button className="ml-2 underline" onClick={() => change("state","all")}>보관 자료까지 검색</button>
+              )}
             </p>
           ) : (
             <ul className="divide-y divide-gray-100 rounded-2xl border border-gray-200 bg-white">

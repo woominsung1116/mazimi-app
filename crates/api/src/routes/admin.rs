@@ -202,6 +202,7 @@ pub struct Pagination {
     pub program_type: Option<String>,
     pub is_active: Option<bool>,
     pub source_type: Option<String>,
+    pub lifecycle: Option<String>,
     #[serde(default)]
     pub compact: bool,
 }
@@ -310,6 +311,17 @@ pub async fn list_admin_programs(
         .transpose()?;
     let source = validate_optional_plain_text(pagination.source_type, "source_type", 100)?;
 
+    if let Some(filter) = pagination.lifecycle.as_deref() {
+        if !pagination.compact
+            || !matches!(
+                filter,
+                "working" | "published" | "upcoming" | "review" | "archived" | "merged" | "hidden"
+            )
+        {
+            return Err(bad_request("Invalid compact programme lifecycle"));
+        }
+    }
+
     // Match the whole administrative catalogue before paginating. strpos
     // treats '%' and '_' as text. A stable id breaks ties in batch imports.
     const FILTER: &str = "FROM programs
@@ -321,15 +333,39 @@ pub async fn list_admin_programs(
           AND ($4::text IS NULL OR source_type = $4)";
     // The web list needs a few columns and a matching count, even if the
     // requested page is now empty. Do not transfer raw snapshots or rules.
+    // IDs are non-null. Membership subplans let PostgreSQL hash the view once.
+    // A left join can scan the entire visible catalogue once per program when
+    // the withheld-source anti-join is estimated as a single row.
     if pagination.compact {
         let body: Value = sqlx::query_scalar(&format!(
-            "WITH matched AS (SELECT id,created_at {FILTER}),
-             page AS (
-                SELECT id FROM matched ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6
+            "WITH classified AS MATERIALIZED (
+                SELECT p.id, p.created_at, CASE
+                     WHEN p.retirement_reason='duplicate' THEN 'merged'
+                     WHEN p.program_status='closed'
+                       OR p.retirement_reason IN ('expired','source_removed','provider_withdrawn')
+                       OR least(p.benefit_valid_until,p.deadline_at,p.application_end_at)<=now() THEN 'archived'
+                     WHEN p.retirement_reason IS NULL AND p.id IN (
+                       SELECT h.program_id FROM program_source_holds h
+                       JOIN program_source_monitors m USING (program_id,candidate_id)
+                       WHERE h.resolved_at IS NULL AND h.hold_reason<>'publisher_optout'
+                         AND m.verification_state IN ('change_detected','unreachable','review_due')
+                     ) THEN 'review'
+                     WHEN p.id NOT IN (SELECT id FROM current_programs) THEN 'hidden'
+                     WHEN p.application_start_at>now() OR p.program_status='upcoming' THEN 'upcoming'
+                     ELSE 'published'
+                   END AS lifecycle
+                FROM (SELECT id, created_at, retirement_reason, program_status, benefit_valid_until,
+                             deadline_at, application_end_at, application_start_at {FILTER}) p
+             ), matched AS (
+                SELECT id,created_at,lifecycle FROM classified
+                WHERE $7::text IS NULL OR lifecycle=$7
+                   OR ($7='working' AND lifecycle NOT IN ('archived','merged'))
+             ), page AS (
+                SELECT id,lifecycle FROM matched ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6
              ), cards AS (
                 SELECT p.id,p.title,p.provider_name,p.program_type,p.source_type,p.program_status,
                        p.is_active,p.regions,p.deadline_at,p.application_end_at,p.benefit_valid_until,
-                       p.application_start_at,p.created_at
+                       p.application_start_at,p.created_at,page.lifecycle
                   FROM programs p INNER JOIN page ON page.id=p.id
              )
              SELECT jsonb_build_object('total',(SELECT count(*) FROM matched),
@@ -337,7 +373,7 @@ pub async fn list_admin_programs(
                  'items',coalesce(jsonb_agg(cards ORDER BY created_at DESC,id DESC),'[]'::jsonb))
              FROM cards"
         )).bind(q).bind(&kind).bind(pagination.is_active).bind(&source)
-          .bind(limit).bind(offset).fetch_one(&pool).await.map_err(crate::errors::internal_error)?;
+          .bind(limit).bind(offset).bind(&pagination.lifecycle).fetch_one(&pool).await.map_err(crate::errors::internal_error)?;
         return Ok(Json(body));
     }
 

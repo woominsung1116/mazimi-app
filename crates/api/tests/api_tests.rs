@@ -3302,6 +3302,7 @@ async fn admin_program_search_precedes_pagination_and_excludes_raw_fields_in_com
     .unwrap();
     assert_eq!(find["total"], 1);
     assert_eq!(find["items"][0]["title"], format!("{marker}-1"));
+    assert_eq!(find["items"][0]["lifecycle"], "hidden");
     let other: Value = list(&[
         ("q", &marker),
         ("source_type", "local_welfare"),
@@ -3344,6 +3345,73 @@ async fn admin_program_search_precedes_pagination_and_excludes_raw_fields_in_com
     .unwrap();
     assert_eq!(beyond["total"], 103);
     assert_eq!(beyond["items"], json!([]));
+    // The publication toggle is deliberately left on for the closed
+    // fixtures. All three deadlines and a status-only closure outrank it.
+    sqlx::query("UPDATE programs SET deadline_at=CASE WHEN title LIKE '%-2' THEN now()-interval '1 hour' END,
+            application_end_at=CASE WHEN title LIKE '%-3' THEN now()-interval '1 hour' END,
+            benefit_valid_until=CASE WHEN title LIKE '%-4' THEN now()-interval '1 hour' END,
+            program_status=CASE WHEN title LIKE '%-5' THEN 'closed' ELSE 'active' END,
+            application_start_at=CASE WHEN title LIKE '%-6' THEN now()+interval '1 day' END,
+            retirement_reason=CASE WHEN title LIKE '%-7' THEN 'duplicate' END,
+            is_active=CASE WHEN title LIKE '%-7' THEN false ELSE is_active END
+            WHERE source_type='manual' AND id=ANY($1)")
+        .bind(&ids).execute(&pool).await.unwrap();
+    for (state, count) in [
+        ("working", 99),
+        ("published", 97),
+        ("hidden", 1),
+        ("upcoming", 1),
+        ("review", 0),
+        ("archived", 4),
+        ("merged", 1),
+    ] {
+        let result: Value = list(&[
+            ("q", &marker),
+            ("compact", "true"),
+            ("lifecycle", state),
+            ("limit", "2"),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+        assert_eq!(result["total"], count, "{state}: {result}");
+        let cards = result["items"].as_array().unwrap();
+        assert_eq!(cards.len(), usize::min(2, count));
+        for card in cards {
+            if state == "working" {
+                assert!(!matches!(
+                    card["lifecycle"].as_str(),
+                    Some("archived" | "merged")
+                ));
+            } else {
+                assert_eq!(card["lifecycle"], state);
+            }
+            if state == "archived" {
+                assert_eq!(card["is_active"], true);
+            }
+        }
+    }
+    assert_eq!(
+        list(&[("compact", "true"), ("lifecycle", "bad-state")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        list(&[("lifecycle", "working")])
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
     assert_eq!(
         list(&[("q", &"가".repeat(161))])
             .send()
@@ -7992,6 +8060,31 @@ async fn source_queue_filters_before_paging_and_keeps_approved_holds() {
     assert_eq!(item["program_ids"], json!([pid]));
     assert_eq!(item["title"], "모니터 픽스처 혜택");
     assert_eq!(current["counts"], holds["counts"]);
+    let by_state = |state: &str| {
+        client
+            .get(format!("{base}/api/v1/admin/programs"))
+            .bearer_auth(&admin)
+            .query(&[
+                ("compact", "true"),
+                ("q", "모니터 픽스처 혜택"),
+                ("lifecycle", state),
+                ("limit", "100"),
+            ])
+    };
+    let listed: Value = by_state("review")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["id"] == pid.to_string() && v["lifecycle"] == "review"));
     // A programme's real deadline, unlike its review due date, ends its
     // review work. A read must never mutate the programme or the hold.
     sqlx::query("UPDATE programs SET deadline_at=now()-interval '1 day' WHERE id=$1")
@@ -8007,6 +8100,20 @@ async fn source_queue_filters_before_paging_and_keeps_approved_holds() {
         .await
         .unwrap();
     assert_eq!(after["total"].as_i64().unwrap() + 1, holds["total"]);
+    let expired: Value = by_state("archived")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(expired["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["id"] == pid.to_string() && v["lifecycle"] == "archived"));
     assert_eq!(candidate_state(&pool, cid).await.0, "approved");
     let retained:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM program_source_holds WHERE program_id=$1 AND resolved_at IS NULL)").bind(pid).fetch_one(&pool).await.unwrap();
     assert!(retained);

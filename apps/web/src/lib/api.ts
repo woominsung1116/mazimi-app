@@ -1088,10 +1088,14 @@ export interface ReviewSourceCandidateInput {
 }
 
 // The compact administrative list omits raw snapshots, rules and descriptions.
+export type ProgramLifecycle = "published" | "upcoming" | "review" | "hidden" | "archived" | "merged";
 export type AdminProgramRow = Pick<AdminProgram,
   "id" | "program_type" | "title" | "provider_name" | "program_status" |
   "is_active" | "regions" | "deadline_at" | "application_start_at" |
-  "application_end_at" | "benefit_valid_until" | "created_at"> & { source_type: string };
+  "application_end_at" | "benefit_valid_until" | "created_at"> & {
+    source_type: string;
+    lifecycle: ProgramLifecycle;
+  };
 
 export interface AdminProgramListResponse {
   total: number;
@@ -1229,6 +1233,7 @@ export const adminApi = {
     source_type?: string;
     program_type?: string;
     is_active?: boolean;
+    lifecycle?: "working" | ProgramLifecycle;
   }, signal?: AbortSignal): Promise<AdminProgramListResponse> => {
     const query = new URLSearchParams({ compact: "true" });
     for (const [key, value] of Object.entries(params ?? {})) {

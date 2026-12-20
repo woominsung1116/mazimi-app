@@ -174,9 +174,11 @@ try {
       id: String(offset + 1), title: q || (offset ? "다음 페이지" : "복지로 장학금"),
       program_type: "scholarship", source_type: "local_welfare",
       is_active: true, provider_name: "부산광역시", regions: ["busan"],
+      lifecycle: p.get("lifecycle") === "archived" ? "archived" : "published",
     };
     try {
-      await route.fulfill({ json: { offset, limit: 25, total: q ? 1 : 4001, items: [item] } });
+      const empty = q === "종료공고" && p.get("lifecycle") === "working";
+      await route.fulfill({ json: { offset, limit: 25, total: empty ? 0 : q ? 1 : 4001, items: empty ? [] : [item] } });
     } catch (error) {
       if (q !== "이전") throw error;
     }
@@ -188,10 +190,12 @@ try {
   await page.getByRole("button", { name: "다음", exact: true }).click();
   await page.getByText("다음 페이지", { exact: true }).waitFor();
   assert.equal(sent.at(-1).offset, "25");
-  await page.getByLabel("활성 상태").selectOption("false");
+  assert.equal(sent.at(-1).lifecycle, undefined); // source links show the entire catalogue
+  await page.getByLabel("게시 상태").selectOption("archived");
   await page.getByText("복지로 장학금", { exact: true }).waitFor();
   assert.equal(sent.at(-1).offset, "0");
-  assert.equal(sent.at(-1).is_active, "false");
+  assert.equal(sent.at(-1).lifecycle, "archived");
+  assert.equal(await page.locator("li").getByText("마감·보관", { exact: true }).count(), 1);
   const query = page.getByRole("searchbox", { name: "프로그램 검색" });
   await query.fill("이전"); await delayed.promise;
   await query.fill("기관 %");
@@ -204,6 +208,18 @@ try {
   await page.evaluate(() => history.replaceState(null, "", "?q=부산&source=local_welfare"));
   await page.getByText("부산", { exact: true }).waitFor();
   assert.equal(await query.inputValue(), "부산");
+  assert.equal(sent.at(-1).lifecycle, "working");
+  await query.fill("종료공고");
+  await page.getByRole("button", { name: "보관 자료까지 검색" }).click();
+  await page.getByText("종료공고", { exact: true }).waitFor();
+  assert.equal(sent.at(-1).lifecycle, undefined);
+  await page.evaluate(() => history.replaceState(null, "", "?q=이전링크&active=false"));
+  await page.getByText("이전링크", { exact: true }).waitFor();
+  assert.equal(sent.at(-1).is_active, "false");
+  await page.getByLabel("게시 상태").selectOption("working");
+  await page.getByText("이전링크", { exact: true }).waitFor();
+  assert.equal(sent.at(-1).is_active, undefined);
+  assert.equal(sent.at(-1).lifecycle, "working");
   assert.equal(await page.getByText("이전", { exact: true }).count(), 0);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   results.push("Agency links, filters, pagination and Korean searches operate on the full admin catalogue. Old results cannot replace new ones.");

@@ -42,7 +42,7 @@ function SourceRow({ source }: { source: CollectionStatus }) {
         <h2 className="font-semibold text-gray-900">
           {provider ? (
             <Link className="inline-flex items-center gap-1 hover:text-emerald-800 hover:underline"
-              href={"/admin/programs?source=" + provider.key} prefetch={false}>
+              href={"/admin/programs?source=" + provider.key + "&state=all"} prefetch={false}>
               {provider.label}<span aria-hidden="true" className="text-gray-400">›</span>
             </Link>
           ) : source.name === "daily:brand_catalog" ? "공정거래위원회" : "기타 기관"}

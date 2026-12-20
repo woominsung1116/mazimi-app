@@ -14,3 +14,12 @@ export const listSources = [
 export function sourceLabel(key: string) {
   return listSources.find(source => source.key === key)?.label;
 }
+
+export const lifecycleLabels = {
+  published: "공개 중",
+  upcoming: "접수 예정",
+  review: "출처 검토",
+  hidden: "비공개",
+  archived: "마감·보관",
+  merged: "중복 통합",
+} as const;

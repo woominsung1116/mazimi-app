@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { adminApi, AdminStats, AdminProgramRow } from "@/lib/api";
+import { lifecycleLabels } from "./sourceLabels";
 import { programTypeLabel } from "@/lib/displayLabels";
 
 export default function AdminDashboard() {
@@ -16,7 +17,7 @@ export default function AdminDashboard() {
   useEffect(() => {
     Promise.all([
       adminApi.getStats(),
-      adminApi.listPrograms({ limit: 10, offset: 0 }),
+      adminApi.listPrograms({ limit: 10, offset: 0, lifecycle: "working" }),
     ])
       .then(([statsData, programsData]) => {
         setStats(statsData);
@@ -197,12 +198,12 @@ export default function AdminDashboard() {
                     <td className="px-5 py-3">
                       <span
                         className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                          p.is_active
+                          p.lifecycle === "published"
                             ? "bg-green-100 text-green-700"
                             : "bg-gray-100 text-gray-500"
                         }`}
                       >
-                        {p.is_active ? "활성" : "비활성"}
+                        {lifecycleLabels[p.lifecycle] ?? "상태 확인"}
                       </span>
                     </td>
                   </tr>
