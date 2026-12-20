@@ -55,8 +55,8 @@ async fn apply(pool: &PgPool, run_id: Uuid, chunk: &[&RawRecord]) -> Result<Vec<
     // The hash excludes detail and counters. Compare the full snapshot
     // except its counter too. Missing detail must retain a previous detail.
     // Compare the programme as well to preserve the side-data backfill.
-    // The only v10 -> v11 change is classification. If BOTH persisted
-    // representations agree with v11, advance the two version stamps together.
+    // The only v10/v11 -> v12 changes are classification. If BOTH persisted
+    // representations agree with v12, advance the two version stamps together.
     // Anything else, including a later version bump, takes the full path.
     let ids = sqlx::query_scalar(
         "WITH incoming AS (
@@ -70,7 +70,7 @@ async fn apply(pool: &PgPool, run_id: Uuid, chunk: &[&RawRecord]) -> Result<Vec<
              WHERE s.content_hash = i.digest AND p.is_active
                AND s.normalizer_version = p.normalizer_version
                AND (s.normalizer_version = $2 OR (
-                     $2 = 11 AND s.normalizer_version = 10
+                     $2 = 12 AND s.normalizer_version IN (10, 11)
                      AND p.raw_payload - '조회수' = i.body - '조회수'
                      AND p.program_type = i.kind AND p.benefit_category = i.kind
                      AND p.normalized_payload->>'program_type' = i.kind

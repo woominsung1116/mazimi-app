@@ -15,8 +15,10 @@ use crate::{
 
 mod age_basis;
 mod region_replay;
+mod type_replay;
 mod unchanged_government;
 pub use region_replay::renormalize_stored_regions;
+pub use type_replay::renormalize_changed_types;
 #[cfg(test)]
 mod side_documents_tests;
 #[cfg(test)]
@@ -90,7 +92,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // the 시·군·구 under that district's code, undetermined otherwise.
         // v11 changes only program_type and benefit_category. An incidental
         // mention of scholarships in the audience is not a scholarship.
-        "gov_benefits" => 11,
+        // v12 recognizes an explicit scholarship or tuition award even if
+        // the audience field says only who can apply.
+        "gov_benefits" => 12,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
         // into the source rule and types a 상품구분 학자금대출 row as a
@@ -2707,6 +2711,7 @@ mod lifecycle_tests {
                 .bind(&source)
                 .bind(2)
                 .bind(limit)
+                .bind(None::<Vec<Uuid>>)
                 .fetch_all(&mut *tx)
                 .await
                 .unwrap();
@@ -6551,7 +6556,7 @@ pub async fn renormalize_stored_snapshots(
     source_filter: Option<&str>,
     limit: usize,
 ) -> Result<RenormalizationSummary> {
-    replay_snapshots(pool, source_filter, limit, false).await
+    replay_snapshots(pool, source_filter, limit, false, None).await
 }
 
 /// Reprocess only stale rows visible in the current catalogue. Historical,
@@ -6561,7 +6566,7 @@ pub async fn renormalize_current_snapshots(
     source_filter: Option<&str>,
     limit: usize,
 ) -> Result<RenormalizationSummary> {
-    replay_snapshots(pool, source_filter, limit, true).await
+    replay_snapshots(pool, source_filter, limit, true, None).await
 }
 
 fn stale_snapshots_sql(current_only: bool) -> String {
@@ -6578,6 +6583,7 @@ fn stale_snapshots_sql(current_only: bool) -> String {
         "SELECT s.source_id, s.content_hash, s.raw_payload
            FROM source_snapshots s
           WHERE s.source_name = $1 AND s.normalizer_version < $2 {scope}
+            AND ($4::uuid[] IS NULL OR (s.id = ANY($4) AND s.normalizer_version > 0))
           ORDER BY s.fetched_at, s.source_id LIMIT $3"
     )
 }
@@ -6587,6 +6593,7 @@ async fn replay_snapshots(
     source_filter: Option<&str>,
     limit: usize,
     current_only: bool,
+    selected_ids: Option<&[Uuid]>,
 ) -> Result<RenormalizationSummary> {
     anyhow::ensure!(
         (1..=100_000).contains(&limit),
@@ -6620,6 +6627,7 @@ async fn replay_snapshots(
             .bind(&source_name)
             .bind(version)
             .bind(remaining as i64)
+            .bind(selected_ids)
             .fetch_all(pool)
             .await?;
         if stored.is_empty() {
@@ -7061,6 +7069,74 @@ mod normalization_golden_tests {
                 "운영기관명": "교육재단", "지원내역 상세내용": "기존 학자금대출 내역 확인"});
             let norm = normalize_scholarship(&row);
             assert_eq!(norm.program_type, expected, "{kind} / {name}");
+            assert_eq!(norm.benefit_category.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn government_awards_do_not_require_an_audience_keyword() {
+        for (name, support, summary, expected) in [
+            (
+                "국비유학생 선발 파견",
+                "현금(장학금)",
+                "장학금 및 항공료 지원",
+                "scholarship",
+            ),
+            (
+                "다자녀가구 등록금 지원",
+                "현금",
+                "1인당 100만 원",
+                "scholarship",
+            ),
+            (
+                "주소 이전 대학생 학자금 지원",
+                "현금",
+                "시청 홈페이지에서 확인",
+                "scholarship",
+            ),
+            (
+                "교육비 지원",
+                "현금",
+                "대학생에게 대학 등록금 지원",
+                "scholarship",
+            ),
+            (
+                "청년 취업 학원비 지원",
+                "현금(장학금)",
+                "수강료 반값 지원",
+                "benefit",
+            ),
+            ("온라인 강의 지원", "현금(장학금)", "수강권 지급", "benefit"),
+            (
+                "자격증 취득비 지원",
+                "현금",
+                "다른 장학금 수혜자 제외",
+                "benefit",
+            ),
+            ("생활비 지원", "현금", "등록금 지원 대상자 제외", "benefit"),
+            (
+                "통학비 지원",
+                "현금",
+                "한국장학재단 소득구간 확인",
+                "benefit",
+            ),
+            (
+                "현장학습비 지원",
+                "현금",
+                "장학금 중복 수혜 불가",
+                "benefit",
+            ),
+            (
+                "학자금 대출 이자 지원",
+                "현금(장학금)",
+                "이자 전액",
+                "financial_product",
+            ),
+        ] {
+            let row = serde_json::json!({"서비스명": name, "지원유형": support,
+                "서비스목적요약": summary, "지원대상": "관내 거주 대학생"});
+            let norm = normalize_gov_benefits(&row);
+            assert_eq!(norm.program_type, expected, "{name} / {summary}");
             assert_eq!(norm.benefit_category.as_deref(), Some(expected));
         }
     }
@@ -7911,11 +7987,7 @@ fn normalize_scholarship(p: &serde_json::Value) -> NormalizedProgram {
     let end = parse_yyyy_mm_dd(p["모집종료일"].as_str()).map(kst_end_of_day);
 
     let scope = crate::regions::scholarship_scope(p);
-    let program_type = if crate::eligibility_codes::scholarship_is_loan(p) {
-        "financial_product"
-    } else {
-        "scholarship"
-    };
+    let program_type = scholarship_program_type(p);
 
     let round = (program_type == "scholarship")
         .then(|| mazimi_core::scholarship::reviewed_round(p))
@@ -7952,6 +8024,14 @@ fn normalize_scholarship(p: &serde_json::Value) -> NormalizedProgram {
         &mut norm,
     );
     norm
+}
+
+fn scholarship_program_type(p: &serde_json::Value) -> &'static str {
+    if crate::eligibility_codes::scholarship_is_loan(p) {
+        "financial_product"
+    } else {
+        "scholarship"
+    }
 }
 
 fn classify_scholarship_provider(kind: Option<&str>) -> Option<String> {
@@ -8242,25 +8322,34 @@ fn infer_gov_program_type(p: &serde_json::Value) -> String {
     let support = field("지원유형");
     let theme = field("서비스분야");
     let combined = format!("{} {}", field("지원대상"), theme);
-    let subject = format!("{title} {} {theme}", field("서비스목적요약"))
-        .split_whitespace()
-        .collect::<String>();
-    let mentions_aid = combined.contains("장학") || combined.contains("학자금");
-    let scholarship = [
-        "장학금",
-        "장학생",
-        "장학사업",
-        "장학지원",
-        "등록금지원",
-        "학자금지원",
-    ]
-    .iter()
-    .any(|word| subject.contains(word));
+    let compact = |s: &str| s.split_whitespace().collect::<String>();
+    let award = |s: &str| {
+        [
+            "장학금",
+            "장학생",
+            "장학사업",
+            "장학지원",
+            "등록금지원",
+            "학자금지원",
+        ]
+        .iter()
+        .any(|word| s.contains(word))
+    };
+    let summary = compact(field("서비스목적요약"));
+    let excluded = ["제외", "중복", "불가", "미수혜", "미지급"]
+        .iter()
+        .any(|word| summary.contains(word));
+    // Some agencies also use 현금(장학금) for course vouchers, trips
+    // and moving bonuses. Require evidence of an award in the offer.
+    let direct_award = award(&compact(title))
+        || (!excluded && award(&summary))
+        || (support.contains("현금(장학금)")
+            && (award(&compact(theme)) || compact(title).contains("학업장려")));
     if is_financial_support_title(title)
         || (support.contains("현금(융자)") && title.contains("대부"))
     {
         "financial_product".into()
-    } else if mentions_aid && (support.contains("현금(장학금)") || scholarship) {
+    } else if direct_award {
         "scholarship".into()
     } else if combined.contains("주거") || combined.contains("임대") || combined.contains("전세")
     {

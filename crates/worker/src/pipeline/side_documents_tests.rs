@@ -334,7 +334,7 @@ async fn government_batch_only_advances_current_classifications_from_v10() {
              FROM source_snapshots s JOIN programs p ON p.source_id=s.source_id AND p.source_type=s.source_name
              WHERE s.source_name='gov_benefits' AND s.source_id=$1")
             .bind(&fx.source_id).fetch_one(&fx.pool).await.unwrap();
-        assert_eq!(row, (11, 11, new.into(), new.into(), new.into()));
+        assert_eq!(row, (12, 12, new.into(), new.into(), new.into()));
         fx.cleanup().await;
     }
 }
