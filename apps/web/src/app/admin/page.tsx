@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { adminApi, AdminStats, AdminProgram } from "@/lib/api";
 import { programTypeLabel } from "@/lib/displayLabels";
-import SurveyConsole from "./SurveyConsole";
 
 export default function AdminDashboard() {
   const [stats, setStats] = useState<AdminStats | null>(null);
@@ -136,7 +135,14 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      <SurveyConsole />
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <Link href="/admin/campaigns" className="rounded-xl border border-gray-200 bg-white px-5 py-4 flex items-center justify-between hover:border-emerald-300">
+          <span className="font-semibold">배너·퀵 팝업</span><span aria-hidden="true" className="text-emerald-700">›</span>
+        </Link>
+        <Link href="/admin/tests" className="rounded-xl border border-gray-200 bg-white px-5 py-4 flex items-center justify-between hover:border-emerald-300">
+          <span className="font-semibold">앱 테스트</span><span aria-hidden="true" className="text-emerald-700">›</span>
+        </Link>
+      </div>
 
       {recentPrograms.length > 0 && (
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">

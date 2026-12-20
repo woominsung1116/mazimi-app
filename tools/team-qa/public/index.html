@@ -5,15 +5,15 @@
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <meta name="robots" content="noindex,nofollow" />
     <title>마지미 앱 테스트</title>
-    <link rel="stylesheet" href="/style.css" />
-    <link rel="stylesheet" href="/map.css" />
-    <script type="module" src="/app.js"></script>
+    <link rel="stylesheet" href="./style.css" />
+    <link rel="stylesheet" href="./map.css" />
+    <script type="module" src="./app.js"></script>
   </head>
   <body>
     <header>
       <div class="wrap bar">
         <div class="identity">
-          <img src="/mazimi.png" alt="마지미" width="80" height="24" /><strong>앱 테스트</strong>
+          <img src="./mazimi.png" alt="마지미" width="80" height="24" /><strong>앱 테스트</strong>
         </div>
         <div class="headerTools">
           <label id="historyControl" class="popupControl" hidden>
@@ -59,25 +59,17 @@
                   <option value="430">큰 화면</option>
                 </select></label
               >
-              <p>예시 데이터로 모바일 웹을 검사해요.</p>
-              <details>
-                <summary>내 AI에서 실행하기</summary>
-                <p>
-                  평소 검사는 AI 사용량을 쓰지 않아요. 개인 Codex나 Claude Code에서도 같은 검사를 요청할 수
-                  있어요.
-                </p>
-                <p>
-                  마지미 저장소의 <code>tools/team-qa</code>에서 아래 명령으로 초대 링크를 등록하세요.
-                  링크는 내 컴퓨터에만 저장돼요.
-                </p>
-                <pre>node mcp.mjs --connect</pre>
-                <p>
-                  사용 중인 도구 한 가지만 연결한 후 새 대화에서 “마지미 검색 화면 테스트해 줘”라고
-                  요청하세요.
-                </p>
-                <pre>node mcp.mjs --install codex</pre>
-                <pre>node mcp.mjs --install claude</pre>
-              </details>
+              <section id="aiMenu">
+                <strong>내 AI 연결하기</strong>
+                <button id="loginChatGPT" type="button">
+                  ChatGPT 로그인 <span aria-hidden="true">↗</span>
+                </button>
+                <button id="loginClaude" type="button">
+                  Claude Code 로그인 <span aria-hidden="true">↗</span>
+                </button>
+                <p>이 PC에서 Codex 또는 Claude Code를 열어요.</p>
+              </section>
+              <a class="adminLink" href="/admin">관리자 페이지 <span aria-hidden="true">›</span></a>
             </div>
           </details>
           <span role="status" id="copied" hidden>팀 초대 링크를 복사했어요</span>
@@ -88,6 +80,7 @@
       <section id="entry" class="entry" hidden>
         <h1>팀 전용 페이지예요</h1>
         <p>공유받은 초대 링크 전체를 열어 주세요.</p>
+        <a class="adminLink" href="/admin">관리자 로그인</a>
       </section>
       <div id="board" hidden>
         <section id="composer">

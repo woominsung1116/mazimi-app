@@ -29,6 +29,8 @@ services:
       - NEXT_PUBLIC_INCOME_QUESTION_ENABLED=${INCOME_QUESTION_ENABLED:-true}
       # Server-side token exchange, refresh, logout and the /bff proxy.
       - API_INTERNAL_URL=http://api:8080
+      - MAZIMI_TEAM_SITE
+      - MAZIMI_TEAM_CONFIG=/run/mazimi-team/web.json
       # Member screens move to the app web (src/proxy.ts); unset keeps them here.
       - APP_DOMAIN=${APP_DOMAIN:-}
     depends_on:
@@ -97,6 +99,7 @@ services:
       - ASSISTANT_AGENT_PLANNER_REFUSALS
       - ANONYMOUS_PREVIEW_ENABLED
       - MAZIMI_INTEREST_SURVEYS_ENABLED
+      - MAZIMI_TEAM_SITE
       - ASSISTANT_AGENT_JOURNEY_ENABLED
       - ASSISTANT_AGENT_PLANNER_URL
       - ASSISTANT_AGENT_PLAN_TIMEOUT_SECS

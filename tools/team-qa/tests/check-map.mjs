@@ -187,7 +187,7 @@ try {
   }
   stage = "같은 탭에서 초대 다시 열기";
   const tab = await browser.newPage();
-  await tab.goto(origin + "/");
+  await tab.goto(origin + "/team");
   await tab.locator("#entry").waitFor();
   await tab.goto(link);
   await tab.locator("#board").waitFor({ timeout: 15000 });

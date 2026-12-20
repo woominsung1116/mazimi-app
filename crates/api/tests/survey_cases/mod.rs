@@ -78,6 +78,14 @@ async fn survey_versions_are_private_and_available_only_in_their_window() {
     draft["id"] = json!(id);
     draft["revision"] = json!(1);
     assert_eq!(edit(&draft).send().await.unwrap().status(), 200);
+    assert_eq!(
+        edit(&json!({"action":"discard","id":id,"revision":2}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
     assert_eq!(edit(&overlap).send().await.unwrap().status(), 400);
     let shown = get(&member)
         .send()
@@ -226,6 +234,71 @@ async fn survey_versions_are_private_and_available_only_in_their_window() {
             .await
             .unwrap();
     assert_eq!(versions, vec![1, 2]);
+    // Discard only the selected, unchanged draft. Neither the survey text
+    // nor its management entry is returned, but the edit history survives.
+    copy["action"] = json!("draft");
+    let saved = edit(&copy)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let removed: Uuid = saved["id"].as_str().unwrap().parse().unwrap();
+    let discard = json!({"action":"discard","id":removed,"revision":1});
+    assert_eq!(
+        client
+            .post(&management)
+            .bearer_auth(&member)
+            .json(&discard)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        edit(&json!({"action":"discard","id":removed,"revision":2}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(edit(&discard).send().await.unwrap().status(), 200);
+    assert_eq!(edit(&discard).send().await.unwrap().status(), 400);
+    let listed = client
+        .get(&management)
+        .bearer_auth(&admin)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["id"] != json!(removed)));
+    assert_eq!(
+        client
+            .get(format!("{management}/{removed}/report"))
+            .bearer_auth(&admin)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let gone = sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM benefit_surveys s JOIN benefit_survey_audit a
+         ON s.id=a.survey_id AND s.revision=a.revision WHERE s.id=$1 AND a.action='discard' AND s.payload='{}'::jsonb)")
+        .bind(removed).fetch_one(&pool).await.unwrap();
+    assert!(gone);
+    let mut ids = ids;
+    ids.push(removed);
     sqlx::query("DELETE FROM users WHERE id=ANY($1)")
         .bind(&[member_id, other_id, admin_id][..])
         .execute(&pool)

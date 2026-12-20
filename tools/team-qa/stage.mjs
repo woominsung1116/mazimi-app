@@ -32,12 +32,23 @@ for (const path of ["scripts/dashboard.py", "scripts/ecr_trace.py", "LICENSE"]) 
   copy(src, "testers/" + path);
 }
 copy(join(here, "Dockerfile"), "Dockerfile");
+for (const f of [
+  "figma/benefit.png",
+  "figma/student-enrolled.png",
+  "figma/welcome.png",
+  "categories/policy.png",
+]) {
+  const asset = "apps/mobile/assets/" + f;
+  copy(join(here, "../..", asset), "tools/team-qa/art/" + f);
+}
 copy(join(here, "../design/fixtures.mjs"), "tools/design/fixtures.mjs");
 for (const f of [
   "package.json",
   "package-lock.json",
   "access.mjs",
   "server.mjs",
+  "design-sync.mjs",
+  "funnel/provision.mjs",
   "check.mjs",
   "health.mjs",
   "queue.mjs",
@@ -47,6 +58,8 @@ for (const f of [
   "fixture.mjs",
   "audit.py",
   "public/index.html",
+  "public/entry.html",
+  "public/entry.js",
   "public/app.js",
   "public/map.mjs",
   "public/flow.mjs",

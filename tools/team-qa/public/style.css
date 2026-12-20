@@ -715,3 +715,50 @@ progress::-moz-progress-bar {
     font-size: 13px;
   }
 }
+
+#aiMenu {
+  display: grid;
+  gap: 8px;
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+#aiMenu button,
+.adminLink {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 600;
+  background: #f4f6f8;
+}
+#aiMenu button:hover,
+.adminLink:hover {
+  background: #edf3f0;
+}
+#options #aiMenu p {
+  margin: 0 0 6px;
+  font-size: 12px;
+}
+.adminLink {
+  color: var(--brand);
+  text-decoration: none;
+  background: white;
+}
+#entry .adminLink {
+  display: inline-block;
+  margin-top: 16px;
+}
+.embedded .identity img {
+  display: none;
+}
+.embedded .wrap {
+  width: min(1460px, calc(100% - 40px));
+}
+@media (max-width: 700px) {
+  .embedded .wrap {
+    width: calc(100% - 24px);
+  }
+}

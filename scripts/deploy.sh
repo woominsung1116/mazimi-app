@@ -110,6 +110,11 @@ if [[ "${ASSISTANT_AGENT_PLANNER_ENABLED:-false}" == true
     log "Keeping the API on the internal planner network"
 fi
 
+if [[ "${MAZIMI_TEAM_SITE:-}" == "https://mazimi-qa.tail874359.ts.net" ]]; then
+    COMPOSE="$COMPOSE -f $REPO_ROOT/infra/docker/compose.team.yml"
+    log "Keeping the web service connected to the team test board"
+fi
+
 DATABASE_MODE="${DATABASE_MODE:-auto}"
 case "$DATABASE_MODE" in
     auto)

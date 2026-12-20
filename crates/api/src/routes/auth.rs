@@ -452,6 +452,12 @@ fn site_origin(app_env: &str) -> String {
             .trim_end_matches('/')
     )
 }
+// Only this deployment can opt in. Neither the request's Host nor a supplied
+// return URL can choose a provider callback or a handoff recipient.
+fn team_site_origin() -> Option<&'static str> {
+    const SITE: &str = "https://mazimi-qa.tail874359.ts.net";
+    (std::env::var("MAZIMI_TEAM_SITE").as_deref() == Ok(SITE)).then_some(SITE)
+}
 /// `web` is the Expo web build on `APP_DOMAIN`, `site` the Next.js site
 /// (its server route finishes the exchange and keeps the tokens in httpOnly
 /// cookies), `mobile` the native app.
@@ -469,6 +475,15 @@ fn app_redirect(
                 .unwrap_or_else(|_| std::env::var("DOMAIN").unwrap_or_default())
         ),
         "site" => format!("{}/auth/callback", site_origin(app_env)),
+        "team_site" => match team_site_origin() {
+            Some(origin) => format!("{origin}/auth/callback"),
+            None => {
+                return Redirect::temporary(&format!(
+                    "{}/login?error=restart",
+                    site_origin(app_env)
+                ))
+            }
+        },
         _ => "mazimi://login".into(),
     };
     Redirect::temporary(&format!(
@@ -501,7 +516,8 @@ async fn login_start(
     use base64::Engine;
     if q.challenge.len() != 64
         || !q.challenge.bytes().all(|b| b.is_ascii_hexdigit())
-        || !matches!(q.client.as_str(), "web" | "site" | "mobile")
+        || !(matches!(q.client.as_str(), "web" | "site" | "mobile")
+            || (q.client == "team_site" && team_site_origin().is_some()))
     {
         return Err(auth_error(StatusCode::BAD_REQUEST, "Invalid login request"));
     }

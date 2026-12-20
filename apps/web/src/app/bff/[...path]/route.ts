@@ -1,3 +1,4 @@
+import { enqueueDesign } from "@/lib/server/figma";
 import { NextResponse, type NextRequest } from "next/server";
 import { ACCESS_COOKIE, apiInternalBase, forwardedFor, isSameOriginCall, noStore } from "@/lib/server/session";
 
@@ -75,6 +76,12 @@ async function proxy(request: NextRequest, { params }: { params: Promise<{ path:
     upstream = await fetch(target, { method: request.method, headers, body, cache: "no-store", redirect: "manual", signal: request.signal });
   } catch {
     return reply(502, "API unavailable");
+  }
+  if (upstream.ok && request.method==="POST" && body && path.join("/")==="api/v1/admin/surveys") {
+    const saved=await upstream.json();
+    const change=JSON.parse(new TextDecoder().decode(body));
+    const figma=await enqueueDesign(change,saved);
+    return noStore(NextResponse.json({...saved,figma},{status:upstream.status}));
   }
   const out = new NextResponse(upstream.status === 204 || request.method === "HEAD" ? null : upstream.body, { status: upstream.status });
   for (const name of FORWARDED_RESPONSE_HEADERS) {

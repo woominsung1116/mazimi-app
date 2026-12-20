@@ -1,11 +1,14 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { Suspense } from "react";
 import AlertBell from "./AlertBell";
 import { AuthButton } from "./AuthButton";
 
 export default function Header() {
+  const pathname = usePathname();
+  if (pathname.startsWith("/admin") || pathname === "/login") return null;
   return (
     <header className="sticky top-0 z-30 bg-white border-b border-gray-100 shadow-sm">
       <div className="max-w-md mx-auto px-4 h-14 flex items-center justify-between">

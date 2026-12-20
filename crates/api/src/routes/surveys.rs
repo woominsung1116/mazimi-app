@@ -159,7 +159,19 @@ pub async fn manage(
         .execute(&mut *tx)
         .await
         .map_err(db)?;
-    let (id, revision) = if input.action == "end" {
+    let (id, revision) = if input.action == "discard" {
+        sqlx::query_as::<_, (Uuid, i32)>(
+            "UPDATE benefit_surveys SET state='discarded', payload='{}'::jsonb,
+                    revision=revision+1, updated_at=now()
+             WHERE id=$1 AND revision=$2 AND state='draft' RETURNING id,revision",
+        )
+        .bind(input.id)
+        .bind(input.revision)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .ok_or_else(|| invalid("삭제할 초안을 다시 확인해 주세요."))?
+    } else if input.action == "end" {
         sqlx::query_as::<_, (Uuid, i32)>(
             "UPDATE benefit_surveys SET state='ended', revision=revision+1, updated_at=now()
              WHERE id=$1 AND revision=$2 AND state='published' RETURNING id,revision",
@@ -248,7 +260,7 @@ pub async fn manage(
             let (family, version) = if let Some(source) = input.copy_from {
                 sqlx::query_as::<_,(Uuid,i32)>(
                     "SELECT family_id,max(version)+1 FROM benefit_surveys WHERE family_id =
-                       (SELECT family_id FROM benefit_surveys WHERE id=$1 AND state <> 'draft') GROUP BY family_id")
+                       (SELECT family_id FROM benefit_surveys WHERE id=$1 AND state IN ('published','ended')) GROUP BY family_id")
                     .bind(source).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(||invalid("원본 설문을 확인해 주세요."))?
             } else {
                 (Uuid::new_v4(), 1)
@@ -486,7 +498,7 @@ pub async fn list(_admin: AdminUser, State(pool): State<PgPool>) -> Response {
     let items = sqlx::query_scalar::<_, Value>(
         "SELECT jsonb_build_object('id',id,'family',family_id,'version',version,'revision',revision,
           'state',state,'starts',starts,'ends',ends,'surface',surface,'payload',payload)
-         FROM benefit_surveys ORDER BY updated_at DESC, id DESC LIMIT 100")
+         FROM benefit_surveys WHERE state <> 'discarded' ORDER BY updated_at DESC, id DESC LIMIT 100")
         .fetch_all(&pool).await.map_err(db)?;
     Ok(Json(
         json!({"items": items, "interest_enabled": interest_enabled()}),
@@ -529,7 +541,7 @@ pub async fn report(
                 coalesce(options,ARRAY[0,0,0,0]::bigint[]) AS options
          FROM benefit_surveys s CROSS JOIN totals
          CROSS JOIN LATERAL generate_series(0,jsonb_array_length(s.payload->'questions')-1) q
-         LEFT JOIN counts ON counts.question=q WHERE s.id=$1 ORDER BY q",
+         LEFT JOIN counts ON counts.question=q WHERE s.id=$1 AND s.state <> 'discarded' ORDER BY q",
     )
     .bind(id)
     .fetch_all(&pool)

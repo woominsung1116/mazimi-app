@@ -7,6 +7,24 @@ import { checkout, connection, publish, check, Problem, task } from "./repositor
 import { replaceText, generate, applyChanges } from "./changes.mjs";
 import { verify } from "./verify.mjs";
 import { scope } from "./scope.mjs";
+import { teamOrigin } from "../access.mjs";
+
+export async function personalLogin(provider, signal, run = task) {
+  check(provider === "codex" || provider === "claude");
+  try {
+    // Credentials and callbacks stay in the official CLI on this computer.
+    // Neither the board nor this page receives the OAuth URL or any token.
+    await run(provider, provider === "codex" ? ["login"] : ["auth", "login", "--claudeai"], {
+      signal,
+      timeout: 240000,
+      max: 16384,
+      interactiveLogin: true,
+    });
+    return { ok: true };
+  } catch {
+    throw new Problem("로그인을 마치지 못했어요. 이 PC의 공식 앱을 확인한 뒤 다시 시도해 주세요.");
+  }
+}
 
 const random = () => randomBytes(32).toString("base64url");
 const runPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -61,6 +79,17 @@ async function selection(client, data) {
   }
 }
 
+async function sendDesign({ ticket, id, key, nn }, image, signal) {
+  const res = await fetch("https://mazimi-qa.tail874359.ts.net/figma/preview", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    credentials: "omit",
+    redirect: "error",
+    signal: AbortSignal.any([signal, AbortSignal.timeout(12000)]),
+    body: JSON.stringify({ ticket, run: id, key, nn, image }),
+  });
+  return res.ok && (await res.json()).queued === true;
+}
 export function createEditor({
   client = config(),
   port = 8791,
@@ -71,12 +100,15 @@ export function createEditor({
   recheck = verify,
   submit = publish,
   availability,
+  login = personalLogin,
+  sync = sendDesign,
 } = {}) {
   let draft,
     active,
     selected,
     sequence = 0;
   const token = random();
+  const intents = new Map();
   const origin = "http://127.0.0.1:" + port;
   const tools =
     availability ??
@@ -103,6 +135,16 @@ export function createEditor({
     const requestId = ++sequence;
     active = { job: path, controller, request: data.request };
     try {
+      if (path === "/ai-login") {
+        const intent = intents.get(data.intent);
+        intents.delete(data.intent);
+        check(
+          intent && intent.provider === data.provider && Date.now() < intent.expires,
+          "로그인 요청이 만료됐어요. 팀 테스트에서 다시 선택해 주세요.",
+        );
+        await login(intent.provider, signal);
+        return { ok: true };
+      }
       if (path === "/open") {
         const [screen, remote, codex, claude] = await Promise.all([
           capture(client, data),
@@ -111,7 +153,9 @@ export function createEditor({
           tools("claude"),
         ]);
         const nonce = random();
-        selected = { ...screen, nonce };
+        const ticket =
+          typeof data.ticket === "string" && /^[\w-]{43}$/.test(data.ticket) ? data.ticket : null;
+        selected = { ...screen, nonce, ticket };
         draft = null;
         return { screen, nonce, connection: remote, tools: { codex, claude }, team: client.origin };
       }
@@ -147,8 +191,16 @@ export function createEditor({
         signal.throwIfAborted();
         draft.status = result.status;
         draft.steps = result.steps;
-        if (result.status === "passed") draft.proof = random();
+        let design;
+        if (result.status === "passed") {
+          draft.proof = random();
+          if (selected.ticket && result.image) {
+            const sent = await sync(selected, result.image, signal).catch(() => false);
+            design = sent ? "queued" : "unavailable";
+          }
+        }
         return {
+          design,
           status: result.status,
           after: result.image ? dataImage(result.image) : null,
           proof: draft.proof,
@@ -193,6 +245,33 @@ export function createEditor({
       const no = () => reply(403, { error: "이 PC에서 마지미 수정 도구를 먼저 열어 주세요." });
       try {
         if (req.headers.host !== "127.0.0.1:" + port) return no();
+        const bridge = req.url.match(/^\/ai-intent\/(codex|claude)$/);
+        if (bridge) {
+          const source = req.headers.origin;
+          const allowed =
+            teamOrigin(source) ||
+            source === "https://mazimi.168.138.36.235.sslip.io" ||
+            (source === client.origin && /^http:\/\/127\.0\.0\.1:\d+$/.test(source));
+          if (!allowed) return no();
+          res.setHeader("Access-Control-Allow-Origin", source);
+          res.setHeader("Vary", "Origin");
+          res.setHeader("Access-Control-Allow-Methods", "POST");
+          res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+          res.setHeader("Access-Control-Allow-Private-Network", "true");
+          if (req.method === "OPTIONS") return reply(200, {});
+          if (
+            req.method !== "POST" ||
+            req.headers["content-type"] !== "application/json" ||
+            !(Number(req.headers["content-length"]) <= 96)
+          )
+            return no();
+          req.resume();
+          for (const [key, value] of intents) if (value.expires < Date.now()) intents.delete(key);
+          if (intents.size >= 10) return no();
+          const intent = random();
+          intents.set(intent, { provider: bridge[1], expires: Date.now() + 60000 });
+          return reply(200, { intent });
+        }
         if (req.method === "GET" && Object.hasOwn(assets, req.url)) {
           const [file, type] = assets[req.url];
           return reply(200, await readFile(new URL(file, import.meta.url)), type);
@@ -232,6 +311,7 @@ export function createEditor({
     origin,
     link: origin + "/#connect=" + token,
     close() {
+      intents.clear();
       if (active?.job !== "/publish") active?.controller.abort();
       server.close();
     },

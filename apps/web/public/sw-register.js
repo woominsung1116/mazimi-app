@@ -1,6 +1,7 @@
 // Registers the service worker. A file, not an inline script, so the
 // Content-Security-Policy needs no hash or nonce for it (next.config.ts).
 (function () {
+  if (location.hostname === "mazimi-qa.tail874359.ts.net") return;
   if (!("serviceWorker" in navigator)) return;
   function register() {
     navigator.serviceWorker

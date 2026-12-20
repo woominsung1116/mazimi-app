@@ -14,7 +14,7 @@ export function check(value, message = "변경할 화면과 내용을 확인해 
 export function task(
   command,
   args,
-  { cwd = root, timeout = 18000, input = "", max = 3 * 1024 * 1024, signal } = {},
+  { cwd = root, timeout = 18000, input = "", max = 3 * 1024 * 1024, signal, interactiveLogin = false } = {},
 ) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(new Problem("요청이 중지됐어요."));
@@ -31,10 +31,20 @@ export function task(
       if (/^(?:ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN)/.test(k) && command !== "claude") delete env[k];
       if (/^(?:QA_|MAT_ROOT|DATABASE_URL|SUPABASE_|EXPO_TOKEN)/.test(k)) delete env[k];
     }
+    if (interactiveLogin) {
+      for (const key of [
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+      ])
+        delete env[key];
+    }
     if (command === "gh") env.GH_HOST = "github.com";
     const child = spawn(command, args, {
       cwd,
-      stdio: ["pipe", "pipe", "ignore"],
+      stdio: ["pipe", interactiveLogin ? "ignore" : "pipe", "ignore"],
       timeout,
       signal,
       env,
@@ -42,7 +52,7 @@ export function task(
     });
     const chunks = [];
     let bytes = 0;
-    child.stdout.on("data", (data) => {
+    child.stdout?.on("data", (data) => {
       bytes += data.length;
       if (bytes <= max) chunks.push(data);
       else child.kill();

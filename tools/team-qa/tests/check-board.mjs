@@ -19,7 +19,7 @@ try {
     });
     page.setDefaultTimeout(15000);
     page.on("pageerror", (e) => errors.push(e.name));
-    await page.goto(origin + "/");
+    await page.goto(origin + "/team");
     await page.locator("#entry").waitFor();
     await page.goto("about:blank");
     await page.goto(link);
@@ -149,7 +149,7 @@ try {
     initial.status = status;
     job.status = status === "queued" ? "waiting" : "failed";
     job.reason = status === "failed" ? "홈 화면이 열리지 않아요." : "";
-    await preview.goto(origin + "/");
+    await preview.goto(origin + "/team");
     await preview.locator("#summary").waitFor();
     assert(!(await preview.locator("#results").isVisible()));
     assert.equal(await preview.locator("#repeat").isVisible(), status === "failed");

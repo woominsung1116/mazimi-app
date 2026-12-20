@@ -65,7 +65,7 @@ export function invalid(draft: SurveyDraft, publish: boolean) {
   const t = p.interest;
   if (t && (p.questions.length !== 1 || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(t.program_id)
     || ![t.min_days, t.days, t.gap_days].every(Number.isInteger) || t.min_days < 2 || t.min_days > t.days
-    || t.days > 90 || t.gap_days < 1 || t.gap_days > 365)) return "공개 혜택 ID, 관심 기간, 활동 일수와 노출 간격을 확인해 주세요.";
+    || t.days > 90 || t.gap_days < 1 || t.gap_days > 365)) return "관심 혜택, 관심 기간, 활동 일수와 노출 간격을 확인해 주세요.";
   return "";
 }
 export const count = (v: SuppressedCount, unit = "명") => typeof v === "number" ? v.toLocaleString("ko-KR") + unit : `5${unit} 미만`;

@@ -5,10 +5,52 @@
 
 http://:8792 {
 	bind 127.0.0.1
-	request_body {
-		max_size 2KiB
+	@wrong not host mazimi-qa.tail874359.ts.net
+	respond @wrong 404
+	@internal path /internal /internal/*
+	respond @internal 404
+
+	# The team site only exposes the admin pages, their sign-in, and the
+	# same-origin web backend. OAuth providers still call the main API.
+	@admin path /admin /admin/* /login /auth/* /bff/* /_next/* /survey/* /sw-register.js /manifest.json /mazimi-favicon.png /mazimi-app.png /google-signin.png
+	handle @admin {
+		request_body {
+			max_size 1MiB
+		}
+		header {
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			X-Robots-Tag "noindex, nofollow, noarchive"
+			-Server
+		}
+		@page path /admin /admin/* /login /auth/*
+		header @page X-Frame-Options DENY
+		reverse_proxy mazimi-team-web:3000 {
+			header_up Host mazimi-qa.tail874359.ts.net
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto https
+			header_up -X-Mazimi-Bridge
+		}
 	}
-	reverse_proxy mazimi-team-qa:8790 {
-		header_up X-Real-IP {remote_host}
+
+	handle /figma/preview {
+		request_body {
+			max_size 3350000
+		}
+		reverse_proxy mazimi-team-qa:8790 {
+			header_up -X-Mazimi-Bridge
+			header_up X-Real-IP {remote_host}
+		}
+	}
+
+	handle {
+		request_body {
+			max_size 2KiB
+		}
+		reverse_proxy mazimi-team-qa:8790 {
+			header_up -X-Mazimi-Bridge
+			header_up X-Real-IP {remote_host}
+		}
 	}
 }

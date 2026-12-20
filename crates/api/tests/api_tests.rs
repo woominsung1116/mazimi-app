@@ -6605,6 +6605,31 @@ async fn site_oauth_handoff_lands_on_the_next_server_route_and_issues_working_to
     // 307 to Kakao when credentials are configured, 503 otherwise; never 400.
     let site = client.get(start("site")).send().await.unwrap().status();
     assert!(site == 307 || site == 503, "site start returned {site}");
+    let team = client
+        .get(start("team_site"))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    if std::env::var("MAZIMI_TEAM_SITE").as_deref() == Ok("https://mazimi-qa.tail874359.ts.net") {
+        assert!(team == 307 || team == 503);
+        let test_nonce = random();
+        sqlx::query("INSERT INTO oauth_handoffs(state_hash,challenge,client,provider) VALUES($1,$2,'team_site','kakao')")
+            .bind(hash(&test_nonce)).bind("b".repeat(64)).execute(&pool).await.unwrap();
+        let cancelled = client
+            .get(format!(
+                "{base}/api/v1/auth/kakao/callback?state={test_nonce}&error=access_denied"
+            ))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            cancelled.headers()["location"],
+            "https://mazimi-qa.tail874359.ts.net/auth/callback?provider=kakao&error=cancelled"
+        );
+    } else {
+        assert_eq!(team, 400);
+    }
     let nonce = random();
     sqlx::query("INSERT INTO oauth_handoffs(state_hash,challenge,client,provider) VALUES($1,$2,'site','kakao')")
         .bind(hash(&nonce)).bind("a".repeat(64)).execute(&pool).await.unwrap();

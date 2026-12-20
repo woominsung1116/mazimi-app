@@ -6,11 +6,14 @@ import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { accessFor, randomSecret, teamOrigin } from "./access.mjs";
 import { Refused, RunQueue } from "./queue.mjs";
+import { createDesignSync } from "./design-sync.mjs";
 import { interpret } from "./catalog.mjs";
 
 const prefix = fileURLToPath(new URL("./", import.meta.url));
 const assets = {
   "/": ["public/index.html", "text/html; charset=utf-8"],
+  "/team": ["public/index.html", "text/html; charset=utf-8"],
+  "/entry.js": ["public/entry.js", "text/javascript"],
   "/style.css": ["public/style.css", "text/css"],
   "/app.js": ["public/app.js", "text/javascript"],
   "/map.mjs": ["public/map.mjs", "text/javascript"],
@@ -28,13 +31,13 @@ const notFound = () => {
 const badRequest = () => {
   throw new Refused(400, "요청 내용을 확인해 주세요.");
 };
-async function parse(req) {
+async function parse(req, limit = 1536) {
   if (!/^application\/json(?:; *charset=utf-8)?$/i.test(req.headers["content-type"] || "")) badRequest();
   const chunks = [];
   let length = 0;
   for await (const part of req) {
     length += part.length;
-    if (length > 1536) throw new Refused(413, "요청이 너무 길어요.");
+    if (length > limit) throw new Refused(413, "요청이 너무 길어요.");
     chunks.push(part);
   }
   try {
@@ -64,7 +67,7 @@ function thresholds() {
     if (++record.n > max) throw new Refused(429, "잠시 뒤 다시 시도해 주세요.");
   };
 }
-export function createService({ origin: primary, funnel, secret, root, web, revision, runner }) {
+export function createService({ origin: primary, funnel, secret, root, web, revision, runner, bridge }) {
   const main = accessFor(secret, primary);
   const sites = new Map([[main.host, main]]);
   if (funnel) {
@@ -83,6 +86,7 @@ export function createService({ origin: primary, funnel, secret, root, web, revi
       for (const notify of listeners) notify();
     },
   });
+  const design = createDesignSync({ root, queue, bridge });
   const server = http.createServer(
     { maxHeaderSize: 8192, requestTimeout: 10000, headersTimeout: 9000 },
     async (req, res) => {
@@ -95,11 +99,10 @@ export function createService({ origin: primary, funnel, secret, root, web, revi
       res.setHeader("X-Frame-Options", "DENY");
       res.setHeader(
         "Content-Security-Policy",
-        "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+        "default-src 'none'; script-src 'self'; connect-src 'self' http://127.0.0.1:8791; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
       );
       try {
         const get = req.method === "GET";
-        if (!get && req.method !== "POST") throw new Refused(405, "허용하지 않는 요청입니다.");
         // Each hostname has its own invitation and cookies. Both read the same queue.
         const auth = sites.get(req.headers.host);
         if (!auth || !req.url?.startsWith("/") || req.url.startsWith("//") || req.url.length > 190) deny();
@@ -107,6 +110,37 @@ export function createService({ origin: primary, funnel, secret, root, web, revi
         const url = new URL(req.url, origin),
           p = url.pathname;
         if (url.origin !== origin) deny();
+        const channel = p.match(/^\/(internal\/)?figma\/(status|ticket|campaign|next|ack|failed|preview)$/);
+        if (channel) {
+          if (!design.enabled || origin !== "https://mazimi-qa.tail874359.ts.net" || url.search) notFound();
+          const [, inside, action] = channel;
+          if (inside) {
+            if (req.method !== "POST" || req.headers.origin !== origin || !req.headers["x-mazimi-bridge"])
+              notFound();
+            return reply(
+              res,
+              200,
+              design.internal(action, await parse(req, 24000), req.headers["x-mazimi-bridge"]),
+            );
+          }
+          if (action !== "preview") notFound();
+          if (req.method !== "POST" || req.headers.cookie || req.headers.authorization) deny();
+          const peer = createHash("sha256")
+            .update(req.headers["x-real-ip"] || req.socket.remoteAddress || "local")
+            .digest("hex");
+          limited("figma-preview:" + peer, 18);
+          const data = await parse(req, 3350000);
+          return reply(res, 200, design.external(action, data));
+        }
+        if (!get && req.method !== "POST") throw new Refused(405, "허용하지 않는 요청입니다.");
+        if (get && p === "/" && design.enabled && origin === "https://mazimi-qa.tail874359.ts.net") {
+          return reply(
+            res,
+            200,
+            await readFile(join(prefix, "public/entry.html")),
+            "text/html; charset=utf-8",
+          );
+        }
         if (get && Object.hasOwn(assets, p)) {
           const [file, type] = assets[p];
           return reply(res, 200, await readFile(join(prefix, file)), type);
@@ -215,6 +249,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     origin,
     funnel: process.env.QA_FUNNEL_ORIGIN,
     secret: readFileSync(key, "utf8").trim(),
+    bridge: process.env.QA_BRIDGE_FILE
+      ? readFileSync(process.env.QA_BRIDGE_FILE, "utf8").trim()
+      : undefined,
     revision: process.env.QA_REVISION || "local",
   });
   if (!process.env.QA_ENTRY_FILE)

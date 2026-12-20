@@ -1,6 +1,6 @@
-import { interpret, ids, roles } from "/catalog.mjs";
+import { interpret, ids, roles } from "./catalog.mjs";
 import { setupMap } from "./map.mjs";
-import { imageURL } from "./flow.mjs";
+import { adminBase, imageURL } from "./flow.mjs";
 const $ = (id) => document.getElementById(id);
 const set = (id, txt) => {
   $(id).textContent = txt;
@@ -54,7 +54,11 @@ let pinned = false,
   historyValue = "",
   frames = [];
 const flow = setupMap(pick, renderPosition);
-let teamKey = location.hash.slice(1);
+const embedded = !!adminBase;
+document.body.classList.toggle("embedded", embedded);
+for (const link of document.querySelectorAll(".adminLink"))
+  link.hidden = embedded || location.hostname !== "mazimi-qa.tail874359.ts.net";
+let teamKey = embedded ? "" : location.hash.slice(1);
 if (location.hash || location.search) history.replaceState(null, "", location.pathname);
 async function request(path, body, signal) {
   const options = { credentials: "same-origin", cache: "no-store", signal };
@@ -64,7 +68,8 @@ async function request(path, body, signal) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-  const r = await fetch(path, options);
+  if (embedded) options.headers = { ...options.headers, "x-mazimi-csrf": "1" };
+  const r = await fetch(adminBase + path, options);
   let data;
   try {
     data = await r.json();
@@ -79,6 +84,7 @@ function message(text = "") {
   set("note", text);
 }
 function locked() {
+  if (embedded && window.parent !== window) window.parent.postMessage("mazimi-qa-session", location.origin);
   for (const id of ["enlarged", "modify", "wideMap"]) if ($(id).open) $(id).close();
   hidden("share");
   hidden("historyControl");
@@ -228,7 +234,8 @@ $("follow").onclick = () => {
   renderFrames();
 };
 
-// A deep link passes only this test step and the optional request.
+// An admin may also pass a short-lived grant to return a rechecked
+// screenshot for this step. No invitation, session or Figma key leaves here.
 // The local tool requires a separately paired browser and explicit confirmation.
 let editTarget;
 $("edit").onclick = () => {
@@ -242,9 +249,38 @@ $("edit").onclick = () => {
   $("continue").href = "http://127.0.0.1:8791/#" + new URLSearchParams(editTarget);
   $("modify").showModal();
   $("idea").focus();
+  if (embedded) {
+    const target = editTarget;
+    const link = $("continue");
+    link.removeAttribute("href");
+    link.setAttribute("aria-disabled", "true");
+    void request(
+      "/figma/ticket",
+      { run: target.run, key: target.key, nn: target.frame },
+      AbortSignal.timeout(4000),
+    )
+      .then(({ ticket }) => {
+        if (editTarget !== target || !ticket) return;
+        target.ticket = ticket;
+        set("editNote", "검사를 통과한 수정 전후 화면은 피그마에도 반영돼요.");
+      })
+      .catch(() => {
+        if (editTarget === target)
+          set("editNote", "피그마 연결을 확인하지 못했어요. 이 PC에서 수정은 계속할 수 있어요.");
+      })
+      .finally(() => {
+        if (editTarget !== target) return;
+        link.href = "http://127.0.0.1:8791/#" + new URLSearchParams(target);
+        link.removeAttribute("aria-disabled");
+      });
+  }
 };
 $("dismiss").onclick = () => $("modify").close();
 $("continue").onclick = (e) => {
+  if ($("continue").hasAttribute("aria-disabled")) {
+    e.preventDefault();
+    return;
+  }
   const text = $("idea").value.trim();
   if (!editTarget || /https?:\/\/|비밀번호|주민번호|개인키|계좌번호|[A-Za-z0-9_-]{42,}/i.test(text)) {
     e.preventDefault();
@@ -413,8 +449,14 @@ async function refresh(snapshot) {
   hidden("board", false);
 }
 function enableShare(code) {
-  // Only visitors who arrived with the invitation can copy it. No persistent storage.
-  const link = location.origin + "/#" + code;
+  // The admin shares a plain sign-in URL. Only an invited tab can
+  // re-share the original invitation. Neither is kept in local storage.
+  const link = code ? location.origin + "/#" + code : "https://mazimi-qa.tail874359.ts.net/";
+  if (embedded) {
+    $("share").setAttribute("aria-label", "관리자 로그인 링크 복사");
+    $("share").title = "관리자 로그인 링크 복사";
+    set("copied", "관리자 로그인 링크를 복사했어요");
+  }
   hidden("share", false);
   let notice;
   $("share").onclick = async () => {
@@ -424,11 +466,13 @@ function enableShare(code) {
       clearTimeout(notice);
       notice = setTimeout(() => hidden("copied"), 2200);
     } catch {
-      window.prompt("팀원에게 보낼 링크를 복사해 주세요.", link);
+      if (link) window.prompt("링크를 복사해 주세요.", link);
+      else message("초대 링크를 확인하지 못했어요.");
     }
   };
 }
 async function main() {
+  if (embedded) enableShare();
   if (teamKey) {
     try {
       await request("/session", { code: teamKey });
@@ -473,4 +517,40 @@ document.addEventListener("visibilitychange", () => watch?.abort());
 window.addEventListener("hashchange", () => {
   if (/^#[\w-]{43}$/.test(location.hash)) location.reload();
 });
+async function personalLogin(provider) {
+  $("options").open = false;
+  const label = provider === "codex" ? "ChatGPT" : "Claude";
+  const popup = window.open("about:blank", "_blank");
+  if (!popup) {
+    message("로그인 창을 열 수 있도록 팝업을 허용해 주세요.");
+    return;
+  }
+  popup.opener = null;
+  popup.document.title = label + " 로그인";
+  popup.document.body.textContent = "로그인 창을 열고 있어요…";
+  try {
+    const r = await fetch("http://127.0.0.1:8791/ai-intent/" + provider, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider }),
+      credentials: "omit",
+      redirect: "error",
+      cache: "no-store",
+      signal: AbortSignal.timeout(8500),
+    });
+    const { intent } = await r.json();
+    if (!r.ok || !/^[\w-]{43}$/.test(intent)) throw new Error("unavailable");
+    popup.location.replace("http://127.0.0.1:8791/#" + new URLSearchParams({ login: provider, intent }));
+    message();
+  } catch {
+    popup.location.replace(
+      provider === "codex" ? "https://chatgpt.com/auth/login" : "https://claude.ai/login",
+    );
+    message(
+      "웹 로그인 화면을 열었어요. 앱 수정에 연결하려면 이 PC에서 마지미 수정 도구를 켜고 다시 눌러 주세요.",
+    );
+  }
+}
+$("loginChatGPT").onclick = () => personalLogin("codex");
+$("loginClaude").onclick = () => personalLogin("claude");
 main();

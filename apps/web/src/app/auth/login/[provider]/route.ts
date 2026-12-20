@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { apiPublicBase, isProvider, noStore, redirectTo, safeReturnPath, setOAuthCookie } from "@/lib/server/session";
 
+import { isTeamHost } from "@/lib/server/team";
+
 export const dynamic = "force-dynamic";
 
 /**
@@ -18,7 +20,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const challenge = createHash("sha256").update(verifier).digest("hex");
   const returnTo = safeReturnPath(request.nextUrl.searchParams.get("callbackUrl"));
   const start = new URL(`${apiPublicBase()}/api/v1/auth/${provider}/start`);
-  start.searchParams.set("client", "site");
+  const team = isTeamHost(request);
+  if (team && !/^\/admin(?:[/?#]|$)/.test(returnTo)) return redirectTo("/admin");
+  start.searchParams.set("client", team ? "team_site" : "site");
   start.searchParams.set("challenge", challenge);
   const response = NextResponse.redirect(start);
   setOAuthCookie(response, JSON.stringify({ v: verifier, p: provider, r: returnTo }));

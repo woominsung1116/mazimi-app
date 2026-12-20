@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, Suspense } from "react";
 import { safeReturnPath } from "@/lib/returnPath";
@@ -26,12 +27,31 @@ function LoginContent() {
     }
   }, [session.status, router, callbackUrl]);
 
-  if (session.status === "loading") {
+  if (session.status === "loading" || session.status === "authenticated") {
     return (
       <div className="flex min-h-screen items-center justify-center bg-gray-50">
         <div className="h-8 w-8 animate-spin rounded-full border-2 border-teal-600 border-t-transparent" />
       </div>
     );
+  }
+
+  if (/^\/admin(?:[/?#]|$)/.test(callbackUrl)) {
+    return <main className="flex min-h-dvh items-center justify-center bg-white p-6">
+      <section className="w-full max-w-[344px] pb-10 text-center" aria-labelledby="admin-login">
+        <Image src="/mazimi-favicon.png" width={64} height={64} className="mx-auto mb-5 rounded-2xl" unoptimized alt="" />
+        <h1 id="admin-login" className="text-[27px] font-bold tracking-tight text-gray-900">마지미 관리자</h1>
+        <p className="mt-2 mb-8 text-sm text-gray-500">관리자 계정으로 로그인해 주세요.</p>
+        {error && <p role="alert" className="mb-4 rounded-xl bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+        <a href={`/auth/login/kakao?callbackUrl=${encodeURIComponent(callbackUrl)}`}
+          className="flex min-h-14 items-center justify-center gap-2.5 rounded-2xl bg-[#FEE500] text-[15px] font-semibold text-[#251b16] hover:bg-[#f3db00]">
+          <KakaoLoginIcon />카카오로 로그인
+        </a>
+        <a href={`/auth/login/google?callbackUrl=${encodeURIComponent(callbackUrl)}`}
+          className="mt-3 flex min-h-14 items-center justify-center gap-2 rounded-2xl border border-gray-200 bg-white text-[15px] font-semibold text-gray-900 hover:bg-gray-50">
+          <Image src="/google-signin.png" alt="" width={30} height={30} unoptimized />Google로 로그인
+        </a>
+      </section>
+    </main>;
   }
 
   return (

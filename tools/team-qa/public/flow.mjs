@@ -29,7 +29,9 @@ const shortTitles = {
 };
 export const card = { width: 116, height: 250 };
 export const frameKey = (key, nn) => key + "-" + nn;
-export const imageURL = (run, key, nn) => "/screens/" + run + "/" + key + "/" + nn + ".png";
+export const adminBase =
+  typeof location !== "undefined" && location.pathname === "/bff/team/board" ? "/bff/team" : "";
+export const imageURL = (run, key, nn) => adminBase + "/screens/" + run + "/" + key + "/" + nn + ".png";
 
 function series(run) {
   let index = 0;

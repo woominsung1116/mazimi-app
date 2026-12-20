@@ -1,0 +1,18 @@
+# Opt-in on the host that already runs the team QA board. Only the web
+# backend sees the invitation and the admin bridge. Neither is a build arg.
+services:
+  web:
+    networks:
+      default: {}
+      board:
+        aliases: [mazimi-team-web]
+    volumes:
+      - team-web:/run/mazimi-team:ro
+networks:
+  board:
+    external: true
+    name: mazimi-qa-private
+volumes:
+  team-web:
+    external: true
+    name: mazimi-admin-web

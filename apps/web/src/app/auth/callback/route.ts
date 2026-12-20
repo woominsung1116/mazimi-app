@@ -10,6 +10,8 @@ import {
   setSessionCookies,
 } from "@/lib/server/session";
 
+import { isTeamHost } from "@/lib/server/team";
+
 export const dynamic = "force-dynamic";
 
 interface PendingLogin { v: string; p: string; r: string }
@@ -41,6 +43,7 @@ export async function GET(request: NextRequest) {
   const code = query.get("code");
   const fail = (reason: string) => {
     const target = new URLSearchParams({ error: reason });
+    if (isTeamHost(request)) target.set("callbackUrl", "/admin");
     if (pending && pending.r !== "/dashboard") target.set("callbackUrl", safeReturnPath(pending.r));
     const response = redirectTo(`/login?${target}`);
     clearOAuthCookie(response);
@@ -62,7 +65,7 @@ export async function GET(request: NextRequest) {
   if (!isTokenPair(issued)) return fail("failed");
 
   const isNew = (issued as { is_new?: unknown }).is_new === true;
-  const response = redirectTo(isNew ? "/onboarding" : safeReturnPath(pending.r));
+  const response = redirectTo(isNew && !isTeamHost(request) ? "/onboarding" : safeReturnPath(pending.r));
   setSessionCookies(response, issued.token, issued.refresh_token);
   clearOAuthCookie(response);
   return response;

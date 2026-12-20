@@ -1,6 +1,6 @@
 {
-  "name": "웰로 - 청년 정책·장학금 추천",
-  "short_name": "웰로",
+  "name": "마지미 - 청년 정책·장학금 추천",
+  "short_name": "마지미",
   "description": "부산·대구 청년을 위한 맞춤 정책·장학금 추천 플랫폼",
   "start_url": "/",
   "display": "standalone",
@@ -11,19 +11,17 @@
   "scope": "/",
   "icons": [
     {
-      "src": "/icons/icon-192x192.png",
-      "sizes": "192x192",
+      "src": "/mazimi-app.png",
+      "sizes": "1024x1024",
       "type": "image/png",
-      "purpose": "any maskable"
-    },
-    {
-      "src": "/icons/icon-512x512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ],
-  "categories": ["finance", "education", "government"],
+  "categories": [
+    "finance",
+    "education",
+    "government"
+  ],
   "shortcuts": [
     {
       "name": "추천 보기",

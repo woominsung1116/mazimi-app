@@ -1138,7 +1138,8 @@ export interface AdminSurvey extends SurveyDraft {
 }
 export type SurveyChange =
   | (SurveyDraft & { action: "draft" | "publish"; id?: string; revision?: number; copy_from?: string })
-  | { action: "end"; id: string; revision: number };
+  | { action: "end"; id: string; revision: number }
+  | { action: "discard"; id: string; revision: number };
 export interface SurveyReport {
   seen: SuppressedCount;
   started: SuppressedCount;
@@ -1149,7 +1150,7 @@ export interface SurveyReport {
 export const adminApi = {
   surveys: () => authRequest<{ items: AdminSurvey[]; interest_enabled: boolean }>("/api/v1/admin/surveys", { cache: "no-store" }),
   changeSurvey: (change: SurveyChange) =>
-    authRequest<{ id: string; revision: number }>("/api/v1/admin/surveys", { method: "POST", body: JSON.stringify(change) }),
+    authRequest<{ id: string; revision: number; figma?: "queued" | "unavailable" | "off" }>("/api/v1/admin/surveys", { method: "POST", body: JSON.stringify(change) }),
   surveyReport: (id: string) =>
     authRequest<SurveyReport>(`/api/v1/admin/surveys/${encodeURIComponent(id)}/report`, { cache: "no-store" }),
   listApplicationResources: (id: string) => authRequest<ApplicationResourceReviewList>(`/api/v1/admin/programs/${id}/application-resources`),

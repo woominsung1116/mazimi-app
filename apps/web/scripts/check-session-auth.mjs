@@ -68,7 +68,8 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(15000);
     await page.goto(`${base}/login?callbackUrl=${encodeURIComponent(returnTo)}`);
-    await page.getByRole("link", { name: /카카오 1-Tap 로그인/ }).click();
+    const login = returnTo.startsWith("/admin") ? "카카오로 로그인" : "카카오 1-Tap 로그인";
+    await page.getByRole("link", { name: login, exact: true }).click();
     await page.waitForURL(`${base}${returnTo}`);
     return { context, page, seen };
   }

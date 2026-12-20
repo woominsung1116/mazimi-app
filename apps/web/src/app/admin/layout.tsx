@@ -3,10 +3,13 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import { signOut } from "@/lib/api";
 import { loadSession } from "@/lib/session";
 
 const navItems = [
   { href: "/admin", label: "대시보드" },
+  { href: "/admin/campaigns", label: "배너·퀵 팝업" },
+  { href: "/admin/tests", label: "앱 테스트" },
   { href: "/admin/programs", label: "프로그램 관리" },
   { href: "/admin/sources", label: "출처 검토" },
   { href: "/admin/ai-extraction", label: "AI 추출 검토" },
@@ -32,6 +35,7 @@ export default function AdminLayout({
 }) {
   const pathname = usePathname();
   const router = useRouter();
+  const tests = pathname === "/admin/tests";
   const [retry, setRetry] = useState(0);
   const [focusCheck, setFocusCheck] = useState(0);
   const [checked, setChecked] = useState<{ pathname: string; retry: number; state: AuthState } | null>(null);
@@ -54,6 +58,11 @@ export default function AdminLayout({
     });
     return () => controller.abort();
   }, [pathname, retry, focusCheck]);
+
+  function logout() {
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+    void signOut().finally(() => window.location.assign("/"));
+  }
 
   // ── Loading state ──
   if (authState === "loading") {
@@ -109,10 +118,10 @@ export default function AdminLayout({
             관리자 권한이 필요합니다. 관리자 계정으로 로그인하세요.
           </p>
           <button
-            onClick={() => router.push("/")}
+            onClick={logout}
             className="w-full px-4 py-2.5 bg-gray-600 text-white text-sm font-medium rounded-lg hover:bg-gray-700 transition-colors"
           >
-            홈으로 돌아가기
+            로그아웃
           </button>
         </div>
       </div>
@@ -122,25 +131,26 @@ export default function AdminLayout({
   // ── Authenticated admin: render the admin layout ──
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col">
-      <header className="bg-white border-b border-gray-200 px-4 py-3 flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <Link href="/" className="text-gray-400 hover:text-gray-600 text-sm">
-            ← 앱으로
-          </Link>
-          <span className="text-gray-300">|</span>
-          <span className="text-base font-bold text-gray-900">관리자</span>
+      <header className="h-14 bg-white border-b border-gray-100 px-4 md:px-6 flex items-center justify-between gap-2">
+        <Link href="/admin" className="text-base font-bold tracking-tight whitespace-nowrap text-gray-900">
+          <span className="text-emerald-700">마지미</span> 관리자
+        </Link>
+        <select aria-label="관리자 메뉴" className="md:hidden text-sm font-medium text-gray-800 bg-gray-50 rounded-xl py-2 px-2 min-w-0 max-w-[44%]"
+          value={navItems.slice(1).find(item=>pathname.startsWith(item.href))?.href ?? "/admin"}
+          onChange={e=>router.push(e.target.value)}>
+          {navItems.map(item=><option key={item.href} value={item.href}>{item.label}</option>)}
+        </select>
+        <div className="flex items-center gap-4 text-sm whitespace-nowrap text-gray-600">
+          {/* The team host serves a separate application at the root. */}
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+          <a href="/" className="hidden md:block hover:text-gray-900">홈으로</a>
+          <button type="button" className="text-xs md:text-sm hover:text-gray-900" onClick={logout}>로그아웃</button>
         </div>
-        <span className="text-xs text-gray-400 bg-gray-100 px-2 py-1 rounded-full">
-          Admin
-        </span>
       </header>
 
       <div className="flex flex-1">
         {/* Desktop sidebar */}
-        <nav className="w-52 bg-white border-r border-gray-200 p-4 hidden md:block shrink-0">
-          <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-3 px-3">
-            메뉴
-          </p>
+        <nav className="w-48 bg-white border-r border-gray-100 p-3 hidden md:block shrink-0">
           <ul className="space-y-1">
             {navItems.map((item) => {
               const isActive =
@@ -150,10 +160,11 @@ export default function AdminLayout({
               return (
                 <li key={item.href}>
                   <Link
+                    aria-current={isActive ? "page" : undefined}
                     href={item.href}
-                    className={`block px-3 py-2 rounded-lg text-sm font-medium transition-colors ${
+                    className={`block px-3 py-2.5 rounded-xl text-sm font-medium transition-colors ${
                       isActive
-                        ? "bg-teal-50 text-teal-700"
+                        ? "bg-emerald-50 text-emerald-800"
                         : "text-gray-600 hover:bg-gray-100"
                     }`}
                   >
@@ -165,28 +176,7 @@ export default function AdminLayout({
           </ul>
         </nav>
 
-        {/* Mobile bottom nav */}
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 flex z-10">
-          {navItems.map((item) => {
-            const isActive =
-              item.href === "/admin"
-                ? pathname === "/admin"
-                : pathname.startsWith(item.href);
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`flex-1 py-3 text-center text-xs font-medium transition-colors ${
-                  isActive ? "text-teal-700" : "text-gray-500"
-                }`}
-              >
-                {item.label}
-              </Link>
-            );
-          })}
-        </nav>
-
-        <main className="flex-1 p-4 md:p-6 pb-20 md:pb-6 min-w-0">
+        <main className={tests ? "min-w-0 flex-1 bg-white" : "flex-1 p-4 md:p-6 min-w-0"}>
           {children}
         </main>
       </div>
