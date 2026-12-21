@@ -207,6 +207,66 @@ async fn the_sorts_break_ties_by_usefulness() {
         sorted("benefit_desc").await,
         sorted("deadline_asc").await,
     );
+    // The page window and the final row lookup must agree on order. A
+    // page past the end still reports the total, as does a two-row page.
+    for (sort, expected) in [
+        ("deadline", &seen.0),
+        ("benefit_desc", &seen.1),
+        ("deadline_asc", &seen.2),
+    ] {
+        let mut names = Vec::new();
+        for page in ["1", "2", "3"] {
+            let result: Value = Client::new()
+                .get(format!("{base}/api/v1/programs"))
+                .query(&[
+                    ("q", token.as_str()),
+                    ("sort", sort),
+                    ("per_page", "2"),
+                    ("page", page),
+                ])
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            assert_eq!(result["total"], 4);
+            assert_eq!(result["has_next"], page == "1");
+            let items = result["items"].as_array().unwrap();
+            assert_eq!(items.len(), if page == "3" { 0 } else { 2 });
+            for item in items {
+                names.push(
+                    item["title"]
+                        .as_str()
+                        .unwrap()
+                        .rsplit(' ')
+                        .next()
+                        .unwrap()
+                        .to_owned(),
+                );
+            }
+        }
+        assert_eq!(&names, expected, "{sort}");
+    }
+    let empty: Value = Client::new()
+        .get(format!("{base}/api/v1/programs"))
+        .query(&[
+            ("q", format!("{token}-missing")),
+            ("sort", "relevance".to_string()),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(empty["total"], 0);
+    assert_eq!(empty["items"], json!([]));
+    assert_eq!(empty["has_next"], false);
     sqlx::query("DELETE FROM programs WHERE source_id LIKE $1 || '-%'")
         .bind(&tag)
         .execute(&pool)

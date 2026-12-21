@@ -237,13 +237,15 @@ pub async fn prune(
 }
 
 // A later URL discovery is insufficient. Require the same ID on the same
-// source's most recent successful run, also marked unchanged. Workers usually
+// source's most recent successful fetch, also marked unchanged. Replaying
+// stored data neither proves a fresh observation nor replaces one. Workers usually
 // omit program_id for unchanged records, so compare it null-safely. Changed,
 // failed and quarantined observations retain their normal audit window.
 const REPEATED_UNCHANGED: &str = "WITH latest AS MATERIALIZED (
         SELECT DISTINCT ON (source_name) source_name, id
         FROM ingestion_runs
-        WHERE status='success' AND finished_at > now()-make_interval(days => $1)
+        WHERE run_kind='ingestion' AND status='success'
+          AND finished_at > now()-make_interval(days => $1)
           AND finished_at<=now()
         ORDER BY source_name,finished_at DESC,id DESC
     ), copies AS MATERIALIZED (
@@ -253,7 +255,8 @@ const REPEATED_UNCHANGED: &str = "WITH latest AS MATERIALIZED (
         JOIN latest l ON l.source_name=r.source_name AND l.id<>r.id
         JOIN ingestion_items n ON n.run_id=l.id AND n.source_id=i.source_id
                               AND n.program_id IS NOT DISTINCT FROM i.program_id
-        WHERE r.status='success' AND r.finished_at < now()-make_interval(days => $1)
+        WHERE r.run_kind='ingestion' AND r.status='success'
+          AND r.finished_at < now()-make_interval(days => $1)
           AND r.started_at>=now()-make_interval(days => $2)
           AND i.created_at < now()-make_interval(days => $1)
           AND i.status='unchanged' AND i.error_message IS NULL
@@ -1570,6 +1573,27 @@ mod tests {
             ).bind(run).bind(age).execute(&pool).await.unwrap();
             runs.push(run);
         }
+        // A later replay is deliberately partial. It must neither block
+        // cleanup of same1/same2 nor prove that absent was fetched again.
+        // A replay's own audit rows keep the ordinary retention window.
+        for days in [10_i32, 0] {
+            let replay:Uuid = sqlx::query_scalar(
+                "INSERT INTO ingestion_runs(source_name,status,run_kind,started_at,finished_at)
+                 VALUES ($1,'success','renormalization',now()-make_interval(days=>$2)-interval '1 hour',now()-make_interval(days=>$2))
+                 RETURNING id"
+            ).bind(&key).bind(days).fetch_one(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO ingestion_items(run_id,source_id,status,created_at)
+                 VALUES ($1,CASE WHEN $2=0 THEN 'absent' ELSE 'same1' END,
+                    'unchanged',now()-make_interval(days=>$2))",
+            )
+            .bind(replay)
+            .bind(days)
+            .execute(&pool)
+            .await
+            .unwrap();
+            runs.push(replay);
+        }
         let rows = || {
             sqlx::query_as::<_,(Uuid,String)>(
             "SELECT run_id,source_id FROM ingestion_items WHERE run_id=ANY($1) ORDER BY run_id,source_id"
@@ -1612,7 +1636,7 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(summaries, 4);
+        assert_eq!(summaries, 6);
         sqlx::query("DELETE FROM ingestion_runs WHERE source_name=$1")
             .bind(&key)
             .execute(&pool)
