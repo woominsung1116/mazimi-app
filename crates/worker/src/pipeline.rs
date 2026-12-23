@@ -130,11 +130,15 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // v5 (local_welfare) keeps the 시·군·구 named by sggNm as districts;
         // applied through the full replay (renormalize-snapshots), which also
         // runs the welfare ↔ 보조금24 duplicate check on every stored row.
-        "national_welfare" => 3,
+        // v4 (national_welfare) changes only program_type and
+        // benefit_category: a scholarship or tuition award is a scholarship,
+        // read as for 보조금24 ([`offers_award`]).
+        "national_welfare" => 4,
         // v6 (local_welfare): a record with no sggNm is registered for the
         // whole sido: collected and sido-wide (an empty district list), not
         // "districts not collected".
-        "local_welfare" => 6,
+        // v7 (local_welfare): the same award reading as national_welfare v4.
+        "local_welfare" => 7,
         _ => 1,
     }
 }
@@ -7395,6 +7399,38 @@ mod normalization_golden_tests {
         );
     }
 
+    /// 복지로 rows state an award as 보조금24 rows do: in the name or in what
+    /// is offered, never in who is excluded.
+    #[test]
+    fn a_welfare_award_is_a_scholarship() {
+        for (name, offer, expected) in [
+            (
+                "국가장학금(Ⅰ, Ⅱ유형)",
+                "대학 등록금을 차등 지원합니다.",
+                "scholarship",
+            ),
+            (
+                "다자녀가정 지원사업",
+                "다자녀 가정의 학자금 지원을 통한 생활 안정",
+                "scholarship",
+            ),
+            (
+                "대학생 학자금 대출이자 지원",
+                "학자금 지원",
+                "financial_product",
+            ),
+            ("생활비 지원", "등록금 지원 대상자 제외", "welfare"),
+            ("교육비 지원", "학용품 구입비 지급", "welfare"),
+        ] {
+            for source in ["national_welfare", "local_welfare"] {
+                let raw = serde_json::json!({"servNm": name, "servDgst": offer});
+                let norm = normalize(source, "award-test", &raw, &HashSet::new());
+                assert_eq!(norm.program_type, expected, "{source} {name}");
+                assert_eq!(norm.benefit_category.as_deref(), Some(expected));
+            }
+        }
+    }
+
     #[test]
     fn official_sources_reach_the_correct_browsing_tabs() {
         for source in [
@@ -8314,6 +8350,32 @@ pub(crate) fn is_financial_support_title(title: &str) -> bool {
     .any(|word| title.contains(word))
 }
 
+/// Whether `text` (no whitespace) names a scholarship or tuition award.
+fn names_award(text: &str) -> bool {
+    [
+        "장학금",
+        "장학생",
+        "장학사업",
+        "장학지원",
+        "등록금지원",
+        "학자금지원",
+    ]
+    .iter()
+    .any(|word| text.contains(word))
+}
+
+/// Whether a programme gives a scholarship or tuition award, by its name or
+/// by what its summary offers. A summary that excludes someone may name an
+/// award only to say who cannot apply.
+pub(crate) fn offers_award(title: &str, summary: &str) -> bool {
+    let compact = |s: &str| s.split_whitespace().collect::<String>();
+    let summary = compact(summary);
+    let excluded = ["제외", "중복", "불가", "미수혜", "미지급"]
+        .iter()
+        .any(|word| summary.contains(word));
+    names_award(&compact(title)) || (!excluded && names_award(&summary))
+}
+
 /// The audience can mention excluded scholarship recipients or a previous
 /// student loan. Look for evidence in what the agency actually offers.
 fn infer_gov_program_type(p: &serde_json::Value) -> String {
@@ -8323,28 +8385,11 @@ fn infer_gov_program_type(p: &serde_json::Value) -> String {
     let theme = field("서비스분야");
     let combined = format!("{} {}", field("지원대상"), theme);
     let compact = |s: &str| s.split_whitespace().collect::<String>();
-    let award = |s: &str| {
-        [
-            "장학금",
-            "장학생",
-            "장학사업",
-            "장학지원",
-            "등록금지원",
-            "학자금지원",
-        ]
-        .iter()
-        .any(|word| s.contains(word))
-    };
-    let summary = compact(field("서비스목적요약"));
-    let excluded = ["제외", "중복", "불가", "미수혜", "미지급"]
-        .iter()
-        .any(|word| summary.contains(word));
     // Some agencies also use 현금(장학금) for course vouchers, trips
     // and moving bonuses. Require evidence of an award in the offer.
-    let direct_award = award(&compact(title))
-        || (!excluded && award(&summary))
+    let direct_award = offers_award(title, field("서비스목적요약"))
         || (support.contains("현금(장학금)")
-            && (award(&compact(theme)) || compact(title).contains("학업장려")));
+            && (names_award(&compact(theme)) || compact(title).contains("학업장려")));
     if is_financial_support_title(title)
         || (support.contains("현금(융자)") && title.contains("대부"))
     {

@@ -248,7 +248,7 @@
     "name": "national_welfare",
     "source_name": "national_welfare",
     "source_id": "NW-1",
-    "normalizer_version": 3,
+    "normalizer_version": 4,
     "raw": {
       "servNm": "청년 월세 지원",
       "servDgst": "청년의 월세 부담을 낮춥니다.",
@@ -281,7 +281,7 @@
     "name": "local_welfare_region_code",
     "source_name": "local_welfare",
     "source_id": "LW-1",
-    "normalizer_version": 6,
+    "normalizer_version": 7,
     "raw": {
       "servNm": "부산 청년 자격시험 응시료 지원",
       "servDgst": "미취업 청년의 시험 응시료를 지원합니다.",

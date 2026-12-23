@@ -20,7 +20,7 @@ pub struct TypeChanges {
     ids: Vec<Uuid>,
 }
 
-/// Only the two reviewed classification upgrades are supported. Stream the
+/// Only the reviewed classification upgrades are supported. Stream the
 /// few fields read by the production classifier; full payloads (including
 /// detail documents) are fetched by the normal replay only for changed rows.
 async fn select(conn: &mut PgConnection, source: &str, limit: usize) -> Result<TypeChanges> {
@@ -32,6 +32,8 @@ async fn select(conn: &mut PgConnection, source: &str, limit: usize) -> Result<T
     let first = match (source, version) {
         ("gov_benefits", 12) => 10,
         ("scholarship", 9) => 8,
+        ("national_welfare", 4) => 3,
+        ("local_welfare", 7) => 6,
         _ => bail!("no reviewed type upgrade for this source and version"),
     };
     let sql = format!(
@@ -40,6 +42,8 @@ async fn select(conn: &mut PgConnection, source: &str, limit: usize) -> Result<T
                 '서비스명',s.raw_payload->'서비스명','지원유형',s.raw_payload->'지원유형',
                 '지원대상',s.raw_payload->'지원대상','서비스분야',s.raw_payload->'서비스분야',
                 '서비스목적요약',s.raw_payload->'서비스목적요약')
+                WHEN s.source_name IN ('national_welfare','local_welfare')
+                THEN s.raw_payload - 'detail'
             ELSE jsonb_build_object('상품명',s.raw_payload->'상품명','상품구분',s.raw_payload->'상품구분')
             END
          FROM source_snapshots s JOIN current_programs p
@@ -56,10 +60,11 @@ async fn select(conn: &mut PgConnection, source: &str, limit: usize) -> Result<T
         .fetch(conn);
     let mut result = TypeChanges::default();
     while let Some((id, old, category, payload)) = rows.try_next().await? {
-        let new = if source == "gov_benefits" {
-            infer_gov_program_type(&payload)
-        } else {
-            scholarship_program_type(&payload).to_owned()
+        let new = match source {
+            "gov_benefits" => infer_gov_program_type(&payload),
+            "national_welfare" => crate::sources::national_welfare::national_welfare_type(&payload),
+            "local_welfare" => crate::sources::local_welfare::local_welfare_type(&payload),
+            _ => scholarship_program_type(&payload).to_owned(),
         };
         if old == new && category.as_deref() == Some(&new) {
             continue;
@@ -108,7 +113,7 @@ mod tests {
             .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
         let mut conn = PgConnection::connect(&url).await.unwrap();
         let mut tx = conn.begin().await.unwrap();
-        assert!(select(&mut tx, "local_welfare", 1).await.is_err());
+        assert!(select(&mut tx, "youth_center", 1).await.is_err());
         assert!(select(&mut tx, "gov_benefits", 0).await.is_err());
         for (source, previous, old, new, row) in [
             (
@@ -131,6 +136,20 @@ mod tests {
                 "scholarship",
                 "financial_product",
                 json!({"상품명":"군인 자녀 대학 학자금 대부","상품구분":"학자금"}),
+            ),
+            (
+                "national_welfare",
+                3,
+                "welfare",
+                "scholarship",
+                json!({"servNm":"국가장학금","servDgst":"대학 등록금을 지원합니다."}),
+            ),
+            (
+                "local_welfare",
+                6,
+                "welfare",
+                "scholarship",
+                json!({"servNm":"전입 대학생 장학금","servDgst":"정착을 돕습니다."}),
             ),
         ] {
             let tag = Uuid::new_v4().simple().to_string();

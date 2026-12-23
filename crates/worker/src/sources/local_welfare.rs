@@ -308,15 +308,7 @@ pub fn normalize_local_welfare(p: &serde_json::Value) -> crate::pipeline::Normal
     // `sggNm` goes to `region_districts` only.
     let scope = crate::regions::local_welfare_scope(p);
 
-    let program_type = if crate::pipeline::is_financial_support_title(&title) {
-        "financial_product".into()
-    } else {
-        infer_local_welfare_type(
-            p["intrsThemaNmArray"].as_str(),
-            p["trgterIndvdlNmArray"].as_str(),
-            p["srvPvsnNm"].as_str(),
-        )
-    };
+    let program_type = local_welfare_type(p);
 
     crate::pipeline::NormalizedProgram {
         program_type: program_type.clone(),
@@ -339,6 +331,23 @@ pub fn normalize_local_welfare(p: &serde_json::Value) -> crate::pipeline::Normal
         region_districts: scope.districts,
         scope_note: scope.note,
         ..Default::default()
+    }
+}
+
+/// The programme type of a stored record: a loan or savings product by its
+/// name, an award by its name or offer, else by theme, target and provision.
+pub(crate) fn local_welfare_type(p: &serde_json::Value) -> String {
+    let title = p["servNm"].as_str().unwrap_or("Unknown");
+    if crate::pipeline::is_financial_support_title(title) {
+        "financial_product".into()
+    } else if crate::pipeline::offers_award(title, p["servDgst"].as_str().unwrap_or("")) {
+        "scholarship".into()
+    } else {
+        infer_local_welfare_type(
+            p["intrsThemaNmArray"].as_str(),
+            p["trgterIndvdlNmArray"].as_str(),
+            p["srvPvsnNm"].as_str(),
+        )
     }
 }
 

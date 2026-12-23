@@ -607,15 +607,7 @@ pub fn normalize_national_welfare(p: &serde_json::Value) -> crate::pipeline::Nor
     let provider_name = p["jurMnofNm"].as_str().map(|s| s.to_string());
     let official_url = p["servDtlLink"].as_str().map(|s| s.to_string());
 
-    let program_type = if crate::pipeline::is_financial_support_title(&title) {
-        "financial_product".into()
-    } else {
-        infer_national_welfare_type(
-            p["intrsThemaArray"].as_str(),
-            p["trgterIndvdlArray"].as_str(),
-            p["srvPvsnNm"].as_str(),
-        )
-    };
+    let program_type = national_welfare_type(p);
 
     crate::pipeline::NormalizedProgram {
         program_type: program_type.clone(),
@@ -636,6 +628,23 @@ pub fn normalize_national_welfare(p: &serde_json::Value) -> crate::pipeline::Nor
         screening_method: None,
         source_status: None,
         ..Default::default()
+    }
+}
+
+/// The programme type of a stored record: a loan or savings product by its
+/// name, an award by its name or offer, else by theme, target and provision.
+pub(crate) fn national_welfare_type(p: &serde_json::Value) -> String {
+    let title = p["servNm"].as_str().unwrap_or("Unknown");
+    if crate::pipeline::is_financial_support_title(title) {
+        "financial_product".into()
+    } else if crate::pipeline::offers_award(title, p["servDgst"].as_str().unwrap_or("")) {
+        "scholarship".into()
+    } else {
+        infer_national_welfare_type(
+            p["intrsThemaArray"].as_str(),
+            p["trgterIndvdlArray"].as_str(),
+            p["srvPvsnNm"].as_str(),
+        )
     }
 }
 

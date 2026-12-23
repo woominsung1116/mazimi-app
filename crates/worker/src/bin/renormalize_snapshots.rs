@@ -45,7 +45,7 @@ fn parse_args() -> anyhow::Result<Option<Args>> {
             }
             "-h" | "--help" => {
                 println!("Usage: renormalize-snapshots [--source SOURCE_NAME] [--limit 1..100000] [--regions-only | --current-only | --type-changes-only [--preview]]");
-                println!("Type changes require --source gov_benefits or --source scholarship. Only current notices are eligible.");
+                println!("Type changes require --source gov_benefits, scholarship, national_welfare or local_welfare. Only current notices are eligible.");
                 return Ok(None);
             }
             unexpected => bail!("unknown argument: {unexpected}"),
@@ -61,7 +61,10 @@ fn parse_args() -> anyhow::Result<Option<Args>> {
     if type_changes_only
         && (current_only
             || regions_only
-            || !matches!(source.as_deref(), Some("gov_benefits" | "scholarship")))
+            || !matches!(
+                source.as_deref(),
+                Some("gov_benefits" | "scholarship" | "national_welfare" | "local_welfare")
+            ))
     {
         bail!("use --type-changes-only with one supported --source and no other scope");
     }
