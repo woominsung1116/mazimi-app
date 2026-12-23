@@ -7407,6 +7407,25 @@ mod normalization_golden_tests {
 
     /// 복지로 rows state an award as 보조금24 rows do: in the name or in what
     /// is offered, never in who is excluded.
+    /// A summary may name somebody else's award to explain its own benefit.
+    #[test]
+    fn an_award_the_summary_only_refers_to_is_not_offered() {
+        for (summary, offered) in [
+            (
+                "기존 공항소음지역 내 고등학교, 대학생 장학금 지원에 상응하여 초등학생의 교육복지 형평성을 고려",
+                false,
+            ),
+            ("장학금에 준하는 학습비", false),
+            ("국가장학금과 별도로 입학 준비금", false),
+            ("대학생 장학금 지원과 별도로 고교생 장학금 지급", true),
+            ("저소득주민자녀 장학금지원사업을 통해 학습의욕 고취", true),
+            ("고등학생 및 대학생에게 장학금 지원", true),
+        ] {
+            assert_eq!(offers_award("입학 축하금 지원사업", summary), offered, "{summary}");
+        }
+        assert!(offers_award("장학금 지원", "기존 장학금에 준하는 지원"));
+    }
+
     #[test]
     fn a_welfare_award_is_a_scholarship() {
         for (name, offer, expected) in [
@@ -8356,8 +8375,13 @@ pub(crate) fn is_financial_support_title(title: &str) -> bool {
     .any(|word| title.contains(word))
 }
 
-/// Whether `text` (no whitespace) names a scholarship or tuition award.
+/// Whether `text` (no whitespace) names a scholarship or tuition award,
+/// other than to compare with it ("장학금 지원에 상응하여", "장학금과 별도로").
 fn names_award(text: &str) -> bool {
+    static COMPARED: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new("^(?:지원|지급)?(?:에(?:상응|준하)|[와과](?:별도|달리))")
+            .expect("static pattern compiles")
+    });
     [
         "장학금",
         "장학생",
@@ -8367,7 +8391,8 @@ fn names_award(text: &str) -> bool {
         "학자금지원",
     ]
     .iter()
-    .any(|word| text.contains(word))
+    .flat_map(|word| text.match_indices(word))
+    .any(|(at, word)| !COMPARED.is_match(&text[at + word.len()..]))
 }
 
 /// Whether a programme gives a scholarship or tuition award, by its name or
