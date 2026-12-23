@@ -1833,7 +1833,17 @@ pub(crate) fn evaluate_assumed(
         rule_row.hard_filter_json.as_ref(),
         rule_row.created_by.as_deref(),
     ) && !auto_published_offer(prog);
-    let open_fit = open_fit(&eval_result, notice_read);
+    // The codes of a student award leave a graduate's answer open when they
+    // add 석·박사; the answer still counts against it, as in `ruleless_fit`.
+    let open_fit = if !notice_read
+        && eval_result.verdict == RuleVerdict::Unknown
+        && no_longer_student(input)
+        && audience::student_award(&prog.program_type, &prog.title)
+    {
+        0.0
+    } else {
+        open_fit(&eval_result, notice_read)
+    };
     let verified = notice_read
         && eval_result.verdict == RuleVerdict::Pass
         && hard_eval
@@ -2325,11 +2335,16 @@ fn ruleless_fit(prog: &Program, input: &ProfileInput) -> f64 {
             let weights = rule_engine::RankWeights::current();
             return weights.fit * weights.fit_codes;
         }
-        if input.enrollment_status.as_deref() == Some("graduated") {
+        if no_longer_student(input) {
             return 0.0;
         }
     }
     open_fit(&no_evidence(), false)
+}
+
+/// Whether the profile says its user has left school.
+fn no_longer_student(input: &ProfileInput) -> bool {
+    input.enrollment_status.as_deref() == Some("graduated") && !persona(input).student
 }
 
 /// Human-readable Korean label for a missing profile field (used in the
@@ -3715,6 +3730,21 @@ mod tests {
         // occupation says one is.
         assert_eq!(score(None, Some("employed"), &award).0, open);
         assert!(score(Some("graduated"), Some("student"), &award).0 > open);
+        // The source's codes often add 석·박사, which "졸업" alone leaves
+        // open: they do not outweigh the answer. A pass does.
+        let codes = |stages: Value| {
+            let stage = json!({"all": [{"field": "education_stage", "op": "in",
+                "value": stages, "origin": "source_codes", "severity": "label"}]});
+            let mut coded = passing_rule();
+            coded.rule_json = stage.clone();
+            coded.hard_filter_json = Some(stage);
+            let mut i = input("busan", None);
+            i.enrollment_status = Some("graduated".into());
+            evaluate(&award, None, &i, None, Some(&coded)).unwrap()
+        };
+        assert_eq!(codes(json!(["univ_enrolled", "postgrad"])).0, against);
+        let every = json!(mazimi_core::education::EDUCATION_STAGES);
+        assert!(codes(every).0 > open);
         // Another programme is not touched.
         let other = program("등록금 차등 지원", None, (None, None));
         assert_eq!(
