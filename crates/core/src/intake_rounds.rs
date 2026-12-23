@@ -8,7 +8,12 @@
 //! a later round could be open. A file nobody updates therefore never hides
 //! a new round: the row returns to what its source says.
 
-use crate::{models::Program, scholarship::Notice, stated_window::WindowState};
+use crate::{
+    models::Program,
+    scholarship::Notice,
+    seoul_date,
+    stated_window::{StatedWindow, WindowState},
+};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use std::sync::LazyLock;
@@ -38,7 +43,11 @@ impl Round {
         if now < self.closes_at {
             WindowState::Open
         } else {
-            WindowState::Past
+            StatedWindow::Closed {
+                from: seoul_date(self.closes_at),
+                until: Some(seoul_date(self.holds_until)),
+            }
+            .on(seoul_date(now))
         }
     }
 }

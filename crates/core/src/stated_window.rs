@@ -7,6 +7,12 @@
 //! what is written is read: no season is guessed. A past intake says nothing
 //! of the next one, so the cycle after it is unknown, not closed and not
 //! open.
+//!
+//! Past hides a row, so it needs proof ([`StatedWindow::over`]): a stated
+//! end that has gone by in a sentence whose every word is accounted for
+//! ([`SETTLED`]), or words saying the intake itself is over
+//! ([`closed_notice`]). Whatever else a sentence says, known or not, leaves
+//! it open or unknown.
 
 use chrono::{Datelike, NaiveDate};
 use regex::{Captures, Regex};
@@ -34,20 +40,27 @@ pub enum StatedWindow {
         /// The intake is a school term's ("2026-2학기 신청기간").
         term: bool,
     },
+    /// Said to be over, by the source's badge or a reviewed notice: from
+    /// `from` to the day before `until`, or until told otherwise.
+    Closed {
+        from: NaiveDate,
+        until: Option<NaiveDate>,
+    },
 }
 
 /// What a dated sentence leaves open once its last stated end is over, the
 /// least open first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum After {
-    /// Every period has a stated end.
+    /// Every period has a stated end, and the text says nothing else.
     Over,
-    /// A period without a readable end, or a later round without dates.
+    /// A period without a readable end, or words that may tell of another.
     Unsure,
     /// A date that starts something ("2026. 7. 1. 시행"), or an intake the
     /// text says comes every year.
     Lasting,
-    /// Until the money or the places run out: through `year`.
+    /// From a start, or until the money or the places run out: open through
+    /// `year`, and nothing says until when after it.
     Running,
 }
 
@@ -64,6 +77,9 @@ pub enum WindowState {
 
 impl StatedWindow {
     pub fn on(self, today: NaiveDate) -> WindowState {
+        if self.over(today) {
+            return WindowState::Past;
+        }
         match self {
             Self::Unknown => WindowState::Unknown,
             Self::Open => WindowState::Open,
@@ -71,34 +87,37 @@ impl StatedWindow {
             Self::Season(_) => WindowState::OffSeason,
             Self::Dated { start, .. } if start > today => WindowState::OffSeason,
             Self::Dated { end: Some(end), .. } if end >= today => WindowState::Open,
+            Self::Dated { year, after, .. } if after == After::Running && year >= today.year() => {
+                WindowState::Open
+            }
+            Self::Dated { .. } | Self::Closed { .. } => WindowState::Unknown,
+        }
+    }
+
+    /// The proof that the intake is over on `today`, and the only way to
+    /// [`WindowState::Past`].
+    fn over(self, today: NaiveDate) -> bool {
+        match self {
+            Self::Closed { from, until } => {
+                from <= today && until.is_none_or(|until| today < until)
+            }
             Self::Dated {
-                end,
-                year,
-                after,
+                end: Some(end),
+                after: After::Over,
                 term,
                 ..
-            } => match after {
-                After::Lasting => WindowState::Unknown,
-                After::Running if year < today.year() => WindowState::Past,
-                After::Running => WindowState::Open,
-                After::Unsure if year == today.year() => WindowState::Unknown,
-                _ if next_cycle(end, year, term, today) => WindowState::Unknown,
-                _ => WindowState::Past,
-            },
+            } => end < today && !next_cycle(end, term, today),
+            _ => false,
         }
     }
 }
 
-/// Whether `today` is in the cycle after an intake that ended on `end` (in
-/// `year`, the latest one named): a new round may be open although nobody
-/// has rewritten the sentence. A term's intake is followed by the next
-/// half-year's, any other by the next year's until the same day. Only that
-/// one cycle: a sentence left alone for longer says nothing of today.
-fn next_cycle(end: Option<NaiveDate>, year: i32, term: bool, today: NaiveDate) -> bool {
-    let end = end.or_else(|| NaiveDate::from_ymd_opt(year, 12, 31));
-    let Some(end) = end else {
-        return false;
-    };
+/// Whether `today` is in the cycle after an intake that ended on `end`: a
+/// new round may be open although nobody has rewritten the sentence. A
+/// term's intake is followed by the next half-year's, any other by the next
+/// year's until the same day. Only that one cycle: a sentence left alone for
+/// longer says nothing of today.
+fn next_cycle(end: NaiveDate, term: bool, today: NaiveDate) -> bool {
     if term {
         let half = |day: NaiveDate| day.year() * 2 + i32::from(day.month() > 6);
         return (1..=2).contains(&(half(today) - half(end)));
@@ -174,19 +193,6 @@ const IN_MONTH: &[&str] = &[
 const PLANNED: &[&str] = &["예정", "예상"];
 /// The intake comes back whatever year is named beside it.
 const YEARLY: &[&str] = &["매년", "해마다", "매학기"];
-/// Another round or an extension follows.
-const LATER: &[&str] = &[
-    "추후",
-    "미정",
-    "연장",
-    "추가모집",
-    "추가접수",
-    "재공고",
-    "진행중",
-    "접수중",
-    "모집중",
-];
-
 fn has(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| text.contains(word))
 }
@@ -242,7 +248,7 @@ impl Period {
         };
         Some((
             NaiveDate::from_ymd_opt(year, self.from, a.max(1)).unwrap_or(first),
-            NaiveDate::from_ymd_opt(year, self.to, b.max(1)).unwrap_or(last),
+            NaiveDate::from_ymd_opt(year, self.to, b).unwrap_or(last),
         ))
     }
 }
@@ -326,9 +332,16 @@ struct Scan {
     mask: u16,
     closed_range: bool,
     dangling: bool,
+    /// A separator came after the range left open: "5. ~ / 7. 1. ~" is two.
+    parted: bool,
     /// "~" was the last thing read, a year aside.
     after_tilde: bool,
+    /// The text with each period as [`PERIOD`] and the years left out.
+    rest: String,
 }
+
+/// A period's place in [`Scan::rest`].
+const PERIOD: char = '@';
 
 fn scan(text: &str) -> Scan {
     let mut out = Scan {
@@ -338,7 +351,9 @@ fn scan(text: &str) -> Scan {
         mask: 0,
         closed_range: false,
         dangling: false,
+        parted: false,
         after_tilde: false,
+        rest: String::new(),
     };
     let mut year: Option<i32> = None;
     let mut after_year = false;
@@ -389,6 +404,7 @@ fn scan(text: &str) -> Scan {
             taken = c.get(2).or_else(|| c.get(3)).map_or(1, |m| m.end());
         } else if let Some(c) = MONTHS.captures(rest) {
             let list = &c[1];
+            out.dangling &= !out.parted;
             let mut previous: Option<(u32, bool)> = None;
             for part in list.split_inclusive(['~', ',', '·', '/', '-']) {
                 let ranged = part.ends_with(['~', '-']);
@@ -419,6 +435,8 @@ fn scan(text: &str) -> Scan {
                 if from != month {
                     push(&mut out, new(from, from, None, false), false);
                 }
+                out.rest.extend((from != month).then_some('~'));
+                out.rest.push(PERIOD);
                 previous = Some((month, ranged));
             }
             // The list's first month closes a range opened before it.
@@ -473,18 +491,23 @@ fn scan(text: &str) -> Scan {
         }
         after_year = named.is_some() && period.is_none();
         if period.is_some() {
-            let ranged = out.dangling;
+            let ranged = out.dangling && !out.parted;
             out.dangling = false;
+            out.rest.push(PERIOD);
             out.interval(period, ranged);
             push(&mut out, period, ranged);
         }
         if taken == 0 {
             let c = rest.chars().next().expect("rest is not empty");
             taken = c.len_utf8();
-            if c == '~' {
+            if matches!(c, ',' | '/' | '※' | ';') {
+                out.parted = true;
+            } else if c == '~' {
                 out.dangling = true;
+                out.parted = false;
             } else if rest.starts_with("부터") {
                 out.dangling = true;
+                out.parted = false;
                 taken = "부터".len();
             }
         }
@@ -530,6 +553,7 @@ impl Scan {
 
     /// Words that are no date: the tail of the interval before them.
     fn words(&mut self, words: &str) {
+        self.rest.push_str(words);
         self.after_tilde = words == "~";
         let Some(last) = self.intervals.last_mut() else {
             return;
@@ -547,77 +571,120 @@ impl Scan {
     }
 }
 
-/// Whether `text` announces another round or an extension without its dates.
-fn later_round(text: &str) -> bool {
-    pattern!(ROUND, r"[2-9]차");
-    let mut marks: Vec<(usize, usize, bool)> = ROUND
-        .find_iter(text)
-        .map(|m| (m.start(), m.end(), true))
-        .collect();
-    for word in LATER {
-        marks.extend(
-            text.match_indices(word)
-                .map(|(at, w)| (at, at + w.len(), false)),
-        );
-    }
-    marks.sort_unstable();
-    marks.iter().enumerate().any(|(i, &(_, end, numbered))| {
-        let next = marks[i + 1..].iter().find(|m| m.2);
-        let segment = &text[end..next.map_or(text.len(), |m| m.0.max(end))];
-        // "3.2.~3.9.(2차)" names the round after its dates.
-        let named_after = numbered
-            && !segment.starts_with(|c: char| c.is_alphanumeric())
-            && !segment.contains(|c: char| c.is_alphabetic());
-        !named_after && scan(segment).periods.is_empty()
-    })
-}
-
-// "(접수마감)", "모집완료 / …", "26년 접수 마감" at the end; "[2026년 마감]".
+// What may stand beside the periods of an intake that is wholly stated: the
+// words of taking applications, the number of a round, and what can only end
+// a stated range sooner ("~4월(예산 소진 시까지)"). A list of what is known,
+// so that a word nobody thought of never hides a row.
 pattern!(
-    CLOSED,
-    r"(?:접수|신청|모집)(?:마감|종료|완료)(?:[)\]/,-]|$)|[(\[](?:20[0-9]{2}년도?)?마감[)\]]"
+    SETTLED,
+    r"(?x)^(?:[가-힣]{2,3}[군구])?(?:
+        [@~.,/()\[\]※:;·*○-] | \\N
+      | 신규 | 신청 | 접수 | 모집 | 선착순 | 현재
+      | 기[간한] | 기간중 | 학?년도? | 기준 | 2[0-9]년 | 까지 | 마감 | 완료 | 종료 | 예산소진
+      | [0-9]{1,2}(?::[0-9]{2}|시(?:[0-9]{2}분)?)까지 | 000[0-9]{5} | 공고일?\(?~@
+      | (?:[1-9](?:차|기|회차|학기)(?:신청|접수|모집|기간|[:().-])*)?
+        @일?\.?(?:중순|중|초|말|경)?(?:신청|접수|모집|진행|실시)*(?:예정)?(?:\([1-9]차\))?
+      | ~@일?\.?(?:매월[0-9~]+일
+          | [(※]*(?:단,)?(?:예산|자금|재원|사업비|한도|[가-힣]{2}규모)소진시(?:까지)?
+            (?:조기(?:마감|종료)(?:될수있(?:음|습니다)|가능)?)?)
+    )*$"
 );
 
-/// The source's own word that the intake is closed: a badge in the
-/// programme's name `title`, or the last thing its period `text` says. It
-/// holds for the year it names, else the year the row was `written`; the
-/// year after, a new intake may be open. `None` when neither year is known,
-/// when the text goes on to another intake, or while a stated end is ahead.
+/// Whether the text says nothing of its intake but the periods in `found`:
+/// no word of anything else, no intake without its period, no later year, no
+/// first round alone.
+fn settled(found: &Scan, end: Option<NaiveDate>) -> bool {
+    pattern!(ROUND, r"([1-9])(?:차|기|회차)");
+    let rounds: Vec<&str> = ROUND
+        .captures_iter(&found.rest)
+        .map(|c| c.extract::<1>().1[0])
+        .collect();
+    // "26년" with no date after it.
+    pattern!(BARE_YEAR, r"(2[0-9])년");
+    let bare_years = BARE_YEAR
+        .captures_iter(&found.rest)
+        .filter_map(|c| Some(2000 + number(&c, 1)? as i32));
+    let year = found.years.iter().copied().chain(bare_years).max();
+    let dated = |interval: &Interval| interval.from.coarse || interval.start().is_some();
+    // ", 모집" tells of an intake as much as ", 모집 예정" does.
+    let told = |part: &str| {
+        part.contains(PERIOD)
+            || has(part, &["마감", "완료", "종료"])
+            || !has(part, &["신청", "접수", "모집"])
+    };
+    SETTLED.is_match(&found.rest)
+        && parts(&found.rest, &['(', ')', '[', ']', ',', '/', '※', ';']).all(told)
+        && found.intervals.iter().all(dated)
+        && year <= end.map(|end| end.year())
+        && rounds.len() <= found.intervals.len()
+        && (rounds.is_empty() || rounds.iter().any(|round| *round != "1"))
+}
+
+// A statement, whole, that the intake is over: "접수마감", "26년 접수 마감",
+// "신규 사업참여 신청 종료", "2026년은 신규 대상자 미 모집".
+pattern!(
+    BADGE,
+    r"(?x)^(?:['’]?(?:20)?(?P<year>[0-9]{2})(?:
+          년도?[은는]? | [년.](?P<since>[0-9]{1,2}월)부터 ))?
+      (?:현재)?(?:
+          (?:신규|추가|사업|대상자?|참여|가입|신청|접수|모집)*(?:마감|종료|완료|중단)
+        | 신규(?:사업|대상자?|참여|가입|신청|접수|모집)*(?:불가|미모집|미지원)
+      )$"
+);
+// Beside it, an intake that is always on: what the badge closed.
+pattern!(STANDING, r"^(?:상시|수시|연중|신청|접수|모집|가능)*$");
+
+/// The parts of `text` between brackets and separators, none empty.
+fn parts<'a>(text: &'a str, separators: &'a [char]) -> impl Iterator<Item = &'a str> {
+    text.split(separators).filter(|part| !part.is_empty())
+}
+
+/// The source's own words that the intake is over: a badge in the
+/// programme's name `title`, or its period `text`. They hold for the year
+/// they name, else the year the row was `written`; the year after, a new
+/// intake may be open. `None` when neither year is known, and for anything
+/// but a bare badge: a condition ("선착순 접수마감"), a day ("매월 20일
+/// 접수마감"), one round or region of several, or an intake the text still
+/// has ahead.
 pub fn closed_notice(title: &str, text: &str, written: Option<NaiveDate>) -> Option<StatedWindow> {
+    pattern!(
+        OTHER_INTAKE,
+        r"[0-9](?:차|기)|(?:신청|접수|모집)(?:중|예정|가능)"
+    );
     let squash = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
     let (title, text) = (squash(title), squash(text));
-    let said = if CLOSED.is_match(&title) {
-        &title
+    let bare = |part: &&str| BADGE.is_match(part);
+    let said: Vec<&str> = parts(&text, &['(', ')', '[', ']', ',', '/', '※', '-']).collect();
+    let standing = said
+        .iter()
+        .all(|part| bare(part) || STANDING.is_match(part));
+    let badge = if standing && said.last().is_some_and(bare) {
+        said.last().copied()?
     } else {
-        let badge = CLOSED.find_iter(&text).last()?;
-        let ahead = match read(&text) {
-            StatedWindow::Dated { end, .. } => end >= written && end.is_some(),
+        // The name's badge speaks of the one intake the text states, if it
+        // had begun when the badge was written.
+        let begun = match read(&text) {
+            StatedWindow::Dated {
+                latest,
+                after: After::Over,
+                ..
+            } => written.is_some_and(|written| latest <= written),
             _ => false,
         };
-        let before = scan(&text[..badge.start()]);
-        // "예산 소진 시 신청 마감" is a condition, months of no year a
-        // schedule.
-        if ahead
-            || text[..badge.start()].ends_with('시')
-            || (before.years.is_empty() && !before.periods.is_empty())
-            || has(&text, YEARLY)
-            || later_round(&text)
-            || !scan(&text[badge.end()..]).periods.is_empty()
-        {
+        if !(standing || begun) || OTHER_INTAKE.is_match(&title) {
             return None;
         }
-        &text
+        parts(&title, &['(', ')', '[', ']', '-']).find(bare)?
     };
-    let named = scan(said).years.into_iter().max();
-    let year = named.or(written.map(|day| day.year()))?;
-    let start = NaiveDate::from_ymd_opt(year, 1, 1)?;
-    Some(StatedWindow::Dated {
-        start,
-        end: None,
-        latest: start,
-        year,
-        after: After::Over,
-        term: false,
+    let found = BADGE.captures(badge)?;
+    let named = found.name("year").filter(|_| found.name("since").is_none());
+    let year = match named {
+        Some(year) => 2000 + year.as_str().parse::<i32>().ok()?,
+        None => written?.year(),
+    };
+    Some(StatedWindow::Closed {
+        from: NaiveDate::from_ymd_opt(year, 1, 1)?,
+        until: NaiveDate::from_ymd_opt(year + 1, 1, 1),
     })
 }
 
@@ -642,7 +709,7 @@ fn push(out: &mut Scan, period: Option<Period>, ranged: bool) {
 }
 
 /// The window of a text that names years, `year` the latest.
-fn dated(text: &str, found: &Scan, year: i32, since_event: bool) -> StatedWindow {
+fn dated(text: &str, found: &Scan, year: i32) -> StatedWindow {
     let fine: Vec<&Interval> = found.intervals.iter().filter(|i| !i.from.coarse).collect();
     let intervals: Vec<&Interval> = found
         .intervals
@@ -683,7 +750,7 @@ fn dated(text: &str, found: &Scan, year: i32, since_event: bool) -> StatedWindow
     if after == After::Over {
         if has(text, ALWAYS) && !found.closed_range {
             after = After::Running;
-        } else if since_event || has(text, ALWAYS) || later_round(text) {
+        } else if !settled(found, end) {
             after = After::Unsure;
         }
     }
@@ -717,7 +784,7 @@ pub fn read(text: &str) -> StatedWindow {
         return StatedWindow::Open;
     }
     if let Some(year) = found.years.iter().copied().max() {
-        return dated(&text, &found, year, since_event);
+        return dated(&text, &found, year);
     }
     if has(&text, ALWAYS) {
         return StatedWindow::Open;
@@ -759,9 +826,9 @@ mod tests {
         for (text, state) in [
             // Years, as before, and two-digit ones.
             ("2025년 2~4월중 신청예정", Past),
-            ("2025-07-14 ~ 예산소진 시까지", Past),
+            ("2025-07-14 ~ 예산소진 시까지", Unknown),
             ("'25.1월중", Past),
-            ("2024년", Past),
+            ("2024년", Unknown),
             // Half-years, quarters and months of this year.
             ("2026년 상반기", Past),
             ("2026년도 1분기", Past),
@@ -934,13 +1001,117 @@ mod tests {
                 "매년 2월경, 2024년 8월경 추가모집 예정",
                 &[("2026-12-23", Unknown)],
             ),
-            // A budget that ran out with its year.
-            ("2026. 3. 3. ~ 자금 소진 시", &[("2027-01-01", Past)]),
+            // Nothing says the money ran out with its year.
+            (
+                "2026. 3. 3. ~ 자금 소진 시",
+                &[("2026-12-31", Open), ("2027-01-01", Unknown)],
+            ),
         ] {
             for (on, state) in days {
                 assert_eq!(read(text).on(day(on)), *state, "{text} on {on}");
             }
         }
+    }
+
+    /// Past needs a stated end with nothing later in the text. Each of these
+    /// read as Past on some day before.
+    #[test]
+    fn past_needs_an_end_and_nothing_later() {
+        let mut wrong = Vec::new();
+        for text in [
+            // Only a start, or a year: open in its year, unknown after it.
+            "2026-07-06 ~",
+            "2026. 4월~",
+            "26.4.부터",
+            "2026년 3월부터 접수예정",
+            "2026년 1월 중(※ 취약계층: 상시 신청 가능)",
+            "2025-07-14 ~ 예산소진 시까지",
+            "2024년",
+            // A later intake.
+            "2026.9.1.~9.30., 다음 모집 2027.1.4.",
+            "2026. 3. 1. ~ 3. 31. / 2027년 1월 재모집",
+            "2026년 3월 / 2027년 1월 5일 공고 예정",
+            "2026. 3. 1. ~ 3. 31. / 2027년 모집",
+            // An end that is none.
+            "2026년 7월(예산 소진 시까지)",
+            "2026년 3월 (매월 신청 가능)",
+            "2026. 3. 1. ~ 3. 31. 이후 매월 신청",
+            "집중신청기간 2026. 3. 2. ~ 3. 20. (이후에도 신청 가능)",
+            "2026년 3월 공고 예정",
+            "1차 2026. 3. 1. ~ 3. 31.",
+            // Not an intake's period.
+            "보장기간 : 2025. 1. 1. ~ 2025. 12. 31. (12개월간)",
+            "사업기간 : 2026. 1.~2026. 6.",
+        ] {
+            let window = read(text);
+            let first = day("2024-01-01");
+            for on in (0..2200).map(|n| first + chrono::Days::new(n)) {
+                if window.on(on) == WindowState::Past {
+                    wrong.push(format!("{text} | {on}"));
+                    break;
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn only_a_bare_badge_closes_an_intake() {
+        let written = Some(day("2026-10-28"));
+        let on = day("2026-12-24");
+        let state = |title: &str, text: &str| {
+            closed_notice(title, text, written).map(|window| window.on(on))
+        };
+        let mut wrong = Vec::new();
+        for (title, text, closed) in [
+            ("예시", "신청마감", true),
+            ("예시", "신규 사업참여 신청 종료", true),
+            ("예시", "상시 신청(2026년 접수 마감)", true),
+            ("예시", "26년 접수 마감", true),
+            ("예시", "2026년은 신규 대상자 미 모집", true),
+            ("예시", "2019. 7월부터 신규대상자 미지원", true),
+            ("예시 (접수마감)", "", true),
+            ("예시 (접수마감)", "20260202 ~ 20261231", true),
+            ("예시 (추가모집 접수마감)", "상시신청", true),
+            ("[2026년 마감][연수구] 예시", "상시신청", true),
+            ("예시 - 신청 마감", "", true),
+            // A condition or a date by which intakes close.
+            ("예시", "상시신청 (선착순 접수 마감)", false),
+            ("예시", "상시신청, 선착순 신청마감", false),
+            ("예시", "매월 20일 접수 마감", false),
+            ("예시", "매월 말일 신청마감", false),
+            ("예시", "행사 7일 전까지 접수마감", false),
+            ("예시", "상시신청(예산소진에 따라 신청마감)", false),
+            ("예시", "상시신청(예산 소진 시 조기 신청마감)", false),
+            ("예시", "신청불가", false),
+            // One round, region or group of several.
+            ("예시", "1기 모집완료, 2기 모집", false),
+            ("예시", "서울지역 접수마감, 경기지역 상시 접수", false),
+            ("예시", "2017년 이후 출생아 신규가입 불가", false),
+            ("예시 (1차 접수마감, 2차 접수중)", "", false),
+            ("예시 (접수마감) (2차 접수중)", "", false),
+            ("예시 (1차 모집완료)", "2026.12.1.~2027.1.31.", false),
+            ("예시 (1차 모집완료)", "상시신청", false),
+            // A later intake under a badge in the title.
+            (
+                "예시 (접수마감)",
+                "2026.9.1.~9.30., 다음 모집 2027.1.4.",
+                false,
+            ),
+            ("예시 (접수마감)", "2026.12.1.~2027.1.31.", false),
+            ("예시 (접수마감)", "매년 11~12월", false),
+        ] {
+            if (state(title, text) == Some(WindowState::Past)) != closed {
+                wrong.push(format!("{title} | {text} | {:?}", state(title, text)));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        // What holds for one year says nothing of the next.
+        let badge = closed_notice("예시", "신청마감", written).unwrap();
+        for next in ["2027-01-01", "2028-06-01"] {
+            assert_eq!(badge.on(day(next)), WindowState::Unknown);
+        }
+        assert_eq!(closed_notice("예시", "신청마감", None), None);
     }
 
     #[test]
@@ -951,6 +1122,6 @@ mod tests {
         let budget = read("2026. 3. 3. ~ 자금 소진 시");
         assert_eq!(budget.on(day("2026-02-01")), WindowState::OffSeason);
         assert_eq!(budget.on(day("2026-12-31")), WindowState::Open);
-        assert_eq!(budget.on(day("2027-01-01")), WindowState::Past);
+        assert_eq!(budget.on(day("2027-01-01")), WindowState::Unknown);
     }
 }
