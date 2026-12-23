@@ -400,8 +400,11 @@ async fn effective_deadline_orders_collected_programs_and_labels_today() {
         .unwrap();
 }
 
+/// Confirmed conditions lead among like benefits and always score higher on
+/// the card; they are points, not a tier, so an unread row worth far more and
+/// about to close comes first in the list.
 #[tokio::test]
-async fn unverified_programs_never_outrank_fully_passing_rule_programs() {
+async fn confirmed_conditions_lead_like_benefits_but_not_any_benefit() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
     let base = start_test_server().await;
     let pool = pool().await;
@@ -409,11 +412,12 @@ async fn unverified_programs_never_outrank_fully_passing_rule_programs() {
     let category = format!("floor_{}", Uuid::new_v4().simple());
     let ruled = program(&pool, &category, "룰 통과 프로그램").await;
     let plain = program(&pool, &category, "룰 없는 프로그램").await;
+    let twin = program(&pool, &category, "룰 없는 같은 혜택").await;
     // Give the rule-less program every ranking advantage except evidence.
     sqlx::query("UPDATE programs SET benefit_amount_monthly=1000000, deadline_at=now()+interval '2 days' WHERE id=$1")
         .bind(plain).execute(&pool).await.unwrap();
-    sqlx::query("UPDATE programs SET benefit_amount_monthly=NULL, regions=ARRAY[]::text[], deadline_at=now()+interval '300 days' WHERE id=$1")
-        .bind(ruled).execute(&pool).await.unwrap();
+    sqlx::query("UPDATE programs SET benefit_amount_monthly=NULL, regions=ARRAY[]::text[], deadline_at=now()+interval '300 days' WHERE id=ANY($1)")
+        .bind(vec![ruled, twin]).execute(&pool).await.unwrap();
     let busan = json!({"field":"region_code","op":"eq","value":"busan"});
     rule(&pool, ruled, &busan, &busan).await;
 
@@ -434,7 +438,8 @@ async fn unverified_programs_never_outrank_fully_passing_rule_programs() {
         ruled_item["match_score"].as_i64() > plain_item["match_score"].as_i64(),
         "{body}"
     );
-    assert!(position(&body, ruled) < position(&body, plain), "{body}");
+    assert!(position(&body, ruled) < position(&body, twin), "{body}");
+    assert!(position(&body, plain) < position(&body, ruled), "{body}");
 
     sqlx::query("DELETE FROM programs WHERE program_type=$1")
         .bind(&category)
