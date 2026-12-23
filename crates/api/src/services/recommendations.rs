@@ -548,7 +548,7 @@ fn intake_points(
         return 0.0;
     }
     let weights = rule_engine::RankWeights::current();
-    if let Some(round) = mazimi_core::intake_rounds::for_program(program, now) {
+    if let Some(round) = super::program_content::reviewed_round(program, stated, now) {
         return weights.deadline_points(Some(round.closes_at), now) - weights.rolling;
     }
     match super::program_content::window_state(program, stated, now) {

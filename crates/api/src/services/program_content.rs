@@ -6,12 +6,15 @@ use mazimi_core::{
     display_text, intake_rounds,
     models::Program,
     scholarship,
-    stated_window::{self, StatedWindow, WindowState},
+    stated_window::{self, After, StatedWindow, WindowState},
 };
 use std::sync::LazyLock;
 
 fn past_year_only(text: &str, current_year: i32) -> bool {
-    matches!(stated_window::read(text), StatedWindow::Dated { year, .. } if year < current_year)
+    matches!(
+        stated_window::read(text),
+        StatedWindow::Dated { year, after, .. } if year < current_year && after != After::Started
+    )
 }
 
 fn add(lines: &mut Vec<String>, label: &str, value: Option<&str>) {
@@ -69,10 +72,28 @@ pub(crate) fn window(p: &Program) -> StatedWindow {
     stated_period(p).map_or(StatedWindow::Unknown, stated_window::read)
 }
 
+/// The reviewed round that decides for the row at `now`: none once the
+/// source states an intake that starts after the round closed (`stated`, or
+/// the row's own dates). The round was read before that intake was known.
+pub(crate) fn reviewed_round(
+    p: &Program,
+    stated: StatedWindow,
+    now: DateTime<Utc>,
+) -> Option<&'static intake_rounds::Round> {
+    let round = intake_rounds::for_program(p, now)?;
+    let latest = match stated {
+        StatedWindow::Dated { latest, .. } => Some(latest),
+        _ => p.application_start_at.map(mazimi_core::seoul_date),
+    };
+    let closed = mazimi_core::seoul_date(round.closes_at);
+    latest.is_none_or(|start| start <= closed).then_some(round)
+}
+
 /// Whether the row takes applications at `now`: its reviewed round when
-/// there is one, else what its source states (`stated`, its [`window`]).
+/// one decides ([`reviewed_round`]), else what its source states (`stated`,
+/// its [`window`]).
 pub(crate) fn window_state(p: &Program, stated: StatedWindow, now: DateTime<Utc>) -> WindowState {
-    intake_rounds::for_program(p, now).map_or_else(
+    reviewed_round(p, stated, now).map_or_else(
         || stated.on(mazimi_core::seoul_date(now)),
         |round| round.on(now),
     )
@@ -83,7 +104,7 @@ pub fn schedule_note(p: &Program) -> Option<&'static str> {
         return None;
     }
     let now = Utc::now();
-    if let Some(round) = intake_rounds::for_program(p, now) {
+    if let Some(round) = reviewed_round(p, window(p), now) {
         return Some(&round.period);
     }
     if old_schedule(p, mazimi_core::seoul_year(now)) {
@@ -376,13 +397,48 @@ mod tests {
         let rent = undated("youth_center", "20261030005400214649", None);
         assert!(!can_recommend(&rent, at("2026-12-23T03:00:00Z")));
         assert!(can_recommend(&rent, at("2026-04-10T03:00:00Z")));
-        assert!(can_recommend(&rent, at("2027-02-10T03:00:00Z")));
+        assert!(!can_recommend(&rent, at("2026-12-31T14:59:59Z")));
+        assert!(can_recommend(&rent, at("2026-12-31T15:00:00Z")));
         let grant = undated("national_welfare", "national_welfare_WLF00003197", None);
         assert!(can_recommend(&grant, at("2026-12-23T03:00:00Z")));
         assert!(!can_recommend(&grant, at("2027-01-08T03:00:00Z")));
         // A source that says a past period does not close an open round.
         let work = undated("gov_benefits", "GES000000120", Some("2026년 상반기"));
         assert!(can_recommend(&work, at("2026-12-23T03:00:00Z")));
+    }
+
+    /// A reviewed round never hides an intake the source announces for after
+    /// it, neither from the list nor from application preparation.
+    #[test]
+    fn a_source_period_after_the_round_wins_over_it() {
+        let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        let id = "B55370100044";
+        let now = at("2026-12-23T03:00:00Z");
+        for (period, listed) in [
+            ("'26.6월 출시", false),
+            ("2026.10.7.~10.16.", false),
+            ("2027.1.11.~1.22.", true),
+            ("2차 2026.10.7.~10.16., 3차 2027.1.11.~1.22.", true),
+            // One long period around the round is no later intake.
+            ("2026.1.1.~2027.12.31.", false),
+        ] {
+            let program = undated("gov_benefits", id, Some(period));
+            assert_eq!(can_recommend(&program, now), listed, "{period}");
+            let policy =
+                crate::services::application_policy::with_resources(&program, Default::default());
+            assert_eq!(
+                policy.reason.contains("신청 가능한 기간인지"),
+                !can_recommend(&program, Utc::now()),
+                "{period}"
+            );
+        }
+        // The same from the row's own dates.
+        let mut dated = undated("gov_benefits", id, None);
+        dated.application_start_at = Some(at("2026-12-20T00:00:00Z"));
+        dated.application_end_at = Some(at("2026-12-30T00:00:00Z"));
+        assert!(can_recommend(&dated, now));
+        dated.application_start_at = Some(at("2026-01-01T00:00:00Z"));
+        assert!(!can_recommend(&dated, now));
     }
 
     #[test]

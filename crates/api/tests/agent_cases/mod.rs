@@ -1528,6 +1528,52 @@ async fn profile_patch_is_whitelisted_hash_bound_and_owned_by_the_jwt_user() {
     cleanup(&pool, &[user, other, third, fourth], &[]).await;
 }
 
+/// The assistant's open flag and the application policy read the same
+/// availability as the list: a reviewed round that closed (청년내일채움공제's,
+/// which holds until 2028) takes the official-page button away, and an
+/// intake the source announces for after it gives it back.
+#[tokio::test]
+async fn a_later_source_intake_reopens_the_assistants_application_button() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = agent_server(None, AgentConfig::enabled()).await;
+    let pool = pool().await;
+    // Left by a run that failed before its cleanup.
+    sqlx::query("DELETE FROM programs WHERE source_id='SD0000011848'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (user, token, _) = create_test_user(&base).await;
+    let (admin, admin_token) = create_test_admin(&base).await;
+    let (id, _) = super::form_template_cases::verified_template(
+        &pool,
+        &base,
+        &admin_token,
+        "pdf",
+        &"d".repeat(64),
+    )
+    .await;
+    sqlx::query(
+        "UPDATE programs SET source_type='gov_benefits', source_id='SD0000011848',
+             application_method='온라인신청', raw_payload=$2 WHERE id=$1",
+    )
+    .bind(id)
+    .bind(json!({"신청기한": "2029.1.1.~12.31."}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    reviewed_application(&pool, &base, &admin_token, id).await;
+    let conv = conversation(&base, &token, Some(id)).await;
+    let view = goal(&base, &token, conv, "이 혜택 신청 준비해줘").await;
+    let chips = view["message"]["suggested_actions"].as_array().unwrap();
+    assert!(
+        chips
+            .iter()
+            .any(|a| a["payload"]["goal"] == api::agent::compose::OFFICIAL_GOAL),
+        "{chips:?}"
+    );
+    cleanup(&pool, &[user, admin], &[id]).await;
+}
+
 /// The 신청 준비 journey with the model off, in one sentence: the check, the
 /// checklist, the vault match (have / missing from the user's own list),
 /// read-only, with the form helper, the official page and the alert as

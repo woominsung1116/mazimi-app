@@ -25,7 +25,7 @@
     ],
     "opens_at": "2026-03-30T09:00:00+09:00",
     "closes_at": "2026-05-29T16:00:00+09:00",
-    "holds_until": "2027-02-01T00:00:00+09:00",
+    "holds_until": "2027-01-01T00:00:00+09:00",
     "period": "2026년 신규 신청은 5월 29일 오후 4시 마감",
     "notice": {"label": "복지로 2026년 청년월세 지원 신청 안내", "url": "https://m.bokjiro.go.kr/ssis-tem/cms/mob/customer/notice/1309500_1155.html"}
   },
@@ -33,7 +33,7 @@
     "programs": [["gov_benefits", "B55370100044"], ["national_welfare", "national_welfare_WLF00006266"]],
     "opens_at": "2026-10-07T09:00:00+09:00",
     "closes_at": "2026-10-16T18:30:00+09:00",
-    "holds_until": "2027-02-01T00:00:00+09:00",
+    "holds_until": "2027-01-01T00:00:00+09:00",
     "period": "2026년 2차 가입 신청은 10월 16일 오후 6시 30분 마감",
     "notice": {"label": "금융위원회 청년미래적금 2차 가입신청 보도자료", "url": "https://www.fsc.go.kr/no010101/87908"}
   },
