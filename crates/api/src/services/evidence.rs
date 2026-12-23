@@ -38,9 +38,10 @@ const MAX_QUOTE_CHARS: usize = 300;
 pub(crate) const LIST_RAW_PAYLOAD_SQL: &str = "CASE WHEN source_type = 'youth_center' THEN \
      jsonb_build_object('sprtTrgtMinAge', raw_payload->'sprtTrgtMinAge', \
      'sprtTrgtMaxAge', raw_payload->'sprtTrgtMaxAge', 'zipCd', raw_payload->'zipCd', \
-     'aplyYmd', raw_payload->'aplyYmd') \
+     'aplyYmd', raw_payload->'aplyYmd', 'lastMdfcnDt', raw_payload->'lastMdfcnDt') \
      WHEN source_type='gov_benefits' AND application_end_at IS NULL AND deadline_at IS NULL AND benefit_valid_until IS NULL \
-       THEN jsonb_build_object('신청기한',raw_payload->'신청기한') \
+       THEN jsonb_build_object('신청기한',raw_payload->'신청기한','수정일시',raw_payload->'수정일시') \
+     WHEN source_type='local_welfare' THEN jsonb_build_object('lastModYmd',raw_payload->'lastModYmd') \
      WHEN source_type='scholarship' THEN jsonb_build_object('운영기관명',raw_payload->'운영기관명', \
        '상품명',raw_payload->'상품명','모집시작일',raw_payload->'모집시작일','모집종료일',raw_payload->'모집종료일') END";
 

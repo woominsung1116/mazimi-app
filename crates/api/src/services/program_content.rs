@@ -67,9 +67,24 @@ pub fn old_schedule(p: &Program, year: i32) -> bool {
     stated_period(p).is_some_and(|text| past_year_only(text, year))
 }
 
-/// [`stated_window::read`] of the row's [`stated_period`].
+/// The day the source last edited the row ("20261028105048",
+/// "2026-04-07 16:49:09").
+fn edited(p: &Program) -> Option<chrono::NaiveDate> {
+    let raw = p.raw_payload.as_ref()?;
+    let text = ["수정일시", "lastMdfcnDt", "lastModYmd"]
+        .iter()
+        .find_map(|key| raw.get(key)?.as_str())?;
+    let digits: String = text.chars().filter(char::is_ascii_digit).take(8).collect();
+    chrono::NaiveDate::parse_from_str(&digits, "%Y%m%d").ok()
+}
+
+/// What the row's source says of its intake: that it is closed
+/// ([`stated_window::closed_notice`]), else [`stated_window::read`] of its
+/// [`stated_period`].
 pub(crate) fn window(p: &Program) -> StatedWindow {
-    stated_period(p).map_or(StatedWindow::Unknown, stated_window::read)
+    let period = stated_period(p);
+    stated_window::closed_notice(&p.title, period.unwrap_or(""), edited(p))
+        .unwrap_or_else(|| period.map_or(StatedWindow::Unknown, stated_window::read))
 }
 
 /// The reviewed round that decides for the row at `now`: none once the
@@ -427,6 +442,73 @@ mod tests {
                 WindowState::Unknown,
                 "{id}"
             );
+        }
+    }
+
+    /// The source's own badge closes the row, for the year it was written in.
+    #[test]
+    fn a_closed_badge_closes_the_row_until_the_next_year() {
+        let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        let now = at("2026-12-23T03:00:00Z");
+        let next = at("2027-01-05T03:00:00Z");
+        let row = |title: &str, period: &str, written: Option<&str>| {
+            let mut p = undated("gov_benefits", "badge", Some(period));
+            p.title = title.into();
+            if let Some(written) = written {
+                p.raw_payload.as_mut().unwrap()["수정일시"] = written.into();
+            }
+            p
+        };
+        let edited = Some("20261028105048");
+        for (title, period) in [
+            ("청년 컬처페이 지원사업 (접수마감)", "상시신청"),
+            ("청년 컬처페이 지원사업 (추가모집 접수마감)", "상시신청"),
+            ("청년 주거금융지원 - 신청 마감", "상시신청"),
+            ("[2026년 마감][연수구] 난임치료 지원사업", "상시신청"),
+            ("육아휴직 장려금", "신청마감"),
+            ("공제 가입장려금", "상시 신청(2026년 접수 마감)"),
+            ("체육인 기회소득", "26년 접수 마감"),
+        ] {
+            let p = row(title, period, edited);
+            assert!(!can_recommend(&p, now), "{title} {period}");
+            assert_eq!(window_state(&p, window(&p), next), WindowState::Unknown);
+            assert!(can_recommend(&p, next), "{title} {period}");
+        }
+        for (title, period, written) in [
+            // Closed at a time nobody knows, or in an earlier year.
+            ("육아휴직 장려금", "신청마감", None),
+            ("한의약 사업", "2025년 대상자 모집 마감", edited),
+            // Not a closure: what may close, when it closes, another word.
+            ("치과의료비", "상시신청, 선착순 마감", edited),
+            ("집수리", "매년 2~9월 (예산 마감 시 종료)", edited),
+            (
+                "교통카드",
+                "상시신청(예산에 따라 조기마감될 수 있음)",
+                edited,
+            ),
+            (
+                "건강진단",
+                "상시 신청 가능하나 예산 소진 시 신청 마감",
+                edited,
+            ),
+            ("보호종료아동 자립수당", "상시신청", edited),
+            // A yearly schedule.
+            ("입학 축하금", "매해 상반기(2월~6월) 신청접수 마감", edited),
+            // Another intake follows, or the dates say it is still on.
+            (
+                "이자지원",
+                "신규계약 : 1월, 7월 -모집완료 / 갱신계약 : 3,5월",
+                edited,
+            ),
+            ("인턴", "상반기 모집완료, 추가모집 추후 공지", edited),
+            (
+                "바우처",
+                "2026. 10. 1. ~ 2026. 12. 31. (1차 접수마감)",
+                edited,
+            ),
+        ] {
+            let p = row(title, period, written);
+            assert!(can_recommend(&p, now), "{title} {period}");
         }
     }
 

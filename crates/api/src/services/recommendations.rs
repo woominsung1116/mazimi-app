@@ -466,6 +466,7 @@ fn evaluate_snapshot(
                     &row.program.program_type,
                     &row.program.title,
                 ),
+                outside_ages: cached.audience.outside_stated_ages(&audience_profile),
             };
             evaluate_assumed(
                 &row.program,
@@ -1210,6 +1211,9 @@ pub(crate) struct Relevance {
     pub youth_title: bool,
     /// The row serves the persona's category (student → scholarships, …).
     pub persona: bool,
+    /// The user is outside the age band the row's summary opens with
+    /// ([`audience::Audience::outside_stated_ages`]).
+    pub outside_ages: bool,
 }
 
 impl Relevance {
@@ -1791,7 +1795,7 @@ pub(crate) fn evaluate_assumed(
         );
         apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
         item.conditions = complete_counts(counts, &item, false);
-        return Ok((score + ruleless_fit(prog, input), item));
+        return Ok((score + ruleless_fit(prog, input, relevance), item));
     };
 
     let Some(Some(eval_result)) = eval_result else {
@@ -1812,7 +1816,7 @@ pub(crate) fn evaluate_assumed(
         );
         apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
         item.conditions = complete_counts(counts, &item, false);
-        return Ok((score + ruleless_fit(prog, input), item));
+        return Ok((score + ruleless_fit(prog, input, relevance), item));
     };
 
     let final_score =
@@ -1837,8 +1841,7 @@ pub(crate) fn evaluate_assumed(
     // add 석·박사; the answer still counts against it, as in `ruleless_fit`.
     let open_fit = if !notice_read
         && eval_result.verdict == RuleVerdict::Unknown
-        && no_longer_student(input)
-        && audience::student_award(&prog.program_type, &prog.title)
+        && answered_against(prog, input, relevance)
     {
         0.0
     } else {
@@ -2329,22 +2332,26 @@ fn open_fit(evaluation: &RuleEvalResult, notice_read: bool) -> f64 {
 /// of [`persona`] are no condition of their programmes: a housing row does
 /// not ask for a tenant, nor an employment row (which may pay an employer)
 /// for a job seeker.
-fn ruleless_fit(prog: &Program, input: &ProfileInput) -> f64 {
-    if audience::student_award(&prog.program_type, &prog.title) {
-        if persona(input).student {
-            let weights = rule_engine::RankWeights::current();
-            return weights.fit * weights.fit_codes;
-        }
-        if no_longer_student(input) {
-            return 0.0;
-        }
+fn ruleless_fit(prog: &Program, input: &ProfileInput, relevance: Relevance) -> f64 {
+    if answered_against(prog, input, relevance) {
+        return 0.0;
+    }
+    if audience::student_award(&prog.program_type, &prog.title) && persona(input).student {
+        let weights = rule_engine::RankWeights::current();
+        return weights.fit * weights.fit_codes;
     }
     open_fit(&no_evidence(), false)
 }
 
-/// Whether the profile says its user has left school.
-fn no_longer_student(input: &ProfileInput) -> bool {
-    input.enrollment_status.as_deref() == Some("graduated") && !persona(input).student
+/// Whether the user's own answer contradicts what the row's name or first
+/// sentence says of who it is for: an award for students and a graduate, or
+/// an age band the user is outside of. Prose settles nothing, so this only
+/// ranks.
+fn answered_against(prog: &Program, input: &ProfileInput, relevance: Relevance) -> bool {
+    relevance.outside_ages
+        || (input.enrollment_status.as_deref() == Some("graduated")
+            && !persona(input).student
+            && audience::student_award(&prog.program_type, &prog.title))
 }
 
 /// Human-readable Korean label for a missing profile field (used in the
@@ -3392,6 +3399,7 @@ mod tests {
                         youth: true,
                         youth_title: audience::youth_title(title),
                         persona: false,
+                        outside_ages: false,
                     },
                     ReviewContext::none(Utc::now()),
                 )
@@ -3751,6 +3759,47 @@ mod tests {
             score(Some("graduated"), None, &other).0,
             score(None, None, &other).0
         );
+    }
+
+    /// An age band only the first sentence states lowers the rank of a row
+    /// for somebody outside it. It never hides the row or changes its card.
+    #[test]
+    fn an_age_band_in_the_first_sentence_only_lowers_the_rank() {
+        let score = |summary: &str, year: i32| {
+            let p = program("청년월세 지원사업", None, (None, None));
+            let mut i = input("busan", None);
+            i.birth_year = year;
+            let row = audience::classify(&AudienceText {
+                title: &p.title,
+                summary: Some(summary),
+                ..Default::default()
+            });
+            let profile = audience_profile(&i, mazimi_core::seoul_date(Utc::now()));
+            let relevance = Relevance {
+                outside_ages: row.outside_stated_ages(&profile),
+                ..Relevance::default()
+            };
+            let context = ReviewContext::none(Utc::now());
+            evaluate_ranked(&p, None, &i, None, None, &unreserved(), relevance, context).unwrap()
+        };
+        let year = mazimi_core::seoul_year(Utc::now());
+        let stated = "어려움을 겪는 청년(35~39세) 주거비 부담 완화\n * 국가사업(19~34세)과 동일";
+        let (open, unread) = score("주거비 부담 완화", year - 33);
+        let (outside, item) = score(stated, year - 33);
+        assert!(outside < open, "{outside} {open}");
+        assert_eq!(item.eligibility_status, unread.eligibility_status);
+        assert_eq!(item.match_score, unread.match_score);
+        assert_eq!(score("청년 세대주(35~39세)에게 지급", year - 33).0, outside);
+        for (summary, age) in [
+            (stated, 37),
+            // The birth year alone leaves 34 or 35.
+            (stated, 35),
+            ("청년(19~34세), 중장년(35~39세) 지원", 45),
+            ("35세 이상 39세 이하이거나 신혼부부", 33),
+            ("10~20만원 지원, 2026~2027년", 33),
+        ] {
+            assert_eq!(score(summary, year - age).0, open, "{summary} {age}");
+        }
     }
 
     #[test]

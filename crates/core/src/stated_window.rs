@@ -572,6 +572,55 @@ fn later_round(text: &str) -> bool {
     })
 }
 
+// "(접수마감)", "모집완료 / …", "26년 접수 마감" at the end; "[2026년 마감]".
+pattern!(
+    CLOSED,
+    r"(?:접수|신청|모집)(?:마감|종료|완료)(?:[)\]/,-]|$)|[(\[](?:20[0-9]{2}년도?)?마감[)\]]"
+);
+
+/// The source's own word that the intake is closed: a badge in the
+/// programme's name `title`, or the last thing its period `text` says. It
+/// holds for the year it names, else the year the row was `written`; the
+/// year after, a new intake may be open. `None` when neither year is known,
+/// when the text goes on to another intake, or while a stated end is ahead.
+pub fn closed_notice(title: &str, text: &str, written: Option<NaiveDate>) -> Option<StatedWindow> {
+    let squash = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
+    let (title, text) = (squash(title), squash(text));
+    let said = if CLOSED.is_match(&title) {
+        &title
+    } else {
+        let badge = CLOSED.find_iter(&text).last()?;
+        let ahead = match read(&text) {
+            StatedWindow::Dated { end, .. } => end >= written && end.is_some(),
+            _ => false,
+        };
+        let before = scan(&text[..badge.start()]);
+        // "예산 소진 시 신청 마감" is a condition, months of no year a
+        // schedule.
+        if ahead
+            || text[..badge.start()].ends_with('시')
+            || (before.years.is_empty() && !before.periods.is_empty())
+            || has(&text, YEARLY)
+            || later_round(&text)
+            || !scan(&text[badge.end()..]).periods.is_empty()
+        {
+            return None;
+        }
+        &text
+    };
+    let named = scan(said).years.into_iter().max();
+    let year = named.or(written.map(|day| day.year()))?;
+    let start = NaiveDate::from_ymd_opt(year, 1, 1)?;
+    Some(StatedWindow::Dated {
+        start,
+        end: None,
+        latest: start,
+        year,
+        after: After::Over,
+        term: false,
+    })
+}
+
 /// Add `period`; as the end of a range it reaches back to the one before,
 /// into the next year when its month is earlier ("2026. 10. ~ 4.").
 fn push(out: &mut Scan, period: Option<Period>, ranged: bool) {

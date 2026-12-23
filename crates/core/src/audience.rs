@@ -100,6 +100,39 @@ pub struct Audience {
     /// ([`crate::holder::Holder::unreadable`]): an Unknown check that no
     /// answer resolves.
     pub holder_unreadable: bool,
+    /// The one age band the summary's first sentence names, for a row no
+    /// source gives an age for. Read from prose, so it only ranks.
+    pub stated_ages: Option<(i32, i32)>,
+}
+
+impl Audience {
+    /// Whether every reading of the user's age is outside `stated_ages`.
+    pub fn outside_stated_ages(&self, profile: &AudienceProfile) -> bool {
+        self.stated_ages
+            .zip(profile.age)
+            .is_some_and(|((from, to), oldest)| {
+                oldest < from || profile.youngest_age.unwrap_or(oldest) > to
+            })
+    }
+}
+
+/// The age band of `sentence` ("청년(35~39세)"): none when it names two or
+/// words a bound another way.
+fn stated_ages(sentence: &str) -> Option<(i32, i32)> {
+    static BAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|[^0-9])([1-9][0-9])세?[~∼～-]만?([1-9][0-9])세(?:$|[^대0-9])")
+            .unwrap()
+    });
+    static AGE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"[0-9]세").unwrap());
+    let text = squash(sentence);
+    let band = BAND.captures(&text)?;
+    let age = |i: usize| band.get(i)?.as_str().parse::<i32>().ok();
+    let ages = |text: &str| AGE.find_iter(text).count();
+    (ages(&text) == ages(&band[0]) && !text.contains("미만"))
+        .then(|| age(1).zip(age(2)))
+        .flatten()
+        .filter(|(from, to)| from < to)
 }
 
 /// The profile facts the hard exclusion reads. `None` = not answered.
@@ -713,6 +746,10 @@ pub fn classify(t: &AudienceText) -> Audience {
         open_groups,
         holder: None,
         holder_unreadable: false,
+        stated_ages: t
+            .summary
+            .filter(|_| t.min_age.is_none() && t.max_age.is_none())
+            .and_then(|text| stated_ages(first_line(text))),
     }
 }
 

@@ -35,6 +35,7 @@ pub fn rules_version() -> &'static str {
             RAW_KEYS,
             INTEREST,
             LENT,
+            CHANGES,
         ];
         for word in codes
             .flat_map(|(code, kind)| [code, kind])
@@ -57,7 +58,8 @@ pub enum Kind {
     /// The administration's own work: a committee, a portal, a facility's
     /// upkeep. Nobody applies.
     Administration,
-    /// Information, a visit, a public space, volunteering.
+    /// Information, a visit, a public space, volunteering, or a form that
+    /// changes a benefit already held.
     Information,
     /// The source does not say.
     Unknown,
@@ -224,14 +226,47 @@ const INTEREST: &[&str] = &["이자", "이차보전"];
 /// The programme lends too.
 const LENT: &[&str] = &["융자", "무이자"];
 
-fn pays_interest(raw: &Value) -> bool {
+fn pays_interest(name: &str) -> bool {
+    has(name, INTEREST) && !has(name, LENT)
+}
+
+/// A form for somebody who already holds the benefit: "변경신청",
+/// "(연장 신청)", "(변경·중지·연장 등)".
+const CHANGES: &[&str] = &["변경", "중지", "연장"];
+
+fn changes_a_benefit(name: &str) -> bool {
+    let name = squash(name);
+    let form = |inside: &str| {
+        let words: Vec<&str> = inside.split(['·', ',', '/']).collect();
+        words.iter().all(|word| {
+            let word = word.trim_end_matches('등').trim_end_matches("신청");
+            CHANGES.contains(&word)
+        })
+    };
+    CHANGES
+        .iter()
+        .any(|word| word != &"연장" && name.contains(&format!("{word}신청")))
+        || name
+            .split(['(', '['])
+            .skip(1)
+            .filter_map(|rest| rest.split([')', ']']).next())
+            .any(form)
+}
+
+/// The programme's name in its own payload.
+fn name(raw: &Value) -> &str {
     ["서비스명", "plcyNm", "servNm"]
         .iter()
         .map(|key| text(raw, key))
-        .any(|name| has(name, INTEREST) && !has(name, LENT))
+        .find(|name| !name.is_empty())
+        .unwrap_or("")
 }
 
 fn kind(source_type: &str, raw: &Value) -> Kind {
+    let name = name(raw);
+    if changes_a_benefit(name) {
+        return Kind::Information;
+    }
     let (codes, separator) = match source_type {
         "gov_benefits" => (text(raw, "지원유형"), "||"),
         "youth_center" => (text(raw, "plcyPvsnMthdCd"), ","),
@@ -246,7 +281,7 @@ fn kind(source_type: &str, raw: &Value) -> Kind {
         .map(|(_, kind)| *kind)
         .max()
         .unwrap_or(Kind::Unknown);
-    if coded == Kind::Loan && pays_interest(raw) {
+    if coded == Kind::Loan && pays_interest(name) {
         coded = Kind::Direct;
     }
     if source_type != "youth_center" {
@@ -741,6 +776,38 @@ mod tests {
             ),
         ] {
             assert_eq!(read(source, None, &raw).kind, Kind::Direct, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_form_for_a_benefit_already_held_gives_nothing_new() {
+        let gov = |title: &str| {
+            read(
+                "gov_benefits",
+                None,
+                &json!({"서비스명": title, "지원유형": "현금", "지원내용": "월 20만원 지원"}),
+            )
+        };
+        for form in [
+            "(변경·중지·연장 등 )부산광역시 평생함께 청년모두가 주거비 지원",
+            "청년 주택임차보증금 이자 지원사업(연장 신청)",
+            "청년월세 지원사업 변경신청(세종시 거주)",
+            "청년월세 지원사업 중지신청(세종시 거주)",
+        ] {
+            let signal = gov(form);
+            assert_eq!(
+                (signal.kind, signal.amount),
+                (Kind::Information, None),
+                "{form}"
+            );
+        }
+        for benefit in [
+            "시간연장보육시설 지원",
+            "공연장 대관료 할인 서비스",
+            "국민행복기금 채무상환 유예 및 연장",
+            "부산광역시 평생함께 청년모두가 주거비 지원",
+        ] {
+            assert_eq!(gov(benefit).kind, Kind::Direct, "{benefit}");
         }
     }
 
