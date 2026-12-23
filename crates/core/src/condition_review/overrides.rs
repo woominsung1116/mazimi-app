@@ -676,6 +676,7 @@ fn result(
         failed_rules: failed,
         unknown_rules: unknown,
         match_percentage: 0.0,
+        contradicted_percentage: 0.0,
         explain_reasons: Vec::new(),
     }
 }

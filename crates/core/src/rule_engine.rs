@@ -163,6 +163,11 @@ pub struct RuleEvalResult {
     /// An `any` group weighs as its heaviest alternative and counts whole
     /// when it passes: an alternative the user did not need is not missed.
     pub match_percentage: f64,
+    /// The share, counted the same way, of `"severity": "label"` conditions
+    /// the profile's answer contradicts. They read as unknown; the ranking
+    /// tells them from conditions nobody answered.
+    #[serde(default)]
+    pub contradicted_percentage: f64,
     /// Human-readable Korean explanation strings for the recommendation card.
     pub explain_reasons: Vec<String>,
 }
@@ -1076,6 +1081,8 @@ struct Walked {
     verdict: RuleVerdict,
     total: f64,
     matched: f64,
+    /// Weight of the label conditions the profile contradicts.
+    contradicted: f64,
 }
 
 /// Recursively walk `node`, recording every leaf condition into `acc` and
@@ -1097,6 +1104,7 @@ fn walk<P: EligibilityProfile>(profile: &P, node: &RuleNode, acc: &mut EvalAccum
                 verdict,
                 total: results.iter().map(|w| w.total).sum(),
                 matched: results.iter().map(|w| w.matched).sum(),
+                contradicted: results.iter().map(|w| w.contradicted).sum(),
             }
         }
         RuleNode::Any { any } => {
@@ -1126,6 +1134,16 @@ fn walk<P: EligibilityProfile>(profile: &P, node: &RuleNode, acc: &mut EvalAccum
                 verdict,
                 total,
                 matched: if verdict == RuleVerdict::Pass {
+                    total
+                } else {
+                    0.0
+                },
+                // Contradicted only when every alternative is.
+                contradicted: if verdict == RuleVerdict::Unknown
+                    && results
+                        .iter()
+                        .all(|w| w.verdict == RuleVerdict::Fail || w.contradicted >= w.total)
+                {
                     total
                 } else {
                     0.0
@@ -1167,6 +1185,7 @@ fn walk<P: EligibilityProfile>(profile: &P, node: &RuleNode, acc: &mut EvalAccum
                 } else {
                     0.0
                 },
+                contradicted: 0.0,
             };
             let Some(candidates) = candidates else {
                 // Field not present on profile — unknown
@@ -1189,7 +1208,10 @@ fn walk<P: EligibilityProfile>(profile: &P, node: &RuleNode, acc: &mut EvalAccum
                 // Some readings of the evidence pass and some fail (만나이 from
                 // a bare birth year): ask the user, never decide for them.
                 acc.unknown.push(detail);
-                leaf(RuleVerdict::Unknown)
+                Walked {
+                    contradicted: if passing == 0 { *weight } else { 0.0 },
+                    ..leaf(RuleVerdict::Unknown)
+                }
             }
         }
     }
@@ -1216,13 +1238,17 @@ pub fn evaluate<P: EligibilityProfile + ?Sized>(
         verdict,
         total: total_weight,
         matched: matched_weight,
+        contradicted,
     } = walk(&profile, rules, &mut acc);
 
-    let match_percentage = if total_weight > 0.0 {
-        (matched_weight / total_weight * 100.0).min(100.0)
-    } else {
-        0.0
+    let share = |weight: f64| {
+        if total_weight > 0.0 {
+            (weight / total_weight * 100.0).min(100.0)
+        } else {
+            0.0
+        }
     };
+    let match_percentage = share(matched_weight);
 
     // Build explain strings
     let mut explain_reasons: Vec<String> = Vec::new();
@@ -1340,6 +1366,7 @@ pub fn evaluate<P: EligibilityProfile + ?Sized>(
         failed_rules: acc.failed,
         unknown_rules: acc.unknown,
         match_percentage,
+        contradicted_percentage: share(contradicted),
         explain_reasons,
     }
 }
@@ -1556,6 +1583,29 @@ pub struct RankWeights {
     /// shown `match_score`: how widely a row is used says nothing about how
     /// well it fits the user.
     pub usefulness: f64,
+    /// What follows orders the list only and is no part of the shown
+    /// `match_score`.
+    ///
+    /// Share of `fit` a condition nobody has answered or read is worth: a
+    /// row we know little about ranks below a confirmed one and above one
+    /// the profile contradicts.
+    pub fit_open: f64,
+    /// Highest share of `fit` a pass on the source's own codes earns: the
+    /// notice was not read.
+    pub fit_codes: f64,
+    /// By [`crate::benefit_signal::Kind`]: money, goods or a home /
+    /// a service / a loan / not stated / information or a visit.
+    pub kind: [f64; 5],
+    /// Points of money or goods whose amount the notice does not state
+    /// plainly, against [`Self::benefit`]: as a middling amount, so a small
+    /// stated sum does not lead a scholarship too complex to read.
+    pub benefit_unstated: f64,
+    /// Taken off a row that is the administration's own work.
+    pub administration: f64,
+    /// Taken off a row whose source does not say when it takes applications,
+    /// and off a recurring one between its seasons.
+    pub window_unknown: f64,
+    pub off_season: f64,
 }
 
 impl Default for RankWeights {
@@ -1569,6 +1619,15 @@ impl Default for RankWeights {
             region_other: 5.0,
             relevance_max: 10.0,
             usefulness: 30.0,
+            fit_open: 0.7,
+            fit_codes: 0.85,
+            // Above what a full confirmation adds to an open fit (12), so a
+            // confirmed visit does not lead money nobody has checked.
+            kind: [16.0, 8.0, 5.0, 6.0, 0.0],
+            benefit_unstated: 11.0,
+            administration: 25.0,
+            window_unknown: 2.0,
+            off_season: 15.0,
         }
     }
 }
@@ -1582,6 +1641,67 @@ impl RankWeights {
         self.usefulness * f64::from(score) / f64::from(crate::usefulness::MAX_SCORE)
     }
 
+    /// What the ranking adds to the shown score's fit: open conditions count
+    /// [`Self::fit_open`], and a rule the notice was not read into
+    /// (`notice_read` false) earns at most [`Self::fit_codes`].
+    pub fn open_fit_points(&self, evaluation: &RuleEvalResult, notice_read: bool) -> f64 {
+        let matched = evaluation.match_percentage / 100.0;
+        let open = (1.0 - matched - evaluation.contradicted_percentage / 100.0).max(0.0);
+        let share = matched + self.fit_open * open;
+        let share = if notice_read {
+            share
+        } else {
+            share.min(self.fit_codes)
+        };
+        self.fit * (share - matched)
+    }
+
+    /// The points of a monthly amount ([`Self::benefit`]).
+    pub fn amount_points(&self, monthly: f64) -> f64 {
+        if monthly >= 500_000.0 {
+            self.benefit[0]
+        } else if monthly >= 300_000.0 {
+            self.benefit[1]
+        } else if monthly >= 100_000.0 {
+            self.benefit[2]
+        } else if monthly > 0.0 {
+            self.benefit[3]
+        } else {
+            0.0
+        }
+    }
+
+    /// The points of what a programme gives.
+    pub fn kind_points(&self, kind: crate::benefit_signal::Kind) -> f64 {
+        use crate::benefit_signal::Kind;
+        match kind {
+            Kind::Direct => self.kind[0],
+            Kind::Service => self.kind[1],
+            Kind::Loan => self.kind[2],
+            Kind::Unknown => self.kind[3],
+            Kind::Information => self.kind[4],
+            Kind::Administration => -self.administration,
+        }
+    }
+
+    /// The points of a deadline: `None` is open-ended.
+    pub fn deadline_points(
+        &self,
+        deadline: Option<chrono::DateTime<chrono::Utc>>,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> f64 {
+        let Some(deadline) = deadline else {
+            return self.rolling;
+        };
+        match crate::days_until(deadline, now) {
+            ..0 => 0.0, // expired
+            0..=7 => self.deadline[0],
+            8..=30 => self.deadline[1],
+            31..=60 => self.deadline[2],
+            _ => self.deadline[3],
+        }
+    }
+
     /// `raw` read over the defaults: `None` when it does not parse or holds
     /// a negative or non-finite value.
     pub fn parse(raw: &str) -> Option<Self> {
@@ -1593,8 +1713,15 @@ impl RankWeights {
             weights.region_other,
             weights.relevance_max,
             weights.usefulness,
+            weights.fit_open,
+            weights.fit_codes,
+            weights.benefit_unstated,
+            weights.administration,
+            weights.window_unknown,
+            weights.off_season,
         ]
         .into_iter()
+        .chain(weights.kind)
         .chain(weights.benefit)
         .chain(weights.deadline)
         .all(|v| v.is_finite() && v >= 0.0)
@@ -1649,36 +1776,10 @@ pub fn compute_final_score_weighted(
     let semester = amount(program.benefit_amount_semester) / 6.0;
     let once = amount(program.benefit_amount_once) / 12.0;
     let max_monthly_equiv = monthly.max(semester).max(once);
-    let benefit_score: f64 = if max_monthly_equiv >= 500_000.0 {
-        weights.benefit[0]
-    } else if max_monthly_equiv >= 300_000.0 {
-        weights.benefit[1]
-    } else if max_monthly_equiv >= 100_000.0 {
-        weights.benefit[2]
-    } else if max_monthly_equiv > 0.0 {
-        weights.benefit[3]
-    } else {
-        0.0
-    };
+    let benefit_score = weights.amount_points(max_monthly_equiv);
 
     // ③ 마감 임박
-    let deadline_score: f64 = match program.effective_deadline() {
-        None => weights.rolling,
-        Some(deadline) => {
-            let days_left = crate::days_until(deadline, now);
-            if days_left < 0 {
-                0.0 // expired
-            } else if days_left <= 7 {
-                weights.deadline[0]
-            } else if days_left <= 30 {
-                weights.deadline[1]
-            } else if days_left <= 60 {
-                weights.deadline[2]
-            } else {
-                weights.deadline[3]
-            }
-        }
-    };
+    let deadline_score = weights.deadline_points(program.effective_deadline(), now);
 
     // ④ 지역 우선순위: only a confirmed match is "more targeted"; an
     //    unconfirmed regional row ranks like a nationwide one.
@@ -2039,6 +2140,7 @@ mod tests {
                 > compute_final_score_weighted(&none, &far, signals, now, &tuned)
         );
         assert_eq!(RankWeights::parse(r#"{"fit": -1}"#), None);
+        assert_eq!(RankWeights::parse(r#"{"kind": [1, 1, 1, 1, -1]}"#), None);
         assert_eq!(RankWeights::parse(r#"{"commission": 5}"#), None);
         assert_eq!(RankWeights::parse("not json"), None);
     }
@@ -2737,6 +2839,7 @@ mod tests {
             failed_rules: vec![],
             unknown_rules: vec![],
             match_percentage: 0.0,
+            contradicted_percentage: 0.0,
             explain_reasons: vec![],
         };
         // Best possible rule-less program vs. worst possible fully passing one.
@@ -2759,6 +2862,7 @@ mod tests {
             failed_rules: vec![],
             unknown_rules: vec![],
             match_percentage: 0.0,
+            contradicted_percentage: 0.0,
             explain_reasons: vec![],
         };
         let mut corporate = make_program();
@@ -2783,6 +2887,7 @@ mod tests {
             failed_rules: vec![],
             unknown_rules: vec![],
             match_percentage: 0.0,
+            contradicted_percentage: 0.0,
             explain_reasons: vec![],
         };
         let mut regional = make_program();

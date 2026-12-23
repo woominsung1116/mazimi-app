@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use mazimi_core::applicant_review::{ReviewEffect, INDIRECT_NOTE};
 use mazimi_core::audience::{self, AudienceExclusion, AudienceProfile, AudienceText, Persona};
+use mazimi_core::benefit_signal::Kind;
 use mazimi_core::condition_review::overrides::{self, CodeColumns, CodeOverride};
 use mazimi_core::condition_review::{self, Assessment, ServeFacts};
 use mazimi_core::models::{
@@ -421,7 +422,10 @@ fn evaluate_snapshot(
             Err(_) => HIDDEN_NONE,
         });
         if let Ok(mut item) = decision {
-            item.0 = ranking_score(item.0, row.reach, row.categories.field_category.as_deref());
+            item.0 = ranking_score(
+                item.0 + intake_points(&row.program, cached.window, now),
+                &RowValue::of(row),
+            );
             item.1.categories = row.categories.clone().into();
             if applicant == Some(ReviewEffect::Demote) {
                 // A reviewed row may already carry the note from its
@@ -442,13 +446,85 @@ fn evaluate_snapshot(
     }
 }
 
-/// The score a listed row is ranked by: how it fits this user (`fit`, the
-/// rule score the card shows as `match_score`) plus how useful it is to
-/// anyone ([`mazimi_core::usefulness::score`] of its stored reach and
-/// field). Ranking only: the shown score and the status are unchanged.
-fn ranking_score(fit: f64, reach: Option<i16>, field: Option<&str>) -> f64 {
-    fit + rule_engine::RankWeights::current()
-        .usefulness_points(mazimi_core::usefulness::score(reach, field))
+/// What a listed row is worth to anyone who may have it.
+#[derive(Debug, Clone, Copy)]
+struct RowValue<'a> {
+    reach: Option<i16>,
+    field: Option<&'a str>,
+    kind: Kind,
+    /// Won a month read from the notice.
+    monthly: Option<i32>,
+    /// The programme's own amount columns are set: the amount is already in
+    /// the score.
+    published: bool,
+}
+
+impl<'a> RowValue<'a> {
+    fn of(row: &'a CatalogueRow) -> Self {
+        let program = &row.program;
+        let published = program.benefit_amount_monthly.is_some()
+            || program.benefit_amount_semester.is_some()
+            || program.benefit_amount_once.is_some();
+        Self {
+            reach: row.reach,
+            field: row.categories.field_category.as_deref(),
+            // Not read yet (a new row): ranks as "not stated".
+            kind: row
+                .provision_kind
+                .as_deref()
+                .and_then(Kind::parse)
+                .unwrap_or(Kind::Unknown),
+            monthly: row.provision_monthly,
+            published,
+        }
+    }
+}
+
+/// The score a listed row is ranked by: how it fits this user (`fit`, from
+/// [`evaluate_assumed`], and [`intake_points`]), what it gives and how
+/// useful it is to anyone ([`mazimi_core::usefulness::score`]). One sum, so
+/// a small benefit whose conditions were read does not lead a large one
+/// whose conditions were not. Ranking only: the shown score and the status
+/// are unchanged.
+fn ranking_score(fit: f64, row: &RowValue) -> f64 {
+    let weights = rule_engine::RankWeights::current();
+    let amount = match row.monthly {
+        _ if row.published => 0.0,
+        Some(won) => weights.amount_points(f64::from(won)),
+        None if row.kind == Kind::Direct => weights.benefit_unstated,
+        None => 0.0,
+    };
+    // Money for the applicant is money whatever the source's code says.
+    let kind = match row.monthly {
+        Some(_) => Kind::Direct,
+        None => row.kind,
+    };
+    fit + weights.kind_points(kind)
+        + amount
+        + weights.usefulness_points(mazimi_core::usefulness::score(row.reach, row.field))
+}
+
+/// Whether a row without a deadline takes applications now, in points: its
+/// reviewed round counts as the deadline, an unstated window or a recurring
+/// one out of season ranks lower. A deadline is already in the score.
+fn intake_points(
+    program: &Program,
+    stated: mazimi_core::stated_window::StatedWindow,
+    now: DateTime<Utc>,
+) -> f64 {
+    use mazimi_core::stated_window::WindowState;
+    if program.effective_deadline().is_some() {
+        return 0.0;
+    }
+    let weights = rule_engine::RankWeights::current();
+    if let Some(round) = mazimi_core::intake_rounds::for_program(program, now) {
+        return weights.deadline_points(Some(round.closes_at), now) - weights.rolling;
+    }
+    match super::program_content::window_state(program, stated, now) {
+        WindowState::Unknown => -weights.window_unknown,
+        WindowState::OffSeason => -weights.off_season,
+        WindowState::Open | WindowState::Past => 0.0,
+    }
 }
 
 /// Put each item's display text and citations on it, read once per row of
@@ -548,17 +624,15 @@ pub(crate) fn verified_section_enabled() -> bool {
 
 /// Rows listed only because a code override admitted the user (an
 /// [`overrides::EXCEPTION_KIND`] check) after every other row. Then
-/// "조건 확인됨" rows first (only while the section is enabled), then by
-/// [`evidence_tier`]: a notice rule passed with every condition, a notice
-/// rule passed with one left open, a pass on the source's codes alone, then
-/// rows unchecked or left unknown; within a
-/// tier rows a person applies for directly before reviewed
+/// "조건 확인됨" rows first (only while the section is enabled), then
+/// rows a person applies for directly before reviewed
 /// `indirect` rows, then rows open to the user as they are before rows for
 /// a group the profile has not declared
 /// ([`condition_review::reserved_for_undeclared_group`]: a row for single
 /// parents, patients or veterans never leads a general profile's list, and
-/// leads the list of a user who declared that group), then by score (fit
-/// and [`mazimi_core::usefulness`]). The sort is stable, so ties keep the
+/// leads the list of a user who declared that group), then by score
+/// ([`ranking_score`]; how far the conditions were checked is part of its
+/// fit). The sort is stable, so ties keep the
 /// catalogue's deadline order.
 pub(crate) fn rank_items(
     items: &mut [(f64, RecommendationItem)],
@@ -578,7 +652,6 @@ pub(crate) fn rank_items(
         exception(&a.1)
             .cmp(&exception(&b.1))
             .then_with(|| first(&b.1).cmp(&first(&a.1)))
-            .then_with(|| evidence_tier(&b.1).cmp(&evidence_tier(&a.1)))
             .then_with(|| {
                 indirect
                     .contains(&a.1.program_id)
@@ -605,8 +678,7 @@ fn auto_published_offer(prog: &Program) -> bool {
 }
 
 /// What a listed row's eligibility rests on, best first (audit M1). Read
-/// from the item once it is final, so the ranking and the filter summary
-/// take the same reading.
+/// from the item once it is final.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EvidenceLevel {
     /// "조건 확인됨": the reviewed conjunction passed (section enabled).
@@ -623,33 +695,12 @@ pub(crate) enum EvidenceLevel {
 pub(crate) fn evidence_level(item: &RecommendationItem) -> EvidenceLevel {
     if item.verified {
         EvidenceLevel::Verified
-    } else {
-        rule_level(item)
-    }
-}
-
-/// [`evidence_level`] without the served `verified` flag: what the rules
-/// alone say. The ranking reads this; "조건 확인됨" rows rank first on their
-/// own key, only while the section is enabled ([`rank_items`]).
-fn rule_level(item: &RecommendationItem) -> EvidenceLevel {
-    if item.conditions_verified {
+    } else if item.conditions_verified {
         EvidenceLevel::NoticeRulePassed
     } else if item.eligibility_status == "pass" {
         EvidenceLevel::CodesOnly
     } else {
         EvidenceLevel::Unknown
-    }
-}
-
-/// 3 = a notice rule passed and every condition passed, 2 = a notice rule
-/// passed with a condition left open, 1 = passed on the source's codes
-/// alone, 0 = shown on trust or left unknown.
-fn evidence_tier(item: &RecommendationItem) -> u8 {
-    match rule_level(item) {
-        EvidenceLevel::NoticeRulePassed if item.eligibility_status == "pass" => 3,
-        EvidenceLevel::NoticeRulePassed | EvidenceLevel::Verified => 2,
-        EvidenceLevel::CodesOnly => 1,
-        EvidenceLevel::Unknown => 0,
     }
 }
 
@@ -668,6 +719,13 @@ const AUDIENCE_COLUMNS: &str = "\
       THEN COALESCE(raw_payload->>'lifeNmArray', raw_payload->>'lifeArray') END AS life_stages, \
     left(summary, 600) AS audience_summary, \
     COALESCE(normalized_payload->'youth_relevant' = 'true'::jsonb, false) AS curated_youth";
+
+/// The stored kind and amount of what a row gives.
+const PROVISION_COLUMNS: &str = "\
+    (SELECT s.kind FROM program_benefit_signals s \
+      WHERE s.program_id = current_programs.id) AS provision_kind, \
+    (SELECT s.monthly_amount FROM program_benefit_signals s \
+      WHERE s.program_id = current_programs.id) AS provision_monthly";
 
 /// The stored youth_fit verdict and target (a reviewed verdict wins).
 const YOUTH_FIT_COLUMNS: &str = "\
@@ -1146,18 +1204,22 @@ pub(crate) struct CatalogueRow {
     pub categories: mazimi_core::categories::CategoryRow,
     /// The stored view-count percentile ([`mazimi_core::usefulness`]).
     pub reach: Option<i16>,
+    /// What the row gives ([`mazimi_core::benefit_signal`]). Ordering only,
+    /// never served.
+    pub provision_kind: Option<String>,
+    pub provision_monthly: Option<i32>,
 }
 
 /// The columns of a [`CatalogueRow`], read from `current_programs`: the
 /// decision columns, the youth_center age and window fields the evidence
 /// reads, the campus scope, the audience text, the youth_fit tier, the
-/// category columns and the reach percentile. Whether a row is open is decided at request time
+/// category columns, the reach percentile and what the row gives. Whether a row is open is decided at request time
 /// ([`Program::is_currently_available`]).
 pub(crate) fn catalogue_columns() -> &'static str {
     static COLUMNS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COLUMNS.get_or_init(|| {
         format!(
-            "{decision}, {raw} AS raw_payload, university_id, {AUDIENCE_COLUMNS},              {YOUTH_FIT_COLUMNS}, {categories}, {reach} AS reach",
+            "{decision}, {raw} AS raw_payload, university_id, {AUDIENCE_COLUMNS},              {YOUTH_FIT_COLUMNS}, {categories}, {reach} AS reach, {PROVISION_COLUMNS}",
             reach = mazimi_core::usefulness::reach_sql("current_programs.id"),
             decision = decision_columns(),
             raw = super::evidence::LIST_RAW_PAYLOAD_SQL,
@@ -1634,7 +1696,7 @@ pub(crate) fn evaluate_assumed(
         );
         apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
         item.conditions = complete_counts(counts, &item, false);
-        return Ok((score, item));
+        return Ok((score + open_fit(&no_evidence(), false), item));
     };
 
     let Some(Some(eval_result)) = eval_result else {
@@ -1655,7 +1717,7 @@ pub(crate) fn evaluate_assumed(
         );
         apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
         item.conditions = complete_counts(counts, &item, false);
-        return Ok((score, item));
+        return Ok((score + open_fit(&no_evidence(), false), item));
     };
 
     let final_score =
@@ -1676,6 +1738,7 @@ pub(crate) fn evaluate_assumed(
         rule_row.hard_filter_json.as_ref(),
         rule_row.created_by.as_deref(),
     ) && !auto_published_offer(prog);
+    let open_fit = open_fit(&eval_result, notice_read);
     let verified = notice_read
         && eval_result.verdict == RuleVerdict::Pass
         && hard_eval
@@ -1720,7 +1783,7 @@ pub(crate) fn evaluate_assumed(
     );
     apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
     item.conditions = complete_counts(counts, &item, notice_read);
-    Ok((final_score, item))
+    Ok((final_score + open_fit, item))
 }
 
 /// `counts` with the notice's own conditions as one more unknown when they
@@ -2075,8 +2138,8 @@ fn merge_missing_checks(target: &mut Vec<String>, evaluation: &RuleEvalResult) {
 }
 
 /// Ranking for programs without an evaluable `eligibility_rules` row. Uses
-/// the rule formula with no eligibility evidence; the list sorts these below
-/// rule-checked rows ([`evidence_tier`]).
+/// the rule formula with no eligibility evidence; the list ranks these
+/// between confirmed and contradicted rows ([`open_fit`]).
 ///
 /// Returns `(score, reasons, missing_checks)`. Reasons only state what a
 /// structural check actually passed: no sentence for a condition the
@@ -2128,19 +2191,30 @@ fn inline_score(
     // enrollment condition is the field its rule or structural check reads
     // (client audit R-H1), never a hard-coded 소득분위.
 
-    let no_evidence = RuleEvalResult {
+    (
+        rule_engine::compute_final_score_with(&no_evidence(), prog, signals, now),
+        reasons,
+        missing,
+    )
+}
+
+/// The evaluation of a row with no evaluable rule: nothing met, nothing
+/// contradicted.
+fn no_evidence() -> RuleEvalResult {
+    RuleEvalResult {
         verdict: RuleVerdict::Unknown,
         matched_rules: Vec::new(),
         failed_rules: Vec::new(),
         unknown_rules: Vec::new(),
         match_percentage: 0.0,
+        contradicted_percentage: 0.0,
         explain_reasons: Vec::new(),
-    };
-    (
-        rule_engine::compute_final_score_with(&no_evidence, prog, signals, now),
-        reasons,
-        missing,
-    )
+    }
+}
+
+/// [`rule_engine::RankWeights::open_fit_points`] under the process's weights.
+fn open_fit(evaluation: &RuleEvalResult, notice_read: bool) -> f64 {
+    rule_engine::RankWeights::current().open_fit_points(evaluation, notice_read)
 }
 
 /// Human-readable Korean label for a missing profile field (used in the
@@ -2674,13 +2748,14 @@ mod tests {
             .contains(&UNVERIFIED_CONDITIONS_LABEL.to_owned()));
         assert_eq!(verified.eligibility_status, "pass");
         let unverified = listed(&p, &i, None);
-        let mut partial = verified.clone();
-        partial.eligibility_status = "unknown".into();
         assert_eq!(
-            [&verified, &partial, &unverified].map(evidence_tier),
-            [3, 2, 0],
-            "pass > rule evidence > shown on trust"
+            [&verified, &unverified].map(evidence_level),
+            [EvidenceLevel::NoticeRulePassed, EvidenceLevel::Unknown]
         );
+        // For the same benefit the confirmed row ranks first, though the
+        // difference is points and not a tier.
+        let rank = |rule| evaluate(&p, None, &i, None, rule).unwrap().0;
+        assert!(rank(Some(&rule)) > rank(None));
     }
 
     /// An auto-published (or `display = 'curated'`) corporate offer stays in
@@ -2697,13 +2772,13 @@ mod tests {
         let item = listed(&p, &input("busan", None), Some(&passing_rule()));
         assert!(!item.conditions_verified, "{item:?}");
         assert_ne!(item.eligibility_status, "pass");
-        assert_eq!(evidence_tier(&item), 0);
+        assert_eq!(evidence_level(&item), EvidenceLevel::Unknown);
         assert_eq!(item.missing_checks[0], UNVERIFIED_CONDITIONS_LABEL);
         // A row a person rewrote in our own words is no verified rule either.
         p.normalized_payload = Some(json!({"display": "curated"}));
         let item = listed(&p, &input("busan", None), Some(&passing_rule()));
         assert!(!item.conditions_verified, "{item:?}");
-        assert_eq!(evidence_tier(&item), 0);
+        assert_eq!(evidence_level(&item), EvidenceLevel::Unknown);
     }
 
     /// Review M2: a rule made only of the source's own codes
@@ -2742,12 +2817,13 @@ mod tests {
         let notice = listed(&p, &i, Some(&rule));
         assert_eq!(notice.eligibility_status, "unknown");
         assert!(notice.conditions_verified, "{notice:?}");
-        assert!(
-            evidence_tier(&notice) > evidence_tier(&codes_only),
-            "{} vs {}",
-            evidence_tier(&notice),
-            evidence_tier(&codes_only)
-        );
+        assert_eq!(evidence_level(&notice), EvidenceLevel::NoticeRulePassed);
+        assert_eq!(evidence_level(&codes_only), EvidenceLevel::CodesOnly);
+        let rank = |rule: Option<&EligibilityRule>| evaluate(&p, None, &i, None, rule).unwrap().0;
+        let read = rank(Some(&rule));
+        rule.rule_json = json!({"all": [own]});
+        let codes = rank(Some(&rule));
+        assert!(read > codes && codes > rank(None));
     }
 
     /// Prod 5fa3af29 (Nike 대학생 할인, migration 20261018000015): a 재학
@@ -2771,7 +2847,7 @@ mod tests {
         let unknown = listed(&p, &no_school, Some(&rule));
         assert_eq!(unknown.eligibility_status, "unknown", "{unknown:?}");
         assert!(!unknown.conditions_verified, "{unknown:?}");
-        assert_eq!(evidence_tier(&unknown), 0);
+        assert_eq!(evidence_level(&unknown), EvidenceLevel::Unknown);
         assert!(unknown
             .remaining_checks
             .iter()
@@ -2793,7 +2869,7 @@ mod tests {
         let eligible = listed(&p, &student, Some(&rule));
         assert!(eligible.conditions_verified, "{eligible:?}");
         assert!(eligible.reasons.iter().any(|r| r.contains("학력")));
-        assert!(evidence_tier(&eligible) >= 1);
+        assert_eq!(evidence_level(&eligible), EvidenceLevel::NoticeRulePassed);
     }
 
     /// Audit 2026-12-09 #2: a soft rule condition the profile contradicts is
@@ -2821,6 +2897,18 @@ mod tests {
         let item = listed(&p, &i, Some(&rule));
         assert!(!item.conditions_verified, "{item:?}");
         assert_eq!(item.conditions.conditions_failed, 0);
+        // A contradicted condition ranks below an unread one, which ranks
+        // below a met one.
+        let rank = |input: &ProfileInput, rule: Option<&EligibilityRule>| {
+            evaluate(&p, None, input, None, rule).unwrap().0
+        };
+        let contradicted = rank(&i, Some(&rule));
+        i.income_bracket = None;
+        let open = rank(&i, Some(&rule));
+        i.income_bracket = Some(3);
+        let met = rank(&i, Some(&rule));
+        assert!(contradicted < open && open < met);
+        assert!(contradicted < rank(&i, None) && rank(&i, None) < met);
         assert_eq!(item.missing_checks[0], UNVERIFIED_CONDITIONS_LABEL);
     }
 
@@ -3203,7 +3291,14 @@ mod tests {
             listed
                 .iter()
                 .map(|(fit, item, reach, field)| {
-                    (ranking_score(*fit, Some(*reach), Some(field)), item.clone())
+                    let row = RowValue {
+                        reach: Some(*reach),
+                        field: Some(field),
+                        kind: Kind::Direct,
+                        monthly: None,
+                        published: false,
+                    };
+                    (ranking_score(*fit, &row), item.clone())
                 })
                 .collect(),
         );
@@ -3217,8 +3312,130 @@ mod tests {
         );
         // The card's score is the fit, whatever the usefulness.
         for (fit, item, ..) in &listed {
-            assert_eq!(item.match_score, fit.round() as i32);
+            let shown = fit - open_fit(&no_evidence(), false);
+            assert_eq!(item.match_score, shown.round() as i32);
         }
+    }
+
+    /// The Busan student list of 2026-12-23: a power-plant tour whose codes
+    /// all matched led 국가장학금, K-패스 and 국민내일배움카드, whose rules
+    /// nobody has read. What a row gives and whether it is open now outweigh
+    /// how far its conditions were checked.
+    #[test]
+    fn a_large_open_benefit_leads_a_confirmed_tour_and_the_offices_own_work() {
+        let i = input("busan", None);
+        let now = "2026-12-23T03:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let rank = |title: &str,
+                    source_id: Option<&str>,
+                    rule: Option<&EligibilityRule>,
+                    stated: &str,
+                    kind: Kind,
+                    monthly: Option<i32>,
+                    reach: i16| {
+            let mut p = program(title, None, (None, None));
+            p.source_type = "national_welfare".into();
+            p.source_id = source_id.map(str::to_owned);
+            let (fit, item) = evaluate(&p, None, &i, None, rule).unwrap();
+            let stated = mazimi_core::stated_window::read(stated);
+            let row = RowValue {
+                reach: Some(reach),
+                field: Some("life_welfare"),
+                kind,
+                monthly,
+                published: false,
+            };
+            (
+                ranking_score(fit + intake_points(&p, stated, now), &row),
+                item,
+            )
+        };
+        let confirmed = passing_rule();
+        let mut ranked = vec![
+            rank(
+                "청년센터 운영",
+                None,
+                Some(&confirmed),
+                "상시",
+                Kind::Administration,
+                None,
+                90,
+            ),
+            rank(
+                "발전소 시설 견학",
+                None,
+                Some(&confirmed),
+                "상시",
+                Kind::Information,
+                None,
+                50,
+            ),
+            rank(
+                "매년 7월 접수 수당",
+                None,
+                None,
+                "매년 7월",
+                Kind::Direct,
+                None,
+                60,
+            ),
+            rank(
+                "상시 접수 수당",
+                None,
+                None,
+                "상시신청",
+                Kind::Direct,
+                None,
+                60,
+            ),
+            rank(
+                "국가장학금",
+                Some("national_welfare_WLF00003197"),
+                None,
+                "",
+                Kind::Direct,
+                None,
+                90,
+            ),
+            rank(
+                "월 20만원 지원",
+                None,
+                None,
+                "상시신청",
+                Kind::Direct,
+                Some(200_000),
+                60,
+            ),
+        ];
+        rank_items(&mut ranked, &HashSet::new(), false);
+        let order: Vec<&str> = ranked.iter().map(|(_, item)| item.title.as_str()).collect();
+        assert_eq!(
+            order[..3],
+            ["국가장학금", "월 20만원 지원", "상시 접수 수당"],
+            "{order:?}"
+        );
+        assert_eq!(order[5], "청년센터 운영", "{order:?}");
+    }
+
+    /// 국민내일배움카드 is coded a job service and pays for the training.
+    #[test]
+    fn a_service_whose_notice_states_money_ranks_as_money() {
+        let score = |kind, monthly| {
+            ranking_score(
+                0.0,
+                &RowValue {
+                    reach: Some(100),
+                    field: Some("employment"),
+                    kind,
+                    monthly,
+                    published: false,
+                },
+            )
+        };
+        let won = Some(50_000);
+        assert_eq!(score(Kind::Service, won), score(Kind::Direct, won));
+        assert!(score(Kind::Service, None) < score(Kind::Service, won));
+        assert!(score(Kind::Information, None) < score(Kind::Service, None));
+        assert!(score(Kind::Administration, None) < score(Kind::Information, None));
     }
 
     /// A row for a group the profile has not declared (a source's
