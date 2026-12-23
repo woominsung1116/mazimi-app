@@ -98,11 +98,19 @@ fn edited(p: &Program) -> Option<NaiveDate> {
 
 /// What the row's source says of its intake: that it is closed
 /// ([`stated_window::closed_notice`]), else [`stated_window::read`] of its
-/// [`stated_period`].
+/// [`stated_period`]. A badge says nothing against the row's own dates: a
+/// stored deadline closes the row itself, and an intake that starts after
+/// the badge was written is another one.
 pub(crate) fn window(p: &Program) -> StatedWindow {
     let period = stated_period(p);
-    stated_window::closed_notice(&p.title, period.unwrap_or(""), edited(p))
-        .unwrap_or_else(|| period.map_or(StatedWindow::Unknown, stated_window::read))
+    let written = edited(p);
+    let later = p
+        .application_start_at
+        .is_some_and(|start| Some(seoul_date(start)) > written);
+    let badge = (p.effective_deadline().is_none() && !later)
+        .then(|| stated_window::closed_notice(&p.title, period.unwrap_or(""), written))
+        .flatten();
+    badge.unwrap_or_else(|| period.map_or(StatedWindow::Unknown, stated_window::read))
 }
 
 /// The reviewed round that decides for the row at `now`: none once the
@@ -617,6 +625,34 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The dates the row stores say more than a badge in its name.
+    #[test]
+    fn stored_dates_that_are_not_over_beat_a_closed_badge() {
+        let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        let now = at("2026-12-24T03:00:00Z");
+        let row = |title: &str, start: Option<&str>, end: Option<&str>| {
+            let mut p = undated("youth_center", "badge", None);
+            p.title = title.into();
+            p.raw_payload.as_mut().unwrap()["lastMdfcnDt"] = "2026-10-28 10:50:48".into();
+            p.application_start_at = start.map(at);
+            p.application_end_at = end.map(at);
+            p
+        };
+        let (start, end) = (Some("2026-11-30T15:00:00Z"), Some("2026-12-31T14:59:59Z"));
+        let title = "청년 지원 (접수마감)";
+        for (p, listed) in [
+            (row(title, start, end), true),
+            (row(title, None, end), true),
+            (row(title, start, None), true),
+            (row(title, None, None), false),
+            (row(title, Some("2026-01-31T15:00:00Z"), None), false),
+            (row(title, None, Some("2026-12-10T14:59:59Z")), false),
+        ] {
+            let dates = (p.application_start_at, p.application_end_at);
+            assert_eq!(can_recommend(&p, now), listed, "{dates:?}");
+        }
     }
 
     /// A row that comes back unknown in the cycle after a closed intake says
