@@ -191,7 +191,7 @@ pub(crate) async fn preview_page(
 }
 
 /// The rows of `snapshot` another source also publishes that `user` saved,
-/// tracks or prepares.
+/// tracks, prepares or has an alert on.
 async fn used_copies(
     connection: &mut sqlx::PgConnection,
     snapshot: &super::recommendation_cache::Snapshot,
@@ -208,7 +208,9 @@ async fn used_copies(
          UNION SELECT program_id FROM application_preparations
            WHERE user_id = $1 AND program_id = ANY($2)
          UNION SELECT program_id FROM application_journeys
-           WHERE user_id = $1 AND program_id = ANY($2)",
+           WHERE user_id = $1 AND program_id = ANY($2)
+         UNION SELECT program_id FROM alert_subscriptions
+           WHERE user_id = $1 AND program_id = ANY($2) AND enabled",
     )
     .bind(user)
     .bind(&copies)

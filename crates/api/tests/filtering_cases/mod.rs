@@ -513,6 +513,7 @@ async fn reviewed_copies_are_one_row_and_a_member_sees_the_one_they_used() {
     for write in [
         "INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)",
         "INSERT INTO user_program_states(user_id,program_id,state) VALUES($1,$2,'applied')",
+        "INSERT INTO alert_subscriptions(user_id,program_id,enabled) VALUES($1,$2,true)",
     ] {
         let (user, token, _) = create_test_user(&base).await;
         sqlx::query("INSERT INTO user_profiles(user_id,birth_year,region_code) VALUES($1,2000,'busan') ON CONFLICT(user_id) DO UPDATE SET birth_year=2000,region_code='busan'")
