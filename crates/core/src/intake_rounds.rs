@@ -6,7 +6,9 @@
 //! row a closing time while it is open, keeps the row out of the
 //! recommendations from its close, and lapses at `holds_until`, the first day
 //! a later round could be open. A file nobody updates therefore never hides
-//! a new round: the row returns to what its source says.
+//! a new round: the row returns to what its source says. Only a programme
+//! whose notice says it ended for good has no `holds_until`: a new review
+//! reopens it.
 
 use crate::{
     models::Program,
@@ -25,7 +27,7 @@ pub struct Round {
     programs: Vec<(String, String)>,
     opens_at: DateTime<Utc>,
     pub closes_at: DateTime<Utc>,
-    holds_until: DateTime<Utc>,
+    holds_until: Option<DateTime<Utc>>,
     /// The dates in words, for the programme's schedule note.
     pub period: String,
     /// The official page the dates were read from.
@@ -39,13 +41,18 @@ impl Round {
             .any(|(source, row)| *source == program.source_type && row == id)
     }
 
+    /// Whether the notice ends the programme, not one intake of it.
+    pub fn ended(&self) -> bool {
+        self.holds_until.is_none()
+    }
+
     pub fn on(&self, now: DateTime<Utc>) -> WindowState {
         if now < self.closes_at {
             WindowState::Open
         } else {
             StatedWindow::Closed {
                 from: seoul_date(self.closes_at),
-                until: Some(seoul_date(self.holds_until)),
+                until: self.holds_until.map(seoul_date),
             }
             .on(seoul_date(now))
         }
@@ -60,9 +67,11 @@ static ROUNDS: LazyLock<Vec<Round>> = LazyLock::new(|| {
 /// until it lapses.
 pub fn for_program(program: &Program, now: DateTime<Utc>) -> Option<&'static Round> {
     let id = program.source_id.as_deref()?;
-    ROUNDS
-        .iter()
-        .find(|round| round.opens_at <= now && now < round.holds_until && round.covers(program, id))
+    ROUNDS.iter().find(|round| {
+        round.opens_at <= now
+            && round.holds_until.is_none_or(|until| now < until)
+            && round.covers(program, id)
+    })
 }
 
 /// The programme `program` is a collected copy of, as a reviewer recorded it
@@ -78,7 +87,14 @@ pub fn programme(program: &Program) -> Option<usize> {
 pub fn boundaries() -> impl Iterator<Item = DateTime<Utc>> {
     ROUNDS
         .iter()
-        .flat_map(|round| [round.opens_at, round.closes_at, round.holds_until])
+        .flat_map(|round| {
+            [
+                Some(round.opens_at),
+                Some(round.closes_at),
+                round.holds_until,
+            ]
+        })
+        .flatten()
 }
 
 #[cfg(test)]
@@ -89,7 +105,10 @@ mod tests {
     fn rounds_act_by_their_dates_and_cite_an_official_page() {
         let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
         for round in ROUNDS.iter() {
-            assert!(round.opens_at < round.closes_at && round.closes_at < round.holds_until);
+            assert!(round.opens_at < round.closes_at);
+            assert!(round
+                .holds_until
+                .is_none_or(|until| round.closes_at < until));
             assert!(!round.period.is_empty() && !round.programs.is_empty());
             let host = round.notice.url.split('/').nth(2).unwrap();
             assert!(host.ends_with(".go.kr"), "{host}");

@@ -29,12 +29,14 @@ pub enum StatedWindow {
     /// The same months every year; bit 0 is January.
     Season(u16),
     /// Dates in named years, `year` the latest. `end` is the last end the
-    /// sentence states, `latest` the start of its last period, `after` what
-    /// it says of the time once `end` is over.
+    /// sentence states, `latest` the start of its last period, `intake` that
+    /// of the last one it says applications are taken in ([`Interval::intake`]),
+    /// `after` what it says of the time once `end` is over.
     Dated {
         start: NaiveDate,
         end: Option<NaiveDate>,
         latest: NaiveDate,
+        intake: Option<NaiveDate>,
         year: i32,
         after: After,
         /// The intake is a school term's ("2026-2학기 신청기간").
@@ -253,6 +255,12 @@ impl Period {
     }
 }
 
+/// Whether `start..=end` is whole calendar years: a budget's or a business
+/// year, which says nothing of when applications are taken.
+pub fn whole_years(start: NaiveDate, end: NaiveDate) -> bool {
+    (start.month(), start.day(), end.month(), end.day()) == (1, 1, 12, 31)
+}
+
 /// One stretch of time the text names: a period alone, or a range.
 struct Interval {
     from: Period,
@@ -261,6 +269,8 @@ struct Interval {
     ranged: bool,
     /// Only "~" comes before it: an end without a start ("~26. 2. 4.").
     until: bool,
+    /// The words before it, from the last separator or period.
+    label: String,
     /// The words after it, to the next separator.
     tail: String,
     tail_open: bool,
@@ -313,6 +323,21 @@ impl Interval {
         }
     }
 
+    /// Its start, when it is a time to apply in: neither whole years nor the
+    /// period of something else ("지급기간 2026.7월~12월").
+    fn intake(&self) -> Option<NaiveDate> {
+        pattern!(
+            APPLYING,
+            r"(?:신청|접수|모집|가입)(?:기간|기한|일정)?[:(]*@|@.*(?:신청|접수|모집|가입)(?:예정|시작)?$"
+        );
+        let start = self.start()?;
+        let words = format!("{}{PERIOD}{}", self.label, self.tail);
+        let applying =
+            SETTLED.is_match(&words) || APPLYING.is_match(&words) || has(&self.tail, RUNS_OUT);
+        let whole = self.end().is_ok_and(|end| whole_years(start, end));
+        (applying && !whole).then_some(start)
+    }
+
     /// Whether `other`, a named half-year or quarter, only heads this one
     /// ("(상반기) 3~4월").
     fn is_within(&self, other: &Period) -> bool {
@@ -336,6 +361,8 @@ struct Scan {
     parted: bool,
     /// "~" was the last thing read, a year aside.
     after_tilde: bool,
+    /// The words since the last separator or period.
+    label: String,
     /// The text with each period as [`PERIOD`] and the years left out.
     rest: String,
 }
@@ -353,6 +380,7 @@ fn scan(text: &str) -> Scan {
         dangling: false,
         parted: false,
         after_tilde: false,
+        label: String::new(),
         rest: String::new(),
     };
     let mut year: Option<i32> = None;
@@ -525,6 +553,7 @@ impl Scan {
         let Some(mut period) = period else {
             return;
         };
+        let label = std::mem::take(&mut self.label);
         if let Some(last) = self
             .intervals
             .last_mut()
@@ -545,6 +574,7 @@ impl Scan {
             to: None,
             ranged: false,
             until: self.after_tilde,
+            label,
             tail: String::new(),
             tail_open: true,
         });
@@ -554,6 +584,11 @@ impl Scan {
     /// Words that are no date: the tail of the interval before them.
     fn words(&mut self, words: &str) {
         self.rest.push_str(words);
+        if words.contains([',', '/', '※', ';']) {
+            self.label.clear();
+        } else {
+            self.label.push_str(words);
+        }
         self.after_tilde = words == "~";
         let Some(last) = self.intervals.last_mut() else {
             return;
@@ -758,6 +793,7 @@ fn dated(text: &str, found: &Scan, year: i32) -> StatedWindow {
         start: starts().min().unwrap_or(first),
         end,
         latest: starts().max().unwrap_or(first),
+        intake: intervals.iter().filter_map(|i| i.intake()).max(),
         year,
         after,
         term: text.contains("학기"),

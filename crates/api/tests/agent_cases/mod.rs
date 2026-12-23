@@ -1529,16 +1529,16 @@ async fn profile_patch_is_whitelisted_hash_bound_and_owned_by_the_jwt_user() {
 }
 
 /// The assistant's open flag and the application policy read the same
-/// availability as the list: a reviewed round that closed (청년내일채움공제's,
-/// which holds until 2028) takes the official-page button away, and an
-/// intake the source announces for after it gives it back.
+/// availability as the list: a reviewed round that closed (청년미래적금's,
+/// until 2027) takes the official-page button away, and an intake the source
+/// announces for after it gives it back.
 #[tokio::test]
 async fn a_later_source_intake_reopens_the_assistants_application_button() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
     let base = agent_server(None, AgentConfig::enabled()).await;
     let pool = pool().await;
     // Left by a run that failed before its cleanup.
-    sqlx::query("DELETE FROM programs WHERE source_id='SD0000011848'")
+    sqlx::query("DELETE FROM programs WHERE source_id='B55370100044'")
         .execute(&pool)
         .await
         .unwrap();
@@ -1553,11 +1553,11 @@ async fn a_later_source_intake_reopens_the_assistants_application_button() {
     )
     .await;
     sqlx::query(
-        "UPDATE programs SET source_type='gov_benefits', source_id='SD0000011848',
+        "UPDATE programs SET source_type='gov_benefits', source_id='B55370100044',
              application_method='온라인신청', raw_payload=$2 WHERE id=$1",
     )
     .bind(id)
-    .bind(json!({"신청기한": "2029.1.1.~12.31."}))
+    .bind(json!({"신청기한": "2029.1.11.~3.31."}))
     .execute(&pool)
     .await
     .unwrap();

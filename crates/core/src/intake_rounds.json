@@ -41,7 +41,7 @@
     "programs": [["gov_benefits", "SD0000011848"]],
     "opens_at": "2023-01-01T00:00:00+09:00",
     "closes_at": "2024-01-01T00:00:00+09:00",
-    "holds_until": "2028-01-01T00:00:00+09:00",
+    "holds_until": null,
     "period": "2024년부터 신규 가입 종료",
     "notice": {"label": "고용노동부 청년내일채움공제 신규 가입 종료 설명자료", "url": "https://www.moel.go.kr/news/enews/explain/enewsView.do?news_seq=15560"}
   }
