@@ -546,7 +546,51 @@ fn paid_service_to_others(title: &str, summary: &str) -> bool {
     activity && compensation && !contains_any(title, &["전용", "한정", "멘토대상", "멘토만"])
 }
 
+/// The part of a 복지로 central target that says who applies. The field is
+/// prose, its lines separated by bare carriage returns: remarks in brackets
+/// (exceptions, a law's articles) are dropped, and the text ends at the first
+/// clause that excludes or limits people, because the lines after it list
+/// who may not apply.
+fn central_applicants(target: &str) -> String {
+    let mut depth = 0usize;
+    let plain: String = target
+        .chars()
+        .filter(|c| match c {
+            '(' | '（' => {
+                depth += 1;
+                false
+            }
+            ')' | '）' => {
+                depth = depth.saturating_sub(1);
+                false
+            }
+            // An unclosed bracket ends with its line.
+            '\r' | '\n' => {
+                depth = 0;
+                true
+            }
+            _ => depth == 0,
+        })
+        .collect();
+    plain
+        .split(['\r', '\n', '※', '*'])
+        .take_while(|clause| !clause.contains("제외") && !clause.contains("제한"))
+        .map(squash)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn classify(t: &AudienceText) -> Audience {
+    // A 복지로 central target names every route of a scheme and the laws
+    // behind it. It is read for a youth signal below and reserves nothing:
+    // its lead line is no list of who alone may apply.
+    let central = (t.source_type == "national_welfare")
+        .then(|| central_applicants(t.target.unwrap_or("")))
+        .unwrap_or_default();
+    let t = &AudienceText {
+        target: t.target.filter(|_| t.source_type != "national_welfare"),
+        ..*t
+    };
     let title = squash(t.title);
     let summary = squash(t.summary.unwrap_or(""));
     let target = squash(t.target.unwrap_or(""));
@@ -608,7 +652,11 @@ pub fn classify(t: &AudienceText) -> Audience {
             }
         }
     }
-    let youth = strong_youth || (groups.is_empty() && contains_any(&all, WEAK_YOUTH_TERMS));
+    let central_youth = contains_any(&central, YOUTH_TERMS)
+        || contains_any(&central, WEAK_YOUTH_TERMS)
+        || youth_age_span(&central);
+    let youth = strong_youth
+        || (groups.is_empty() && (central_youth || contains_any(&all, WEAK_YOUTH_TERMS)));
     let mut open_groups = Vec::new();
     if youth {
         // A lead line every item of which names a group says who among the

@@ -13,7 +13,7 @@
 //! (`reviewed_*`) are never written here.
 
 use anyhow::{Context, Result};
-use mazimi_core::youth_fit::{self, ProgramFacts, Verdict, RAW_KEYS};
+use mazimi_core::youth_fit::{self, ProgramFacts, Verdict, CENTRAL_TARGET_KEY, RAW_KEYS};
 use serde_json::Value;
 use sqlx::PgPool;
 use std::collections::BTreeMap;
@@ -46,12 +46,17 @@ struct InputRow {
     stored_hash: Option<String>,
 }
 
-/// `jsonb_build_object('k', p.raw_payload->'k', …)` over [`RAW_KEYS`]: only
-/// the fields the classifier reads leave the database.
+/// `jsonb_build_object('k', p.raw_payload->'k', …)` over [`RAW_KEYS`] and
+/// the one `detail` key ([`CENTRAL_TARGET_KEY`]): only the fields the
+/// classifier reads leave the database.
 fn raw_keys_sql() -> String {
     let pairs: Vec<String> = RAW_KEYS
         .iter()
         .map(|key| format!("'{key}', p.raw_payload->'{key}'"))
+        .chain(std::iter::once(format!(
+            "'detail', CASE WHEN p.source_type = 'national_welfare' THEN \
+             jsonb_build_object('{CENTRAL_TARGET_KEY}', p.raw_payload->'detail'->'{CENTRAL_TARGET_KEY}') END"
+        )))
         .collect();
     format!(
         "jsonb_strip_nulls(jsonb_build_object({}))",
@@ -374,6 +379,8 @@ mod tests {
             );
         }
         assert!(!sql.contains("지원내용"));
+        assert!(sql.contains("p.raw_payload->'detail'->'tgtrDtlCn'"));
+        assert!(!sql.contains("p.raw_payload->'detail')"));
     }
 
     async fn event_status(pool: &PgPool, fingerprint: &str) -> Option<String> {

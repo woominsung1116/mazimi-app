@@ -659,6 +659,7 @@ const AUDIENCE_COLUMNS: &str = "\
     CASE source_type \
       WHEN 'gov_benefits' THEN left(concat_ws(E'\\n', raw_payload->>'지원대상', raw_payload->>'선정기준'), 2000) \
       WHEN 'youth_center' THEN left(concat_ws(E'\\n', raw_payload->>'addAplyQlfcCndCn', raw_payload->>'plcyAplyMthdCn'), 2000) \
+      WHEN 'national_welfare' THEN left(raw_payload->'detail'->>'tgtrDtlCn', 2000) \
     END AS audience_target, \
     CASE WHEN source_type = 'gov_benefits' THEN raw_payload->>'사용자구분' END AS applicant_kinds, \
     CASE WHEN source_type IN ('local_welfare', 'national_welfare') \
@@ -3012,6 +3013,42 @@ mod tests {
         assert!(residence_reason(&item), "{:?}", item.reasons);
         assert_eq!(item.conditions.conditions_met, 1);
         assert!(decision_columns().contains("'scope_note', normalized_payload->'scope_note'"));
+    }
+
+    /// The list reads who a 복지로 central row is for from its target field:
+    /// 국가장학금 names 대학생 only there, so without it the row left every
+    /// young person's list.
+    #[tokio::test]
+    async fn a_central_welfare_target_reaches_the_audience_classifier() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .expect("isolated test database required (TEST_DATABASE_URL)");
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,raw_payload)
+             VALUES ('policy','national_welfare',$1,'국가장학금(Ⅰ, Ⅱ유형)','active',true,
+                 jsonb_build_object('detail', jsonb_build_object('tgtrDtlCn', $2::text)))
+             RETURNING id",
+        )
+        .bind(format!("target-{}", Uuid::new_v4().simple()))
+        .bind("대한민국 국적을 소지한 국내 대학의 학자금 지원 9구간 이하 대학생 중 최소한의 성적 및 이수학점 기준을 충족하는 경우에 지원합니다.* 단, Ⅱ유형은 대학 자체기준으로 선발")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let row = sqlx::query_as::<_, CatalogueRow>(&format!(
+            "SELECT {} FROM current_programs WHERE id = $1",
+            catalogue_columns()
+        ))
+        .bind(id)
+        .fetch_one(&pool)
+        .await;
+        sqlx::query("DELETE FROM programs WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        let row = row.unwrap();
+        assert!(audience::classify(&row.facts(None).audience).youth);
     }
 
     /// View counts drift every day. A drift that moves a row inside its

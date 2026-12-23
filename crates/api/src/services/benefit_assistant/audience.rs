@@ -45,6 +45,7 @@ pub(super) async fn evidence(
         "SELECT id, coalesce(raw_payload->>'학년구분','') years,
           coalesce(raw_payload->>'대학구분','') types,
           left(concat_ws('|',raw_payload->>'지원대상',raw_payload#>>'{detail,지원대상}',
+               raw_payload#>>'{detail,tgtrDtlCn}',
                raw_payload->>'addAplyQlfcCndCn',raw_payload->>'특정자격 상세내용',eligibility_condition),4096) target,
           left(coalesce(raw_payload->>'ptcpPrpTrgtCn',''),2048) excluded,
           left(concat_ws('|',raw_payload->>'자격제한 상세내용',raw_payload->>'지역거주여부 상세내용'),2048) qualifiers,
@@ -325,6 +326,35 @@ fn application_route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 복지로's central catalogue names the applicant only in
+    /// `detail.tgtrDtlCn`; the assistant reads the same field as the list.
+    #[tokio::test]
+    async fn a_central_welfare_target_is_read() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .expect("isolated test database required (TEST_DATABASE_URL)");
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,raw_payload)
+             VALUES ('policy','national_welfare',$1,'국가장학금(Ⅰ, Ⅱ유형)','active',true,
+                 '{\"detail\":{\"tgtrDtlCn\":\"국내 대학의 학자금 지원 9구간 이하 대학생\"}}')
+             RETURNING id",
+        )
+        .bind(format!("assistant-target-{}", Uuid::new_v4().simple()))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let mut connection = pool.acquire().await.unwrap();
+        let facts = evidence(&mut connection, &[id], None).await;
+        drop(connection);
+        sqlx::query("DELETE FROM programs WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        assert!(facts.unwrap()[&id].target.contains("대학생"));
+    }
 
     #[test]
     fn no_single_signal_can_establish_a_live_personal_route() {

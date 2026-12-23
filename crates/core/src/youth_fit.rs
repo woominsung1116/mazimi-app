@@ -73,7 +73,8 @@ use sha2::{Digest, Sha256};
 /// covered by [`classifier_version`] automatically. v2: `audience::squash`
 /// folds full-width digits and signs (audit L8). v3: the veteran lexicon
 /// is the statutory category list (`audience::VETERAN_TERMS`, review R-M3).
-pub const CLASSIFIER_VERSION: &str = "youth_fit_v3";
+/// v4: 복지로 central rows are read for a youth signal by [`CENTRAL_TARGET_KEY`].
+pub const CLASSIFIER_VERSION: &str = "youth_fit_v4";
 
 /// The version stored with each verdict: [`CLASSIFIER_VERSION`] plus a
 /// digest of every word list and threshold this module and
@@ -100,6 +101,7 @@ fn rule_words() -> Vec<String> {
         out.extend(words.iter().map(|w| (*w).to_owned()));
     };
     list("raw_keys", RAW_KEYS);
+    list("central_target_key", &[CENTRAL_TARGET_KEY]);
     list("keep_sources", KEEP_SOURCES);
     list("welfare_older", WELFARE_OLDER);
     list("welfare_child", WELFARE_CHILD);
@@ -165,6 +167,12 @@ pub const RAW_KEYS: &[&str] = &[
     "lifeNmArray",
     "lifeArray",
 ];
+
+/// Who a 복지로 central (`national_welfare`) row is for: this key of its
+/// `detail` object, the only `detail` field read. `slctCritCn` (selection
+/// criteria) is left out: it names exceptions, not applicants. The local
+/// catalogue carries no `detail`.
+pub const CENTRAL_TARGET_KEY: &str = "tgtrDtlCn";
 
 /// Each raw text field is read up to this many characters.
 const MAX_FIELD_CHARS: usize = 4000;
@@ -586,10 +594,19 @@ fn joined(parts: [Option<&str>; 2], limit: usize) -> Option<String> {
     Some(parts.join("\n").chars().take(limit).collect())
 }
 
+/// [`CENTRAL_TARGET_KEY`] of a `national_welfare` row.
+fn central_target(source_type: &str, raw: &Value) -> Option<String> {
+    (source_type == "national_welfare")
+        .then(|| raw_text(raw.get("detail")?, CENTRAL_TARGET_KEY))
+        .flatten()
+}
+
 /// The text fields read from the raw payload.
 struct Fields {
     target: Option<String>,
     selection: Option<String>,
+    /// [`CENTRAL_TARGET_KEY`]: read by [`audience::classify`] only.
+    central: Option<String>,
     kinds: Option<String>,
     service_field: Option<String>,
     youth_extra: Option<String>,
@@ -606,6 +623,7 @@ impl Fields {
         let pick = |on: bool, key: &str| if on { raw_text(raw, key) } else { None };
         Self {
             target: pick(gov, "지원대상"),
+            central: central_target(source_type, raw),
             selection: pick(gov, "선정기준"),
             kinds: pick(gov, "사용자구분"),
             service_field: pick(gov, "서비스분야"),
@@ -628,6 +646,7 @@ fn recommender_youth(p: &ProgramFacts, f: &Fields) -> bool {
 fn recommender_audience(p: &ProgramFacts, f: &Fields) -> audience::Audience {
     let target = match p.source_type {
         "gov_benefits" => joined([f.target.as_deref(), f.selection.as_deref()], TARGET_CHARS),
+        "national_welfare" => joined([f.central.as_deref(), None], TARGET_CHARS),
         "youth_center" => joined(
             [f.youth_extra.as_deref(), f.youth_method.as_deref()],
             TARGET_CHARS,
@@ -1270,6 +1289,7 @@ pub fn input_hash(p: &ProgramFacts) -> String {
     for key in RAW_KEYS {
         field(&raw_text(p.raw, key).unwrap_or_default());
     }
+    field(&central_target(p.source_type, p.raw).unwrap_or_default());
     format!("{:x}", hasher.finalize())
 }
 
@@ -1474,6 +1494,85 @@ mod tests {
             ..unanswered
         };
         assert!(membership(&audience, None, &kt).hides());
+    }
+
+    /// 복지로's central catalogue names the applicant only in
+    /// `detail.tgtrDtlCn`: 국가장학금 says 대학생 there and nowhere else.
+    #[test]
+    fn a_central_welfare_row_is_read_by_its_target_text() {
+        let mut program = crate::structural::test_program("policy");
+        program.source_type = "national_welfare".into();
+        program.title = "국가장학금(Ⅰ, Ⅱ유형)".into();
+        program.raw_payload = Some(json!({ "detail": {
+            "tgtrDtlCn": "대한민국 국적을 소지한 국내 대학의 학자금 지원 9구간 이하 대학생 중 최소한의 성적 및 이수학점 기준을 충족하는 경우에 지원합니다.* 단, Ⅱ유형은 대학 자체기준으로 선발",
+            "slctCritCn": "장애인 및 자립준비청년은 성적 기준을 적용하지 않습니다."
+        } }));
+        let audience = program_audience(&program);
+        assert!(audience.youth);
+        assert!(audience.groups.is_empty(), "{:?}", audience.groups);
+
+        // The selection criteria name exceptions, not who applies.
+        program.title = "학자금 지원".into();
+        program.raw_payload = Some(json!({ "detail": {
+            "tgtrDtlCn": "소득 하위 70% 가구",
+            "slctCritCn": "자립준비청년은 소득 기준을 적용하지 않습니다."
+        } }));
+        assert!(!program_audience(&program).youth);
+    }
+
+    /// The central target is prose: a law's name, an exclusion or a group
+    /// listed among others is not who the row is for.
+    #[test]
+    fn a_central_target_adds_a_youth_signal_and_no_reservation() {
+        let read = |title: &str, tags: Option<&str>, target: &str| {
+            let mut program = crate::structural::test_program("policy");
+            program.source_type = "national_welfare".into();
+            program.title = title.into();
+            program.raw_payload = Some(json!({
+                "trgterIndvdlNmArray": tags, "detail": { "tgtrDtlCn": target }
+            }));
+            program_audience(&program)
+        };
+        let audience = read(
+            "아동통합서비스지원(드림스타트사업)",
+            None,
+            "0세 이상 12세 이하 취약계층 아동\r가족돌봄아동 등 위기아동청년 지원에 관한 법률에 따른 아동",
+        );
+        assert!(!audience.youth && !audience.groups.is_empty());
+        let excluded = [
+            "보호처분을 받은 사람\r아래 해당되는 참여자 제외됩니다.\r취업자\r대학 · 대학원생",
+            "만 18세 이상인 자 ※ 고교·대학(2년제 포함) 재학생은 신청자격 제한(다만, 야간대학생은 제외)",
+        ];
+        for target in excluded {
+            assert!(!read("취업지원사업", None, target).youth, "{target}");
+        }
+        let loan = read(
+            "버팀목전세자금대출",
+            None,
+            "부부합산 연소득 5천만원 이하(출산가구 1.3억원) 무주택 세대주",
+        );
+        assert!(!loan.youth && loan.groups.is_empty(), "{:?}", loan.groups);
+        // An exception inside brackets does not undo the applicant it follows.
+        let lease = "[일반] 무주택세대구성원, 장애인\r[청년] 무주택자인 대학생, 19세~39세 청년(단, 혼인 중인 자는 제외)";
+        let lease = read("기존주택 전세임대주택 지원사업", None, lease);
+        assert!(lease.youth && lease.groups.is_empty());
+    }
+
+    #[test]
+    fn a_changed_central_target_text_changes_the_input_hash() {
+        let hash = |target: &str| {
+            let raw = json!({ "detail": { "tgtrDtlCn": target } });
+            input_hash(&ProgramFacts {
+                source_type: "national_welfare",
+                title: "학자금 지원",
+                summary: None,
+                min_age: None,
+                max_age: None,
+                curated_youth: false,
+                raw: &raw,
+            })
+        };
+        assert_ne!(hash("대학생"), hash("고령자"));
     }
 
     fn gov(title: &str, raw: Value) -> Decision {
