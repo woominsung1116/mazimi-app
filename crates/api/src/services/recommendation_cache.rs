@@ -87,6 +87,8 @@ pub(crate) struct SnapshotRow {
     /// [`audience::classify`] of the row's audience text, read once. The
     /// text itself is dropped after classification.
     pub audience: audience::Audience,
+    /// The row's stated application window, read once.
+    pub window: mazimi_core::stated_window::StatedWindow,
     /// The database's hash of every input of this row ([`ROW_HASH_SQL`]).
     pub hash: String,
 }
@@ -145,6 +147,7 @@ impl Snapshot {
                 ]
             })
             .flatten()
+            .chain(mazimi_core::intake_rounds::boundaries())
             .filter(|at| *at > now)
             .min()
     }
@@ -341,9 +344,11 @@ async fn rebuild(
         };
         let audience = audience::classify(&row.facts(None).audience);
         row.gate.drop_text();
+        let window = super::program_content::window(&row.program);
         snapshot.rows.push(Arc::new(SnapshotRow {
             row,
             audience,
+            window,
             hash,
         }));
     }

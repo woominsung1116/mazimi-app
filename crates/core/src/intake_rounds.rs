@@ -1,0 +1,93 @@
+//! Reviewed application rounds of nationwide programmes whose collected copy
+//! does not say when they take applications (국가장학금, 청년월세).
+//!
+//! Each round is data: the source rows it covers, its dates and the official
+//! notice they were read from. A round acts by its dates alone. It gives the
+//! row a closing time while it is open, keeps the row out of the
+//! recommendations from its close, and lapses at `holds_until`, the first day
+//! a later round could be open. A file nobody updates therefore never hides
+//! a new round: the row returns to what its source says.
+
+use crate::{models::Program, scholarship::Notice, stated_window::WindowState};
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use std::sync::LazyLock;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Round {
+    /// `(source_type, source_id)` of every collected copy.
+    programs: Vec<(String, String)>,
+    opens_at: DateTime<Utc>,
+    pub closes_at: DateTime<Utc>,
+    holds_until: DateTime<Utc>,
+    /// The dates in words, for the programme's schedule note.
+    pub period: String,
+    /// The official page the dates were read from.
+    pub notice: Notice,
+}
+
+impl Round {
+    pub fn on(&self, now: DateTime<Utc>) -> WindowState {
+        if now < self.closes_at {
+            WindowState::Open
+        } else {
+            WindowState::Past
+        }
+    }
+}
+
+static ROUNDS: LazyLock<Vec<Round>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("intake_rounds.json")).expect("reviewed intake rounds")
+});
+
+/// The reviewed round of `program` that `now` falls in: from its opening
+/// until it lapses.
+pub fn for_program(program: &Program, now: DateTime<Utc>) -> Option<&'static Round> {
+    let id = program.source_id.as_deref()?;
+    ROUNDS.iter().find(|round| {
+        round.opens_at <= now
+            && now < round.holds_until
+            && round
+                .programs
+                .iter()
+                .any(|(source, row)| *source == program.source_type && row == id)
+    })
+}
+
+/// Every moment a round changes a row: a list computed before one does not
+/// hold after it.
+pub fn boundaries() -> impl Iterator<Item = DateTime<Utc>> {
+    ROUNDS
+        .iter()
+        .flat_map(|round| [round.opens_at, round.closes_at, round.holds_until])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounds_act_by_their_dates_and_cite_an_official_page() {
+        let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        for round in ROUNDS.iter() {
+            assert!(round.opens_at < round.closes_at && round.closes_at < round.holds_until);
+            assert!(!round.period.is_empty() && !round.programs.is_empty());
+            let host = round.notice.url.split('/').nth(2).unwrap();
+            assert!(host.ends_with(".go.kr"), "{host}");
+            assert!(crate::source_policy::canonicalize_public_https_url(&round.notice.url).is_ok());
+        }
+        let mut program = crate::structural::test_program("policy");
+        program.source_type = "national_welfare".into();
+        program.source_id = Some("national_welfare_WLF00003197".into());
+        let state = |now: &str| for_program(&program, at(now)).map(|r| r.on(at(now)));
+        assert_eq!(state("2026-11-23T00:00:00Z"), None);
+        assert_eq!(state("2026-12-23T00:00:00Z"), Some(WindowState::Open));
+        assert_eq!(state("2027-01-07T08:59:59Z"), Some(WindowState::Open));
+        assert_eq!(state("2027-01-07T09:00:00Z"), Some(WindowState::Past));
+        assert_eq!(state("2027-01-31T15:00:00Z"), None);
+        // The same id under another source is another row.
+        program.source_type = "gov_benefits".into();
+        assert!(for_program(&program, at("2026-12-23T00:00:00Z")).is_none());
+    }
+}

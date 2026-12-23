@@ -359,7 +359,7 @@ fn evaluate_snapshot(
         let id = row.program.id;
         let applicant = snapshot.applicant.get(&id).copied();
         let decision = (|| {
-            if !super::program_content::can_recommend(&row.program, now) {
+            if !super::program_content::can_recommend_in(&row.program, cached.window, now) {
                 return Err(ExclusionReason::NotOpen);
             }
             // Same structural gate `evaluate_assumed` starts with; checked

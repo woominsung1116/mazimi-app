@@ -1,17 +1,17 @@
 //! Display-only supplement to the brief list summary. Only documented public
 //! fields are allowed. None of this text establishes personal eligibility.
 use super::application_destination;
-use chrono::{Datelike, Utc};
-use mazimi_core::{display_text, models::Program, scholarship};
+use chrono::{DateTime, Utc};
+use mazimi_core::{
+    display_text, intake_rounds,
+    models::Program,
+    scholarship,
+    stated_window::{self, StatedWindow, WindowState},
+};
 use std::sync::LazyLock;
 
 fn past_year_only(text: &str, current_year: i32) -> bool {
-    static YEAR: LazyLock<regex::Regex> =
-        LazyLock::new(|| regex::Regex::new("20[0-9]{2}").unwrap());
-    YEAR.find_iter(text)
-        .filter_map(|m| m.as_str().parse::<i32>().ok())
-        .max()
-        .is_some_and(|year| year < current_year)
+    matches!(stated_window::read(text), StatedWindow::Dated { year, .. } if year < current_year)
 }
 
 fn add(lines: &mut Vec<String>, label: &str, value: Option<&str>) {
@@ -46,27 +46,47 @@ fn add(lines: &mut Vec<String>, label: &str, value: Option<&str>) {
     }
 }
 
-pub fn old_schedule(p: &Program, year: i32) -> bool {
+/// The source's own words for when a row without any stored deadline takes
+/// applications.
+fn stated_period(p: &Program) -> Option<&str> {
     if p.effective_deadline().is_some() {
-        return false;
+        return None;
     }
     let key = match p.source_type.as_str() {
         "gov_benefits" => "신청기한",
         "youth_center" => "aplyYmd",
-        _ => return false,
+        _ => return None,
     };
-    p.raw_payload
-        .as_ref()
-        .and_then(|r| r.get(key))
-        .and_then(|s| s.as_str())
-        .is_some_and(|s| past_year_only(s, year))
+    p.raw_payload.as_ref()?.get(key)?.as_str()
+}
+
+pub fn old_schedule(p: &Program, year: i32) -> bool {
+    stated_period(p).is_some_and(|text| past_year_only(text, year))
+}
+
+/// [`stated_window::read`] of the row's [`stated_period`].
+pub(crate) fn window(p: &Program) -> StatedWindow {
+    stated_period(p).map_or(StatedWindow::Unknown, stated_window::read)
+}
+
+/// Whether the row takes applications at `now`: its reviewed round when
+/// there is one, else what its source states (`stated`, its [`window`]).
+pub(crate) fn window_state(p: &Program, stated: StatedWindow, now: DateTime<Utc>) -> WindowState {
+    intake_rounds::for_program(p, now).map_or_else(
+        || stated.on(mazimi_core::seoul_date(now)),
+        |round| round.on(now),
+    )
 }
 
 pub fn schedule_note(p: &Program) -> Option<&'static str> {
     if p.program_type == "corporate_benefit" {
         return None;
     }
-    if old_schedule(p, mazimi_core::seoul_date(Utc::now()).year()) {
+    let now = Utc::now();
+    if let Some(round) = intake_rounds::for_program(p, now) {
+        return Some(&round.period);
+    }
+    if old_schedule(p, mazimi_core::seoul_year(now)) {
         return Some(
             "이전 연도 신청 일정만 확인돼요. 올해 모집 여부와 기한을 운영 기관에 확인하세요.",
         );
@@ -89,10 +109,16 @@ pub fn schedule_note(p: &Program) -> Option<&'static str> {
         .then_some("학교나 기관의 추천을 거쳐야 한다면 공고 마감 전에 내부 접수가 끝날 수 있어요. 담당 부서에 먼저 확인하세요.")
 }
 
-pub fn can_recommend(p: &Program, now: chrono::DateTime<Utc>) -> bool {
+pub fn can_recommend(p: &Program, now: DateTime<Utc>) -> bool {
+    can_recommend_in(p, window(p), now)
+}
+
+/// [`can_recommend`] with the row's [`window`] already read (the catalogue
+/// snapshot reads each row's once, not per request).
+pub(crate) fn can_recommend_in(p: &Program, stated: StatedWindow, now: DateTime<Utc>) -> bool {
     p.is_currently_available(now)
         && !(p.program_type == "corporate_benefit" && mazimi_core::is_flash_sale(&p.title))
-        && !old_schedule(p, mazimi_core::seoul_date(now).year())
+        && window_state(p, stated, now) != WindowState::Past
         && scholarship::for_program(p)
             .and_then(|round| round.limit(p.application_end_at))
             .is_none_or(|end| end > now)
@@ -310,6 +336,53 @@ mod tests {
         assert!(!can_recommend(&p, Utc::now()));
         p.application_end_at = Some(Utc::now() + chrono::Duration::days(3));
         assert!(can_recommend(&p, Utc::now()));
+    }
+
+    fn undated(source: &str, id: &str, period: Option<&str>) -> Program {
+        serde_json::from_value(serde_json::json!({
+            "id":uuid::Uuid::new_v4(),"program_type":"policy","source_type":source,"source_id":id,
+            "title":"예시 지원","program_status":"active","is_active":true,
+            "created_at":Utc::now(),"updated_at":Utc::now(),
+            "raw_payload":{"신청기한":period}
+        }))
+        .unwrap()
+    }
+
+    /// 보조금24's 청년월세 says "2026년 상반기" and stayed on every list in
+    /// December.
+    #[test]
+    fn a_stated_window_that_is_over_leaves_the_recommendations() {
+        let now = "2026-12-23T03:00:00Z".parse().unwrap();
+        for (period, listed) in [
+            ("2026년 상반기", false),
+            ("2026. 1. ~ 3.", false),
+            ("2025년 상반기", false),
+            ("2026년 하반기", true),
+            ("상시신청", true),
+            ("매년 1월", true),
+            ("사업별 공고 확인", true),
+        ] {
+            let program = undated("gov_benefits", "1", Some(period));
+            assert_eq!(can_recommend(&program, now), listed, "{period}");
+        }
+        // The previous-year note is about years, not about this year's half.
+        let program = undated("gov_benefits", "1", Some("2026년 상반기"));
+        assert!(!old_schedule(&program, 2026) && old_schedule(&program, 2027));
+    }
+
+    #[test]
+    fn a_reviewed_round_opens_and_closes_a_row_whose_source_says_nothing() {
+        let at = |text: &str| text.parse().unwrap();
+        let rent = undated("youth_center", "20261030005400214649", None);
+        assert!(!can_recommend(&rent, at("2026-12-23T03:00:00Z")));
+        assert!(can_recommend(&rent, at("2026-04-10T03:00:00Z")));
+        assert!(can_recommend(&rent, at("2027-02-10T03:00:00Z")));
+        let grant = undated("national_welfare", "national_welfare_WLF00003197", None);
+        assert!(can_recommend(&grant, at("2026-12-23T03:00:00Z")));
+        assert!(!can_recommend(&grant, at("2027-01-08T03:00:00Z")));
+        // A source that says a past period does not close an open round.
+        let work = undated("gov_benefits", "GES000000120", Some("2026년 상반기"));
+        assert!(can_recommend(&work, at("2026-12-23T03:00:00Z")));
     }
 
     #[test]

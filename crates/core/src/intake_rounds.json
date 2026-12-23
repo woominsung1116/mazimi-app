@@ -1,0 +1,48 @@
+[
+  {
+    "programs": [["national_welfare", "national_welfare_WLF00003197"]],
+    "opens_at": "2026-11-24T09:00:00+09:00",
+    "closes_at": "2027-01-07T18:00:00+09:00",
+    "holds_until": "2027-02-01T00:00:00+09:00",
+    "period": "2027년 1학기 1차 신청은 2026년 11월 24일 오전 9시부터 2027년 1월 7일 오후 6시까지",
+    "notice": {"label": "한국장학재단 2027년 1학기 국가장학금 1차 신청 일정", "url": "https://www.kosaf.go.kr/ko/notice.do?mode=view&seqNo=21508"}
+  },
+  {
+    "programs": [["gov_benefits", "GES000000120"], ["national_welfare", "national_welfare_WLF00001060"]],
+    "opens_at": "2026-11-24T09:00:00+09:00",
+    "closes_at": "2027-01-07T18:00:00+09:00",
+    "holds_until": "2027-02-01T00:00:00+09:00",
+    "period": "2027년 1학기 1차 신청은 2026년 11월 24일 오전 9시부터 2027년 1월 7일 오후 6시까지",
+    "notice": {"label": "한국장학재단 학기별 국가근로 신청 일정", "url": "https://www.kosaf.go.kr/ko/scholar.do?pg=scholarship05_04_01&ttab1=4"}
+  },
+  {
+    "programs": [
+      ["gov_benefits", "161300000099"],
+      ["gov_benefits", "568000000347"],
+      ["youth_center", "20261030005400214649"],
+      ["youth_center", "20261019005400213997"],
+      ["youth_center", "20260409005400212654"]
+    ],
+    "opens_at": "2026-03-30T09:00:00+09:00",
+    "closes_at": "2026-05-29T16:00:00+09:00",
+    "holds_until": "2027-02-01T00:00:00+09:00",
+    "period": "2026년 신규 신청은 5월 29일 오후 4시 마감",
+    "notice": {"label": "복지로 2026년 청년월세 지원 신청 안내", "url": "https://m.bokjiro.go.kr/ssis-tem/cms/mob/customer/notice/1309500_1155.html"}
+  },
+  {
+    "programs": [["gov_benefits", "B55370100044"], ["national_welfare", "national_welfare_WLF00006266"]],
+    "opens_at": "2026-10-07T09:00:00+09:00",
+    "closes_at": "2026-10-16T18:30:00+09:00",
+    "holds_until": "2027-02-01T00:00:00+09:00",
+    "period": "2026년 2차 가입 신청은 10월 16일 오후 6시 30분 마감",
+    "notice": {"label": "금융위원회 청년미래적금 2차 가입신청 보도자료", "url": "https://www.fsc.go.kr/no010101/87908"}
+  },
+  {
+    "programs": [["gov_benefits", "SD0000011848"]],
+    "opens_at": "2023-01-01T00:00:00+09:00",
+    "closes_at": "2024-01-01T00:00:00+09:00",
+    "holds_until": "2028-01-01T00:00:00+09:00",
+    "period": "2024년부터 신규 가입 종료",
+    "notice": {"label": "고용노동부 청년내일채움공제 신규 가입 종료 설명자료", "url": "https://www.moel.go.kr/news/enews/explain/enewsView.do?news_seq=15560"}
+  }
+]
