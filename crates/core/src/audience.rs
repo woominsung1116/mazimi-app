@@ -240,11 +240,12 @@ pub(crate) const VETERAN_TERMS: &[&str] = &[
 const UNMODELLED_TERMS: &[&str] = &["제대군인"];
 
 /// People a programme names as harmed: no profile field answers it
-/// ([`Group::Unmodelled`]). The umbrella word of the victim statutes, as 보훈
-/// is of [`VETERAN_TERMS`], not one word per kind of harm:
-/// 전세사기피해자 지원 및 주거안정에 관한 특별법 §2 제3호·제4호 (전세사기피해자),
-/// 범죄피해자 보호법 §3① 제1호 (범죄피해자). The 임차인 forms are how the notices
-/// under the first law name the same people.
+/// ([`Group::Unmodelled`]). Read from the programmes' own titles and target
+/// text: the general noun, as 보훈 is of [`VETERAN_TERMS`], not one word per
+/// kind of harm, and the 임차인 forms the 전세사기 notices use for the same
+/// people. The law behind those notices is 전세사기피해자 지원 및 주거안정에 관한
+/// 특별법 (법률 제21634호); its article text was not read, so nothing here
+/// rests on its definitions.
 const VICTIM_TERMS: &[&str] = &["피해자", "피해임차인", "피해주택임차인"];
 
 /// Whether the row is for people who suffered a harm: its title or a lead
