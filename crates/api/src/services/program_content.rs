@@ -388,7 +388,7 @@ mod tests {
             "id":uuid::Uuid::new_v4(),"program_type":"benefit","source_type":"gov_benefits",
             "title":"예시 지원","summary":"예시 지원","program_status":"active","is_active":true,
             "created_at":Utc::now(),"updated_at":Utc::now(),
-            "raw_payload":{"지원내용":"예시 지원","지원대상":"만 19세 청년","신청기한":"2021년 상반기","비공개":"임의값"}
+            "raw_payload":{"지원내용":"예시 지원","지원대상":"만 19세 청년","신청기한":"2021년 3~4월","비공개":"임의값"}
         })).unwrap();
         let (info, conditions) = details(&p, None);
         let info = info.unwrap();
@@ -417,9 +417,9 @@ mod tests {
     fn a_stated_window_that_is_over_leaves_the_recommendations() {
         let now = "2026-12-23T03:00:00Z".parse().unwrap();
         for (period, listed) in [
-            ("2026년 상반기", false),
+            ("2026년 상반기", true),
             ("2026. 1. ~ 3.", false),
-            ("2025년 상반기", false),
+            ("2025. 1. ~ 3.", false),
             ("2026년 하반기", true),
             ("상시신청", true),
             ("매년 1월", true),

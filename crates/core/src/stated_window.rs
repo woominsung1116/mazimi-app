@@ -288,6 +288,11 @@ impl Interval {
     fn end(&self) -> Result<NaiveDate, After> {
         let last = |p: Period| p.dates().map(|d| d.1).ok_or(After::Unsure);
         if let Some(to) = self.to {
+            // "~상반기 예산 소진 시까지": the money's end within it, not its
+            // last day. A stated day stays one.
+            if to.days.is_none() && has(&self.tail, RUNS_OUT) {
+                return Err(After::Running);
+            }
             let end = last(to)?;
             // "2026.01.15.~2025.12.15.": a slip, not an end.
             return if self.start().is_some_and(|start| start <= end) {
@@ -627,7 +632,7 @@ pattern!(
 
 /// Whether the text says nothing of its intake but the periods in `found`:
 /// no word of anything else, no intake without its period, no later year, no
-/// first round alone.
+/// first round alone, no half-year or quarter without the year's last.
 fn settled(found: &Scan, end: Option<NaiveDate>) -> bool {
     pattern!(ROUND, r"([1-9])(?:차|기|회차)");
     let rounds: Vec<&str> = ROUND
@@ -640,6 +645,7 @@ fn settled(found: &Scan, end: Option<NaiveDate>) -> bool {
         .captures_iter(&found.rest)
         .filter_map(|c| Some(2000 + number(&c, 1)? as i32));
     let year = found.years.iter().copied().chain(bare_years).max();
+    let part = found.periods.iter().filter(|p| p.coarse).map(|p| p.to);
     let dated = |interval: &Interval| interval.from.coarse || interval.start().is_some();
     // ", 모집" tells of an intake as much as ", 모집 예정" does.
     let told = |part: &str| {
@@ -651,6 +657,7 @@ fn settled(found: &Scan, end: Option<NaiveDate>) -> bool {
         && parts(&found.rest, &['(', ')', '[', ']', ',', '/', '※', ';']).all(told)
         && found.intervals.iter().all(dated)
         && year <= end.map(|end| end.year())
+        && part.max().is_none_or(|month| month == 12)
         && rounds.len() <= found.intervals.len()
         && (rounds.is_empty() || rounds.iter().any(|round| *round != "1"))
 }
@@ -662,7 +669,8 @@ pattern!(
     r"(?x)^(?:['’]?(?:20)?(?P<year>[0-9]{2})(?:
           년도?[은는]? | [년.](?P<since>[0-9]{1,2}월)부터 ))?
       (?:현재)?(?:
-          (?:신규|추가|사업|대상자?|참여|가입|신청|접수|모집)*(?:마감|종료|완료|중단)
+          (?:신규|추가|사업|대상자?|참여|가입|신청|접수|모집)*
+            (?:마감|(?:신청|접수|모집|가입)(?:종료|완료|중단))
         | 신규(?:사업|대상자?|참여|가입|신청|접수|모집)*(?:불가|미모집|미지원)
       )$"
 );
@@ -684,7 +692,7 @@ fn parts<'a>(text: &'a str, separators: &'a [char]) -> impl Iterator<Item = &'a 
 pub fn closed_notice(title: &str, text: &str, written: Option<NaiveDate>) -> Option<StatedWindow> {
     pattern!(
         OTHER_INTAKE,
-        r"[0-9](?:차|기)|(?:신청|접수|모집)(?:중|예정|가능)"
+        r"[0-9](?:차|기)|(?:신청|접수|모집)(?:중(?:[^단]|$)|예정|가능)"
     );
     let squash = |text: &str| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };
     let (title, text) = (squash(title), squash(text));
@@ -709,7 +717,11 @@ pub fn closed_notice(title: &str, text: &str, written: Option<NaiveDate>) -> Opt
         if !(standing || begun) || OTHER_INTAKE.is_match(&title) {
             return None;
         }
-        parts(&title, &['(', ')', '[', ']', '-']).find(bare)?
+        // A whole bracket, or what follows the name after a dash.
+        let after_dash = title.rsplit(['(', ')', '[', ']', '-']).next();
+        parts(&title, &['(', ')', '[', ']'])
+            .chain(after_dash)
+            .find(bare)?
     };
     let found = BADGE.captures(badge)?;
     let named = found.name("year").filter(|_| found.name("since").is_none());
@@ -775,6 +787,11 @@ fn dated(text: &str, found: &Scan, year: i32) -> StatedWindow {
             Ok(date) => end = end.max(Some(date)),
             Err(open) => after = after.max(open),
         }
+    }
+    // The same in brackets: "~상반기(예산 소진 시까지)".
+    let to_coarse = |i: &&Interval| i.to.is_some_and(|to| to.coarse);
+    if intervals.iter().any(to_coarse) && has(text, RUNS_OUT) {
+        after = After::Running;
     }
     if has(text, YEARLY) {
         after = After::Lasting;
@@ -866,8 +883,8 @@ mod tests {
             ("'25.1월중", Past),
             ("2024년", Unknown),
             // Half-years, quarters and months of this year.
-            ("2026년 상반기", Past),
-            ("2026년도 1분기", Past),
+            ("2026년 상반기", Unknown),
+            ("2026년도 1분기", Unknown),
             ("2026. 1. ~ 3.", Past),
             ("2026.1.~2026.2.", Past),
             ("26.5.11~26.5.29", Past),
@@ -978,7 +995,7 @@ mod tests {
             ("2026. 1. 2. – 3. 31.", Past),
             ("2026년 10월(하반기~)", Open),
             // Ends the text states.
-            ("상반기 공고(~26. 2. 4.)", Past),
+            ("상반기 공고(~26. 2. 4.)", Unknown),
             ("00020220 ~ 20260308", Past),
             ("2026년 8월~10월 예정", Past),
             ("2026.6.30.까지", Past),
@@ -988,7 +1005,19 @@ mod tests {
             ("2026.8월중", Past),
             ("2026년 1월(상반기), 7월(하반기)", Past),
             ("2026.4.~ 9.  매월 1~10일 신청", Past),
-            ("2026. 1. 29.(목) ~ 상반기 지원규모 소진 시까지", Past),
+            // The money ends it, not the half-year.
+            ("2026. 1. 29.(목) ~ 상반기 지원규모 소진 시까지", Open),
+            ("2026.2.2.~상반기 예산소진시까지", Open),
+            ("2026.2.2.~상반기(예산 소진 시까지)", Open),
+            ("2026.2.2.~1분기 예산 소진 시까지", Open),
+            ("2026.2.2.~6월 예산 소진 시까지", Open),
+            ("2026.3.2.~3.31. 예산소진시까지", Past),
+            ("2026.3.2.~3.31.(예산 소진 시까지)", Past),
+            // One half or quarter of several.
+            ("2026년 상반기 모집", Unknown),
+            ("(상반기) 2026.3.2.~3.31.", Unknown),
+            ("2026년 2분기", Unknown),
+            ("2026년 상반기, 하반기 9월", Past),
         ] {
             assert_eq!(read(text).on(today), state, "{text}: {:?}", read(text));
         }
@@ -1027,10 +1056,6 @@ mod tests {
                     ("2028-02-01", Past),
                 ],
             ),
-            (
-                "2026년 상반기",
-                &[("2026-12-31", Past), ("2027-01-01", Unknown)],
-            ),
             ("2024. 2. ~ 2. 29.", &[("2025-02-28", Unknown)]),
             // The text itself says every year.
             (
@@ -1068,6 +1093,7 @@ mod tests {
             "2026. 3. 1. ~ 3. 31. / 2027년 1월 재모집",
             "2026년 3월 / 2027년 1월 5일 공고 예정",
             "2026. 3. 1. ~ 3. 31. / 2027년 모집",
+            "2026.3.2.~3.31. 2027년",
             // An end that is none.
             "2026년 7월(예산 소진 시까지)",
             "2026년 3월 (매월 신청 가능)",
@@ -1089,6 +1115,30 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// A date that starts something has no end, whatever its year.
+    #[test]
+    fn a_start_word_gives_no_end() {
+        for text in [
+            "2025. 7. 1. 시행",
+            "2025년 9월 오픈",
+            "2025년 9월 신청 시작",
+            "2025년 신설",
+        ] {
+            assert!(
+                matches!(
+                    read(text),
+                    StatedWindow::Dated {
+                        end: None,
+                        after: After::Lasting,
+                        ..
+                    }
+                ),
+                "{text}: {:?}",
+                read(text)
+            );
+        }
     }
 
     #[test]
@@ -1124,6 +1174,14 @@ mod tests {
             ("예시", "1기 모집완료, 2기 모집", false),
             ("예시", "서울지역 접수마감, 경기지역 상시 접수", false),
             ("예시", "2017년 이후 출생아 신규가입 불가", false),
+            // No intake word, or a date beside it.
+            ("학업(중단) 청소년 지원", "", false),
+            ("보호(종료) 아동 지원", "", false),
+            ("예시 (사업종료)", "", false),
+            ("예시 (신청마감-12.31.)", "", false),
+            ("예시 (예산소진-신청마감)", "", false),
+            ("예시 (신청종료)", "", true),
+            ("예시 (모집중단)", "", true),
             ("예시 (1차 접수마감, 2차 접수중)", "", false),
             ("예시 (접수마감) (2차 접수중)", "", false),
             ("예시 (1차 모집완료)", "2026.12.1.~2027.1.31.", false),

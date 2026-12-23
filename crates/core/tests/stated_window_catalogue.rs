@@ -5,6 +5,7 @@
 
 use chrono::{Datelike, Days, NaiveDate};
 use mazimi_core::stated_window::{closed_notice, read, StatedWindow, WindowState};
+use regex::Regex;
 
 /// `end<TAB>sentence`: the last end a reader finds stated in the sentence
 /// when nothing in it is later, open or uncertain, else `-`.
@@ -64,6 +65,78 @@ fn a_catalogue_sentence_is_past_only_after_the_end_it_states() {
         }
     }
     assert!(proven > 100, "{proven}");
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// The last day a sentence writes, read with a plain grammar of its own
+/// that shares nothing with the parser: strip what is no date, then take the
+/// latest of the days, months, halves and quarters left.
+fn written_end(text: &str) -> Option<NaiveDate> {
+    let re = |pattern: &str| Regex::new(pattern).unwrap();
+    let mut text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    for (noise, with) in [
+        (
+            r"\([월화수목금토일]\)|^000[0-9]{5}|[0-9]차-?|매월[0-9~]+일|[0-9]+시까지|※26년",
+            "",
+        ),
+        (r"20[0-9]{2}-[12]학기", ""),
+        (r"(20[0-9]{2})([01][0-9])([0-3][0-9])", "$1년$2월$3일"),
+        (
+            r"(^|[^0-9.])['’]?(2[0-9])(?:년(?:기준)?|\.)([0-9]{1,2}(?:[월.]|분기)|하반기)",
+            "${1}20$2년$3",
+        ),
+        (r"(20[0-9]{2})(?:년도?|[.-])?", "$1년"),
+    ] {
+        text = re(noise).replace_all(&text, with).into_owned();
+    }
+    let month_end = |year: i32, month: u32| {
+        let next = if month == 12 {
+            (year + 1, 1)
+        } else {
+            (year, month + 1)
+        };
+        NaiveDate::from_ymd_opt(next.0, next.1, 1)?.pred_opt()
+    };
+    let token = re(
+        r"(20[0-9]{2})년|([0-9]{1,2})[월.-]([0-9]{1,2})(?:일|[^0-9월]|$)|([0-9]{1,2})(?:월|[.~,(]|$)|(하반기|4분기)",
+    );
+    let (mut year, mut month, mut end, mut half) = (None, 0, None, None);
+    for c in token.captures_iter(&text) {
+        let number = |group: usize| c.get(group).map(|m| m.as_str().parse::<u32>().unwrap());
+        if let Some(named) = number(1) {
+            (year, month) = (Some(named as i32), 0);
+            continue;
+        }
+        if c.get(5).is_some() {
+            half = month_end(year?, 12);
+            continue;
+        }
+        let next = number(2).or(number(4))?;
+        if next < month {
+            year = year.map(|year| year + 1);
+        }
+        month = next;
+        let day = number(3).and_then(|day| NaiveDate::from_ymd_opt(year?, month, day));
+        end = end.max(day.or(month_end(year?, month)));
+    }
+    end.or(half)
+}
+
+/// The recorded ends are the ones the sentences write, and none rests on
+/// words that say another intake may follow or that money decides the end.
+#[test]
+fn a_recorded_end_is_written_in_its_sentence() {
+    let open = Regex::new(r"(?:반기|분기)[^0-9)]*소진|상시|매년|추후|부터").unwrap();
+    let first = Regex::new(r"상반기|[1-3]분기").unwrap();
+    let last = Regex::new(r"하반기|4분기").unwrap();
+    let mut wrong = Vec::new();
+    for (end, text) in sentences() {
+        let Some(end) = end else { continue };
+        let one_of_several = first.is_match(text) && !last.is_match(text);
+        if written_end(text) != Some(end) || one_of_several || open.is_match(text) {
+            wrong.push(format!("{end} {:?} {text}", written_end(text)));
+        }
+    }
     assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
 }
 
