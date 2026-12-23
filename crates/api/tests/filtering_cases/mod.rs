@@ -448,6 +448,99 @@ async fn confirmed_conditions_lead_like_benefits_but_not_any_benefit() {
         .unwrap();
 }
 
+/// Rows the reviewed rounds record as one programme are one row of the list
+/// whatever their titles (국가근로장학금 / 대학생 근로장학금 지원). A member who
+/// saved or applied to one copy is shown that copy, so its state is where
+/// they left it.
+#[tokio::test]
+async fn reviewed_copies_are_one_row_and_a_member_sees_the_one_they_used() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let client = Client::new();
+    let reviewed = [
+        ("gov_benefits", "GES000000120", "국가근로장학금"),
+        (
+            "national_welfare",
+            "national_welfare_WLF00001060",
+            "대학생 근로장학금 지원",
+        ),
+    ];
+    // A tracked programme keeps its row (its snapshot refers to it).
+    let clear = || async {
+        for (source, id, _) in reviewed {
+            sqlx::query("UPDATE programs SET source_id=id::text, is_active=false WHERE source_type=$1 AND source_id=$2")
+                .bind(source)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    clear().await;
+    let mut ids = Vec::new();
+    for (source, source_id, title) in reviewed {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,provider_name,program_status,regions,region_districts,is_active,min_age,max_age) VALUES($1,'scholarship',$2,$3,$4,$4,'active','{}','{}',true,19,39)")
+            .bind(id).bind(source).bind(source_id).bind(title)
+            .execute(&pool).await.unwrap();
+        ids.push(id);
+    }
+    let listed = |body: &Value| -> Vec<Uuid> {
+        ids.iter()
+            .copied()
+            .filter(|id| find_item(body, *id).is_some())
+            .collect()
+    };
+    let anonymous: Value = preview(
+        &client,
+        &base,
+        json!({"birth_year":2000,"region_code":"busan"}),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    let shown = listed(&anonymous);
+    assert_eq!(shown.len(), 1, "one row for the programme");
+    let hidden = *ids.iter().find(|id| **id != shown[0]).unwrap();
+    let mine = |token: String| {
+        let request = client
+            .get(format!("{base}/api/v1/recommendations"))
+            .bearer_auth(token);
+        async move { request.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    for write in [
+        "INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)",
+        "INSERT INTO user_program_states(user_id,program_id,state) VALUES($1,$2,'applied')",
+    ] {
+        let (user, token, _) = create_test_user(&base).await;
+        sqlx::query("INSERT INTO user_profiles(user_id,birth_year,region_code) VALUES($1,2000,'busan') ON CONFLICT(user_id) DO UPDATE SET birth_year=2000,region_code='busan'")
+            .bind(user).execute(&pool).await.unwrap();
+        let before = mine(token.clone()).await;
+        assert_eq!(listed(&before), shown, "nothing saved yet");
+        sqlx::query(write)
+            .bind(user)
+            .bind(hidden)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let after = mine(token).await;
+        assert_eq!(listed(&after), [hidden], "the copy the member used");
+        // In the same place, and nothing else moves.
+        let place = |body: &Value, id: Uuid| {
+            body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|i| i["program_id"] == id.to_string())
+        };
+        assert_eq!(place(&after, hidden), place(&before, shown[0]));
+        assert_eq!(after["total_available"], before["total_available"]);
+    }
+    clear().await;
+}
+
 /// One nationwide programme that two sources publish under the same name and
 /// provider is one row of the list; the other copy keeps its own page and its
 /// own card status. Rows that may differ stay apart: a second row of one

@@ -64,7 +64,7 @@ pub async fn preview(
     // 2026-12-09 #9), so the anonymous preview reads no school.
     let mut input = input;
     input.school_name = None;
-    crate::services::recommendations::preview(&pool, input, query.scope, query.limit(), false)
+    crate::services::recommendations::preview(&pool, input, query.scope, query.limit(), None)
         .await
         .map(Json)
 }
@@ -77,10 +77,16 @@ pub async fn mine(
     State(pool): State<PgPool>,
     Query(query): Query<PreviewQuery>,
 ) -> Result<(HeaderMap, Json<RecommendationResult>), Error> {
+    let user = auth_user.id;
     let input = saved_input(&pool, auth_user).await?;
-    let result =
-        crate::services::recommendations::preview(&pool, input, query.scope, query.limit(), true)
-            .await?;
+    let result = crate::services::recommendations::preview(
+        &pool,
+        input,
+        query.scope,
+        query.limit(),
+        Some(user),
+    )
+    .await?;
     Ok((private_headers(), Json(result)))
 }
 

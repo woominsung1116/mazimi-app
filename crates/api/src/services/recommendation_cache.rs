@@ -389,7 +389,9 @@ async fn rebuild(
 }
 
 /// The rows that are one programme published by several sources, each with
-/// its programme's number. The identity is what the rows themselves state:
+/// its programme's number: those a reviewer recorded as copies
+/// ([`mazimi_core::intake_rounds::programme`]) and, for the rest, those that
+/// state one identity themselves:
 /// the same name (letters and digits; a variant in brackets is part of it),
 /// the same provider and the whole country. A source with two such rows
 /// publishes two programmes under one name, so nothing says which of them
@@ -400,8 +402,12 @@ async fn rebuild(
 fn copies<'a>(rows: impl Iterator<Item = &'a CatalogueRow>) -> HashMap<Uuid, usize> {
     let letters = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
     let mut named: HashMap<(String, String), Vec<&CatalogueRow>> = HashMap::new();
+    let mut reviewed: HashMap<usize, Vec<Uuid>> = HashMap::new();
     for row in rows {
         let program = &row.program;
+        if let Some(programme) = mazimi_core::intake_rounds::programme(program) {
+            reviewed.entry(programme).or_default().push(row.program.id);
+        }
         let nationwide = program
             .regions
             .as_ref()
@@ -421,18 +427,31 @@ fn copies<'a>(rows: impl Iterator<Item = &'a CatalogueRow>) -> HashMap<Uuid, usi
             named.entry((title, provider)).or_default().push(row);
         }
     }
-    named
-        .into_values()
-        .filter(|rows| {
-            let sources: std::collections::HashSet<&str> = rows
-                .iter()
-                .map(|r| r.program.source_type.as_str())
-                .collect();
-            rows.len() > 1 && sources.len() == rows.len()
-        })
-        .enumerate()
-        .flat_map(|(programme, rows)| rows.into_iter().map(move |r| (r.program.id, programme)))
-        .collect()
+    let mut programmes: HashMap<Uuid, usize> = HashMap::new();
+    let mut count = 0;
+    for ids in reviewed.into_values().filter(|ids| ids.len() > 1) {
+        programmes.extend(ids.into_iter().map(|id| (id, count)));
+        count += 1;
+    }
+    for rows in named.into_values() {
+        let sources: std::collections::HashSet<&str> = rows
+            .iter()
+            .map(|r| r.program.source_type.as_str())
+            .collect();
+        if rows.len() < 2 || sources.len() < rows.len() {
+            continue;
+        }
+        // A third source's row under one of the reviewed names.
+        let known = rows
+            .iter()
+            .find_map(|r| programmes.get(&r.program.id).copied());
+        let programme = known.unwrap_or(count);
+        count += usize::from(known.is_none());
+        for row in rows {
+            programmes.entry(row.program.id).or_insert(programme);
+        }
+    }
+    programmes
 }
 
 /// The longest a cached list is served.

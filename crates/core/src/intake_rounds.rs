@@ -28,6 +28,12 @@ pub struct Round {
 }
 
 impl Round {
+    fn covers(&self, program: &Program, id: &str) -> bool {
+        self.programs
+            .iter()
+            .any(|(source, row)| *source == program.source_type && row == id)
+    }
+
     pub fn on(&self, now: DateTime<Utc>) -> WindowState {
         if now < self.closes_at {
             WindowState::Open
@@ -45,14 +51,17 @@ static ROUNDS: LazyLock<Vec<Round>> = LazyLock::new(|| {
 /// until it lapses.
 pub fn for_program(program: &Program, now: DateTime<Utc>) -> Option<&'static Round> {
     let id = program.source_id.as_deref()?;
-    ROUNDS.iter().find(|round| {
-        round.opens_at <= now
-            && now < round.holds_until
-            && round
-                .programs
-                .iter()
-                .any(|(source, row)| *source == program.source_type && row == id)
-    })
+    ROUNDS
+        .iter()
+        .find(|round| round.opens_at <= now && now < round.holds_until && round.covers(program, id))
+}
+
+/// The programme `program` is a collected copy of, as a reviewer recorded it
+/// ([`Round`] lists every copy), whatever the date: a number the copies
+/// share.
+pub fn programme(program: &Program) -> Option<usize> {
+    let id = program.source_id.as_deref()?;
+    ROUNDS.iter().position(|round| round.covers(program, id))
 }
 
 /// Every moment a round changes a row: a list computed before one does not
@@ -89,5 +98,12 @@ mod tests {
         // The same id under another source is another row.
         program.source_type = "gov_benefits".into();
         assert!(for_program(&program, at("2026-12-23T00:00:00Z")).is_none());
+        assert_eq!(programme(&program), None);
+        // The copies of one programme share its number.
+        program.source_id = Some("GES000000120".into());
+        let copy = programme(&program);
+        program.source_type = "national_welfare".into();
+        program.source_id = Some("national_welfare_WLF00001060".into());
+        assert!(copy.is_some() && copy == programme(&program));
     }
 }

@@ -720,9 +720,15 @@ pub async fn search_with_cache(
     let requested = youth_fit::requested_targets(&response.intent.keywords.join(" "));
     let gate = recommendations::youth_fit_gate_for(&input);
     let city = input.city_code.clone();
-    let recommendation =
-        recommendations::preview_with(&mut tx, input, RecommendScope::All, &requested, &assumed)
-            .await?;
+    let recommendation = recommendations::preview_with(
+        &mut tx,
+        user,
+        input,
+        RecommendScope::All,
+        &requested,
+        &assumed,
+    )
+    .await?;
     let ids: Vec<Uuid> = recommendation.items.iter().map(|i| i.program_id).collect();
     type Meta = (Uuid, Option<String>, bool, Option<String>, Option<String>);
     type MetaValue = RowMeta;

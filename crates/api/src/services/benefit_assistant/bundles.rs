@@ -228,7 +228,8 @@ pub async fn build(pool: &PgPool, user: Uuid, scenario: Scenario) -> Result<Bund
     let input = profile
         .and_then(profile_input)
         .ok_or_else(|| crate::errors::internal_error("Validated profile missing fields"))?;
-    let recommendation = recommendations::preview_on(&mut tx, input, RecommendScope::All).await?;
+    let recommendation =
+        recommendations::preview_on(&mut tx, user, input, RecommendScope::All).await?;
     response.filter_summary = Some(recommendation.filter_summary.clone());
     let ids: Vec<Uuid> = recommendation.items.iter().map(|i| i.program_id).collect();
     // Category and financial flag in one batch query, same snapshot.

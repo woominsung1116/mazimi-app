@@ -23,32 +23,32 @@ use super::condition_reviews::ReviewFacts;
 
 /// POST /api/v1/recommend/preview
 /// Returns recommendations based on profile input without requiring login.
-/// `limit`: serve the first N items ([`preview_page`]). `cached`: keep the
-/// list in the result cache (members only: anonymous inputs are anyone's,
-/// and must not be able to evict the members' lists).
+/// `limit`: serve the first N items ([`preview_page`]). `member`: the
+/// signed-in user whose saved profile `input` is.
 pub async fn preview(
     pool: &PgPool,
     input: ProfileInput,
     scope: RecommendScope,
     limit: Option<usize>,
-    cached: bool,
+    member: Option<Uuid>,
 ) -> Result<RecommendationResult, (StatusCode, Json<Value>)> {
     let mut tx = pool.begin().await.map_err(crate::errors::internal_error)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await
         .map_err(crate::errors::internal_error)?;
-    let result = preview_page(&mut tx, input, scope, &[], &[], limit, cached).await?;
+    let result = preview_page(&mut tx, input, scope, &[], &[], limit, member).await?;
     tx.commit().await.map_err(crate::errors::internal_error)?;
     Ok(result)
 }
 
 pub(super) async fn preview_on(
     connection: &mut sqlx::PgConnection,
+    member: Uuid,
     input: ProfileInput,
     scope: RecommendScope,
 ) -> Result<RecommendationResult, (StatusCode, Json<Value>)> {
-    preview_with(connection, input, scope, &[], &[]).await
+    preview_with(connection, member, input, scope, &[], &[]).await
 }
 
 /// [`preview_on`] that also lists demoted rows of the `requested` youth_fit
@@ -56,17 +56,30 @@ pub(super) async fn preview_on(
 /// profile fields the question `assumed` ([`evaluate_assumed`]).
 pub(super) async fn preview_with(
     connection: &mut sqlx::PgConnection,
+    member: Uuid,
     input: ProfileInput,
     scope: RecommendScope,
     requested: &[youth_fit::Target],
     assumed: &[&str],
 ) -> Result<RecommendationResult, (StatusCode, Json<Value>)> {
-    preview_page(connection, input, scope, requested, assumed, None, true).await
+    preview_page(
+        connection,
+        input,
+        scope,
+        requested,
+        assumed,
+        None,
+        Some(member),
+    )
+    .await
 }
 
 /// [`preview_with`] serving the first `limit` items of the list (all when
 /// `None`). The totals, sums, counts and filter summary always describe
-/// the whole list, so a page of four still says how many there are.
+/// the whole list, so a page of four still says how many there are. A
+/// `member`'s list is kept in the result cache (anonymous inputs are
+/// anyone's, and must not be able to evict the members' lists) and shows, of
+/// one programme's copies, the one they saved or applied to.
 pub(crate) async fn preview_page(
     connection: &mut sqlx::PgConnection,
     input: ProfileInput,
@@ -74,7 +87,7 @@ pub(crate) async fn preview_page(
     requested: &[youth_fit::Target],
     assumed: &[&str],
     limit: Option<usize>,
-    cached: bool,
+    member: Option<Uuid>,
 ) -> Result<RecommendationResult, (StatusCode, Json<Value>)> {
     let now = Utc::now();
     let (input, school_id) = prepare_input(&mut *connection, input).await?;
@@ -89,13 +102,37 @@ pub(crate) async fn preview_page(
         requested,
         assumed,
         now,
-        cached,
+        member.is_some(),
     );
     let section_enabled = evaluated.section_enabled;
+    let used = match member {
+        Some(user) => used_copies(&mut *connection, &snapshot, user)
+            .await
+            .map_err(crate::errors::internal_error)?,
+        None => HashSet::new(),
+    };
+    // The member's own copy takes the place of the best ranked one.
+    let mut own: HashMap<usize, &RecommendationItem> = HashMap::new();
+    for item in &evaluated.items {
+        if let Some(programme) = snapshot
+            .copies
+            .get(&item.program_id)
+            .filter(|_| used.contains(&item.program_id))
+        {
+            own.entry(*programme).or_insert(item);
+        }
+    }
     let all: Vec<&RecommendationItem> = evaluated
         .items
         .iter()
         .filter(|item| !evaluated.copies.contains(&item.program_id))
+        .map(|item| {
+            snapshot
+                .copies
+                .get(&item.program_id)
+                .and_then(|programme| own.get(programme).copied())
+                .unwrap_or(item)
+        })
         .collect();
 
     // A corporate offer's amounts are no support money (pays_support). The
@@ -151,6 +188,33 @@ pub(crate) async fn preview_page(
         verified_section_enabled: section_enabled,
         largest_amount_item,
     })
+}
+
+/// The rows of `snapshot` another source also publishes that `user` saved,
+/// tracks or prepares.
+async fn used_copies(
+    connection: &mut sqlx::PgConnection,
+    snapshot: &super::recommendation_cache::Snapshot,
+    user: Uuid,
+) -> sqlx::Result<HashSet<Uuid>> {
+    let copies: Vec<Uuid> = snapshot.copies.keys().copied().collect();
+    if copies.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let used: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT program_id FROM user_bookmarks WHERE user_id = $1 AND program_id = ANY($2)
+         UNION SELECT program_id FROM user_program_states
+           WHERE user_id = $1 AND program_id = ANY($2)
+         UNION SELECT program_id FROM application_preparations
+           WHERE user_id = $1 AND program_id = ANY($2)
+         UNION SELECT program_id FROM application_journeys
+           WHERE user_id = $1 AND program_id = ANY($2)",
+    )
+    .bind(user)
+    .bind(&copies)
+    .fetch_all(connection)
+    .await?;
+    Ok(used.into_iter().collect())
 }
 
 /// The card status of each of `ids` for `input`, as the full ("전체 혜택")
@@ -2249,15 +2313,21 @@ fn open_fit(evaluation: &RuleEvalResult, notice_read: bool) -> f64 {
 }
 
 /// The ranking's fit of a row with no evaluable rule: open, or, for an award
-/// for students ([`audience::student_award`]) and a user who is one, what
-/// the source's own codes naming students would earn. The other interests of
-/// [`persona`] are no condition of their programmes: a housing row does not
-/// ask for a tenant, nor an employment row (which may pay an employer) for a
-/// job seeker.
+/// for students ([`audience::student_award`]), what the user's own answer
+/// says: a student earns what the source's own codes naming students would,
+/// a graduate nothing, as for a contradicted condition. The other interests
+/// of [`persona`] are no condition of their programmes: a housing row does
+/// not ask for a tenant, nor an employment row (which may pay an employer)
+/// for a job seeker.
 fn ruleless_fit(prog: &Program, input: &ProfileInput) -> f64 {
-    if persona(input).student && audience::student_award(&prog.program_type, &prog.title) {
-        let weights = rule_engine::RankWeights::current();
-        return weights.fit * weights.fit_codes;
+    if audience::student_award(&prog.program_type, &prog.title) {
+        if persona(input).student {
+            let weights = rule_engine::RankWeights::current();
+            return weights.fit * weights.fit_codes;
+        }
+        if input.enrollment_status.as_deref() == Some("graduated") {
+            return 0.0;
+        }
     }
     open_fit(&no_evidence(), false)
 }
@@ -3623,6 +3693,36 @@ mod tests {
         assert_eq!(score(&student, &award, None).0, before);
     }
 
+    /// An answer that contradicts the award counts against it as it counts
+    /// for it: a graduate ranks it below somebody who has not said. It stays
+    /// listed with the same status; it may be for their child.
+    #[test]
+    fn a_graduates_answer_counts_against_an_award_without_a_rule() {
+        let mut award = program("등록금 차등 지원", None, (None, None));
+        award.program_type = "scholarship".into();
+        let score = |enrollment: Option<&str>, employment: Option<&str>, p: &Program| {
+            let mut i = input("busan", None);
+            i.enrollment_status = enrollment.map(Into::into);
+            i.employment_status = employment.map(Into::into);
+            evaluate(p, None, &i, None, None).unwrap()
+        };
+        let (open, unanswered) = score(None, None, &award);
+        let (against, graduate) = score(Some("graduated"), Some("unemployed"), &award);
+        assert!(against < open, "{against} {open}");
+        assert_eq!(graduate.eligibility_status, unanswered.eligibility_status);
+        assert_eq!(graduate.match_score, unanswered.match_score);
+        // Work alone does not say one is no student, and "student" as the
+        // occupation says one is.
+        assert_eq!(score(None, Some("employed"), &award).0, open);
+        assert!(score(Some("graduated"), Some("student"), &award).0 > open);
+        // Another programme is not touched.
+        let other = program("등록금 차등 지원", None, (None, None));
+        assert_eq!(
+            score(Some("graduated"), None, &other).0,
+            score(None, None, &other).0
+        );
+    }
+
     #[test]
     fn audience_gate_applies_hard_exclusions_in_every_scope() {
         let senior = AudienceText {
@@ -4363,12 +4463,24 @@ mod tests {
         let preview_of = |p: &mazimi_core::models::UserProfile| {
             super::super::benefit_assistant::bundles::profile_input(p.clone()).unwrap()
         };
-        let list = preview(&pool, preview_of(&profile), RecommendScope::All, None, true)
-            .await
-            .unwrap();
-        let member_list = preview(&pool, preview_of(&member), RecommendScope::All, None, true)
-            .await
-            .unwrap();
+        let list = preview(
+            &pool,
+            preview_of(&profile),
+            RecommendScope::All,
+            None,
+            Some(Uuid::nil()),
+        )
+        .await
+        .unwrap();
+        let member_list = preview(
+            &pool,
+            preview_of(&member),
+            RecommendScope::All,
+            None,
+            Some(Uuid::nil()),
+        )
+        .await
+        .unwrap();
         let mut connection = pool.acquire().await.unwrap();
         let mut hidden = 0;
         for (case, id) in &ids {
@@ -4600,7 +4712,7 @@ mod tests {
         let run = |input: ProfileInput, limit: Option<usize>| {
             let pool = pool.clone();
             async move {
-                preview(&pool, input, RecommendScope::All, limit, true)
+                preview(&pool, input, RecommendScope::All, limit, Some(Uuid::nil()))
                     .await
                     .unwrap()
             }
