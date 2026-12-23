@@ -74,6 +74,16 @@ pub fn for_program(program: &Program, now: DateTime<Utc>) -> Option<&'static Rou
     })
 }
 
+/// The last reviewed round of `program` that no longer decides at `now`.
+pub fn lapsed(program: &Program, now: DateTime<Utc>) -> Option<&'static Round> {
+    let id = program.source_id.as_deref()?;
+    ROUNDS
+        .iter()
+        .filter(|round| round.holds_until.is_some_and(|until| until <= now))
+        .filter(|round| round.covers(program, id))
+        .max_by_key(|round| round.closes_at)
+}
+
 /// The programme `program` is a collected copy of, as a reviewer recorded it
 /// ([`Round`] lists every copy), whatever the date: a number the copies
 /// share.

@@ -1,7 +1,7 @@
 //! Display-only supplement to the brief list summary. Only documented public
 //! fields are allowed. None of this text establishes personal eligibility.
 use super::application_destination;
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use mazimi_core::{
     display_text, intake_rounds,
     models::Program,
@@ -67,6 +67,24 @@ pub fn old_schedule(p: &Program, year: i32) -> bool {
     stated_period(p).is_some_and(|text| past_year_only(text, year))
 }
 
+/// Whether nothing is known of the row's intake this year but that last
+/// year's was closed, by a badge or by a reviewed round that has lapsed.
+fn reopened(p: &Program, now: DateTime<Utc>) -> bool {
+    let stated = window(p);
+    let today = seoul_date(now);
+    let badge = matches!(stated, StatedWindow::Closed { until: Some(until), .. } if until <= today);
+    let lapsed = || {
+        let round = intake_rounds::lapsed(p, now).map(|round| seoul_date(round.closes_at));
+        round.is_some_and(|closed| {
+            closed.year() < today.year()
+                && last_intake(p, stated).is_none_or(|start| start <= closed)
+        })
+    };
+    p.effective_deadline().is_none()
+        && window_state(p, stated, now) == WindowState::Unknown
+        && (badge || lapsed())
+}
+
 /// The day the source last edited the row ("20261028105048",
 /// "2026-04-07 16:49:09").
 fn edited(p: &Program) -> Option<NaiveDate> {
@@ -121,14 +139,17 @@ pub(crate) fn window_state(p: &Program, stated: StatedWindow, now: DateTime<Utc>
 }
 
 pub fn schedule_note(p: &Program) -> Option<&'static str> {
+    schedule_note_at(p, Utc::now())
+}
+
+fn schedule_note_at(p: &Program, now: DateTime<Utc>) -> Option<&'static str> {
     if p.program_type == "corporate_benefit" {
         return None;
     }
-    let now = Utc::now();
     if let Some(round) = reviewed_round(p, window(p), now) {
         return Some(&round.period);
     }
-    if old_schedule(p, mazimi_core::seoul_year(now)) {
+    if old_schedule(p, mazimi_core::seoul_year(now)) || reopened(p, now) {
         return Some(
             "이전 연도 신청 일정만 확인돼요. 올해 모집 여부와 기한을 운영 기관에 확인하세요.",
         );
@@ -593,6 +614,62 @@ mod tests {
             let p = undated("gov_benefits", "SD0000011848", Some(period));
             if can_recommend(&p, now) {
                 wrong.push(period);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A row that comes back unknown in the cycle after a closed intake says
+    /// so, whichever way it was closed.
+    #[test]
+    fn a_row_in_its_next_cycle_says_only_last_years_dates_are_known() {
+        let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        let (before, after) = (at("2026-12-24T03:00:00Z"), at("2027-01-08T03:00:00Z"));
+        let row = |source: &str, id: &str, title: &str, period: Option<&str>| {
+            let mut p = undated(source, id, period);
+            p.title = title.into();
+            p.raw_payload.as_mut().unwrap()["수정일시"] = "20261028105048".into();
+            p
+        };
+        let mut wrong = Vec::new();
+        for p in [
+            // A period.
+            row("gov_benefits", "1", "예시", Some("2026. 3. ~ 4.")),
+            row("gov_benefits", "1", "예시", Some("2026-07-06 ~")),
+            // A reviewed round.
+            row("gov_benefits", "B55370100044", "예시", Some("'26.6월 출시")),
+            row(
+                "national_welfare",
+                "national_welfare_WLF00006266",
+                "예시",
+                None,
+            ),
+            row("youth_center", "20261030005400214649", "예시", None),
+            // A badge.
+            row("gov_benefits", "1", "예시", Some("신청마감")),
+            row("gov_benefits", "1", "예시 (접수마감)", Some("상시신청")),
+            row("national_welfare", "1", "예시 - 신청 마감", None),
+        ] {
+            let note = schedule_note_at(&p, after);
+            let year_ago = |note: Option<&str>| note.is_some_and(|n| n.starts_with("이전 연도"));
+            if !year_ago(note) || year_ago(schedule_note_at(&p, before)) {
+                wrong.push(format!("{:?} {} {note:?}", p.source_id, p.title));
+            }
+        }
+        // Not a row whose source states an intake for this year, or none.
+        for p in [
+            row(
+                "gov_benefits",
+                "B55370100044",
+                "예시",
+                Some("2027.1.11.~1.22."),
+            ),
+            row("gov_benefits", "B55370100044", "예시", Some("상시신청")),
+            row("gov_benefits", "1", "예시", Some("상시신청")),
+            row("gov_benefits", "1", "예시", None),
+        ] {
+            if let Some(note) = schedule_note_at(&p, after) {
+                wrong.push(format!("{:?} {note}", p.source_id));
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
