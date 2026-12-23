@@ -98,16 +98,17 @@ fn edited(p: &Program) -> Option<NaiveDate> {
 
 /// What the row's source says of its intake: that it is closed
 /// ([`stated_window::closed_notice`]), else [`stated_window::read`] of its
-/// [`stated_period`]. A badge says nothing against the row's own dates: a
-/// stored deadline closes the row itself, and an intake that starts after
-/// the badge was written is another one.
+/// [`stated_period`]. A badge closes the intake it was written about: not a
+/// stored one that starts after it, nor one it cannot be dated against.
 pub(crate) fn window(p: &Program) -> StatedWindow {
     let period = stated_period(p);
     let written = edited(p);
-    let later = p
-        .application_start_at
-        .is_some_and(|start| Some(seoul_date(start)) > written);
-    let badge = (p.effective_deadline().is_none() && !later)
+    let start = p.application_start_at.map(seoul_date);
+    let another = match written {
+        Some(written) => start.is_some_and(|start| start > written),
+        None => start.is_some() || p.effective_deadline().is_some(),
+    };
+    let badge = (!another)
         .then(|| stated_window::closed_notice(&p.title, period.unwrap_or(""), written))
         .flatten();
     badge.unwrap_or_else(|| period.map_or(StatedWindow::Unknown, stated_window::read))
@@ -627,32 +628,59 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// The dates the row stores say more than a badge in its name.
+    /// A badge closes the intake it was written about, not one that starts
+    /// later, and proves nothing when nobody knows which came first.
     #[test]
-    fn stored_dates_that_are_not_over_beat_a_closed_badge() {
+    fn a_stored_intake_beats_a_badge_written_before_it() {
+        use WindowState::{Past, Unknown};
         let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
         let now = at("2026-12-24T03:00:00Z");
-        let row = |title: &str, start: Option<&str>, end: Option<&str>| {
+        let (february, december) = ("2026-02-01T15:00:00Z", "2026-11-30T15:00:00Z");
+        let (closed, dated) = ("청년 지원 (접수마감)", "[2026년 마감] 청년 지원");
+        let mut wrong = Vec::new();
+        for (title, edited, start, end, state) in [
+            // The intake starts after the badge.
+            (
+                closed,
+                Some("2026-10-28 10:50:48"),
+                Some(december),
+                true,
+                Unknown,
+            ),
+            (
+                closed,
+                Some("2026-10-28 10:50:48"),
+                Some(december),
+                false,
+                Unknown,
+            ),
+            // The badge closed the intake that was on (동구 컬처페이).
+            (
+                closed,
+                Some("2026-04-07 16:49:09"),
+                Some(february),
+                true,
+                Past,
+            ),
+            (closed, Some("2026-04-07 16:49:09"), None, true, Past),
+            (closed, Some("2026-04-07 16:49:09"), None, false, Past),
+            // No edit date to compare with.
+            (closed, None, Some(february), true, Unknown),
+            (dated, None, Some(february), true, Unknown),
+            (dated, None, None, true, Unknown),
+            (dated, None, None, false, Past),
+        ] {
             let mut p = undated("youth_center", "badge", None);
             p.title = title.into();
-            p.raw_payload.as_mut().unwrap()["lastMdfcnDt"] = "2026-10-28 10:50:48".into();
+            p.raw_payload.as_mut().unwrap()["lastMdfcnDt"] = edited.into();
             p.application_start_at = start.map(at);
-            p.application_end_at = end.map(at);
-            p
-        };
-        let (start, end) = (Some("2026-11-30T15:00:00Z"), Some("2026-12-31T14:59:59Z"));
-        let title = "청년 지원 (접수마감)";
-        for (p, listed) in [
-            (row(title, start, end), true),
-            (row(title, None, end), true),
-            (row(title, start, None), true),
-            (row(title, None, None), false),
-            (row(title, Some("2026-01-31T15:00:00Z"), None), false),
-            (row(title, None, Some("2026-12-10T14:59:59Z")), false),
-        ] {
-            let dates = (p.application_start_at, p.application_end_at);
-            assert_eq!(can_recommend(&p, now), listed, "{dates:?}");
+            p.application_end_at = end.then(|| at("2026-12-31T14:59:59Z"));
+            let read = window_state(&p, window(&p), now);
+            if read != state || can_recommend(&p, now) != (state != Past) {
+                wrong.push(format!("{title} {edited:?} {start:?} {end}: {read:?}"));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// A row that comes back unknown in the cycle after a closed intake says
