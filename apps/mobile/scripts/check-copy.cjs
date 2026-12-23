@@ -97,7 +97,8 @@ function rustSentences(rel, source) {
   const out = [];
   for (const m of code.matchAll(/r#"([\s\S]*?)"#|"((?:[^"\\]|\\[\s\S])*)"/g)) {
     const text = normalise((m[1] ?? m[2]).replace(/\\\n\s*/g, "").replace(/\\n/g, " ").replace(/\{[^{}]*\}/g, "${}"));
-    if (isSentence(text)) out.push({ text, line: code.slice(0, m.index).split("\n").length });
+    // A verbose regex ("(?x)…") is a pattern the server reads with, never drawn.
+    if (!text.startsWith("(?x)") && isSentence(text)) out.push({ text, line: code.slice(0, m.index).split("\n").length });
   }
   return out;
 }
@@ -149,6 +150,9 @@ if (process.argv.includes("--print")) {
       'format!("{n}개를 찾았어요. \\\n             위에서부터 보여 드려요.")',
       "let quote = '\"'; let note = \"결과는 모델이 아니라 규칙으로 계산했어요.\";",
     ]) assert.notDeepEqual(server.probe(noise), [], `guard misses: ${noise}`);
+    const words = "신청 기간이 지났어요 | 접수가 끝났습니다";
+    assert.deepEqual(server.probe(`pattern!(P, r"(?x)^(?: ${words} )$");`), [], "a verbose regex is not drawn");
+    assert.notDeepEqual(server.probe(`let note = "${words}";`), [], "the same words outside a regex are");
     assert.deepEqual(server.probe('#[cfg(test)]\nmod tests {\n    const X: &str = "테스트에서만 쓰는 문장이에요.";\n}'), [], "test code is not drawn");
   });
 
