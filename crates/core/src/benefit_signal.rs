@@ -18,7 +18,7 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 /// Bump on any change to the reading below; every row is then read again.
-pub const RULES_VERSION: &str = "benefit_signal_v1";
+pub const RULES_VERSION: &str = "benefit_signal_v2";
 
 /// The version stored with each row: [`RULES_VERSION`] with a digest of the
 /// code tables and word lists.
@@ -33,6 +33,8 @@ pub fn rules_version() -> &'static str {
             ORGANISATIONS,
             NOT_PERSONAL,
             RAW_KEYS,
+            INTEREST,
+            LENT,
         ];
         for word in codes
             .flat_map(|(code, kind)| [code, kind])
@@ -94,6 +96,10 @@ impl Kind {
 
 /// The raw keys read here, all of them text.
 pub const RAW_KEYS: &[&str] = &[
+    // The programme's name: 보조금24, 온통청년, 복지로
+    "서비스명",
+    "plcyNm",
+    "servNm",
     // 보조금24
     "지원유형",
     "사용자구분",
@@ -212,6 +218,19 @@ fn text<'a>(raw: &'a Value, key: &str) -> &'a str {
     raw.get(key).and_then(Value::as_str).unwrap_or("").trim()
 }
 
+/// Named as paying the interest of a loan someone else makes. The sources
+/// code most of these as cash and some as the loan itself.
+const INTEREST: &[&str] = &["이자", "이차보전"];
+/// The programme lends too.
+const LENT: &[&str] = &["융자", "무이자"];
+
+fn pays_interest(raw: &Value) -> bool {
+    ["서비스명", "plcyNm", "servNm"]
+        .iter()
+        .map(|key| text(raw, key))
+        .any(|name| has(name, INTEREST) && !has(name, LENT))
+}
+
 fn kind(source_type: &str, raw: &Value) -> Kind {
     let (codes, separator) = match source_type {
         "gov_benefits" => (text(raw, "지원유형"), "||"),
@@ -221,12 +240,15 @@ fn kind(source_type: &str, raw: &Value) -> Kind {
         _ => return Kind::Unknown,
     };
     // A programme that gives several things is ranked by the most direct.
-    let coded = codes
+    let mut coded = codes
         .split(separator)
         .filter_map(|code| CODES.iter().find(|(c, _)| *c == code.trim()))
         .map(|(_, kind)| *kind)
         .max()
         .unwrap_or(Kind::Unknown);
+    if coded == Kind::Loan && pays_interest(raw) {
+        coded = Kind::Direct;
+    }
     if source_type != "youth_center" {
         return coded;
     }
@@ -680,6 +702,46 @@ mod tests {
             .kind,
             Kind::Direct
         );
+    }
+
+    #[test]
+    fn paying_a_loans_interest_is_no_loan() {
+        // The sources code some interest subsidies as loans and most as cash.
+        let gov = |title: &str, support: &str| {
+            read(
+                "gov_benefits",
+                None,
+                &json!({"서비스명": title, "사용자구분": "개인",
+                    "지원유형": "현금(융자)", "지원내용": support}),
+            )
+        };
+        let paid = gov(
+            "청년부부 내 집 마련 대출이자 지원",
+            "○ 신청일 직전 1년간 주택 구입 및 전세 대출금 이자의 50% 지원 - 연 최대 1백만원/3년",
+        );
+        assert_eq!(paid.kind, Kind::Direct);
+        // A name that speaks of lending keeps the source's code.
+        for lent in [
+            "농업융자금 이차보전금 지원",
+            "농어촌 출신 대학(원)생 학자금 융자 지원 (무이자)",
+            "신혼부부 주택융자 및 대출이자 지원사업",
+            "임대보증금 무이자 지원",
+            "생활안정자금 대여",
+        ] {
+            assert_eq!(gov(lent, "").kind, Kind::Loan, "{lent}");
+        }
+        for (source, raw) in [
+            (
+                "youth_center",
+                json!({"plcyNm": "대학생 등록금 대출이자 지원사업", "plcyPvsnMthdCd": "0042007"}),
+            ),
+            (
+                "local_welfare",
+                json!({"servNm": "청년 임차보증금 이자지원사업", "srvPvsnNm": "현금대여(융자), 기타"}),
+            ),
+        ] {
+            assert_eq!(read(source, None, &raw).kind, Kind::Direct, "{source}");
+        }
     }
 
     #[test]
