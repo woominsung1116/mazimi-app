@@ -584,9 +584,11 @@ pub fn classify(t: &AudienceText) -> Audience {
     // A 복지로 central target names every route of a scheme and the laws
     // behind it. It is read for a youth signal below and reserves nothing:
     // its lead line is no list of who alone may apply.
-    let central = (t.source_type == "national_welfare")
-        .then(|| central_applicants(t.target.unwrap_or("")))
-        .unwrap_or_default();
+    let central = if t.source_type == "national_welfare" {
+        central_applicants(t.target.unwrap_or(""))
+    } else {
+        String::new()
+    };
     let t = &AudienceText {
         target: t.target.filter(|_| t.source_type != "national_welfare"),
         ..*t

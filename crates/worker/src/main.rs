@@ -624,6 +624,24 @@ async fn main() -> anyhow::Result<()> {
         })?)
         .await?;
 
+    // What each programme gives (migration 20261223000001): at start, then
+    // hourly after the reach percentiles. Ordering only.
+    tokio::spawn({
+        let pool = pool.clone();
+        async move { mazimi_worker::benefit_signal::refresh_scheduled(&pool).await }
+    });
+    sched
+        .add(Job::new_async("20 27 * * * *", {
+            let pool = pool.clone();
+            move |_uuid, _l| {
+                let pool = pool.clone();
+                Box::pin(async move {
+                    mazimi_worker::benefit_signal::refresh_scheduled(&pool).await;
+                })
+            }
+        })?)
+        .await?;
+
     // 기업혜택 browse chips (migration 20261026000301): the sweep for rows
     // the write paths did not store, the post-migration backfill and rule
     // changes. Every five minutes, never on the startup path.

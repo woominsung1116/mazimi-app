@@ -4,6 +4,7 @@ pub mod applicant_reviews;
 pub mod application_resources;
 pub mod assistant_agent;
 pub mod behavior_counts;
+pub mod benefit_signal;
 pub mod candidate_quality;
 pub mod canonical;
 pub mod categories;
