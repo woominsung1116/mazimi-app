@@ -4,8 +4,9 @@
 //! Most of the catalogue has no deadline column, only such a sentence. A
 //! window that is wholly past closes the row, a yearly season ranks it down
 //! outside the season, and a sentence that states no time is unknown. Only
-//! what is written is read: no season is guessed and no year is carried
-//! forward.
+//! what is written is read: no season is guessed. A past intake says nothing
+//! of the next one, so the cycle after it is unknown, not closed and not
+//! open.
 
 use chrono::{Datelike, NaiveDate};
 use regex::{Captures, Regex};
@@ -30,6 +31,8 @@ pub enum StatedWindow {
         latest: NaiveDate,
         year: i32,
         after: After,
+        /// The intake is a school term's ("2026-2학기 신청기간").
+        term: bool,
     },
 }
 
@@ -41,8 +44,9 @@ pub enum After {
     Over,
     /// A period without a readable end, or a later round without dates.
     Unsure,
-    /// A date that starts something ("2026. 7. 1. 시행").
-    Started,
+    /// A date that starts something ("2026. 7. 1. 시행"), or an intake the
+    /// text says comes every year.
+    Lasting,
     /// Until the money or the places run out: through `year`.
     Running,
 }
@@ -67,15 +71,39 @@ impl StatedWindow {
             Self::Season(_) => WindowState::OffSeason,
             Self::Dated { start, .. } if start > today => WindowState::OffSeason,
             Self::Dated { end: Some(end), .. } if end >= today => WindowState::Open,
-            Self::Dated { year, after, .. } => match after {
-                After::Started => WindowState::Unknown,
-                _ if year < today.year() => WindowState::Past,
-                After::Over => WindowState::Past,
-                After::Unsure => WindowState::Unknown,
+            Self::Dated {
+                end,
+                year,
+                after,
+                term,
+                ..
+            } => match after {
+                After::Lasting => WindowState::Unknown,
+                After::Running if year < today.year() => WindowState::Past,
                 After::Running => WindowState::Open,
+                After::Unsure if year == today.year() => WindowState::Unknown,
+                _ if next_cycle(end, year, term, today) => WindowState::Unknown,
+                _ => WindowState::Past,
             },
         }
     }
+}
+
+/// Whether `today` is in the cycle after an intake that ended on `end` (in
+/// `year`, the latest one named): a new round may be open although nobody
+/// has rewritten the sentence. A term's intake is followed by the next
+/// half-year's, any other by the next year's until the same day. Only that
+/// one cycle: a sentence left alone for longer says nothing of today.
+fn next_cycle(end: Option<NaiveDate>, year: i32, term: bool, today: NaiveDate) -> bool {
+    let end = end.or_else(|| NaiveDate::from_ymd_opt(year, 12, 31));
+    let Some(end) = end else {
+        return false;
+    };
+    if term {
+        let half = |day: NaiveDate| day.year() * 2 + i32::from(day.month() > 6);
+        return (1..=2).contains(&(half(today) - half(end)));
+    }
+    today.year() == end.year() + 1 && (today.month(), today.day()) <= (end.month(), end.day())
 }
 
 macro_rules! pattern {
@@ -144,6 +172,8 @@ const IN_MONTH: &[&str] = &[
 ];
 /// A plan. "10월중 예정" is still that month; "10월 예정" may begin then.
 const PLANNED: &[&str] = &["예정", "예상"];
+/// The intake comes back whatever year is named beside it.
+const YEARLY: &[&str] = &["매년", "해마다", "매학기"];
 /// Another round or an extension follows.
 const LATER: &[&str] = &[
     "추후",
@@ -257,7 +287,7 @@ impl Interval {
             return last(self.from);
         }
         if has(&self.tail, STARTS) {
-            return Err(After::Started);
+            return Err(After::Lasting);
         }
         let mut rest = self.tail.clone();
         for word in IN_MONTH {
@@ -582,7 +612,7 @@ fn dated(text: &str, found: &Scan, year: i32, since_event: bool) -> StatedWindow
     let mut after = if intervals.is_empty() {
         // Only a year: it lasts the year, unless something began in it.
         if has(text, STARTS) {
-            After::Started
+            After::Lasting
         } else {
             After::Running
         }
@@ -595,7 +625,10 @@ fn dated(text: &str, found: &Scan, year: i32, since_event: bool) -> StatedWindow
             Err(open) => after = after.max(open),
         }
     }
-    if after == After::Started && has(text, RUNS_OUT) {
+    if has(text, YEARLY) {
+        after = After::Lasting;
+    }
+    if after == After::Lasting && has(text, RUNS_OUT) {
         after = After::Running;
     }
     if after == After::Over {
@@ -611,6 +644,7 @@ fn dated(text: &str, found: &Scan, year: i32, since_event: bool) -> StatedWindow
         latest: starts().max().unwrap_or(first),
         year,
         after,
+        term: text.contains("학기"),
     }
 }
 
@@ -805,6 +839,58 @@ mod tests {
             ("2026. 1. 29.(목) ~ 상반기 지원규모 소진 시까지", Past),
         ] {
             assert_eq!(read(text).on(today), state, "{text}: {:?}", read(text));
+        }
+    }
+
+    /// Nobody rewrites the sentence on the day the next round opens: the
+    /// cycle after a stated intake is unknown, and never open.
+    #[test]
+    fn the_cycle_after_a_past_intake_is_unknown() {
+        use WindowState::*;
+        for (text, days) in [
+            // Termly: from the next half-year (한국장학재단's loans opened on
+            // 5 January of 2026).
+            (
+                "2026-2학기 신청기간 : 2026.7.1.~2026.11.17.",
+                &[
+                    ("2026-11-17", Open),
+                    ("2026-12-31", Past),
+                    ("2027-01-01", Unknown),
+                    ("2027-08-01", Unknown),
+                    ("2028-01-01", Past),
+                ][..],
+            ),
+            (
+                "2026-1학기 신청기간 : 2026.1.5.~2026.5.20.",
+                &[("2026-06-30", Past), ("2026-07-01", Unknown)],
+            ),
+            // Yearly: from the new year until the day it ended last year.
+            (
+                "2026. 1. ~ 3.",
+                &[
+                    ("2026-12-31", Past),
+                    ("2027-01-01", Unknown),
+                    ("2027-03-31", Unknown),
+                    ("2027-04-01", Past),
+                    ("2028-02-01", Past),
+                ],
+            ),
+            (
+                "2026년 상반기",
+                &[("2026-12-31", Past), ("2027-01-01", Unknown)],
+            ),
+            ("2024. 2. ~ 2. 29.", &[("2025-02-28", Unknown)]),
+            // The text itself says every year.
+            (
+                "매년 2월경, 2024년 8월경 추가모집 예정",
+                &[("2026-12-23", Unknown)],
+            ),
+            // A budget that ran out with its year.
+            ("2026. 3. 3. ~ 자금 소진 시", &[("2027-01-01", Past)]),
+        ] {
+            for (on, state) in days {
+                assert_eq!(read(text).on(day(on)), *state, "{text} on {on}");
+            }
         }
     }
 

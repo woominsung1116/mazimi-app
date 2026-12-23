@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 fn past_year_only(text: &str, current_year: i32) -> bool {
     matches!(
         stated_window::read(text),
-        StatedWindow::Dated { year, after, .. } if year < current_year && after != After::Started
+        StatedWindow::Dated { year, after, .. } if year < current_year && after != After::Lasting
     )
 }
 
@@ -405,6 +405,29 @@ mod tests {
         // A source that says a past period does not close an open round.
         let work = undated("gov_benefits", "GES000000120", Some("2026년 상반기"));
         assert!(can_recommend(&work, at("2026-12-23T03:00:00Z")));
+    }
+
+    /// Every reviewed programme has a way back once its round lapses, with
+    /// the source text it has today and nobody touching the data.
+    #[test]
+    fn a_reviewed_programme_returns_when_its_round_lapses() {
+        let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
+        for (id, period, back) in [
+            ("GES000000120", "사업별 공고 확인", "2027-01-31T15:00:00Z"),
+            ("161300000099", "2026년 상반기", "2026-12-31T15:00:00Z"),
+            ("B55370100044", "'26.6월 출시", "2026-12-31T15:00:00Z"),
+        ] {
+            let program = undated("gov_benefits", id, Some(period));
+            let back = at(back);
+            let before = back - chrono::Duration::seconds(1);
+            assert!(!can_recommend(&program, before), "{id}");
+            assert!(can_recommend(&program, back), "{id}");
+            assert_eq!(
+                window_state(&program, window(&program), back),
+                WindowState::Unknown,
+                "{id}"
+            );
+        }
     }
 
     /// A reviewed round never hides an intake the source announces for after
