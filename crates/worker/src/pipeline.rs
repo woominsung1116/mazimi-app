@@ -2794,13 +2794,19 @@ mod lifecycle_tests {
                 .unwrap()
             }
         };
+        let version = normalizer_version("local_welfare");
         assert_eq!(
             row(district.source_id.clone()).await,
-            (vec!["gyeongnam".into()], Some(vec!["48270".into()]), 6, 6)
+            (
+                vec!["gyeongnam".into()],
+                Some(vec!["48270".into()]),
+                version,
+                version
+            )
         );
         assert_eq!(
             row(sido.source_id.clone()).await,
-            (vec!["gyeongnam".into()], Some(vec![]), 6, 6)
+            (vec!["gyeongnam".into()], Some(vec![]), version, version)
         );
 
         sqlx::query("DELETE FROM ingestion_items WHERE run_id=$1")
