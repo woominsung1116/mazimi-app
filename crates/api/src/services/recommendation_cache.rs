@@ -113,6 +113,8 @@ pub(crate) struct Snapshot {
     /// of the ranking keep the order a full read gave.
     pub rows: Vec<Arc<SnapshotRow>>,
     pub index: HashMap<Uuid, usize>,
+    /// The rows another source also publishes, by programme ([`copies`]).
+    pub copies: HashMap<Uuid, usize>,
     pub rules: HashMap<Uuid, Arc<EligibilityRule>>,
     pub reviews: HashMap<Uuid, Arc<ReviewFacts>>,
     pub overrides: HashMap<Uuid, Arc<Vec<CodeOverride>>>,
@@ -305,6 +307,7 @@ async fn rebuild(
             + 1,
         rows: Vec::with_capacity(hashes.len()),
         index: HashMap::with_capacity(hashes.len()),
+        copies: HashMap::new(),
         rules: HashMap::new(),
         reviews: HashMap::new(),
         overrides: HashMap::new(),
@@ -381,7 +384,55 @@ async fn rebuild(
         .enumerate()
         .map(|(i, r)| (r.row.program.id, i))
         .collect();
+    snapshot.copies = copies(snapshot.rows.iter().map(|r| &r.row));
     Ok(snapshot)
+}
+
+/// The rows that are one programme published by several sources, each with
+/// its programme's number. The identity is what the rows themselves state:
+/// the same name (letters and digits; a variant in brackets is part of it),
+/// the same provider and the whole country. A source with two such rows
+/// publishes two programmes under one name, so nothing says which of them
+/// the other source's row is: all stay apart. A regional row stays apart
+/// too: same-named programmes of two areas are two programmes. This decides
+/// one list only; no row is retired and no user data moves (the worker's
+/// merge, `SERVICE_PAIR_MERGE_ENABLED`, does both).
+fn copies<'a>(rows: impl Iterator<Item = &'a CatalogueRow>) -> HashMap<Uuid, usize> {
+    let letters = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
+    let mut named: HashMap<(String, String), Vec<&CatalogueRow>> = HashMap::new();
+    for row in rows {
+        let program = &row.program;
+        let nationwide = program
+            .regions
+            .as_ref()
+            .is_some_and(|r| r.is_empty() || r.len() >= mazimi_core::structural::SIDO_COUNT)
+            && program.region_districts.as_ref().is_none_or(Vec::is_empty);
+        // The legal form is no part of a foundation's name.
+        let provider = letters(
+            &program
+                .provider_name
+                .as_deref()
+                .unwrap_or_default()
+                .replace("(재)", "")
+                .replace("재단법인", ""),
+        );
+        let title = letters(&program.title);
+        if nationwide && row.university_id.is_none() && !provider.is_empty() && !title.is_empty() {
+            named.entry((title, provider)).or_default().push(row);
+        }
+    }
+    named
+        .into_values()
+        .filter(|rows| {
+            let sources: std::collections::HashSet<&str> = rows
+                .iter()
+                .map(|r| r.program.source_type.as_str())
+                .collect();
+            rows.len() > 1 && sources.len() == rows.len()
+        })
+        .enumerate()
+        .flat_map(|(programme, rows)| rows.into_iter().map(move |r| (r.program.id, programme)))
+        .collect()
 }
 
 /// The longest a cached list is served.

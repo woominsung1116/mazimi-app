@@ -89,6 +89,8 @@ pub struct Audience {
     /// title or the tags: "장애인 청년 취업지원"): an open reservation. A
     /// known member passes it; anyone else is Unknown with the group's
     /// question, never hidden by it and never passed unchecked (review M1).
+    /// Also [`Group::Unmodelled`] for a row for victims
+    /// ([`reserved_for_victims`]), youth-relevant or not.
     pub open_groups: Vec<Group>,
     /// What the user must hold (an issuer-paid offer): never read from the
     /// text. [`classify`] leaves it `None`; the loader sets it from the
@@ -237,6 +239,26 @@ pub(crate) const VETERAN_TERMS: &[&str] = &[
 /// listed for everyone, never passed ([`Group::Unmodelled`]).
 const UNMODELLED_TERMS: &[&str] = &["제대군인"];
 
+/// People a programme names as harmed: no profile field answers it
+/// ([`Group::Unmodelled`]). The umbrella word of the victim statutes, as 보훈
+/// is of [`VETERAN_TERMS`], not one word per kind of harm:
+/// 전세사기피해자 지원 및 주거안정에 관한 특별법 §2 제3호·제4호 (전세사기피해자),
+/// 범죄피해자 보호법 §3① 제1호 (범죄피해자). The 임차인 forms are how the notices
+/// under the first law name the same people.
+const VICTIM_TERMS: &[&str] = &["피해자", "피해임차인", "피해주택임차인"];
+
+/// Whether the row is for people who suffered a harm: its title or a lead
+/// line of nobody else names them, or its title speaks of a harm and its
+/// target (the summary when there is none) names who suffered it. A mention
+/// further down is one route of several and reserves nothing.
+fn reserved_for_victims(title: &str, lead: &str, target: &str) -> bool {
+    let named = |text: &str| VICTIM_TERMS.iter().any(|term| names_group(text, term));
+    let items = list_items_and_conjunctions(lead);
+    named(title)
+        || (!items.is_empty() && items.iter().all(|item| named(item)))
+        || (title.contains("피해") && named(target))
+}
+
 /// Group terms, checked in the title and the first line of the target text.
 const GROUP_TERMS: &[(Group, &[&str])] = &[
     (
@@ -329,6 +351,7 @@ pub(crate) fn rule_words() -> Vec<String> {
     list("not_exclusive", NOT_EXCLUSIVE);
     list("not_group_words", NOT_GROUP_WORDS);
     list("list_conjunctions", LIST_CONJUNCTIONS);
+    list("victim_terms", VICTIM_TERMS);
     for (group, terms) in GROUP_TERMS {
         list(&format!("group_{group:?}"), terms);
     }
@@ -672,6 +695,14 @@ pub fn classify(t: &AudienceText) -> Audience {
             .partition(|group| !lead.open && lead.groups.contains(group));
         groups = closed;
         open_groups = open;
+    }
+    // Read after the youth signal, which it does not change.
+    let applicants = [&target, &central, &summary]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .map_or("", String::as_str);
+    if reserved_for_victims(&title, first_line(t.target.unwrap_or("")), applicants) {
+        open_groups.push(Group::Unmodelled);
     }
     Audience {
         youth,
@@ -1020,8 +1051,113 @@ pub fn persona_match(persona: &Persona, program_type: &str, title: &str) -> bool
         || (persona.renter && (program_type == "housing" || contains_any(&title, HOUSING_TERMS)))
 }
 
+/// Whether a programme is an award for students: its type says so and its
+/// name does too. A foundation's list also holds living costs for families,
+/// typed with its awards.
+pub fn student_award(program_type: &str, title: &str) -> bool {
+    matches!(program_type, "scholarship" | "campus_benefit")
+        && contains_any(&squash(title), STUDENT_TERMS)
+}
+
 #[cfg(test)]
 mod tests {
+    /// A programme for victims is reserved for people no profile answer
+    /// describes: it asks for the target and never hides, and its youth
+    /// reading does not change.
+    #[test]
+    fn a_programme_for_victims_is_an_open_reservation() {
+        let row = |title, target, summary, source_type| AudienceText {
+            title,
+            target,
+            summary,
+            source_type,
+            ..Default::default()
+        };
+        for (r, youth) in [
+            // Named by the title, whatever the lead line says.
+            (
+                row(
+                    "부산 전세피해 임차인 월세 지원",
+                    Some("ㅇ 아래 요건을 모두 충족하는 자\n- 전세사기피해자로 결정된 자"),
+                    None,
+                    "youth_center",
+                ),
+                true,
+            ),
+            (
+                row("청년 범죄피해자 지원", None, None, "gov_benefits"),
+                true,
+            ),
+            // The title says harm, the target who suffered it.
+            (
+                row(
+                    "강서구 전세피해지원금(청년 월세) 지원",
+                    Some("① 강서구 주민\n② 전세사기피해자 또는 전세피해확인서 발급자"),
+                    None,
+                    "gov_benefits",
+                ),
+                true,
+            ),
+            // No target text: the summary stands in for it.
+            (
+                row(
+                    "석면피해구제급여",
+                    None,
+                    Some("건강피해자에게 구제급여를 지급"),
+                    "national_welfare",
+                ),
+                false,
+            ),
+            // The lead line names victims alone.
+            (
+                row(
+                    "힐링론",
+                    Some("금융피해자로서 연소득 4천만원 이하인 자"),
+                    None,
+                    "gov_benefits",
+                ),
+                false,
+            ),
+        ] {
+            let read = classify(&r);
+            assert_eq!(read.open_groups, [Group::Unmodelled], "{}", r.title);
+            assert_eq!(read.youth, youth, "{}", r.title);
+            let m = membership(&read, None, &AudienceProfile::default());
+            assert!(!m.hides(), "{}", r.title);
+            assert!(m.checks().iter().all(|c| c.status == RuleVerdict::Unknown));
+        }
+        for r in [
+            row(
+                "전세사기 피해 예방 아카데미",
+                None,
+                Some("피해 취약 계층인 청년층 교육"),
+                "youth_center",
+            ),
+            // Victims are one route of several, or only favoured.
+            row(
+                "긴급 주거 지원",
+                Some("ㅇ 위기 사유가 있는 사람\n- 가정폭력 피해자\n- 실직자"),
+                None,
+                "gov_benefits",
+            ),
+            row(
+                "법률 상담",
+                Some("기초생활수급자, 범죄피해자 등 취약계층"),
+                None,
+                "gov_benefits",
+            ),
+            row("임대주택 공급(피해자 우선)", None, None, "gov_benefits"),
+        ] {
+            let read = classify(&r);
+            assert!(
+                !read.open_groups.contains(&Group::Unmodelled),
+                "{}",
+                r.title
+            );
+            assert!(!read.groups.contains(&Group::Unmodelled), "{}", r.title);
+        }
+    }
+
     #[test]
     fn compensation_for_mentoring_is_not_a_personal_characteristic() {
         for (who, kind) in [

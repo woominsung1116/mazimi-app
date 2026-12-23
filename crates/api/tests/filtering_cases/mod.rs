@@ -448,6 +448,124 @@ async fn confirmed_conditions_lead_like_benefits_but_not_any_benefit() {
         .unwrap();
 }
 
+/// One nationwide programme that two sources publish under the same name and
+/// provider is one row of the list; the other copy keeps its own page and its
+/// own card status. Rows that may differ stay apart: a second row of one
+/// source, another provider, a regional row.
+#[tokio::test]
+async fn a_programme_published_by_two_sources_is_listed_once() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let client = Client::new();
+    let category = format!("copies_{}", Uuid::new_v4().simple());
+    let tag = Uuid::new_v4().simple().to_string();
+    let every_sido = mazimi_core::structural::SIDO_COUNT;
+    let sidos: Vec<String> = sqlx::query_scalar(
+        "SELECT s FROM unnest(ARRAY['seoul','busan','daegu','incheon','gwangju','daejeon','ulsan','sejong','gyeonggi','gangwon','chungbuk','chungnam','jeonbuk','jeonnam','gyeongbuk','gyeongnam','jeju']) s")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(sidos.len(), every_sido);
+    let mut ids = Vec::new();
+    for (source, title, provider, regions) in [
+        // One programme: spacing, the legal form and how "nationwide" is
+        // written differ.
+        ("gov_benefits", "취업 지원제도", "검증재단", vec![]),
+        (
+            "youth_center",
+            "취업지원 제도",
+            "(재)검증재단",
+            sidos.clone(),
+        ),
+        // Two rows of one source beside a third: which is the copy is open.
+        ("gov_benefits", "청년 대출", "검증재단", vec![]),
+        ("youth_center", "청년 대출", "검증재단", vec![]),
+        ("youth_center", "청년대출", "검증재단", vec![]),
+        // Another provider, a regional row, another variant in brackets.
+        ("gov_benefits", "청년 적금", "검증재단", vec![]),
+        ("youth_center", "청년 적금", "다른재단", vec![]),
+        (
+            "national_welfare",
+            "청년 적금",
+            "검증재단",
+            vec!["busan".to_owned()],
+        ),
+        ("local_welfare", "청년 적금(2형)", "검증재단", vec![]),
+    ] {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,provider_name,program_status,regions,region_districts,is_active,min_age,max_age) VALUES($1,$2,$3,$1::text,$4,$5,'active',$6,'{}',true,19,39)")
+            .bind(id).bind(&category).bind(source).bind(format!("{title} {tag}"))
+            .bind(provider).bind(&regions).execute(&pool).await.unwrap();
+        ids.push(id);
+    }
+    let profile = json!({"birth_year":2000,"region_code":"busan"});
+    let body: Value = preview(&client, &base, profile.clone())
+        .await
+        .json()
+        .await
+        .unwrap();
+    let listed: Vec<bool> = ids
+        .iter()
+        .map(|id| find_item(&body, *id).is_some())
+        .collect();
+    assert_eq!(
+        listed[..2].iter().filter(|l| **l).count(),
+        1,
+        "one row for the programme: {listed:?}"
+    );
+    assert!(listed[2..].iter().all(|l| *l), "{listed:?}");
+    // The counts are those of the list.
+    let summary = &body["filter_summary"];
+    assert_eq!(
+        summary["included"].as_u64().unwrap() as usize,
+        body["items"].as_array().unwrap().len()
+    );
+    assert_eq!(
+        summary["included"].as_u64().unwrap() + summary["excluded"].as_u64().unwrap(),
+        summary["considered"].as_u64().unwrap()
+    );
+    // Both copies keep their page.
+    for id in &ids[..2] {
+        let page = client
+            .get(format!("{base}/api/v1/programs/{id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(page.status(), 200);
+    }
+    // and the card status explore shows.
+    let (_, token, _) = create_test_user(&base).await;
+    let statuses: Value = client
+        .get(format!("{base}/api/v1/recommendations/status"))
+        .bearer_auth(&token)
+        .query(&[("ids", format!("{},{}", ids[0], ids[1]))])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for row in statuses["items"].as_array().unwrap() {
+        assert_ne!(row["condition_status"]["status"], "none", "{statuses}");
+    }
+    let found: Value = client
+        .get(format!("{base}/api/v1/programs?q={tag}&limit=50"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for id in &ids[..2] {
+        assert!(found.to_string().contains(&id.to_string()), "{found}");
+    }
+
+    sqlx::query("DELETE FROM programs WHERE program_type=$1")
+        .bind(&category)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
 /// §28: through the real catalogue SELECT, an auto-published corporate
 /// offer (`normalized_payload.display = 'verbatim'`) is never "조건 확인됨"
 /// even with a passing reviewed rule; a curated corporate row keeps it.

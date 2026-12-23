@@ -92,12 +92,16 @@ pub(crate) async fn preview_page(
         cached,
     );
     let section_enabled = evaluated.section_enabled;
-    let all = &evaluated.items;
+    let all: Vec<&RecommendationItem> = evaluated
+        .items
+        .iter()
+        .filter(|item| !evaluated.copies.contains(&item.program_id))
+        .collect();
 
     // A corporate offer's amounts are no support money (pays_support). The
     // sums add only "조건 확인됨" rows: a total over rows left 확인 필요 would
     // claim money the user may not get (audit L8, FACT-20261007-002).
-    let paid = |i: &&RecommendationItem| {
+    let paid = |i: &&&RecommendationItem| {
         mazimi_core::pays_support(&i.program_type) && evidence_level(i) == EvidenceLevel::Verified
     };
     let estimated_monthly: i64 = all
@@ -123,14 +127,14 @@ pub(crate) async fn preview_page(
         .filter(paid)
         .filter(|i| yearly(i) > 0)
         .max_by_key(|i| yearly(i))
-        .cloned();
+        .map(|i| (*i).clone());
     let total = all.len();
     let verified_count = all.iter().filter(|item| item.verified).count();
 
     let mut items: Vec<RecommendationItem> = all
         .iter()
         .take(limit.unwrap_or(usize::MAX))
-        .cloned()
+        .map(|item| (*item).clone())
         .collect();
     hydrate(&mut *connection, &snapshot, &mut items)
         .await
@@ -245,7 +249,12 @@ async fn prepare_input(
 /// One list, decided over a snapshot: ranked items (display text not yet
 /// read), the filter summary and the status of every catalogue row.
 pub(crate) struct Evaluated {
+    /// Every row that passed, copies included: explore shows a copy's own
+    /// status.
     pub items: Vec<RecommendationItem>,
+    /// Rows left out of the served list because another source's copy of the
+    /// same programme ([`super::recommendation_cache::copies`]) ranks higher.
+    pub copies: HashSet<Uuid>,
     pub filter_summary: FilterSummary,
     /// Each catalogue row's status, aligned with the snapshot's rows:
     /// [`HIDDEN_NONE`], [`HIDDEN_FAILED`] or [`LISTED`] (the item's own
@@ -282,6 +291,7 @@ impl super::recommendation_cache::Weight for Evaluated {
         };
         std::mem::size_of::<Self>()
             + self.statuses.len()
+            + self.copies.len() * std::mem::size_of::<Uuid>()
             + self
                 .items
                 .iter()
@@ -438,9 +448,30 @@ fn evaluate_snapshot(
         }
     }
     rank_items(&mut items, &indirect, section_enabled);
+    let items: Vec<RecommendationItem> = items.into_iter().map(|(_, item)| item).collect();
+    // Of one programme's copies the best ranked is the row; the others are
+    // no programme of their own, so the summary counts the list's rows.
+    let mut listed: HashSet<usize> = HashSet::new();
+    let copies: HashSet<Uuid> = items
+        .iter()
+        .map(|item| item.program_id)
+        .filter(|id| {
+            snapshot
+                .copies
+                .get(id)
+                .is_some_and(|programme| !listed.insert(*programme))
+        })
+        .collect();
+    let decisions = snapshot
+        .rows
+        .iter()
+        .zip(decisions)
+        .filter(|(cached, _)| !copies.contains(&cached.row.program.id))
+        .map(|(_, decision)| decision);
     Evaluated {
-        items: items.into_iter().map(|(_, item)| item).collect(),
         filter_summary: FilterSummary::tally(decisions),
+        items,
+        copies,
         statuses,
         section_enabled,
     }
@@ -1696,7 +1727,7 @@ pub(crate) fn evaluate_assumed(
         );
         apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
         item.conditions = complete_counts(counts, &item, false);
-        return Ok((score + open_fit(&no_evidence(), false), item));
+        return Ok((score + ruleless_fit(prog, input), item));
     };
 
     let Some(Some(eval_result)) = eval_result else {
@@ -1717,7 +1748,7 @@ pub(crate) fn evaluate_assumed(
         );
         apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
         item.conditions = complete_counts(counts, &item, false);
-        return Ok((score + open_fit(&no_evidence(), false), item));
+        return Ok((score + ruleless_fit(prog, input), item));
     };
 
     let final_score =
@@ -2215,6 +2246,20 @@ fn no_evidence() -> RuleEvalResult {
 /// [`rule_engine::RankWeights::open_fit_points`] under the process's weights.
 fn open_fit(evaluation: &RuleEvalResult, notice_read: bool) -> f64 {
     rule_engine::RankWeights::current().open_fit_points(evaluation, notice_read)
+}
+
+/// The ranking's fit of a row with no evaluable rule: open, or, for an award
+/// for students ([`audience::student_award`]) and a user who is one, what
+/// the source's own codes naming students would earn. The other interests of
+/// [`persona`] are no condition of their programmes: a housing row does not
+/// ask for a tenant, nor an employment row (which may pay an employer) for a
+/// job seeker.
+fn ruleless_fit(prog: &Program, input: &ProfileInput) -> f64 {
+    if persona(input).student && audience::student_award(&prog.program_type, &prog.title) {
+        let weights = rule_engine::RankWeights::current();
+        return weights.fit * weights.fit_codes;
+    }
+    open_fit(&no_evidence(), false)
 }
 
 /// Human-readable Korean label for a missing profile field (used in the
@@ -3535,6 +3580,47 @@ mod tests {
         assert!(score(titled) > score(youth));
         assert!(score(student) > score(titled));
         assert!(persona(&i).student);
+    }
+
+    /// Saying one is a student confirms an award with no rule as it confirms
+    /// one whose codes name students: the answer moves neither below the
+    /// other. The card's score and status do not claim it.
+    #[test]
+    fn a_students_answer_counts_for_an_award_without_a_rule() {
+        let student: ProfileInput = serde_json::from_value(json!({
+            "birth_year": 2004, "region_code": "busan",
+            "enrollment_status": "enrolled", "school_type": "university"
+        }))
+        .unwrap();
+        let mut award = program("등록금 차등 지원", None, (None, None));
+        award.program_type = "scholarship".into();
+        let stage = json!({"all": [{"field": "education_stage", "op": "in",
+            "value": ["univ_enrolled", "univ_expected", "postgrad"],
+            "origin": "source_codes", "severity": "label"}]});
+        let mut coded = passing_rule();
+        coded.rule_json = stage.clone();
+        coded.hard_filter_json = Some(stage);
+        let score = |i: &ProfileInput, p: &Program, rule: Option<&EligibilityRule>| {
+            evaluate(p, None, i, None, rule).unwrap()
+        };
+        let (with_codes, item) = score(&student, &award, Some(&coded));
+        assert!(
+            item.match_score > score(&student, &award, None).1.match_score,
+            "the codes admit a student"
+        );
+        let (without, plain) = score(&student, &award, None);
+        assert_eq!(without, with_codes);
+        assert_eq!(plain.eligibility_status, "unknown");
+        let unanswered = input("busan", None);
+        let (before, shown) = score(&unanswered, &award, None);
+        assert!(without > before);
+        assert_eq!(plain.match_score, shown.match_score);
+        // Nothing is confirmed for a programme that is no award: neither one
+        // of another type, nor living costs typed with a foundation's awards.
+        let other = program("등록금 차등 지원", None, (None, None));
+        assert_eq!(score(&student, &other, None).0, before);
+        award.title = "교통사고 생계지원금".into();
+        assert_eq!(score(&student, &award, None).0, before);
     }
 
     #[test]
