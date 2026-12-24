@@ -1,7 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-async fn proof(base: &str, pool: &sqlx::PgPool, user: Uuid, kind: &str) -> (u16, Value) {
+pub(super) async fn proof(base: &str, pool: &sqlx::PgPool, user: Uuid, kind: &str) -> (u16, Value) {
     let digest = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
     let code = digest(&Uuid::new_v4().to_string());
     let secret = digest(&Uuid::new_v4().to_string());
@@ -17,7 +17,7 @@ async fn proof(base: &str, pool: &sqlx::PgPool, user: Uuid, kind: &str) -> (u16,
     .await
 }
 
-async fn call(base: &str, path: &str, data: Value) -> (u16, Value) {
+pub(super) async fn call(base: &str, path: &str, data: Value) -> (u16, Value) {
     let res = Client::new()
         .post(format!("{base}/api/v1/auth/{path}"))
         .json(&data)
@@ -88,20 +88,17 @@ async fn credentials_require_a_single_use_grant_and_a_current_admin_role() {
         .unwrap();
     assert_eq!(me["role"], "admin");
     assert_eq!(me["id"], user.to_string());
-    let base = start_test_server().await;
-    sqlx::query("UPDATE admin_passwords SET failures=4 WHERE user_id=$1")
-        .bind(user)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(call(&base, "admin/login", wrong).await, denied);
+    // The sign-in above cleared the count: five wrong ones shut this address out.
+    let mut base = base;
+    for n in 0..5 {
+        if n % 3 == 0 {
+            base = start_test_server().await; // a fresh rate limit
+        }
+        assert_eq!(call(&base, "admin/login", wrong.clone()).await, denied);
+    }
     assert_eq!(call(&base, "admin/login", creds.clone()).await, denied);
+    let base = start_test_server().await;
     let (_, grant) = proof(&base, &pool, user, "site").await;
-    sqlx::query("UPDATE admin_passwords SET locked_until=NULL WHERE user_id=$1")
-        .bind(user)
-        .execute(&pool)
-        .await
-        .unwrap();
     sqlx::query("UPDATE users SET role='user' WHERE id=$1")
         .bind(user)
         .execute(&pool)

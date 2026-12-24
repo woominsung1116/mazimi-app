@@ -163,6 +163,17 @@ OCI를 사용할 때 `S3_BUCKET=s3://<bucket>/<prefix>`와 함께
 make restore BACKUP=backups/wello_YYYYMMDD_HHMMSS.sql.gz
 ```
 
+`WITHDRAWAL_NUMBERS_ENABLED`가 꺼져 있으면(기본값) 복원할 때 백업 뒤에 탈퇴한 회원이
+되살아날 수 있다. 복원한 뒤 회원 문의 기록과 대조해 직접 삭제한다. 켜는 순서는 개인정보
+처리방침 게시, `KAKAO_ADMIN_KEY` 설정, 스위치 순이다(`docs/ops-env.md`, Kakao unlink on
+account deletion).
+
+켜져 있으면 복원은 백업 뒤에 탈퇴한 회원을 다시 지운다. 탈퇴하면 회원 번호(무작위 UUID)가
+`account_deletions`에 10일 동안 남고, `restore.sh`가 복원 직전 운영 DB의 이 기록을 옮겨
+같은 트랜잭션에서 그 계정을 삭제한다. 운영 DB 자체를 잃어 빈 DB에 복원할 때는 이 기록도
+마지막 백업까지만 있으므로, 그 백업 뒤에 탈퇴한 회원은 되살아난다. 이 경우
+회원 문의 기록과 대조해 직접 삭제한다.
+
 ### 앱 이용 기록 처리 정지 요구
 
 회원이 제14조 연락처로 앱 이용 기록의 처리 정지를 요구하면, 회원 번호를 확인한 뒤

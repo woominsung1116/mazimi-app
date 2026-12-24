@@ -97,6 +97,7 @@ API_UNREACHABLE_WORKER_FILES = {
     "crates/worker/src/corporate_auto/alt_sources.rs",
     "crates/worker/src/corporate_auto/reextract.rs",  # flag: reextract job (worker)
     "crates/worker/src/notifications/",  # KakaoClient/FCM from_env: notification dispatch (worker)
+    "crates/worker/src/kakao_unlink.rs",  # admin_key_from_env: worker main
     "crates/worker/src/assistant_agent.rs",  # proactive + retention purge (worker)
     "crates/worker/src/domain_approvals.rs",  # renewal job (worker)
     "crates/worker/src/condition_reviews.rs",  # confirmation_config_from_env: daily, confirm bin

@@ -994,6 +994,61 @@ async fn main() -> anyhow::Result<()> {
             }
         })?)
         .await?;
+    // Kakao 연결 해제 of deleted accounts, every ten minutes (kakao_unlink).
+    let kakao_admin_key = mazimi_worker::kakao_unlink::admin_key_from_env();
+    if !mazimi_core::accounts::withdrawal_numbers_enabled() {
+        tracing::warn!(
+            "WITHDRAWAL_NUMBERS_ENABLED is off: deleted Kakao accounts are not unlinked at Kakao, \
+             and a restore can bring back members who withdrew after the backup"
+        );
+    } else if kakao_admin_key.is_none() {
+        tracing::warn!(
+            keep_days = mazimi_worker::kakao_unlink::KEEP_DAYS,
+            "KAKAO_ADMIN_KEY is not set: deleted Kakao accounts are not unlinked at Kakao, \
+             and each waiting request is dropped after keep_days"
+        );
+    }
+    sched
+        .add(Job::new_async("30 */10 * * * *", {
+            let pool = pool.clone();
+            move |_uuid, _l| {
+                let pool = pool.clone();
+                let key = kakao_admin_key.clone();
+                Box::pin(async move {
+                    use mazimi_worker::kakao_unlink;
+                    let failure =
+                        match kakao_unlink::run(&pool, kakao_unlink::KAKAO_API, key.as_deref())
+                            .await
+                        {
+                            Ok(summary) => {
+                                if summary != kakao_unlink::Summary::default() {
+                                    tracing::info!(?summary, "kakao unlink pass");
+                                }
+                                summary.problem(key.is_some())
+                            }
+                            Err(error) => {
+                                tracing::error!(error = %error, "kakao unlink pass failed");
+                                Some("Kakao unlink job failed")
+                            }
+                        };
+                    match failure {
+                        Some(message) => {
+                            open_job_incident(
+                                &pool,
+                                "job:kakao_unlink",
+                                operations::Severity::Error,
+                                "kakao_unlink",
+                                message,
+                                serde_json::json!({}),
+                            )
+                            .await;
+                        }
+                        None => resolve_job_incident(&pool, "job:kakao_unlink").await,
+                    }
+                })
+            }
+        })?)
+        .await?;
     // Corporate benefits without humans in the loop (P0 census, P1 evidence
     // re-verification, daily health). Each job returns at once while its
     // flag is off; see corporate_auto::Flags.
