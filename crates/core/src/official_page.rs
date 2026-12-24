@@ -141,6 +141,9 @@ pub struct CheckResponse {
     /// The host answered 429/503: when it asked to be left alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_after: Option<DateTime<Utc>>,
+    /// Requests sent for each target, in order. Empty: not stated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<u32>,
 }
 
 const PERIOD_LABELS: &[&str] = &[

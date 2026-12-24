@@ -402,7 +402,7 @@ pub async fn check(
     let targets = live_page::approved_targets(pool, &snapshot.urls)
         .await
         .map_err(db_error)?;
-    let Some((scope, first)) = targets.first().cloned() else {
+    let Some((_, first)) = targets.first() else {
         return Ok(not_checked(&snapshot, program, "source_not_approved"));
     };
     let Some(checker) = pages.checker.clone() else {
@@ -415,23 +415,47 @@ pub async fn check(
             if !pages.admit(user) {
                 return Ok(not_checked(&snapshot, program, "rate_limited"));
             }
-            if live_page::site_paused(pool, &first.url).await
-                || !live_page::reserve_slot(pool, scope, first.min_interval_ms, SLOT_WAIT).await
-            {
+            // Every target is a visit of its own domain: one whose site is
+            // paused, busy or out of requests for today is left out.
+            let mut scopes = Vec::new();
+            let mut open = Vec::new();
+            for (scope, target) in targets {
+                let wait = if open.is_empty() {
+                    SLOT_WAIT
+                } else {
+                    Duration::ZERO
+                };
+                if !live_page::site_paused(pool, &target.url).await
+                    && live_page::reserve_slot(pool, scope, target.min_interval_ms, wait).await
+                {
+                    scopes.push(scope);
+                    open.push(target);
+                }
+            }
+            if open.is_empty() {
                 // No request was made: the check is not charged.
                 pages.refund(user);
                 return Ok(not_checked(&snapshot, program, "cooldown"));
             }
+            let first = open[0].clone();
             let request = CheckRequest {
                 program_id: program.to_string(),
-                targets: targets.into_iter().map(|(_, t)| t).collect(),
+                targets: open,
             };
             match tokio::time::timeout(CALL_TIMEOUT, checker.check(&request)).await {
                 Ok(Ok(response)) => {
+                    for (scope, sent) in scopes.iter().zip(&response.requests) {
+                        live_page::settle(pool, *scope, *sent).await;
+                    }
                     // The site asked to be left alone: the collectors and
                     // later checks wait too.
                     if let Some(until) = response.retry_after {
                         let url = response.url.as_deref().unwrap_or(&first.url);
+                        let scope = request
+                            .targets
+                            .iter()
+                            .position(|t| t.url == url)
+                            .map_or(scopes[0], |at| scopes[at]);
                         if let Err(error) = live_page::defer_domain(pool, scope, url, until).await {
                             tracing::warn!(error = %error, "domain pause not recorded");
                         }
@@ -709,6 +733,7 @@ mod tests {
             fetched_at: Utc::now(),
             findings: None,
             retry_after: None,
+            requests: vec![],
         };
         pages.store("k".into(), response.clone());
         assert_eq!(pages.cached("k"), Some(response));

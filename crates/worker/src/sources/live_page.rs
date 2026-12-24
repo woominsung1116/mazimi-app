@@ -35,7 +35,10 @@ use reqwest::{
 use sqlx::PgPool;
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
@@ -127,6 +130,9 @@ fn stop(outcome: Outcome) -> Stop {
 /// One same-host redirect (a trailing-slash form): every hop is one more
 /// request inside the same reserved slot.
 const MAX_REDIRECTS: usize = 1;
+/// The most requests one target costs: robots.txt (its redirects are not
+/// followed here) and a page per hop.
+const REQUESTS_PER_TARGET: i32 = 1 + 1 + MAX_REDIRECTS as i32;
 const HOST_MAP_CAP: usize = 10_000;
 
 /// The scope a target's URL must fall in; `None` = not a public HTTPS URL
@@ -173,29 +179,38 @@ impl LiveFetcher {
             fetched_at: Utc::now(),
             findings,
             retry_after: None,
+            requests: vec![],
         };
-        let candidates: Vec<(&Target, Url)> = request
-            .targets
+        let targets = &request.targets[..request.targets.len().min(MAX_TARGETS)];
+        // Requests sent per target: the API counts them against each
+        // domain's daily limit.
+        let sent: Vec<AtomicU32> = targets.iter().map(|_| AtomicU32::new(0)).collect();
+        let counted = |response| CheckResponse {
+            requests: sent.iter().map(|n| n.load(Ordering::Relaxed)).collect(),
+            ..response
+        };
+        let candidates: Vec<(&Target, Url, &AtomicU32)> = targets
             .iter()
-            .take(MAX_TARGETS)
-            .filter_map(|t| checked_url(t).map(|u| (t, u)))
+            .zip(&sent)
+            .filter_map(|(t, n)| checked_url(t).map(|u| (t, u, n)))
             .collect();
         if candidates.is_empty() {
-            return respond(Outcome::NotApproved, None, None);
+            return counted(respond(Outcome::NotApproved, None, None));
         }
         let Ok(_slot) = self.slots.try_acquire() else {
-            return respond(Outcome::Busy, Some(candidates[0].0.url.clone()), None);
+            let url = candidates[0].0.url.clone();
+            return counted(respond(Outcome::Busy, Some(url), None));
         };
         // A dead or robots-blocked stored URL falls back to the next stored
         // URL (code review M1), inside one overall bound.
         let attempts = async {
             let mut last = respond(Outcome::NotApproved, None, None);
-            for (target, url) in candidates {
+            for (target, url, sent) in candidates {
                 if let Err(Stop(outcome, _)) = self.pace(&url, target).await {
                     return respond(outcome, Some(target.url.clone()), None);
                 }
                 let visit =
-                    tokio::time::timeout(self.limits.visit_timeout, self.visit(target, url));
+                    tokio::time::timeout(self.limits.visit_timeout, self.visit(target, url, sent));
                 let response = match visit.await {
                     Ok(Ok(text)) => {
                         return respond(
@@ -222,8 +237,8 @@ impl LiveFetcher {
         };
         match tokio::time::timeout(self.limits.visit_timeout + self.limits.max_wait, attempts).await
         {
-            Ok(response) => response,
-            Err(_) => respond(Outcome::Timeout, None, None),
+            Ok(response) => counted(response),
+            Err(_) => counted(respond(Outcome::Timeout, None, None)),
         }
     }
 
@@ -299,6 +314,7 @@ impl LiveFetcher {
         request_url: &Url,
         user_agent: &str,
         timeout: Duration,
+        sent: &AtomicU32,
     ) -> Result<bool, Stop> {
         let origin = url.origin().ascii_serialization();
         let cached = self
@@ -311,12 +327,14 @@ impl LiveFetcher {
         let body = match cached {
             Some(body) => body,
             None => {
+                sent.fetch_add(1, Ordering::Relaxed);
                 let document = fetch_robots_document(
                     client,
                     request_url,
                     user_agent,
                     timeout,
                     LIVE_PAGE_ROBOTS,
+                    None,
                 )
                 .await
                 .map_err(|_| stop(Outcome::Robots))?;
@@ -335,7 +353,7 @@ impl LiveFetcher {
         Ok(robots_allows(&body, BOT_PRODUCT_TOKEN, &robots_target(url)))
     }
 
-    async fn visit(&self, target: &Target, start: Url) -> Result<String, Stop> {
+    async fn visit(&self, target: &Target, start: Url, sent: &AtomicU32) -> Result<String, Stop> {
         let user_agent = format!("{BOT_PRODUCT_TOKEN}/1.0 (+{})", target.contact_url);
         let client_timeout = self.limits.visit_timeout;
         let mut url = start;
@@ -346,11 +364,19 @@ impl LiveFetcher {
                 .await
                 .map_err(|_| stop(Outcome::Unsafe))?;
             if !self
-                .robots_allows(&client, &url, &request_url, &user_agent, client_timeout)
+                .robots_allows(
+                    &client,
+                    &url,
+                    &request_url,
+                    &user_agent,
+                    client_timeout,
+                    sent,
+                )
                 .await?
             {
                 return Err(stop(Outcome::Robots));
             }
+            sent.fetch_add(1, Ordering::Relaxed);
             let response = client
                 .get(request_url.clone())
                 .header(ACCEPT, "text/html,application/xhtml+xml,text/plain;q=0.8")
@@ -488,8 +514,9 @@ pub async fn site_paused(pool: &PgPool, url: &str) -> bool {
 }
 
 /// Reserve the shared per-domain request slot (the collectors' own), waiting
-/// at most `max_wait`. `false`: the domain is busy longer, or approval
-/// changed meanwhile.
+/// at most `max_wait`, and counts all a visit may send against the daily
+/// limit ([`settle`] gives the rest back). `false`: the domain is busy
+/// longer, its day is used up, or approval changed meanwhile.
 pub async fn reserve_slot(
     pool: &PgPool,
     scope: Uuid,
@@ -497,10 +524,26 @@ pub async fn reserve_slot(
     max_wait: Duration,
 ) -> bool {
     matches!(
-        source_access::reserve_request_slot(pool, scope, i64::from(min_interval_ms), max_wait)
-            .await,
+        source_access::reserve_requests(
+            pool,
+            scope,
+            i64::from(min_interval_ms),
+            max_wait,
+            REQUESTS_PER_TARGET
+        )
+        .await,
         Ok(SlotOutcome::Reserved)
     )
+}
+
+/// Gives back what a visit reserved with [`reserve_slot`] did not send.
+pub async fn settle(pool: &PgPool, scope: Uuid, sent: u32) {
+    let unused = REQUESTS_PER_TARGET - i32::try_from(sent).unwrap_or(REQUESTS_PER_TARGET);
+    if unused > 0 {
+        if let Err(error) = source_access::return_requests(pool, scope, unused).await {
+            tracing::warn!(error = %crate::error_safety::persisted_error(anyhow::Error::from(error)), "unused requests not returned");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -650,6 +693,7 @@ mod tests {
             if fetched {
                 assert_eq!(response.outcome, Outcome::Fetched, "{robots}");
                 assert_eq!(pages.load(Ordering::SeqCst), 1, "{robots}");
+                assert_eq!(response.requests, [2], "robots.txt and the page");
             } else {
                 assert_eq!(response.outcome, Outcome::Robots, "{robots}");
                 assert_eq!(pages.load(Ordering::SeqCst), 0, "no page request");

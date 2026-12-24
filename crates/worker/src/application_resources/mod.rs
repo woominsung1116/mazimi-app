@@ -38,6 +38,10 @@ pub struct Summary {
     pub rejected_noise: usize,
     /// Earlier automatic rejections restored because the rules changed.
     pub restored_noise: usize,
+    /// Queued addresses that are another row's page with a trailing slash.
+    pub retired_same_page: u64,
+    /// Queued links that repeat across a site's pages (its menu).
+    pub retired_site_menu: u64,
     /// Download-only forms published this run ([`FormsPublish::On`]).
     pub forms_published: usize,
     /// Forms the dry run would have published ([`FormsPublish::DryRun`]).
@@ -167,6 +171,15 @@ impl Job {
             }
             Err(error) => {
                 tracing::error!(error = %error, "application resource noise sweep failed")
+            }
+        }
+        match repository::retire_repeats(pool).await {
+            Ok((same_page, site_menu)) => {
+                result.retired_same_page = same_page;
+                result.retired_site_menu = site_menu;
+            }
+            Err(error) => {
+                tracing::error!(error = %error, "repeated application resources not retired")
             }
         }
         // The catalogue the programme match reads (qualifiers, places). If it
@@ -872,7 +885,7 @@ async fn probe(
             let title = discovery::page_title(&html);
             // Board lists are followed one level, from the programme's own page.
             let program = (row.discovery_depth == 0).then_some(program_title);
-            discovery::links(&row.url, &html, program)
+            discovery::links(page.url.as_str(), &html, program)
                 .into_iter()
                 .filter(|c| {
                     c.kind != "template"

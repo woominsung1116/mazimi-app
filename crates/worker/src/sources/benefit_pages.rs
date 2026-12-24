@@ -157,8 +157,15 @@ pub async fn preflight_robots(
     }
     let user_agent = format!("{BOT_PRODUCT_TOKEN}/1.0 (+{crawler_contact_url})");
     let client = build_pinned_client(&page_url, &user_agent, timeout).await?;
-    let document =
-        fetch_robots_document(&client, &page_url, &user_agent, timeout, CRAWLER_ROBOTS).await?;
+    let document = fetch_robots_document(
+        &client,
+        &page_url,
+        &user_agent,
+        timeout,
+        CRAWLER_ROBOTS,
+        None,
+    )
+    .await?;
     let body = String::from_utf8_lossy(&document.bytes);
     let allowed = paths
         .iter()
@@ -694,9 +701,15 @@ impl BenefitPageFetcher {
         page_url: &Url,
         user_agent: &str,
     ) -> Result<bool> {
-        let document =
-            fetch_robots_document(client, page_url, user_agent, self.timeout, CRAWLER_ROBOTS)
-                .await?;
+        let document = fetch_robots_document(
+            client,
+            page_url,
+            user_agent,
+            self.timeout,
+            CRAWLER_ROBOTS,
+            None,
+        )
+        .await?;
         let body = String::from_utf8_lossy(&document.bytes);
         let target = match page_url.query() {
             Some(query) => format!("{}?{query}", page_url.path()),
@@ -850,19 +863,30 @@ pub(crate) fn robots_step(
     }
 }
 
+/// The shared request slot robots.txt redirects are counted in.
+pub(crate) struct RobotsSlot<'a> {
+    pub(crate) pool: &'a PgPool,
+    pub(crate) domain_id: Uuid,
+    pub(crate) interval_ms: i64,
+    pub(crate) max_wait: Duration,
+}
+
 /// Reads `/robots.txt` for the page's origin and applies the caller's
 /// [`RobotsPolicy`] (`mazimi_core::source_policy`): rules, or an empty
 /// document for no restrictions. A refusal is a [`RobotsAccessError`],
 /// `permanent` when the policy disallows everything (strict 401/403); an
 /// origin that does not answer (or a strict caller's HTML bot wall or
 /// redirect) is a non-permanent one. A redirect to another host (RFC 9309
-/// only) gets its own DNS-pinned client.
+/// only) gets its own DNS-pinned client. With `slot`, each redirect followed
+/// is one more request of that domain's shared slot, and a host whose review
+/// allows none is not asked.
 pub(crate) async fn fetch_robots_document(
     client: &Client,
     page_url: &Url,
     user_agent: &str,
     timeout: Duration,
     policy: RobotsPolicy,
+    slot: Option<RobotsSlot<'_>>,
 ) -> Result<RobotsDocument> {
     let mut url = page_url.clone();
     url.set_path("/robots.txt");
@@ -899,6 +923,24 @@ pub(crate) async fn fetch_robots_document(
             .and_then(|value| url.join(value).ok());
         match robots_step(policy, response.status(), &content_type, location) {
             RobotsStep::Redirect(next) => {
+                if let Some(slot) = &slot {
+                    if source_access::access(slot.pool, &next).await?
+                        == source_access::Access::Refused
+                    {
+                        bail!("robots.txt redirects to a host that is not approved");
+                    }
+                    if source_access::reserve_request_slot(
+                        slot.pool,
+                        slot.domain_id,
+                        slot.interval_ms,
+                        slot.max_wait,
+                    )
+                    .await?
+                        != source_access::SlotOutcome::Reserved
+                    {
+                        bail!("no request slot left for the robots.txt redirect");
+                    }
+                }
                 if next.host_str() != url.host_str()
                     || next.port_or_known_default() != url.port_or_known_default()
                 {
@@ -2545,7 +2587,8 @@ mod tests {
         let fetch = |url: Url, policy| {
             let client = client.clone();
             async move {
-                fetch_robots_document(&client, &url, "test", Duration::from_secs(5), policy).await
+                fetch_robots_document(&client, &url, "test", Duration::from_secs(5), policy, None)
+                    .await
             }
         };
         let forbidden = serve(Router::new().route(
@@ -2642,6 +2685,7 @@ mod tests {
                     "test",
                     Duration::from_millis(500),
                     policy,
+                    None,
                 )
                 .await
                 .unwrap_err();

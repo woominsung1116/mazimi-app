@@ -51,12 +51,47 @@ pub(crate) fn validate_scope(
     Ok(url)
 }
 
-/// Reserves a distributed request slot for the source domain. This prevents
+/// The Korean calendar day the daily limit counts for.
+const TODAY: &str = "(now() AT TIME ZONE 'Asia/Seoul')::date";
+
+/// SET clause (alias-free `benefit_source_domains`) that counts `n` requests.
+pub(crate) fn count_requests_sql(n: &str) -> String {
+    format!(
+        "requests_day_before = CASE WHEN requests_day = {TODAY} THEN requests_day_before
+                                    WHEN requests_day = {TODAY} - 1 THEN requests_count ELSE 0 END,
+         requests_count = {used} + {n},
+         requests_day = {TODAY}",
+        used = requests_today_sql()
+    )
+}
+
+/// Requests every fetcher together has sent the domain today.
+pub(crate) fn requests_today_sql() -> String {
+    format!("(CASE WHEN requests_day = {TODAY} THEN requests_count ELSE 0 END)")
+}
+
+/// `n` more requests stay within the approved daily limit.
+pub(crate) fn has_room_sql(n: &str) -> String {
+    format!("({} + {n} <= max_pages_per_day)", requests_today_sql())
+}
+
+/// When the domain may be asked `n` more times: its own time, or the next
+/// Korean midnight once the daily limit is used up.
+pub(crate) fn next_turn_sql(n: &str) -> String {
+    format!(
+        "GREATEST(next_request_at, CASE WHEN NOT {} THEN ({TODAY} + 1)::timestamp AT TIME ZONE 'Asia/Seoul' END)",
+        has_room_sql(n)
+    )
+}
+
+/// Reserves a distributed request slot for the source domain and counts the
+/// request against the approved daily limit. This prevents
 /// two worker replicas from satisfying their local sleeps at the same time and
 /// sending concurrent requests to one site. The caller sleeps for the actual
 /// remaining time read back from the database, so a 10 s interval domain
 /// waits 10 s instead of giving up. A wait longer than [`MAX_SLOT_WAIT`] (for
-/// example a sibling fetch that received a one-day Retry-After) is reported
+/// example a sibling fetch that received a one-day Retry-After, or a used-up
+/// day) is reported
 /// as [`SlotOutcome::Deferred`] rather than stalling the whole batch. A
 /// caller with a tighter run budget passes a smaller `max_wait`.
 pub(crate) async fn reserve_request_slot(
@@ -65,23 +100,41 @@ pub(crate) async fn reserve_request_slot(
     min_request_interval_ms: i64,
     max_wait: Duration,
 ) -> Result<SlotOutcome> {
-    loop {
-        let reserved = sqlx::query_scalar::<_, bool>(
-            "UPDATE benefit_source_domains
-             SET next_request_at = now() + make_interval(secs => $2::double precision / 1000.0),
-                 updated_at = now()
-             WHERE id = $1
+    reserve_requests(pool, domain_id, min_request_interval_ms, max_wait, 1).await
+}
+
+/// [`reserve_request_slot`] for a visit of up to `requests` requests; what it
+/// did not send goes back with [`return_requests`].
+pub(crate) async fn reserve_requests(
+    pool: &PgPool,
+    domain_id: Uuid,
+    min_request_interval_ms: i64,
+    max_wait: Duration,
+    requests: i32,
+) -> Result<SlotOutcome> {
+    let approved = "id = $1
                AND is_active = true
                AND verification_status = 'verified'
                AND crawl_allowed = true
                AND compliance_status = 'approved'
                AND robots_status = 'allowed'
-               AND approval_expires_at > now()
+               AND approval_expires_at > now()";
+    loop {
+        let reserved = sqlx::query_scalar::<_, bool>(&format!(
+            "UPDATE benefit_source_domains
+             SET next_request_at = now() + make_interval(secs => $2::double precision / 1000.0),
+                 {count},
+                 updated_at = now()
+             WHERE {approved}
                AND (next_request_at IS NULL OR next_request_at <= now())
+               AND {room}
              RETURNING true",
-        )
+            count = count_requests_sql("$3"),
+            room = has_room_sql("$3"),
+        ))
         .bind(domain_id)
         .bind(min_request_interval_ms)
+        .bind(requests)
         .fetch_optional(pool)
         .await?
         .unwrap_or(false);
@@ -89,30 +142,40 @@ pub(crate) async fn reserve_request_slot(
             return Ok(SlotOutcome::Reserved);
         }
 
-        let next_request_at = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(
-            "SELECT next_request_at
-             FROM benefit_source_domains
-             WHERE id = $1
-               AND is_active = true
-               AND verification_status = 'verified'
-               AND crawl_allowed = true
-               AND compliance_status = 'approved'
-               AND robots_status = 'allowed'
-               AND approval_expires_at > now()",
-        )
+        let next_request_at = sqlx::query_scalar::<_, Option<DateTime<Utc>>>(&format!(
+            "SELECT {next} FROM benefit_source_domains WHERE {approved}",
+            next = next_turn_sql("$2"),
+        ))
         .bind(domain_id)
+        .bind(requests)
         .fetch_optional(pool)
         .await?
-        .flatten()
         .ok_or_else(|| anyhow!("source approval changed while waiting for a request slot"))?;
-        let wait = (next_request_at - Utc::now())
-            .to_std()
-            .unwrap_or_else(|_| Duration::from_millis(50));
-        if wait > max_wait.min(MAX_SLOT_WAIT) {
-            return Ok(SlotOutcome::Deferred(next_request_at));
+        let wait = next_request_at
+            .and_then(|at| (at - Utc::now()).to_std().ok())
+            .unwrap_or_else(|| Duration::from_millis(50));
+        if let Some(at) = next_request_at.filter(|_| wait > max_wait.min(MAX_SLOT_WAIT)) {
+            return Ok(SlotOutcome::Deferred(at));
         }
         tokio::time::sleep(wait.max(Duration::from_millis(50))).await;
     }
+}
+
+/// Gives back requests that were reserved and not sent.
+pub(crate) async fn return_requests(
+    pool: &PgPool,
+    domain_id: Uuid,
+    requests: i32,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(&format!(
+        "UPDATE benefit_source_domains SET requests_count = GREATEST(requests_count - $2, 0)
+         WHERE id = $1 AND requests_day = {TODAY}"
+    ))
+    .bind(domain_id)
+    .bind(requests)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 /// What the stored source reviews say about one address.
@@ -220,7 +283,7 @@ pub(crate) async fn defer_domain(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -403,6 +466,80 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(access(&pool, &page).await.unwrap(), Access::Unreviewed);
+        remove(&pool, id).await;
+    }
+
+    /// The approved daily limit is one count for every fetcher: this slot,
+    /// the corporate crawler's and the assistant's visit take from it, and
+    /// the next Korean day starts at zero.
+    #[tokio::test]
+    async fn every_fetcher_counts_against_one_daily_limit() {
+        let Ok(database) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("TEST_DATABASE_URL unset; skipping database-backed limit test");
+            return;
+        };
+        let pool = PgPool::connect(&database).await.unwrap();
+        let id = approved_domain(&pool, &format!("{}.example", Uuid::new_v4().simple()), "/").await;
+        let set = |change: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query(&format!(
+                    "UPDATE benefit_source_domains SET next_request_at=NULL{change} WHERE id=$1"
+                ))
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        let counts = || {
+            sqlx::query_as::<_, (i32, i32)>(
+                "SELECT requests_count,requests_day_before FROM benefit_source_domains WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+        };
+        set(",max_pages_per_day=7").await;
+        let slot = |n| reserve_requests(&pool, id, 5_000, Duration::ZERO, n);
+        assert_eq!(slot(1).await.unwrap(), SlotOutcome::Reserved);
+        set("").await;
+        assert!(
+            crate::corporate_auto::policy::reserve_policy_slot(&pool, id, Duration::ZERO)
+                .await
+                .unwrap()
+        );
+        set("").await;
+        // The assistant's visit may send three requests, and sent two.
+        assert!(crate::sources::live_page::reserve_slot(&pool, id, 5_000, Duration::ZERO).await);
+        assert_eq!(counts().await.unwrap(), (5, 0));
+        crate::sources::live_page::settle(&pool, id, 2).await;
+        assert_eq!(counts().await.unwrap(), (4, 0));
+        set("").await;
+        // Four are used: three more fit, four do not.
+        assert!(matches!(slot(4).await.unwrap(), SlotOutcome::Deferred(_)));
+        assert_eq!(slot(3).await.unwrap(), SlotOutcome::Reserved);
+        set("").await;
+        let SlotOutcome::Deferred(until) = slot(1).await.unwrap() else {
+            panic!("the day is used up");
+        };
+        let midnight: bool = sqlx::query_scalar(
+            "SELECT $1 = ((now() AT TIME ZONE 'Asia/Seoul')::date + 1)::timestamp AT TIME ZONE 'Asia/Seoul'",
+        )
+        .bind(until)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(midnight, "{until}");
+        assert!(
+            !crate::corporate_auto::policy::reserve_policy_slot(&pool, id, Duration::ZERO)
+                .await
+                .unwrap()
+        );
+        assert!(!crate::sources::live_page::reserve_slot(&pool, id, 5_000, Duration::ZERO).await);
+        assert_eq!(counts().await.unwrap(), (7, 0));
+        set(",requests_day=requests_day-1").await;
+        assert_eq!(slot(1).await.unwrap(), SlotOutcome::Reserved);
+        assert_eq!(counts().await.unwrap(), (1, 7));
         remove(&pool, id).await;
     }
 
