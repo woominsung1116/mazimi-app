@@ -426,15 +426,19 @@ pub async fn get_notification_preferences(
     .await
     .map_err(crate::errors::internal_error)?;
 
-    // A deadline alert is on and still ahead: a phone that cannot receive it
-    // is told so by the app (lib/pushNotice.ts).
+    // A deadline alert is on and still to come; as in the worker's alerts.rs,
+    // none is for a programme applied to or given up. A phone that cannot
+    // receive it is told so by the app (lib/pushNotice.ts).
     let alerts_on: bool = sqlx::query_scalar(
         "SELECT EXISTS(
              SELECT 1 FROM alert_subscriptions s
               CROSS JOIN LATERAL (
                   SELECT LEAST(deadline_at, application_end_at, benefit_valid_until) AS ends
                     FROM catalogue_programs WHERE id = s.program_id) p
-              WHERE s.user_id = $1 AND s.enabled AND p.ends > now())",
+              WHERE s.user_id = $1 AND s.enabled AND p.ends > now()
+                AND NOT EXISTS (SELECT 1 FROM user_program_states ups
+                                 WHERE ups.user_id = s.user_id AND ups.program_id = s.program_id
+                                   AND ups.state IN ('applied','waiting','received','abandoned')))",
     )
     .bind(user_id)
     .fetch_one(&pool)

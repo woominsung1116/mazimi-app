@@ -2183,7 +2183,7 @@ async fn get_alert_preference_reflects_subscription_state() {
         .await
         .unwrap();
     let client = Client::new();
-    let (_, token, _) = create_test_user(&base).await;
+    let (user, token, _) = create_test_user(&base).await;
 
     let program_id = Uuid::new_v4();
     sqlx::query("INSERT INTO programs(id,program_type,source_type,title,program_status,is_active,application_end_at) VALUES($1,'scholarship','manual','알림 설정 조회 회귀 테스트','active',true,now()+interval '30 days')")
@@ -2286,6 +2286,27 @@ async fn get_alert_preference_reflects_subscription_state() {
     .unwrap();
     assert_eq!(set(true).await, 200);
     assert!(alerts_on().await);
+    // Applied to or given up, hidden from the history or not: no alert goes out.
+    for (state, hidden, on) in [
+        ("applied", false, false),
+        ("abandoned", true, false),
+        ("applying", false, true),
+    ] {
+        sqlx::query(
+            "INSERT INTO user_program_states(user_id,program_id,state,hidden_at)
+             VALUES($1,$2,$3,CASE WHEN $4 THEN now() END)
+             ON CONFLICT (user_id,program_id) DO UPDATE
+                SET state=EXCLUDED.state, hidden_at=EXCLUDED.hidden_at",
+        )
+        .bind(user)
+        .bind(program_id)
+        .bind(state)
+        .bind(hidden)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(alerts_on().await, on, "{state}");
+    }
     sqlx::query("UPDATE programs SET application_end_at = now() - interval '1 day', is_active = false, program_status = 'closed' WHERE id = $1")
         .bind(program_id)
         .execute(&pool)
@@ -2857,6 +2878,14 @@ async fn saved_rows_say_whether_the_programme_is_still_open() {
         .await
         .unwrap();
 
+    sqlx::query("INSERT INTO user_program_states(user_id,program_id,state,hidden_at) VALUES($1,$2,'applied',now()),($1,$3,'applying',NULL)")
+        .bind(user)
+        .bind(open)
+        .bind(expired)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     let body: Value = client
         .get(format!("{base}/api/v1/my/saved"))
         .bearer_auth(&token)
@@ -2876,6 +2905,10 @@ async fn saved_rows_say_whether_the_programme_is_still_open() {
             .cloned()
             .unwrap_or_else(|| panic!("{id} missing: {body}"))
     };
+    // Applied to, and hidden from the history: still done.
+    for (id, done) in [(open, true), (expired, false), (retired, false)] {
+        assert_eq!(row(id)["done"], done, "{body}");
+    }
     assert_eq!(row(open)["available"], true);
     assert_eq!(row(expired)["available"], false);
     assert_eq!(row(retired)["available"], false);
@@ -3199,7 +3232,11 @@ async fn a_phone_serves_its_next_account_after_an_unfinished_sign_out() {
         let request = client
             .post(format!("{base}/api/v1/push/release"))
             .json(&json!({ "token": phone, "device_secret": secret, "user_id": user }));
-        async move { request.send().await.unwrap().status() }
+        async move {
+            let answer = request.send().await.unwrap();
+            assert_eq!(answer.status(), 200);
+            answer.json::<Value>().await.unwrap()
+        }
     };
     let holder = || async {
         sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM push_tokens WHERE token = $1")
@@ -3212,6 +3249,9 @@ async fn a_phone_serves_its_next_account_after_an_unfinished_sign_out() {
     // A row of an app that sent no secret has no proof to compare with.
     assert_eq!(register(&old, None).await, 200);
     assert_eq!(register(&new, Some(&secret)).await, 409);
+    // Nothing is released without that proof, and the answer says so.
+    let nothing = json!({ "success": true, "released": false });
+    assert_eq!(release(old_id, &secret).await, nothing);
     assert_eq!(holder().await, Some(old_id));
 
     // The updated app adds its secret; the older one never removes it.
@@ -3225,10 +3265,13 @@ async fn a_phone_serves_its_next_account_after_an_unfinished_sign_out() {
     assert_eq!(holder().await, Some(new_id));
 
     // The old account's late release leaves the new registration alone.
-    assert_eq!(release(old_id, &secret).await, 200);
-    assert_eq!(release(new_id, &wrong).await, 200);
+    assert_eq!(release(old_id, &secret).await, nothing);
+    assert_eq!(release(new_id, &wrong).await, nothing);
     assert_eq!(holder().await, Some(new_id));
-    assert_eq!(release(new_id, &secret).await, 200);
+    assert_eq!(
+        release(new_id, &secret).await,
+        json!({ "success": true, "released": true })
+    );
     assert_eq!(holder().await, None, "released without a session");
 
     let stored: i64 =

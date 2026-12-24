@@ -221,8 +221,8 @@ pub async fn unregister_push_token(
 /// never saw, or a session it ended itself. No session is left to
 /// authenticate with; the device secret the row was registered with is the
 /// proof. Naming the account keeps a late request from removing the
-/// registration of whoever signed in since. The answer never says whether
-/// there was one.
+/// registration of whoever signed in since. `released` is true only for that
+/// proof; false never says whether the token is registered.
 pub async fn release_push_token(
     State(state): State<AppState>,
     Json(body): Json<ReleasePushTokenRequest>,
@@ -230,7 +230,7 @@ pub async fn release_push_token(
     let secret = device_secret_hash(&body.device_secret)
         .filter(|_| valid_expo_push_token(&body.token))
         .ok_or_else(|| bad_request("Invalid request body"))?;
-    sqlx::query(
+    let released = sqlx::query(
         "DELETE FROM push_tokens WHERE token = $1 AND device_secret_hash = $2 AND user_id = $3",
     )
     .bind(&body.token)
@@ -239,7 +239,9 @@ pub async fn release_push_token(
     .execute(&state.pool)
     .await
     .map_err(crate::errors::internal_error)?;
-    Ok(Json(json!({ "success": true })))
+    Ok(Json(
+        json!({ "success": true, "released": released.rows_affected() > 0 }),
+    ))
 }
 
 #[cfg(test)]
