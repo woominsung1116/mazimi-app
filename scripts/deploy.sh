@@ -21,7 +21,7 @@ NC='\033[0m'
 log()  { echo -e "${CYAN}[deploy]${NC} $*"; }
 ok()   { echo -e "${GREEN}[ok]${NC} $*"; }
 warn() { echo -e "${YELLOW}[warn]${NC} $*"; }
-die()  { echo -e "${RED}[error]${NC} $*" >&2; exit 1; }
+die()  { FAILED="$*"; echo -e "${RED}[error]${NC} $*" >&2; exit 1; }
 
 # -----------------------------------------------------------------------------
 # 1. Check prerequisites
@@ -159,6 +159,9 @@ done
 
 ok "All required secrets validated"
 
+# shellcheck source=scripts/pg-client.sh
+source "$REPO_ROOT/scripts/pg-client.sh"
+
 if [[ ! "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
     die "DOMAIN must be a bare hostname without a scheme, path, port, or trailing slash"
 fi
@@ -191,23 +194,78 @@ ok "$((FREE_KB / 1048576)) GB free (minimum ${MIN_FREE_GB} GB)"
 # -----------------------------------------------------------------------------
 # 4. Pull/build Docker images
 # -----------------------------------------------------------------------------
-# Keep the images that run now under a tag; put_back returns to them. They work
-# on the migrated database: /ready asks only for the migrations an image knows.
 APP_SERVICES=(api worker web)
+CANDIDATE="$COMPOSE -f $REPO_ROOT/infra/docker/compose.candidate.yml"
 ROLLBACK_TAG="rollback-$(date -u +%Y%m%d%H%M%S)"
+PREVIOUS=" "          # the services with an image to go back to
+SWITCHED=false        # true while the new version is started but not proven
+FAILED=""
+
+# The image to go back to: the one that runs and is healthy; else the last one
+# that was (`last-good`); else, before the first `last-good`, that of a stopped
+# container. Never `latest`, and never one that runs but is not healthy: their
+# migrations or the images themselves may not work.
+previous_image() {
+    local service="$1" ids id state good stopped=""
+    ids=$($COMPOSE ps -aq "$service") || return 2
+    for id in $ids; do
+        state=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id") || continue
+        case "$state" in
+            "running healthy") docker inspect --format '{{.Image}}' "$id"; return ;;
+            exited*) stopped="$id" ;;
+        esac
+    done
+    good=$(docker image inspect --format '{{.Id}}' "mazimi-$service:last-good" 2>/dev/null) && { echo "$good"; return; }
+    [[ -z "$stopped" ]] || { docker inspect --format '{{.Image}}' "$stopped"; return; }
+    [[ -z "$ids" ]] || return 1
+}
+
 for service in "${APP_SERVICES[@]}"; do
-    running=$($COMPOSE ps -q "$service" 2>/dev/null) || running=""
-    image=""
-    [[ -z "$running" ]] || image=$(docker inspect --format '{{.Image}}' "$running") || image=""
-    if [[ -z "$image" ]] || ! docker tag "$image" "mazimi-$service:$ROLLBACK_TAG"; then
-        warn "${service} is not running or its image could not be tagged; a failed deploy will have no way back"
-        ROLLBACK_TAG=""
-        break
+    status=0
+    image=$(previous_image "$service") || status=$?
+    [[ $status -ne 2 ]] || die "The containers of ${service} could not be listed"
+    if [[ -n "$image" ]]; then
+        docker tag "$image" "mazimi-$service:$ROLLBACK_TAG" && docker tag "$image" "mazimi-$service:last-good" \
+            || die "The present ${service} image could not be tagged"
+        PREVIOUS+="$service "
+    elif [[ $status -eq 0 ]]; then
+        log "${service} has no container yet: a first deploy"
+    elif [[ "$service" == worker || "${DEPLOY_WITHOUT_ROLLBACK:-false}" == true ]]; then
+        warn "${service} has no version that is known to work; a failed deploy cannot go back for it"
+    else
+        die "${service} runs but is not healthy, and no earlier version is known to work, so a failed deploy could not go back. To deploy anyway: DEPLOY_WITHOUT_ROLLBACK=true ./scripts/deploy.sh"
     fi
 done
 
+DEPLOY_MARK="$REPO_ROOT/backups/.deploy-running" # the watchdog waits meanwhile
+mkdir -p "$REPO_ROOT/backups"
+
+# Every way out leads here. Until the switch nothing that runs has changed.
+# After it, a deploy that did not succeed puts the previous version back,
+# whether a check failed, a command failed, or somebody pressed Ctrl+C or lost
+# the connection.
+on_exit() {
+    local status=$?
+    trap '' INT TERM HUP PIPE
+    trap - EXIT
+    set +e
+    # The terminal may be gone.
+    { echo; } 2>/dev/null || exec >>"$REPO_ROOT/backups/deploy-rollback.log" 2>&1
+    if [[ "$SWITCHED" == true ]]; then
+        status=1
+        put_back "${FAILED:-The deploy was interrupted}"
+    fi
+    for service in "${APP_SERVICES[@]}"; do
+        docker image rm "mazimi-$service:candidate" >/dev/null 2>&1
+    done
+    rm -f "$DEPLOY_MARK"
+    exit "$status"
+}
+trap on_exit EXIT
+trap 'exit 130' INT TERM HUP PIPE
+
 log "Building Docker images (this may take a few minutes on first run)..."
-$COMPOSE build --parallel
+$CANDIDATE build --parallel
 
 ok "Images built"
 
@@ -237,15 +295,11 @@ fi
 # Counts migration files the database has not applied. Prints nothing and
 # fails when the ledger cannot be read (a fresh database, or no connection) or
 # no migration file is found, so the caller backs up rather than guessing.
-# DATABASE_URL goes in through the environment, not the command line, so the
-# password does not show in the host's process list.
 pending_migration_count() {
     local applied file version count=0
     local files=("$REPO_ROOT"/infra/migrations/*.sql)
     [[ -f "${files[0]}" ]] || return 1
-    applied=$($COMPOSE run --rm -T --no-deps -e DATABASE_URL db-tools sh -c \
-        'exec psql --dbname="$DATABASE_URL" -X -A -t -c "SELECT version FROM _sqlx_migrations WHERE success"') \
-        || return 1
+    applied=$(pg_client psql -X -A -t -c "SELECT version FROM _sqlx_migrations WHERE success") || return 1
     for file in "${files[@]}"; do
         version=$(basename "$file")
         version=${version%%_*}
@@ -291,7 +345,7 @@ else
 fi
 
 log "Running SQLx migrations..."
-$COMPOSE run --rm --no-deps api api-migrate
+$CANDIDATE run --rm --no-deps api api-migrate
 ok "Migrations applied"
 
 # Copies of scripts/agent-usage-export.sh once kept in home directories read
@@ -315,14 +369,8 @@ if [[ "$DATABASE_MODE" == "local" ]]; then
     SERVICES=(db "${SERVICES[@]}")
 fi
 rm -f "$REPO_ROOT/backups/.restore-in-progress"
-STARTED=true
-$COMPOSE up -d "${SERVICES[@]}" || STARTED=false
 
-# -----------------------------------------------------------------------------
-# 7. Health check
-# -----------------------------------------------------------------------------
-log "Running health checks (up to 90s)..."
-
+# Healthy: the container's own check says so.
 _wait_healthy() {
     local service="$1"
     local max="${2:-90}"
@@ -350,34 +398,63 @@ _wait_healthy() {
     ok "${service} is healthy"
 }
 
-# Ends the deploy, with the previous images running again when there are any.
+# put_back <reason>: the previous images run again. A service without one
+# keeps the new version, which fits the migrated database. The previous images
+# fit it too: /ready asks only for the migrations an image knows.
 put_back() {
-    [[ -n "$ROLLBACK_TAG" ]] || die "$1. There is no previous version to put back"
+    local service back="" sick=""
+    if [[ "$PREVIOUS" != *" api "* || "$PREVIOUS" != *" web "* ]]; then
+        echo -e "${RED}[error]${NC} $1. There is no previous version to put back" >&2
+        return
+    fi
     warn "$1. Putting the previous version back (${ROLLBACK_TAG})"
     for service in "${APP_SERVICES[@]}"; do
-        docker tag "mazimi-$service:$ROLLBACK_TAG" "mazimi-$service:latest" || die "$1. mazimi-$service:$ROLLBACK_TAG could not be put back"
+        if [[ "$PREVIOUS" != *" $service "* ]]; then
+            warn "${service} has no previous version and stays on the new one"
+        elif docker tag "mazimi-$service:$ROLLBACK_TAG" "mazimi-$service:latest"; then
+            back+=" $service"
+        else
+            sick+=" $service"
+        fi
     done
-    $COMPOSE up -d --no-build --no-deps "${APP_SERVICES[@]}" caddy || die "$1. The previous version did not start"
-    for service in "${APP_SERVICES[@]}"; do
-        _wait_healthy "$service" 120 || die "$1. The previous version is back, but its ${service} is not healthy either"
+    # shellcheck disable=SC2086 # a list of service names
+    $COMPOSE up -d --no-build --no-deps $back caddy || sick+=" (docker compose up failed)"
+    for service in $back; do
+        _wait_healthy "$service" 120 || sick+=" $service"
     done
-    die "$1. The previous version runs again. The database keeps the new migrations, so do not deploy an older commit: fix and deploy forward"
+    if [[ -n "$sick" ]]; then
+        echo -e "${RED}[error]${NC} $1. The previous version was put back but is not healthy either:$sick" >&2
+    else
+        echo -e "${RED}[error]${NC} $1. The previous version runs again. The database keeps the new migrations, so do not deploy an older commit: fix and deploy forward" >&2
+    fi
 }
 
+touch "$DEPLOY_MARK"
+SWITCHED=true
+for service in "${APP_SERVICES[@]}"; do
+    docker tag "mazimi-$service:candidate" "mazimi-$service:latest" || die "The new ${service} image could not be tagged"
+done
+STARTED=true
+$COMPOSE up -d "${SERVICES[@]}" || STARTED=false
+
+log "Running health checks (up to 120s for each service)..."
 for service in "${APP_SERVICES[@]}"; do
     if ! _wait_healthy "$service" 120; then
         $COMPOSE logs --tail=100 "$service" || true
-        put_back "Deployment aborted because ${service} is not healthy"
+        die "Deployment aborted because ${service} is not healthy"
     fi
 done
-[[ "$STARTED" == true ]] || put_back "Deployment aborted because docker compose could not start every service"
+[[ "$STARTED" == true ]] || die "Deployment aborted because docker compose could not start every service"
+SWITCHED=false
+for service in "${APP_SERVICES[@]}"; do
+    docker tag "mazimi-$service:latest" "mazimi-$service:last-good" || warn "${service} could not be tagged as the last good version"
+done
 ok "All services started"
 
-# Caddy exposes 80/443; check HTTP redirect
-if curl -sf --max-time 5 "http://${DOMAIN}/" -o /dev/null -w "%{http_code}" 2>/dev/null | grep -qE "^(200|301|302)$"; then
-    ok "Caddy is routing traffic"
+if curl -sf --max-time 10 "https://${DOMAIN}/api/ready" -o /dev/null; then
+    ok "https://${DOMAIN} answers"
 else
-    warn "Could not reach http://${DOMAIN}/ — DNS may not have propagated yet"
+    warn "Could not reach https://${DOMAIN}/api/ready: the DNS entry or the certificate may not be ready yet"
 fi
 
 # -----------------------------------------------------------------------------

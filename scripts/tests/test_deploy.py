@@ -1,18 +1,30 @@
 """deploy.sh puts the previous images back when the new ones do not work, and
 installs the host timers."""
+import re
+
 from ops_stubs import REPO, HostScripts
 
+# `latest` is what every other command on the host starts, so the stand-in
+# decides from the tags which version a container runs.
 DOCKER = '''
-new() { ! grep -q "docker tag mazimi-api:rollback-.* mazimi-api:latest" "%(calls)s"; }
+switched() { grep -q "docker tag mazimi-api:candidate mazimi-api:latest" "%(calls)s"; }
+back() { grep -q "docker tag mazimi-api:rollback-.* mazimi-api:latest" "%(calls)s"; }
+for last; do :; done
 case "$*" in
-  *" ps -q "*) for s; do :; done; [ -n "${FIRST:-}" ] || echo "id-$s" ;;
-  *"psql --dbname"*) [ -z "${PENDING:-}" ] && ls "%(root)s/infra/migrations" | sed 's/_.*//' ;;
+  *" ps -aq "*) [ -z "${PS_FAILS:-}" ] || exit 1; case " ${FIRST:-} ${MISSING:-} " in *" $last "*|*" all "*) ;; *) echo "id-$last" ;; esac ;;
+  *" ps -q "*) echo "id-$last" ;;
+  *"image inspect"*) case " ${GOOD:-} " in *" $last "*) echo sha256:good ;; *) echo; exit 1 ;; esac ;;
+  *psql*) [ -z "${PENDING:-}" ] && ls "%(root)s/infra/migrations" | sed 's/_.*//' ;;
   *pg_dump*) echo data ;;
-  *".Image}}"*) echo sha256:old ;;
-  *State.Health*) for id; do :; done
-     if new && [ "$id" = "id-${SICK:-}" ]; then echo unhealthy
-     elif [ -n "${OLD_SICK:-}" ] && ! new; then echo unhealthy
+  *".Image}}"*) echo "sha256:old" ;;
+  *"{{.State.Status}} {{"*) case "$last" in "id-${WAS_ID:-}") echo "$WAS" ;; *) echo "running healthy" ;; esac ;;
+  *State.Health*)
+     if switched && ! back && [ "$last" = "id-${SICK:-}" ]; then echo unhealthy
+     elif [ -n "${OLD_SICK:-}" ] && back; then echo unhealthy
      else echo healthy; fi ;;
+  *"caddy validate"*) [ -z "${CADDYFILE_BAD:-}" ] || exit 1 ;;
+  *"caddy reload"*) [ -z "${RELOAD_FAILS:-}" ] || exit 1 ;;
+  *" build "*) [ -z "${BUILD_FAILS:-}" ] || exit 1 ;;
   *" up -d api worker web caddy") [ -z "${UP_FAILS:-}" ] || exit 1 ;;
   *api-migrate*) [ -z "${MIGRATE_FAILS:-}" ] || exit 1 ;;
 esac'''
@@ -26,54 +38,110 @@ class Deploy(HostScripts):
         self.settings('DOMAIN=app.example', 'DB_PASSWORD=x', 'OFFICIAL_PAGE_MCP_TOKEN=x')
         self.command('docker', DOCKER % {'calls': self.calls, 'root': self.root})
         self.command('df', 'printf "x\\n/ 1 1 99999999 1%% /\\n"')
-        for name in ('sleep', 'systemctl', 'curl'):
-            self.command(name)
+        self.command('systemctl')
+        self.command('sleep', '[ -z "${SIGNAL:-}" ] || kill -s "$SIGNAL" "$PPID"')
+        self.command('curl', 'case "$*" in *--resolve*) [ -z "${PROXY_DOWN:-}" ] || exit 7 ;; esac')
+
+    def deploy(self, **env):
+        self.calls.write_text('')
+        return self.run_script('deploy.sh', **env)
 
     def up(self):
         return [line for line in self.called(' up -d') if line.startswith('docker')]
 
-    def test_a_good_deploy_changes_no_tag_back(self):
-        done = self.run_script('deploy.sh')
+    def tagged(self, source, tag):
+        """The services whose image `source` got the tag."""
+        return [m[1] for line in self.called('docker tag ')
+                if (m := re.fullmatch(rf'docker tag {source} mazimi-(\w+):{tag}', line))]
+
+    def assertPutBack(self, done, services=('api', 'worker', 'web')):
+        self.assertNotEqual(done.returncode, 0, 'the deploy did fail')
+        self.assertEqual(self.tagged(r'mazimi-\w+:rollback-\d+', 'latest'), list(services))
+        self.assertTrue(self.up()[-1].endswith(
+            f"up -d --no-build --no-deps {' '.join(services)} caddy"), self.up())
+        self.assertFalse(self.called('migrate revert'))
+
+    def assertUntouched(self, done):
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse(self.up(), 'no service was started')
+        self.assertFalse([line for line in self.called('docker tag') if line.endswith(':latest')],
+                         'latest still names the version that runs')
+
+    def test_a_good_deploy(self):
+        done = self.deploy()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        tags = self.called('docker tag sha256:old mazimi-')
-        self.assertEqual(len(tags), 3)
+        everything = ['api', 'worker', 'web']
+        self.assertEqual(self.tagged('sha256:old', r'rollback-\d+'), everything)
+        self.assertEqual(self.tagged(r'mazimi-\w+:candidate', 'latest'), everything)
+        self.assertEqual(self.tagged(r'mazimi-\w+:latest', 'last-good'), everything)
+        self.assertEqual(self.tagged(r'mazimi-\w+:rollback-\d+', 'latest'), [])
         order = self.calls.read_text()
-        self.assertLess(order.index('docker tag sha256:old'), order.index(' build --parallel'))
-        self.assertFalse([c for c in self.called(':latest') if 'docker tag' in c])
+        steps = ['docker tag sha256:old', ' build --parallel', 'api-migrate',
+                 'docker tag mazimi-api:candidate', ' up -d', 'docker tag mazimi-api:latest']
+        self.assertEqual(sorted(steps, key=order.index), steps)
         self.assertEqual(len(self.up()), 1)
+        self.assertFalse((self.root / 'backups' / '.deploy-running').exists())
+
+    def test_new_images_are_not_latest_before_their_migrations(self):
+        """`latest` is what the watchdog, a restore and the timers start."""
+        for name, env in {'build': {'BUILD_FAILS': '1'}, 'migration': {'MIGRATE_FAILS': '1'}}.items():
+            with self.subTest(name):
+                self.assertUntouched(self.deploy(**env))
+        for line in self.called(' build ') + self.called('api-migrate'):
+            self.assertIn('compose.candidate.yml', line)
 
     def test_the_previous_version_comes_back(self):
         for name, env in {'api sick': {'SICK': 'api'}, 'worker sick': {'SICK': 'worker'},
                           'start refused': {'UP_FAILS': '1'}}.items():
             with self.subTest(name):
-                self.calls.write_text('')
-                done = self.run_script('deploy.sh', **env)
-                self.assertNotEqual(done.returncode, 0, 'the deploy did fail')
-                self.assertEqual(len([c for c in self.called(':latest') if 'docker tag mazimi-' in c]), 3)
-                self.assertTrue(self.up()[-1].endswith('up -d --no-build --no-deps api worker web caddy'))
+                done = self.deploy(**env)
+                self.assertPutBack(done)
                 self.assertIn('previous version runs again', done.stderr)
-                self.assertFalse(self.called('migrate revert'))
+                self.assertEqual(self.tagged(r'mazimi-\w+:latest', 'last-good'), [], 'a sick version is not good')
 
-    def test_nothing_to_go_back_to(self):
-        done = self.run_script('deploy.sh', FIRST='1', UP_FAILS='1')
+    def test_an_interrupted_deploy_puts_the_previous_version_back(self):
+        for signal in ('INT', 'HUP', 'TERM'):
+            with self.subTest(signal):
+                self.assertPutBack(self.deploy(SICK='web', SIGNAL=signal))
+
+    def test_a_stopped_service_does_not_cost_the_others_their_way_back(self):
+        done = self.deploy(SICK='api', WAS_ID='worker', WAS='exited ')
+        self.assertPutBack(done)
+
+    def test_a_worker_without_a_way_back_does_not_stop_api_and_web(self):
+        done = self.deploy(SICK='api', WAS_ID='worker', WAS='restarting ')
+        self.assertPutBack(done, ('api', 'web'))
+
+    def test_a_sick_version_is_never_the_one_to_go_back_to(self):
+        for was in ('running unhealthy', 'running starting', 'restarting ', 'created '):
+            with self.subTest(was):
+                done = self.deploy(SICK='api', WAS_ID='web', WAS=was, GOOD='mazimi-web:last-good')
+                self.assertPutBack(done)
+                self.assertEqual(self.tagged('sha256:good', r'rollback-\d+'), ['web'])
+                self.assertUntouched(self.deploy(WAS_ID='web', WAS=was))
+                self.assertFalse(self.called(' build '))
+        done = self.deploy(WAS_ID='web', WAS='restarting ', DEPLOY_WITHOUT_ROLLBACK='true')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_a_docker_that_does_not_answer_is_not_a_first_deploy(self):
+        self.assertUntouched(self.deploy(PS_FAILS='1'))
+
+    def test_a_first_deploy_has_nothing_to_go_back_to(self):
+        self.assertEqual(self.deploy(FIRST='all').returncode, 0)
+        done = self.deploy(FIRST='all', UP_FAILS='1')
         self.assertNotEqual(done.returncode, 0)
-        self.assertFalse(self.called('docker tag'))
+        self.assertEqual(self.tagged('.*', r'rollback-\d+'), [])
         self.assertIn('no previous version', done.stderr)
 
     def test_the_previous_version_may_be_sick_too(self):
-        done = self.run_script('deploy.sh', SICK='api', OLD_SICK='1')
-        self.assertNotEqual(done.returncode, 0)
+        done = self.deploy(SICK='api', OLD_SICK='1')
+        self.assertPutBack(done)
         self.assertNotIn('runs again', done.stderr)
         self.assertIn('not healthy either', done.stderr)
 
-    def test_a_failed_migration_never_touches_the_running_version(self):
-        done = self.run_script('deploy.sh', MIGRATE_FAILS='1')
-        self.assertNotEqual(done.returncode, 0)
-        self.assertFalse(self.up())
-
     def test_an_off_host_copy_that_fails_does_not_block_a_deploy(self):
         self.settings('DOMAIN=app.example', 'DB_PASSWORD=x', 'OFFICIAL_PAGE_MCP_TOKEN=x', 'USE_S3=true')
-        done = self.run_script('deploy.sh', PENDING='1')
+        done = self.deploy(PENDING='1')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn('off-host copy', done.stdout + done.stderr)
 
@@ -81,7 +149,7 @@ class Deploy(HostScripts):
         (self.root / 'backups').mkdir()
         mark = self.root / 'backups' / '.restore-in-progress'
         mark.touch()
-        self.run_script('deploy.sh')
+        self.deploy()
         self.assertFalse(mark.exists())
 
 

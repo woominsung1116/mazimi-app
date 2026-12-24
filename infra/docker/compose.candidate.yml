@@ -1,0 +1,10 @@
+# Used by scripts/deploy.sh only: a new version is built, and migrates the
+# database, under the tag `candidate`. `latest`, which every other command on
+# the host starts, moves to it only after the migrations.
+services:
+  api:
+    image: mazimi-api:candidate
+  worker:
+    image: mazimi-worker:candidate
+  web:
+    image: mazimi-web:candidate
