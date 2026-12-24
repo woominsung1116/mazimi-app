@@ -300,6 +300,28 @@ async fn set_password(pool: &sqlx::PgPool, admin: Uuid, login_id: &str, password
 }
 
 #[tokio::test]
+async fn wrong_passwords_shut_out_their_own_address_and_not_the_admin() {
+    let pool = pool().await;
+    let base = start_test_server().await;
+    let (admin, _) = create_test_admin(&base).await;
+    let (id, password) = (
+        format!("m.{}", Uuid::new_v4().simple()),
+        Uuid::new_v4().to_string(),
+    );
+    set_password(&pool, admin, &id, &password).await;
+    // One IPv6 customer, a new address of their /64 each time.
+    for n in 1..=5 {
+        let address = format!("2001:db8:0:1::{n}");
+        assert_eq!(admin_login(&address, &id, "wrong").await.0, 401);
+    }
+    let shut_out = admin_login("2001:db8:0:1::99", &id, &password).await;
+    assert_eq!(shut_out.0, 401, "the guessing address");
+    let (status, body) = admin_login("192.0.2.7", &id, &password).await;
+    assert_eq!(status, 200, "the admin elsewhere: {body}");
+    remove(&pool, &[admin], &[]).await;
+}
+
+#[tokio::test]
 async fn a_password_reset_ends_the_admins_sessions() {
     let pool = pool().await;
     let base = start_test_server().await;

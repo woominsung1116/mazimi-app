@@ -1,7 +1,7 @@
 //! Passwords are a sign-in method for an existing admin, never a source of
 //! permissions. Enrolment and reset require a fresh, single-use site handoff.
 use super::{auth_error, handoff_hash, issue_session, random_code, AuthError};
-use crate::{errors::internal_error, AppState};
+use crate::{client_ip::ClientNetwork, errors::internal_error, AppState};
 use argon2::{
     password_hash::{rand_core::OsRng, SaltString},
     Argon2, PasswordHash, PasswordHasher, PasswordVerifier,
@@ -9,6 +9,12 @@ use argon2::{
 use axum::{extract::State, http::StatusCode, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{LazyLock, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 use tokio::sync::Semaphore;
 use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
@@ -56,6 +62,43 @@ fn login_id(input: &str) -> Result<String, AuthError> {
         ));
     }
     Ok(id)
+}
+
+/// Five wrong passwords for one admin from one address shut that address out
+/// of that admin's password sign-in for five minutes. Another address is not
+/// affected, so a stranger cannot lock the admin out. Kept in this process's
+/// memory only: the privacy policy keeps callers' addresses out of storage.
+/// (`admin_passwords.failures` and `locked_until` belong to older releases.)
+const MAX_FAILURES: u32 = 5;
+const LOCKOUT: Duration = Duration::from_secs(5 * 60);
+type Failures = HashMap<(Uuid, IpAddr), (u32, Instant)>;
+static FAILURES: LazyLock<Mutex<Failures>> = LazyLock::new(Mutex::default);
+
+fn locked_out(user: Uuid, address: IpAddr) -> bool {
+    let failures = FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+    failures
+        .get(&(user, address))
+        .is_some_and(|(count, last)| *count >= MAX_FAILURES && last.elapsed() < LOCKOUT)
+}
+
+/// Counts one checked password; false when the address was shut out meanwhile.
+fn count_attempt(user: Uuid, address: IpAddr, valid: bool) -> bool {
+    let mut failures = FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
+    failures.retain(|_, (_, last)| last.elapsed() < LOCKOUT);
+    let key = (user, address);
+    if failures
+        .get(&key)
+        .is_some_and(|(count, _)| *count >= MAX_FAILURES)
+    {
+        return false;
+    }
+    if valid {
+        failures.remove(&key);
+    } else {
+        let entry = failures.entry(key).or_insert((0, Instant::now()));
+        *entry = (entry.0 + 1, Instant::now());
+    }
+    true
 }
 
 fn denied() -> AuthError {
@@ -180,6 +223,7 @@ pub async fn setup(
 
 pub async fn login(
     State(state): State<AppState>,
+    ClientNetwork(address): ClientNetwork,
     Json(q): Json<Credentials>,
 ) -> Result<Json<Value>, AuthError> {
     let id = login_id(&q.login_id).map_err(|_| denied())?;
@@ -187,10 +231,15 @@ pub async fn login(
     if password.chars().count() > 128 || password.is_empty() {
         return Err(denied());
     }
-    let row = sqlx::query_as::<_,(Uuid,String)>(
+    let row = sqlx::query_as::<_, (Uuid, String)>(
         "SELECT p.user_id,p.password_hash FROM admin_passwords p JOIN users u ON u.id=p.user_id
-         WHERE p.login_id=$1 AND u.role='admin' AND (p.locked_until IS NULL OR p.locked_until<=now())")
-        .bind(&id).fetch_optional(&state.pool).await.map_err(internal_error)?;
+         WHERE p.login_id=$1 AND u.role='admin'",
+    )
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(internal_error)?
+    .filter(|(user, _)| !locked_out(*user, address));
     let Some((user, hash)) = row else {
         // Unknown, locked and demoted accounts do the same amount of work.
         password_work(move || encode(&password)).await?;
@@ -205,20 +254,17 @@ pub async fn login(
     })
     .await?;
     // A concurrent reset, role change or lockout invalidates this attempt.
-    let updated = sqlx::query(
-        "UPDATE admin_passwords p SET
-           failures=CASE WHEN $3 OR p.failures>=4 THEN 0 ELSE p.failures+1 END,
-           locked_until=CASE WHEN NOT $3 AND p.failures>=4 THEN now()+interval '5 minutes' END
-         FROM users u WHERE u.id=p.user_id AND u.role='admin' AND p.user_id=$1
-           AND p.password_hash=$2 AND (p.locked_until IS NULL OR p.locked_until<=now())",
+    let current: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM admin_passwords p JOIN users u ON u.id=p.user_id
+          WHERE p.user_id=$1 AND p.password_hash=$2 AND u.role='admin')",
     )
     .bind(user)
     .bind(hash)
-    .bind(valid)
-    .execute(&state.pool)
+    .fetch_one(&state.pool)
     .await
     .map_err(internal_error)?;
-    if !valid || updated.rows_affected() != 1 {
+    let counted = count_attempt(user, address, valid);
+    if !(valid && current && counted) {
         return Err(denied());
     }
     issue_session(&state, user, false).await

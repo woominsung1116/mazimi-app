@@ -1,6 +1,10 @@
 //! The caller's address as limits count it: one IPv4 address, or one IPv6
 //! /64. A single IPv6 customer holds a whole /64, so counting single IPv6
 //! addresses would give that customer a fresh limit per request.
+use axum::{
+    extract::{FromRequestParts, Request},
+    http::{request::Parts, StatusCode},
+};
 use std::net::{IpAddr, Ipv6Addr};
 use tower_governor::{
     key_extractor::{KeyExtractor, SmartIpKeyExtractor},
@@ -23,6 +27,20 @@ impl KeyExtractor for ClientNetworkKey {
 
     fn extract<T>(&self, req: &axum::http::Request<T>) -> Result<IpAddr, GovernorError> {
         SmartIpKeyExtractor.extract(req).map(network)
+    }
+}
+
+/// The same address for a handler.
+pub struct ClientNetwork(pub IpAddr);
+
+impl<S: Sync> FromRequestParts<S> for ClientNetwork {
+    type Rejection = StatusCode;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, StatusCode> {
+        ClientNetworkKey
+            .extract(&Request::from_parts(parts.clone(), ()))
+            .map(Self)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
     }
 }
 
