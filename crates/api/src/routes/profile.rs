@@ -77,6 +77,11 @@ pub(crate) const KEEP_WHEN_ABSENT: [&str; 14] = [
 /// asks for a nickname (the body has a `nickname` key, even `null`) must then
 /// give one or have one stored (for example from Kakao). A client without a
 /// nickname input (web today) sends no key and is not blocked.
+///
+/// That first save also needs a `terms_consents` row (any version): 403
+/// `terms_consent_required` without one. The app records the agreement before
+/// it opens onboarding. A member who already finished onboarding is never
+/// refused, so nobody from before the consent record is locked out.
 pub async fn save_profile(
     auth_user: AuthUser,
     State(pool): State<PgPool>,
@@ -129,6 +134,23 @@ pub async fn save_profile(
     .await
     .map_err(crate::errors::internal_error)?;
     let onboarded = stored.as_ref().is_some_and(|(year, _)| year.is_some());
+    if !onboarded {
+        let agreed: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM terms_consents WHERE user_id = $1)")
+                .bind(user_id)
+                .fetch_one(&pool)
+                .await
+                .map_err(crate::errors::internal_error)?;
+        if !agreed {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "약관에 동의한 뒤에 저장할 수 있어요.",
+                    "code": "terms_consent_required",
+                })),
+            ));
+        }
+    }
     let stored_nickname = stored
         .as_ref()
         .and_then(|(_, name)| name.as_deref())

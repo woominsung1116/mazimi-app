@@ -120,9 +120,20 @@ async fn birth_date_errors_are_field_errors() {
 
 #[tokio::test]
 async fn onboarding_completion_requires_a_nickname() {
+    let agree = |user: Uuid| async move {
+        sqlx::query(
+            "INSERT INTO terms_consents (user_id, terms_version, privacy_version, over_14)
+             VALUES ($1, '2026-12-08', '2026-12-08', true)",
+        )
+        .bind(user)
+        .execute(&pool().await)
+        .await
+        .unwrap();
+    };
     let base = start_test_server().await;
     let pool = pool().await;
     let (user, token, _) = create_test_user(&base).await;
+    agree(user).await;
     // Sign-in creates the row without a birth year (and here, no nickname).
     sqlx::query(
         "UPDATE user_profiles SET birth_year = NULL, region_code = NULL, nickname = NULL WHERE user_id = $1",
@@ -151,6 +162,7 @@ async fn onboarding_completion_requires_a_nickname() {
 
     // A client without a nickname input (web) sends no key: not blocked.
     let (web, web_token, _) = create_test_user(&base).await;
+    agree(web).await;
     sqlx::query("UPDATE user_profiles SET birth_year = NULL, nickname = NULL WHERE user_id = $1")
         .bind(web)
         .execute(&pool)
@@ -175,6 +187,7 @@ async fn onboarding_completion_requires_a_nickname() {
 
     // A nickname stored at sign-in (Kakao) satisfies onboarding.
     let (other, other_token, _) = create_test_user(&base).await;
+    agree(other).await;
     sqlx::query(
         "UPDATE user_profiles SET birth_year = NULL, nickname = '카카오' WHERE user_id = $1",
     )

@@ -163,3 +163,40 @@ async fn a_state_for_an_unknown_program_is_not_found() {
     assert_eq!(body["error"], "혜택을 찾을 수 없어요.");
     remove(&pool().await, &[user], &[]).await;
 }
+
+#[tokio::test]
+async fn onboarding_needs_the_agreement_and_an_onboarded_member_does_not() {
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let conditions = json!({"birth_year": 2000, "region_code": "busan"});
+    // Joined before agreements were recorded, already onboarded.
+    let (member, member_token, _) = create_test_user(&base).await;
+    let (status, body) = post(&base, &member_token, "profile", conditions.clone()).await;
+    assert_eq!(status, 200, "{body}");
+
+    let (new, token, _) = create_test_user(&base).await;
+    sqlx::query("UPDATE user_profiles SET birth_year = NULL WHERE user_id = $1")
+        .bind(new)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = post(&base, &token, "profile", conditions.clone()).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["code"], "terms_consent_required");
+    // The app's order: the agreement, then onboarding.
+    let agreed = Client::new()
+        .put(format!("{base}/api/v1/my/terms-consent"))
+        .bearer_auth(&token)
+        .json(&json!({
+            "terms_version": "2026-12-08",
+            "privacy_version": "2026-12-08",
+            "over_14": true,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(agreed.status(), 200);
+    let (status, body) = post(&base, &token, "profile", conditions).await;
+    assert_eq!(status, 200, "{body}");
+    remove(&pool, &[member, new], &[]).await;
+}
