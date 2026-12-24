@@ -810,15 +810,19 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             name,
         })
         .collect();
-    // A name listed twice is one item (the first, with its details).
-    let mut seen: Vec<String> = Vec::new();
-    list.items.retain(|item| {
-        let fresh = !seen.contains(&item.name);
-        if fresh {
-            seen.push(item.name.clone());
+    // A name listed twice is one item (the first, with its details), unless
+    // only the later one is the applicant's: a paper officials look up for an
+    // online application may be one to bring on a visit.
+    let ours = |item: &DocumentItem| matches!(item.role, Role::Applicant | Role::Conditional);
+    let mut once: Vec<DocumentItem> = Vec::new();
+    for item in std::mem::take(&mut list.items) {
+        match once.iter_mut().find(|kept| kept.name == item.name) {
+            Some(kept) if ours(&item) && !ours(kept) => *kept = item,
+            Some(_) => {}
+            None => once.push(item),
         }
-        fresh
-    });
+    }
+    list.items = once;
     // A title without lines of its own is no paper, but it counted as an
     // entry: "신청인 제출서류" over one line of papers is still a list.
     let entries = list.items.len();
@@ -1174,6 +1178,24 @@ mod tests {
         assert_eq!(
             role("위임장(필수)", Some(Role::Conditional)),
             Role::Conditional
+        );
+    }
+
+    #[test]
+    fn a_paper_looked_up_in_one_part_and_submitted_in_another_is_the_applicants() {
+        let list = split(Some("○ 공무원 확인 서류\n- 주민등록등본\n- 장애인증명서\n○ 방문 신청 제출서류\n- 신청서\n- 주민등록등본")).unwrap();
+        let roles: Vec<(&str, Role)> = list
+            .items
+            .iter()
+            .map(|i| (i.name.as_str(), i.role))
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                ("주민등록등본", Role::Applicant),
+                ("장애인증명서", Role::OfficialCheck),
+                ("신청서", Role::Applicant)
+            ]
         );
     }
 
