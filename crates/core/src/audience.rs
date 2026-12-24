@@ -114,10 +114,24 @@ pub struct Audience {
     pub stated_ages: Option<(i32, i32)>,
     /// The lowest age the source gives.
     pub min_age: Option<i32>,
+    /// For young people alone, without an upper age that says so.
+    pub youth_only: Option<YouthOnly>,
 }
 
-/// Up to this age a person is young wherever a source says until when.
+/// What says that a row is for young people alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YouthOnly {
+    /// Its title.
+    Title,
+    /// Only the source's life-stage tag.
+    Tag,
+}
+
+/// Up to this age a person is young wherever a source says until when; the
+/// widest limits of the catalogue ("49세 이하", "50세 미만") end by
+/// [`YOUTH_LIMIT`].
 const YOUNG: i32 = 39;
+const YOUTH_LIMIT: i32 = 50;
 
 impl Audience {
     /// Whether every reading of the user's age is outside `stated_ages`.
@@ -976,7 +990,28 @@ pub fn classify(t: &AudienceText) -> Audience {
             .filter(|_| t.min_age.is_none() && t.max_age.is_none())
             .and_then(|text| stated_ages(first_line(text))),
         min_age: t.min_age,
+        youth_only: (t.max_age.is_none())
+            .then(|| {
+                if title_names_only_the_young(&title) {
+                    Some(YouthOnly::Title)
+                } else {
+                    life_youth_only.then_some(YouthOnly::Tag)
+                }
+            })
+            .flatten(),
     }
+}
+
+/// Whether the title (no whitespace) names 청년 and nobody beside them:
+/// "청년 월세 지원", not "신혼부부 및 청년", "청년·여성" or "청년과 어르신".
+fn title_names_only_the_young(title: &str) -> bool {
+    static BESIDE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            "청년(?:층)?(?:[·ㆍ,/&+]|및|과|와|또는)|(?:[·ㆍ,/&+]|및|과|와|또는)청년|신혼|여성",
+        )
+        .expect("static pattern compiles")
+    });
+    title.contains("청년") && !BESIDE.is_match(title) && groups_in(title).is_empty()
 }
 
 /// What the applicant verdict was read from.
@@ -1263,7 +1298,37 @@ fn reserved_checks(
             parts.push(vec![(group, answered_flag)]);
         }
     }
-    group_checks(&parts, profile)
+    let mut checks = group_checks(&parts, profile);
+    if let Some(status) = beyond_youth(audience, profile) {
+        checks.push(StructuralCheck {
+            kind: CheckKind::Audience,
+            status,
+            missing_field: None,
+            unresolved_scope: false,
+            exposure_only: false,
+            exception: false,
+        });
+    }
+    checks
+}
+
+/// A row for young people alone that states no upper age, for someone who may
+/// be beyond it: known above every limit of the catalogue, or to be asked.
+/// `None`: young, or not such a row.
+fn beyond_youth(audience: &Audience, profile: &AudienceProfile) -> Option<RuleVerdict> {
+    let only = audience.youth_only?;
+    let oldest = profile.age.filter(|age| *age > YOUNG)?;
+    let youngest = profile.youngest_age.unwrap_or(oldest);
+    Some(if only == YouthOnly::Title && youngest > YOUTH_LIMIT {
+        RuleVerdict::Fail
+    } else {
+        RuleVerdict::Unknown
+    })
+}
+
+/// Whether the user is too old for a row that names only the young.
+pub fn too_old_for_youth(audience: &Audience, profile: &AudienceProfile) -> bool {
+    beyond_youth(audience, profile) == Some(RuleVerdict::Fail)
 }
 
 /// The checks of the reserved-group parts: none when the row is reserved
@@ -1334,6 +1399,29 @@ fn group_checks(parts: &[Vec<(Group, bool)>], profile: &AudienceProfile) -> Vec<
 pub fn youth_title(title: &str) -> bool {
     let title = squash(title);
     contains_any(&title, YOUTH_TERMS) || youth_age_span(&title)
+}
+
+/// Whether the row is for the user's own age group, and whether its title
+/// says so: young people up to [`YOUNG`], older people by the groups an age
+/// meets.
+pub fn own_age_group(audience: &Audience, title: &str, profile: &AudienceProfile) -> (bool, bool) {
+    if in_youth(profile) {
+        return (audience.youth, youth_title(title));
+    }
+    let own = |group: &Group| {
+        matches!(group, Group::Senior | Group::MiddleAged)
+            && group_membership(*group, profile) == RuleVerdict::Pass
+    };
+    (
+        audience.groups.iter().any(own),
+        groups_in(&squash(title)).iter().any(own),
+    )
+}
+
+/// Whether the list for young people is the user's own; an unknown age keeps
+/// it.
+pub fn in_youth(profile: &AudienceProfile) -> bool {
+    profile.age.is_none_or(|age| age <= YOUNG)
 }
 
 /// Persona interests used for ranking only.
@@ -1476,6 +1564,46 @@ mod tests {
             "직업능력개발운영",
             "15세 이상 장애인의 훈련을 지원합니다."
         ));
+    }
+
+    /// "청년 월세 지원" without an age (381 current rows): nothing changes for
+    /// the young, it is asked about from 40 and over from 51. A title that
+    /// names others beside the young says nothing against anybody.
+    #[test]
+    fn a_title_for_the_young_alone_ends_with_youth() {
+        let status = |title: &str, life_stages, age| {
+            let audience = classify(&AudienceText {
+                title,
+                life_stages,
+                source_type: "local_welfare",
+                ..Default::default()
+            });
+            let profile = AudienceProfile {
+                age: Some(age),
+                youngest_age: Some(age),
+                ..Default::default()
+            };
+            let checks = reserved_checks(&audience, None, &profile);
+            (
+                checks.first().map(|check| check.status),
+                outside_group(&audience, None, &profile),
+            )
+        };
+        let title = "영천시 청년근로자 월세 지원";
+        assert_eq!(status(title, None, 39), (None, false));
+        assert_eq!(status(title, None, 50), (Some(RuleVerdict::Unknown), false));
+        assert_eq!(status(title, None, 51).0, Some(RuleVerdict::Fail));
+        for title in [
+            "신혼부부 및 청년 전월세 대출이자 지원사업",
+            "완주군 청년·신혼부부·다자녀가구 주택 전세자금 대출이자 지원",
+            "「일하는 기쁨」 청년·여성 일자리지원",
+        ] {
+            assert_eq!(status(title, None, 70), (None, false), "{title}");
+        }
+        assert_eq!(
+            status("마음건강 지원", Some("청년"), 70).0,
+            Some(RuleVerdict::Unknown)
+        );
     }
 
     /// A programme for victims is reserved for people no profile answer

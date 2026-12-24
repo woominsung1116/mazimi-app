@@ -511,11 +511,12 @@ fn evaluate_snapshot(
             let facts = row
                 .gate
                 .facts_classified(&row.program, applicant, &cached.audience);
-            let (youth, membership) =
-                row_gates(&facts, input, &audience_profile, scope, requested)?;
+            let (_, membership) = row_gates(&facts, input, &audience_profile, scope, requested)?;
+            let (own_group, own_group_title) =
+                audience::own_age_group(&cached.audience, &row.program.title, &audience_profile);
             let relevance = Relevance {
-                youth,
-                youth_title: audience::youth_title(&row.program.title),
+                own_group,
+                own_group_title,
                 persona: audience::persona_match(
                     &persona,
                     &row.program.program_type,
@@ -562,7 +563,9 @@ fn evaluate_snapshot(
             demoted(row, gate),
             row.facts(None)
                 .holder
-                .map(|holder| audience_profile.holdings.verdict(&holder)),
+                .map(|holder| audience_profile.holdings.verdict(&holder))
+                == Some(RuleVerdict::Fail)
+                || audience::too_old_for_youth(&cached.audience, &audience_profile),
         );
         // A row for children only leaves nothing to ask of a user who
         // answered that they have one.
@@ -967,7 +970,9 @@ fn audience_gate(
     if membership.hides() {
         return Err(ExclusionReason::TargetGroup);
     }
-    if scope == RecommendScope::Youth && !audience.youth {
+    // "youth" is what every installed app asks for: the list that fits the
+    // person, which is the youth list only for the young.
+    if scope == RecommendScope::Youth && !audience.youth && audience::in_youth(profile) {
         return Err(ExclusionReason::OutsideYouthScope);
     }
     Ok((audience.youth, membership))
@@ -1094,7 +1099,7 @@ pub(crate) fn decide(
         rule_row,
         &membership,
         Relevance {
-            youth,
+            own_group: youth && audience::in_youth(&profile),
             ..Relevance::default()
         },
         review,
@@ -1331,10 +1336,11 @@ fn persona(input: &ProfileInput) -> Persona {
 /// Ranking inputs the list knows about a row beyond the programme itself.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Relevance {
-    /// The audience classifier found a youth target.
-    pub youth: bool,
-    /// The title itself names young people.
-    pub youth_title: bool,
+    /// The row is for the user's own age group
+    /// ([`audience::own_age_group`]).
+    pub own_group: bool,
+    /// The title itself names that group.
+    pub own_group_title: bool,
     /// The row serves the persona's category (student → scholarships, …).
     pub persona: bool,
     /// The user is outside the age band the row's summary opens with
@@ -1343,10 +1349,10 @@ pub(crate) struct Relevance {
 }
 
 impl Relevance {
-    /// 0–10 relevance points: youth target (2, or 4 when the title names
-    /// young people), persona category (4), district match (2).
+    /// 0–10 relevance points: the user's age group (2, or 4 when the title
+    /// names it), persona category (4), district match (2).
     fn points(self, district: Option<DistrictMatch>) -> f64 {
-        let youth = match (self.youth, self.youth_title) {
+        let own_group = match (self.own_group, self.own_group_title) {
             (_, true) => 4.0,
             (true, false) => 2.0,
             (false, false) => 0.0,
@@ -1357,7 +1363,7 @@ impl Relevance {
         } else {
             0.0
         };
-        youth + persona + district
+        own_group + persona + district
     }
 }
 
@@ -2119,13 +2125,14 @@ const OLDEST: i32 = 90;
 const AGE_GROUP_YEARS: i32 = 40;
 
 /// The [`Place`] of one catalogue row: `outside` and `demoted` as the lists
-/// to browse read them, then its decision.
+/// to browse read them, then its decision. `fails`: the user answered against
+/// what they must hold, or is too old for a row that names only the young.
 fn place_of(
     decision: &Result<(f64, RecommendationItem), ExclusionReason>,
     prog: &Program,
     outside: bool,
     demoted: bool,
-    holder: Option<RuleVerdict>,
+    fails: bool,
 ) -> Place {
     match decision {
         _ if outside => Place::Outside,
@@ -2134,7 +2141,7 @@ fn place_of(
         // A band that ends in childhood is the child's, not the applicant's.
         Err(ExclusionReason::Age) if prog.max_age.is_some_and(|max| max < ADULT_AGE) => Place::Open,
         Err(reason) if hidden_status(*reason) == ConditionStatus::Failed => Place::Fails,
-        Err(_) if holder == Some(RuleVerdict::Fail) => Place::Fails,
+        Err(_) if fails => Place::Fails,
         Err(_) => Place::Open,
     }
 }
@@ -3732,8 +3739,8 @@ mod tests {
                     None,
                     &unreserved(),
                     Relevance {
-                        youth: true,
-                        youth_title: audience::youth_title(title),
+                        own_group: true,
+                        own_group_title: audience::youth_title(title),
                         persona: false,
                         outside_ages: false,
                     },
@@ -3998,12 +4005,12 @@ mod tests {
         };
         let plain = Relevance::default();
         let youth = Relevance {
-            youth: true,
+            own_group: true,
             ..plain
         };
         let titled = Relevance {
-            youth: true,
-            youth_title: true,
+            own_group: true,
+            own_group_title: true,
             ..plain
         };
         let student = Relevance {
@@ -4179,6 +4186,21 @@ mod tests {
         assert_eq!(
             gate(&general, &profile, RecommendScope::All),
             Ok((false, 0))
+        );
+        // The same request from someone who is not young: their own list.
+        let older = |birth_year| {
+            let mut input = input("seoul", None);
+            input.birth_year = birth_year;
+            input.birth_date = None;
+            audience_profile(&input, mazimi_core::seoul_date(Utc::now()))
+        };
+        assert_eq!(
+            gate(&general, &older(1970), RecommendScope::Youth),
+            Ok((false, 0))
+        );
+        assert_eq!(
+            gate(&youth, &older(1955), RecommendScope::Youth),
+            Err(ExclusionReason::TargetGroup)
         );
     }
 
@@ -4407,7 +4429,7 @@ mod tests {
                 Some(&rule),
                 &membership,
                 Relevance {
-                    youth,
+                    own_group: youth,
                     ..Relevance::default()
                 },
                 ReviewContext::none(Utc::now()),
@@ -4494,7 +4516,7 @@ mod tests {
             Some(&rule),
             &membership,
             Relevance {
-                youth,
+                own_group: youth,
                 ..Relevance::default()
             },
             ReviewContext::none(Utc::now()),

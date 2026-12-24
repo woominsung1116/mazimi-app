@@ -839,7 +839,8 @@ impl ExclusionReason {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecommendScope {
-    /// Youth-relevant rows only (the default personal list).
+    /// The default personal list: what fits the person. For the young that is
+    /// the youth-relevant rows.
     #[default]
     Youth,
     /// Every row the user is not excluded from ("전체 혜택").
