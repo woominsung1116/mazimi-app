@@ -298,6 +298,107 @@ try {
   await page.getByText("검토할 출처가 없습니다.").waitFor();
   assert.deepEqual(touched, ["hold", "new", "hold"]);
   results.push("Only the selected review is shown. Paging, empty filters and independent review of an already-approved source all work.");
+  // The edit form: the stored region shows, only changed fields are sent
+  // with the values on screen, and a conflict names both values.
+  const PROGRAM = "aaaaaaaa-1111-4111-8111-111111111111";
+  let row = {
+    id: PROGRAM, program_type: "policy", title: "처음 제목", summary: null, provider_name: null,
+    official_url: "http://www.gov.kr/old", program_status: "active", application_start_at: null,
+    application_end_at: "2026-12-31T14:59:59Z", benefit_amount_monthly: 200000, benefit_amount_semester: null,
+    benefit_amount_once: null, min_age: 19, max_age: 34, regions: ["busan", "unknown"], deadline_at: null,
+    is_active: false, retired_at: "2026-12-20T00:00:00.123456Z", retirement_reason: "duplicate",
+    corrections: [], changes: [], created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z",
+  };
+  const puts = [], posts = [];
+  let answer = null;
+  await page.route(base + `/bff/api/v1/admin/programs/${PROGRAM}`, route => {
+    if (route.request().method() === "PUT") {
+      const { base: seen, note, ...fields } = route.request().postDataJSON();
+      puts.push({ seen, note, fields });
+      if (answer) { const refused = answer; answer = null; return route.fulfill(refused); }
+      row = { ...row, ...fields };
+    }
+    return route.fulfill({ json: row });
+  });
+  await page.route(base + `/bff/api/v1/admin/programs/${PROGRAM}/**`, route => {
+    const url = new URL(route.request().url());
+    if (route.request().method() !== "POST") return route.fulfill({ json: { items: [], candidates: [], runs: [] } });
+    posts.push([url.pathname.split(PROGRAM)[1], route.request().postDataJSON()]);
+    if (answer) { const refused = answer; answer = null; return route.fulfill(refused); }
+    if (url.pathname.endsWith("/publish")) row = { ...row, is_active: true, retired_at: null, retirement_reason: null };
+    else row = { ...row, max_age: 45, corrections: [] };
+    return route.fulfill({ json: row });
+  });
+  await page.goto(`${base}/admin/programs/${PROGRAM}`);
+  const region = name => page.getByRole("group", { name: "지역" }).getByRole("button", { name, exact: true });
+  await region("부산").waitFor();
+  assert.equal(await region("부산").getAttribute("aria-pressed"), "true", "the stored region is on");
+  assert.equal(await region("확인 필요").getAttribute("aria-pressed"), "true");
+  assert.equal(await region("서울").getAttribute("aria-pressed"), "false");
+  const saveButton = page.getByRole("button", { name: "저장", exact: true });
+  await saveButton.click(); await page.getByText("바뀐 내용이 없어요.").waitFor();
+  assert.equal(puts.length, 0);
+  await region("부산").click(); await region("확인 필요").click();
+  await page.getByLabel("최대 나이").fill(""); await page.getByLabel("신청 종료일").fill("");
+  await page.getByLabel("월 지원금").fill(""); await page.getByLabel("수정 이유").fill("공고 확인");
+  await saveButton.click(); await page.getByText("저장했어요.").waitFor();
+  assert.deepEqual(puts.pop(), {
+    seen: { benefit_amount_monthly: 200000, max_age: 34, application_end_at: "2026-12-31T14:59:59Z", regions: ["busan", "unknown"] },
+    note: "공고 확인", fields: { benefit_amount_monthly: null, max_age: null, application_end_at: null, regions: null },
+  });
+  assert.equal(await region("부산").getAttribute("aria-pressed"), "false", "a removed region stays removed");
+  await page.getByLabel("제목").fill("내 제목");
+  answer = { status: 409, json: { error: "그사이 다른 곳에서 값이 바뀌었어요.", conflicts: [{ field: "title", seen: "처음 제목", current: "동료 제목" }] } };
+  await saveButton.click(); await page.getByText("제목: 처음 제목 → 동료 제목").waitFor();
+  assert.equal(await page.getByLabel("제목").inputValue(), "내 제목", "what was typed is kept");
+  puts.length = 0;
+  await saveButton.click(); await page.getByText("저장했어요.").waitFor();
+  assert.deepEqual(puts[0].seen, { title: "동료 제목" }, "saving again decides against the newer value");
+  await page.getByLabel("공식 URL").fill("https://localhost/x");
+  answer = { status: 400, json: { error: "https://로 시작하는 공개 주소만 쓸 수 있어요.", field: "official_url" } };
+  await saveButton.click(); await page.getByText("빨간 글이 있는 칸을 고쳐 주세요.").waitFor();
+  assert.equal(await page.getByLabel("공식 URL").getAttribute("aria-invalid"), "true");
+  await page.getByText("https://로 시작하는 공개 주소만 쓸 수 있어요.").waitFor();
+  // Publishing states what it wants and what it saw; a refusal links the published twin.
+  const publishButton = page.getByRole("button", { name: "활성화", exact: true });
+  answer = { status: 409, json: { error: "같은 혜택이 이미 공개돼 있어요.", duplicate_of: { id: "twin", title: "공개된 혜택" } } };
+  await publishButton.click(); assert.equal(await page.getByRole("link", { name: "공개된 혜택" }).getAttribute("href"), "/admin/programs/twin");
+  await publishButton.click(); await page.getByText("활성화했어요.").waitFor();
+  assert.deepEqual(posts.at(-1), ["/publish", { is_active: true, seen_retired_at: "2026-12-20T00:00:00.123456Z" }]);
+  row = { ...row, max_age: null, corrections: [{ field: "max_age", value: null, source_value: 34, source_now: 45, source_changed_at: "2026-12-24T00:00:00Z", corrected_by: "a@example.org", corrected_at: "2026-12-23T00:00:00Z", note: null }],
+    changes: [{ id: 1, changed_at: "2026-12-23T00:00:00Z", changed_by: "a@example.org", action: "edit", field: "max_age", old_value: 34, new_value: null, note: "공고 확인" }] };
+  await page.reload();
+  await page.getByText("원본이 바뀌었어요. 원본: 34세 → 45세").waitFor();
+  await page.getByText("변경 기록").click(); await page.getByText("수정 · 최대 나이: 34세 → 없음").waitFor();
+  await page.getByRole("button", { name: "원본 값 쓰기" }).click(); await page.getByText("원본 값으로 바꿨어요.").waitFor();
+  assert.deepEqual(posts.at(-1), ["/corrections/max_age", { action: "use_source", source_value: 45 }]);
+  assert.equal(await page.getByLabel("최대 나이").inputValue(), "45");
+  results.push("The edit form shows and removes stored regions, empties fields, names conflicts and refusals, and settles a correction.");
+  // Registering sends what was filled in; the server's reason shows at its field.
+  const created = [];
+  await page.route(base + "/bff/api/v1/admin/programs", route => {
+    created.push(route.request().postDataJSON());
+    return route.fulfill({ status: 400, json: { error: "꺾쇠(< >)는 쓸 수 없어요.", field: "title" } });
+  });
+  await page.goto(base + "/admin/programs/new");
+  await page.getByLabel("제목").fill("<새 혜택>"); await page.getByRole("button", { name: "등록", exact: true }).click();
+  await page.getByText("꺾쇠(< >)는 쓸 수 없어요.").waitFor();
+  assert.deepEqual(created, [{ program_type: "scholarship", title: "<새 혜택>", is_active: false }]);
+  results.push("Registering sends no empty field and shows the server's reason.");
+  // One failed part of the operations page is named; the others show.
+  let eventsFail = true;
+  await page.route(base + "/bff/api/v1/admin/operational-events?*", route => eventsFail
+    ? route.fulfill({ status: 503, json: { error: "outage" } }) : route.fulfill({ json: { items: [], total: 0 } }));
+  await page.route(base + "/bff/api/v1/admin/data-quality*", route => route.fulfill({ json: { items: [], total: 0 } }));
+  const none = { total: 0, items: [] };
+  await page.route(base + "/bff/api/v1/admin/program-maintenance*", route => route.fulfill({ json: { expired: none, expiring: none, duplicates: none, source_reviews: none, daily_jobs: [] } }));
+  await page.goto(base + "/admin/operations");
+  await page.getByText("운영 이벤트: 불러오지 못했어요.").waitFor();
+  await page.getByText("검토할 데이터 품질 이슈가 없습니다.").waitFor();
+  assert.equal(await page.getByText("처리할 운영 이벤트가 없습니다.").count(), 0, "a failure is not nothing to handle");
+  eventsFail = false; await page.getByRole("button", { name: "다시 시도" }).click();
+  await page.getByText("처리할 운영 이벤트가 없습니다.").waitFor();
+  results.push("The operations page names the part that failed and never calls it empty.");
   assert.deepEqual(failures, []);
   console.log(JSON.stringify({ checked_at: new Date().toISOString(), scope: "Next apps/web only; isolated HTTP fixtures; no production writes", results, errors: failures }, null, 2));
 } finally {
