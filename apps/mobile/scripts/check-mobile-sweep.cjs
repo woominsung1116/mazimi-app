@@ -220,3 +220,21 @@ test("the refresh spinner turns only for the user's own pull", async () => {
   const files = ["app", "components"].flatMap(dir => fs.readdirSync(path.resolve(__dirname, "..", dir), { recursive: true }).filter(f => f.endsWith(".tsx")).map(f => `${dir}/${f}`));
   assert.deepEqual(files.filter(f => /refreshing=\{[^}]*isRefetching/.test(read(f))), [], "a refetch behind the user's back turns no spinner");
 });
+
+test("a screen is reused only while it is on top, never moved up from below", () => {
+  const { sameOnTop } = load("lib/sameOnTop.ts");
+  const stack = (...routes) => ({ index: 0, routes: [{ name: "__root", state: { index: routes.length - 1, routes } }] });
+  const detail = id => ({ name: "programs/[id]", params: { id } }), help = { name: "similar-benefits" };
+  const reused = (state, name, params) => {
+    const id = sameOnTop(state, name, params);
+    return id !== undefined && state.routes[0].state.routes.some(r => r.name === name && id === sameOnTop(state, r.name, r.params));
+  };
+  assert.equal(reused(stack(detail("a")), "programs/[id]", { id: "a" }), true, "a second quick tap opens nothing new");
+  assert.equal(reused(stack(detail("a"), help), "programs/[id]", { id: "a" }), false, "below another screen it stays where it is");
+  assert.equal(reused(stack(detail("a"), help, detail("b")), "programs/[id]", { id: "a" }), false, "another programme is another screen");
+  assert.equal(reused(stack({ name: "login", params: { return: "1" } }), "login", {}), true, "a query is no other screen");
+  assert.equal(sameOnTop(undefined, "login", {}), undefined, "before the navigator is ready");
+  const layout = read("app/_layout.tsx");
+  assert.ok((layout.match(/dangerouslySingular=\{onTop\}/g) ?? []).length > 10);
+  assert.doesNotMatch(layout, /dangerouslySingular(?!=\{onTop\})/);
+});

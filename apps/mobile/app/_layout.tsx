@@ -1,10 +1,10 @@
 import { useFonts } from "expo-font";
-import { Stack, usePathname, useRouter } from "expo-router";
+import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
 import { DefaultTheme, ThemeProvider } from "@react-navigation/native";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import React, { useEffect, useRef } from "react";
+import React, { useCallback, useEffect, useRef } from "react";
 import {
   AppState,
   Platform,
@@ -22,6 +22,7 @@ import BrandBackdrop from "@/components/BrandBackdrop";
 import PushRouting from "@/components/PushRouting";
 import { SessionErrorBanner, useSessionProblem } from "@/components/SessionProblem";
 import { trackWebPath } from "@/lib/navigation";
+import { sameOnTop } from "@/lib/sameOnTop";
 import { purgeLegacyGuestData } from "@/lib/guest";
 import { clearFormFillCache } from "@/lib/formFill/cache";
 import { sweepVaultLeftovers } from "@/lib/vault";
@@ -252,6 +253,8 @@ export default function RootLayout() {
   const pathname = usePathname();
   useEffect(() => { trackWebPath(); }, [pathname]);
   const router = useRouter();
+  const navigation = useNavigationContainerRef();
+  const onTop = useCallback((name: string, params?: object) => sameOnTop(navigation.current?.getRootState(), name, params), [navigation]);
   const { isLoaded, hasRequiredConsent } = useConsentGate();
   const gate = useAccountConsent(hasRequiredConsent);
   const needsConsent = gate === "consent";
@@ -319,43 +322,43 @@ export default function RootLayout() {
             <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
           </Stack.Protected>
           <Stack.Protected guard={!needsConsent}>
-            {/* 연타나 반복 진입으로 같은 화면이 여러 장 쌓이지 않게 한다 */}
-            <Stack.Screen name="login" options={{ headerShown: false }} dangerouslySingular />
+            {/* 연타로 같은 화면이 여러 장 쌓이지 않게 한다 (lib/sameOnTop.ts) */}
+            <Stack.Screen name="login" options={{ headerShown: false }} dangerouslySingular={onTop} />
             <Stack.Screen name="help" options={{ headerShown: false }} />
           </Stack.Protected>
 
           <Stack.Protected guard={!needsConsent && started}>
-            <Stack.Screen name="notifications" options={{ headerShown: false }} dangerouslySingular />
+            <Stack.Screen name="notifications" options={{ headerShown: false }} dangerouslySingular={onTop} />
             <Stack.Screen name="application/[id]" options={{ headerShown: false }} />
             <Stack.Screen name="applications" options={{ headerShown: false }} />
-            <Stack.Screen name="benefit-assistant" options={{ headerShown: false }} dangerouslySingular />
-            <Stack.Screen name="assistant" options={{ headerShown: false }} dangerouslySingular />
-            <Stack.Screen name="assistant-search" options={{ headerShown: false }} dangerouslySingular />
-            <Stack.Screen name="agent-history" options={{ headerShown: false }} dangerouslySingular />
-            <Stack.Screen name="ai-training-settings" options={{ headerShown: false }} dangerouslySingular />
+            <Stack.Screen name="benefit-assistant" options={{ headerShown: false }} dangerouslySingular={onTop} />
+            <Stack.Screen name="assistant" options={{ headerShown: false }} dangerouslySingular={onTop} />
+            <Stack.Screen name="assistant-search" options={{ headerShown: false }} dangerouslySingular={onTop} />
+            <Stack.Screen name="agent-history" options={{ headerShown: false }} dangerouslySingular={onTop} />
+            <Stack.Screen name="ai-training-settings" options={{ headerShown: false }} dangerouslySingular={onTop} />
             <Stack.Screen
               name="onboarding/index"
               options={{ headerShown: false }}
-              dangerouslySingular
+              dangerouslySingular={onTop}
             />
             <Stack.Screen
               name="onboarding/step1"
               options={{ headerShown: false }}
-              dangerouslySingular
+              dangerouslySingular={onTop}
             />
             <Stack.Screen
               name="onboarding/step2"
               options={{ headerShown: false }}
-              dangerouslySingular
+              dangerouslySingular={onTop}
             />
             <Stack.Screen
               name="onboarding/step3"
               options={{ headerShown: false }}
-              dangerouslySingular
+              dangerouslySingular={onTop}
             />
-            <Stack.Screen name="onboarding/school" options={{ headerShown: false }} dangerouslySingular />
-            <Stack.Screen name="onboarding/welcome" options={{ headerShown: false, gestureEnabled: false }} dangerouslySingular />
-            <Stack.Screen name="profile-edit" options={{ headerShown: false }} dangerouslySingular />
+            <Stack.Screen name="onboarding/school" options={{ headerShown: false }} dangerouslySingular={onTop} />
+            <Stack.Screen name="onboarding/welcome" options={{ headerShown: false, gestureEnabled: false }} dangerouslySingular={onTop} />
+            <Stack.Screen name="profile-edit" options={{ headerShown: false }} dangerouslySingular={onTop} />
             <Stack.Screen name="brand-benefits" options={{ headerShown: false }} />
             <Stack.Screen name="similar-benefits" options={{ headerShown: false }} />
             <Stack.Screen name="recommendations" options={{ headerShown: false }} />
@@ -363,7 +366,7 @@ export default function RootLayout() {
             <Stack.Screen
               name="programs/[id]"
               options={{ headerShown: false }}
-              dangerouslySingular={(_, params) => typeof params.id === "string" ? params.id : undefined}
+              dangerouslySingular={onTop}
             />
             <Stack.Screen
               name="compare"
@@ -394,12 +397,12 @@ export default function RootLayout() {
           <Stack.Screen name="ai-training-consent" options={{ headerShown: false }} />
           <Stack.Screen name="account" options={{ headerShown: false }} />
           {/* 계정 관리 172:710 and the screens it opens */}
-          <Stack.Screen name="account-settings" options={{ headerShown: false }} dangerouslySingular />
-          <Stack.Screen name="campus-verification" options={{ headerShown: false }} dangerouslySingular />
-          <Stack.Screen name="campus-change" options={{ headerShown: false }} dangerouslySingular />
-          <Stack.Screen name="login-info" options={{ headerShown: false }} dangerouslySingular />
-          <Stack.Screen name="login-methods" options={{ headerShown: false }} dangerouslySingular />
-          <Stack.Screen name="data-requests" options={{ headerShown: false }} dangerouslySingular />
+          <Stack.Screen name="account-settings" options={{ headerShown: false }} dangerouslySingular={onTop} />
+          <Stack.Screen name="campus-verification" options={{ headerShown: false }} dangerouslySingular={onTop} />
+          <Stack.Screen name="campus-change" options={{ headerShown: false }} dangerouslySingular={onTop} />
+          <Stack.Screen name="login-info" options={{ headerShown: false }} dangerouslySingular={onTop} />
+          <Stack.Screen name="login-methods" options={{ headerShown: false }} dangerouslySingular={onTop} />
+          <Stack.Screen name="data-requests" options={{ headerShown: false }} dangerouslySingular={onTop} />
         </Stack>
         </ThemeProvider>
         {sessionProblem && showsSessionBanner(pathname) && <SessionErrorBanner />}
