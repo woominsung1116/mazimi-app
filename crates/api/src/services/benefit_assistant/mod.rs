@@ -6,7 +6,10 @@ mod eligibility;
 pub mod graph;
 pub mod search;
 use super::application_preparation::{self, Error, Plan};
-use super::{profile_validation::resolve_university, recommendations::ProgramRow};
+use super::{
+    profile_validation::{resolve_university, School},
+    recommendations::ProgramRow,
+};
 use crate::assistant_provider::{AnswerMode, Topic};
 use axum::{http::StatusCode, Json};
 use chrono::{DateTime, Utc};
@@ -77,7 +80,7 @@ pub struct Section {
 async fn profile_context(
     connection: &mut sqlx::PgConnection,
     user: Uuid,
-) -> Result<(Option<UserProfile>, Option<String>), Error> {
+) -> Result<(Option<UserProfile>, Option<School>), Error> {
     let mut profile =
         sqlx::query_as::<_, UserProfile>("SELECT * FROM user_profiles WHERE user_id=$1")
             .bind(user)
@@ -88,10 +91,10 @@ async fn profile_context(
         Some(name) => resolve_university(&mut *connection, name).await?,
         None => None,
     };
-    if let (Some(profile), Some((_, name))) = (&mut profile, &school) {
-        profile.school_name = Some(name.clone());
+    if let (Some(profile), Some(school)) = (&mut profile, &school) {
+        profile.school_name = Some(school.name.clone());
     }
-    Ok((profile, school.map(|(id, _)| id)))
+    Ok((profile, school))
 }
 
 /// Build a consistent read-only snapshot AFTER any optional inference. The
@@ -163,7 +166,7 @@ pub(super) async fn guidance_on(
         &program,
         university_id.as_deref(),
         profile.as_ref(),
-        school.as_deref(),
+        school.as_ref(),
         rule.as_ref(),
         &crate::services::condition_reviews::applied(&code_overrides, &program, hard_filter),
         tier,
@@ -182,7 +185,7 @@ pub(super) async fn guidance_on(
             &program,
             university_id.as_deref(),
             profile.as_ref(),
-            school.as_deref(),
+            school.as_ref(),
             rule.as_ref(),
             reviewed.get(&id).copied(),
         )
@@ -205,8 +208,13 @@ pub(super) async fn guidance_on(
                 enrollment_status: profile
                     .as_ref()
                     .and_then(|p| p.enrollment_status.as_deref()),
-                university_id: school.as_deref(),
+                university_id: school.as_ref().map(|s| s.id.as_str()),
                 city_code: profile.as_ref().and_then(|p| p.city_code.as_deref()),
+                employment_status: profile
+                    .as_ref()
+                    .and_then(|p| p.employment_status.as_deref()),
+                military_status: profile.as_ref().and_then(|p| p.military_status.as_deref()),
+                school_region: school.as_ref().and_then(|s| s.region.as_deref()),
             },
             overall: assessment.overall(),
             evidence: &evidence,
@@ -413,7 +421,7 @@ pub async fn briefing(pool: &PgPool, user: Uuid) -> Result<Briefing, Error> {
             &program,
             university_id.as_deref(),
             profile.as_ref(),
-            school.as_deref(),
+            school.as_ref(),
             rule.as_ref(),
             &applied,
             tiers.get(&program.id).copied(),
@@ -427,7 +435,7 @@ pub async fn briefing(pool: &PgPool, user: Uuid) -> Result<Briefing, Error> {
                 &program,
                 university_id.as_deref(),
                 profile.as_ref(),
-                school.as_deref(),
+                school.as_ref(),
                 rule.as_ref(),
                 reviewed.get(&program.id).copied(),
             )

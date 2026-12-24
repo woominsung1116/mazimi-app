@@ -136,7 +136,11 @@ pub(crate) fn from_record(program: &Program) -> Vec<CheckEvidence> {
         return out;
     };
     if program.source_type == "youth_center" {
+        // A code the notice's own text contradicts is no evidence.
+        let contradicted = mazimi_core::eligibility_text::EligibilityText::of(program)
+            .is_some_and(|text| text.age.is_some());
         if (program.min_age.is_some() || program.max_age.is_some())
+            && !contradicted
             && youth_age(raw, "sprtTrgtMinAge") == program.min_age
             && youth_age(raw, "sprtTrgtMaxAge") == program.max_age
         {

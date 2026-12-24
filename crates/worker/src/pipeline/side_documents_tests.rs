@@ -274,7 +274,7 @@ async fn government_batch_only_refreshes_unchanged_intact_rows() {
 }
 
 #[tokio::test]
-async fn government_batch_only_advances_current_classifications_from_v10() {
+async fn an_older_normalizer_version_never_takes_the_batch_path() {
     for (title, kind, old, new) in [
         (
             "지역 대학 장학금",
@@ -324,17 +324,16 @@ async fn government_batch_only_advances_current_classifications_from_v10() {
             content_hash: String::new(),
         };
         let done = unchanged_government::refresh(&fx.pool, run, &[&record]).await;
-        assert_eq!(done.contains(&fx.source_id), old == new, "{title}");
-        if old != new {
-            assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
-        }
+        assert!(done.is_empty(), "{title}");
+        assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
         let row: (i32, i32, String, String, String) = sqlx::query_as(
             "SELECT s.normalizer_version,p.normalizer_version,p.program_type,p.benefit_category,
                     p.normalized_payload->>'program_type'
              FROM source_snapshots s JOIN programs p ON p.source_id=s.source_id AND p.source_type=s.source_name
              WHERE s.source_name='gov_benefits' AND s.source_id=$1")
             .bind(&fx.source_id).fetch_one(&fx.pool).await.unwrap();
-        assert_eq!(row, (12, 12, new.into(), new.into(), new.into()));
+        let version = normalizer_version("gov_benefits");
+        assert_eq!(row, (version, version, new.into(), new.into(), new.into()));
         fx.cleanup().await;
     }
 }

@@ -58,7 +58,14 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // with an unknown 시·군·구 code is an unknown scope, not its whole
         // sido (audit M8). A stated age reference day is stored as
         // age_basis and a birth-date range becomes a birth_year rule (R-M1).
-        "youth_center" => 10,
+        // v11 checks the codes against the notice's own text: a job, school,
+        // 미혼, 장애인 or 수급자 code hides only when the text says the same
+        // (else a label); eligibility_text stores the stated age bands that
+        // differ from the code, a military extension (the served band is the
+        // stated one again, no longer widened by 6) and the routes for people
+        // who work, study, are active in or will move to the area. A birth
+        // range carries its cohort_year.
+        "youth_center" => 11,
         // v3 preserves application guidance already present in official APIs.
         // v5 reads explicit dated windows out of the 신청기한 text.
         // v6 maps supportConditions (ages, target groups, applicant types),
@@ -94,7 +101,10 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // mention of scholarships in the audience is not a scholarship.
         // v12 recognizes an explicit scholarship or tuition award even if
         // the audience field says only who can apply.
-        "gov_benefits" => 12,
+        // v13 stores eligibility_text as youth_center v11 does, serves an age
+        // band that holds both the coded and the stated ages, and makes a
+        // birth range that is one of several routes a label.
+        "gov_benefits" => 13,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
         // into the source rule and types a 상품구분 학자금대출 row as a
@@ -107,7 +117,8 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // whose source stripped the separators.
         // v9 distinguishes direct loans under the broader 학자금 code
         // from grants and assistance with an existing loan.
-        "scholarship" => 9,
+        // v10 stores eligibility_text (youth_center v11).
+        "scholarship" => 10,
         "local_scraper" => 2,
         // v4 (fss_financial) reads "만19세~만34세" (만 repeated after the
         // separator) as 19–34 instead of no age bound.
@@ -2641,6 +2652,7 @@ mod lifecycle_tests {
         };
         let unemployed = crate::eligibility_codes::youth_rule_conditions(
             &crate::eligibility_codes::youth_conditions(&json!({"jobCd": "0013003"})),
+            &["미취업 청년"],
         );
         assert_eq!(unemployed.len(), 1);
 
@@ -6919,6 +6931,9 @@ pub struct NormalizedProgram {
     /// The youth source's coded conditions, for display and audit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub youth_conditions: Option<crate::eligibility_codes::YouthConditions>,
+    /// What the notice text adds to, or holds against, the codes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eligibility_text: Option<mazimi_core::eligibility_text::EligibilityText>,
     /// Hard-filter conditions compiled from source codes; written to
     /// `eligibility_rules` by [`sync_source_rule`], not stored here.
     #[serde(skip)]
@@ -7323,13 +7338,10 @@ mod normalization_golden_tests {
     }
 
     /// Audit M6: a record that extends its upper age for military service
-    /// (real payload 20261008005400113930) never hides a 36-year-old: the
-    /// served band is widened by the statutory extension and the stated
-    /// upper age is a named check.
+    /// (real payload 20261008005400113930) never hides a 36-year-old who may
+    /// have served. The band it serves is the one it states.
     #[test]
     fn a_stated_military_age_extension_never_hides_on_the_stated_upper_age() {
-        use chrono::Datelike;
-        use mazimi_core::rule_engine::{evaluate, parse_rule_json, AgeBasis, RuleVerdict};
         let page: serde_json::Value = serde_json::from_str(include_str!(
             "../tests/fixtures/youth_center_page_inverted_window.json"
         ))
@@ -7347,41 +7359,44 @@ mod normalization_golden_tests {
             &raw,
             &HashSet::new(),
         );
-        let today = mazimi_core::seoul_date(Utc::now());
-        let born = |age: i32| {
-            serde_json::from_value::<mazimi_core::models::ProfileInput>(serde_json::json!({
-                "birth_year": today.year() - age - 1, "region_code": "seoul",
-                "birth_date": format!("{}-01-01", today.year() - age - 1)}))
-            .unwrap()
-        };
-        let gate = |age: i32| {
-            mazimi_core::rule_engine::age_gate(today.year() - age - 1, norm.min_age, norm.max_age)
-        };
-        assert_ne!(gate(36), RuleVerdict::Fail, "max_age {:?}", norm.max_age);
-        let age: Vec<&serde_json::Value> = norm
+        assert_eq!(
+            norm.max_age,
+            parse_youth_age(raw["sprtTrgtMaxAge"].as_str())
+        );
+        let facts = norm.eligibility_text.expect("an extension");
+        assert_eq!(facts.service_extension.expect("an extension").years, 6);
+        assert!(norm
             .source_rule_conditions
             .iter()
-            .filter(|r| r["field"] == "age")
-            .collect();
-        assert_eq!(age.len(), 1, "{:?}", norm.source_rule_conditions);
-        let tree = parse_rule_json(&serde_json::json!({"all": age})).unwrap();
-        assert_eq!(
-            evaluate(&born(36), &tree, &AgeBasis::today()).verdict,
-            RuleVerdict::Unknown
-        );
-        assert_eq!(
-            evaluate(&born(30), &tree, &AgeBasis::today()).verdict,
-            RuleVerdict::Pass
-        );
-        // Beyond any extension the band still hides.
-        assert_eq!(gate(45), RuleVerdict::Fail);
-        // A record without the wording keeps its stated band.
+            .all(|r| r["field"] != "age"));
+        // A record without the wording states none.
         let plain =
             serde_json::json!({"plcyNm": "x", "sprtTrgtMinAge": "19", "sprtTrgtMaxAge": "34"});
-        assert_eq!(
-            normalize("youth_center", "p", &plain, &HashSet::new()).max_age,
-            Some(34)
-        );
+        let plain = normalize("youth_center", "p", &plain, &HashSet::new());
+        assert_eq!(plain.max_age, Some(34));
+        assert!(plain.eligibility_text.is_none());
+    }
+
+    /// 제주 중개수수료 (c22c0339): the youth birth range is one of four
+    /// routes; a newlywed born in 1980 is not outside the notice.
+    #[test]
+    fn a_birth_range_of_one_route_hides_nobody() {
+        let raw = serde_json::json!({"서비스명": "주택 중개수수료 지원",
+            "지원대상": "○ 지원대상: 제주특별자치도에 거주하는 사람 중 다음 각 호에 해당하는 사람\n   1. 19세부터 39세*까지의 청년 중 무주택자 (*출생연도 : 1986년생 ~ 2007년생)\n   2. 신혼부부 중 무주택자\n   3. 수급자 및 차상위계층",
+            "supportConditions": {"JA0110": 19, "JA0111": 39}});
+        let rule = |raw: &serde_json::Value| {
+            normalize("gov_benefits", "g", raw, &HashSet::new())
+                .source_rule_conditions
+                .into_iter()
+                .find(|c| c["field"] == "birth_year")
+                .expect("a birth rule")
+        };
+        let route = rule(&raw);
+        assert_eq!(route["severity"], "label");
+        assert_eq!(route["cohort_year"], 2026);
+        let mut only = raw;
+        only["지원대상"] = "19세~39세 청년 (1986년생 ~ 2007년생)".into();
+        assert!(rule(&only).get("severity").is_none());
     }
 
     /// Audit M5: every round of 온통청년 `aplyYmd` is read; the first line's
@@ -7640,15 +7655,7 @@ fn normalize_youth_center(
     let screening_method = p["srngMthdCn"].as_str().map(|s| s.to_string());
 
     let min_age = parse_youth_age(p["sprtTrgtMinAge"].as_str());
-    let stated_max_age = parse_youth_age(p["sprtTrgtMaxAge"].as_str());
-    // A record that extends its upper age for military service: the served
-    // band is widened by the largest extension and the stated upper age
-    // becomes a named check, so a veteran above it is never hidden (audit M6).
-    let extended = stated_max_age.filter(|_| military_age_extension(p));
-    let max_age = match extended {
-        Some(max) => Some((max + MILITARY_AGE_EXTENSION_YEARS).min(100)),
-        None => stated_max_age,
-    };
+    let max_age = parse_youth_age(p["sprtTrgtMaxAge"].as_str());
 
     // aplyYmd: "YYYYMMDD ~ YYYYMMDD", one line per round. The one window
     // parser of 보조금24 reads it (audit M5); free text ("예산소진시까지",
@@ -7679,6 +7686,8 @@ fn normalize_youth_center(
 
     let scope = crate::regions::youth_scope(p);
     let conditions = crate::eligibility_codes::youth_conditions(p);
+    let mut rule_texts = texts_of(p, YOUTH_TEXT_FIELDS);
+    rule_texts.push(&title);
 
     let program_type = if is_financial_support_title(&title) {
         "financial_product"
@@ -7702,7 +7711,7 @@ fn normalize_youth_center(
 
     let mut norm = NormalizedProgram {
         program_type: program_type.clone(),
-        title,
+        title: title.clone(),
         summary,
         provider_name,
         company_name: None,
@@ -7723,11 +7732,15 @@ fn normalize_youth_center(
         scope_note: scope.note,
         target_groups: conditions.target_groups.clone(),
         target_gender: conditions.target_gender.clone(),
-        enrollment_statuses: conditions.enrollment_statuses.clone(),
-        source_rule_conditions: crate::eligibility_codes::youth_rule_conditions(&conditions)
-            .into_iter()
-            .chain(extended.map(crate::eligibility_codes::stated_upper_age_label))
-            .collect(),
+        // As the schoolCd rule: only a schooling the text also states hides.
+        enrollment_statuses: conditions
+            .enrollment_statuses
+            .clone()
+            .filter(|_| crate::eligibility_text::states_education(&rule_texts)),
+        source_rule_conditions: crate::eligibility_codes::youth_rule_conditions(
+            &conditions,
+            &rule_texts,
+        ),
         youth_conditions: (conditions != Default::default()).then_some(conditions),
         ..Default::default()
     };
@@ -7735,30 +7748,18 @@ fn normalize_youth_center(
         &texts_of(p, &["addAplyQlfcCndCn", "ptcpPrpTrgtCn", "plcyExplnCn"]),
         &mut norm,
     );
+    apply_eligibility_text(&texts_of(p, YOUTH_TEXT_FIELDS), &mut norm);
     norm
 }
 
-/// Years the upper age of a youth programme may be raised for military
-/// service. 제대군인지원법 raises 응시연령 by up to 3 years by length of
-/// service; youth employment rules count service of up to 6 years. The
-/// larger bound only widens the band that is a named check, never a pass.
-const MILITARY_AGE_EXTENSION_YEARS: i32 = 6;
-
-/// Whether an 온통청년 record's additional conditions extend the age limit
-/// for military service ("제대군인 지원법에 따라 군 복무자는 신청가능 연령
-/// 연장", "병역 이행 기간만큼 연령 상한 연장"): one statutory concept, read
-/// from the two condition fields.
-fn military_age_extension(p: &serde_json::Value) -> bool {
-    static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-    let pattern = PATTERN.get_or_init(|| {
-        regex::Regex::new(r"(?:군\s*복무|병역|제대\s*군인|군필)[^.\n]{0,30}(?:연장|가산|상향)")
-            .expect("static pattern compiles")
-    });
-    ["addAplyQlfcCndCn", "ptcpPrpTrgtCn"]
-        .iter()
-        .filter_map(|field| p[*field].as_str())
-        .any(|text| pattern.is_match(text))
-}
+/// The 온통청년 fields that say who may apply; the policy content repeats the
+/// target line of many records.
+const YOUTH_TEXT_FIELDS: &[&str] = &[
+    "addAplyQlfcCndCn",
+    "ptcpPrpTrgtCn",
+    "plcyExplnCn",
+    "plcySprtCn",
+];
 
 /// 온통청년 `aplyPrdSeCd` (신청기간 구분). The meanings come from the
 /// official detail page's own script (`ythPlcyDetail`): `0057001 // 특정기간`,
@@ -8016,7 +8017,9 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
         income_median_bands: conditions.income_median_bands,
         ..Default::default()
     };
-    apply_age_statements(&texts_of(p, &["지원대상", "선정기준"]), &mut norm);
+    let texts = texts_of(p, &["지원대상", "선정기준"]);
+    apply_age_statements(&texts, &mut norm);
+    apply_eligibility_text(&texts, &mut norm);
     norm
 }
 
@@ -8080,10 +8083,9 @@ fn normalize_scholarship(p: &serde_json::Value) -> NormalizedProgram {
         source_rule_conditions: crate::eligibility_codes::scholarship_conditions(p),
         ..Default::default()
     };
-    apply_age_statements(
-        &texts_of(p, &["특정자격 상세내용", "자격제한 상세내용"]),
-        &mut norm,
-    );
+    let texts = texts_of(p, &["특정자격 상세내용", "자격제한 상세내용"]);
+    apply_age_statements(&texts, &mut norm);
+    apply_eligibility_text(&texts, &mut norm);
     norm
 }
 
@@ -8458,17 +8460,43 @@ fn apply_age_statements(texts: &[&str], norm: &mut NormalizedProgram) {
     }
     if let Some(range) = age_basis::birth_range(texts, (norm.min_age, norm.max_age), &years) {
         let whole = range.whole_years();
+        // One route of several, or a range military service extends, is a
+        // named check: the other applicants are not outside the notice.
+        let decides = whole
+            && !crate::eligibility_text::birth_range_is_one_route(texts)
+            && !crate::eligibility_text::extends_for_service(texts);
+        let cohort_year = range.last.year() + norm.min_age.unwrap_or_default();
         norm.source_rule_conditions
             .push(crate::eligibility_codes::birth_year_condition(
                 range.first.year(),
                 range.last.year(),
-                whole,
+                cohort_year,
+                decides,
             ));
         if whole {
             norm.min_age = None;
             norm.max_age = None;
         }
     }
+}
+
+/// What the notice texts state about who may apply that the codes do not
+/// hold or contradict ([`crate::eligibility_text`]), with the age band to
+/// serve. After [`apply_age_statements`]: a band that a birth range replaced
+/// is gone by then.
+fn apply_eligibility_text(texts: &[&str], norm: &mut NormalizedProgram) {
+    use mazimi_core::eligibility_text::AgeBand;
+    let own: Vec<&str> = [Some(norm.title.as_str()), norm.provider_name.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let coded = AgeBand {
+        min: norm.min_age,
+        max: norm.max_age,
+    };
+    let (facts, served) = crate::eligibility_text::read(texts, &own, coded, &norm.regions);
+    (norm.min_age, norm.max_age) = (served.min, served.max);
+    norm.eligibility_text = facts;
 }
 
 /// The non-empty text fields of a payload.

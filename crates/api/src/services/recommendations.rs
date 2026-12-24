@@ -10,6 +10,7 @@ use mazimi_core::audience::{self, AudienceExclusion, AudienceProfile, AudienceTe
 use mazimi_core::benefit_signal::Kind;
 use mazimi_core::condition_review::overrides::{self, CodeColumns, CodeOverride};
 use mazimi_core::condition_review::{self, Assessment, ServeFacts};
+use mazimi_core::eligibility_text;
 use mazimi_core::models::{
     ConditionCounts, ConditionStatus, EligibilityRule, ExclusionReason, FilterSummary,
     ProfileInput, Program, RecommendScope, RecommendationItem, RecommendationResult, UserProfile,
@@ -20,6 +21,7 @@ use mazimi_core::structural::{self, CheckKind, DistrictMatch, StructuralProfile}
 use mazimi_core::youth_fit;
 
 use super::condition_reviews::ReviewFacts;
+use super::profile_validation::School;
 
 /// POST /api/v1/recommend/preview
 /// Returns recommendations based on profile input without requiring login.
@@ -90,14 +92,14 @@ pub(crate) async fn preview_page(
     member: Option<Uuid>,
 ) -> Result<RecommendationResult, (StatusCode, Json<Value>)> {
     let now = Utc::now();
-    let (input, school_id) = prepare_input(&mut *connection, input).await?;
+    let (input, school) = prepare_input(&mut *connection, input).await?;
     let snapshot = super::recommendation_cache::snapshot(&mut *connection)
         .await
         .map_err(crate::errors::internal_error)?;
     let evaluated = evaluated(
         &snapshot,
         &input,
-        school_id.as_deref(),
+        school.as_ref(),
         scope,
         requested,
         assumed,
@@ -233,14 +235,14 @@ pub(crate) async fn condition_statuses(
     ids: &[Uuid],
 ) -> Result<(Vec<(Uuid, ConditionStatus, bool)>, bool), (StatusCode, Json<Value>)> {
     let now = Utc::now();
-    let (input, school_id) = prepare_input(&mut *connection, input).await?;
+    let (input, school) = prepare_input(&mut *connection, input).await?;
     let snapshot = super::recommendation_cache::snapshot(&mut *connection)
         .await
         .map_err(crate::errors::internal_error)?;
     let evaluated = evaluated(
         &snapshot,
         &input,
-        school_id.as_deref(),
+        school.as_ref(),
         RecommendScope::All,
         &[],
         &[],
@@ -291,11 +293,11 @@ pub(crate) fn hidden_status(reason: ExclusionReason) -> ConditionStatus {
     }
 }
 
-/// The input normalized and its school resolved: `(input, school id)`.
+/// The input normalized and its school resolved.
 async fn prepare_input(
     connection: &mut sqlx::PgConnection,
     mut input: ProfileInput,
-) -> Result<(ProfileInput, Option<String>), (StatusCode, Json<Value>)> {
+) -> Result<(ProfileInput, Option<School>), (StatusCode, Json<Value>)> {
     super::profile_validation::normalize_profile(&mut input)?;
     // A university-only offer is not a nationwide offer simply because it
     // carries no geographic restriction. Resolve the selected school against
@@ -306,10 +308,10 @@ async fn prepare_input(
         }
         None => None,
     };
-    if let Some((_, name)) = &selected_school {
-        input.school_name = Some(name.clone());
+    if let Some(school) = &selected_school {
+        input.school_name = Some(school.name.clone());
     }
-    Ok((input, selected_school.map(|(id, _)| id)))
+    Ok((input, selected_school))
 }
 
 /// One list, decided over a snapshot: ranked items (display text not yet
@@ -373,7 +375,7 @@ impl super::recommendation_cache::Weight for Evaluated {
 fn evaluated(
     snapshot: &super::recommendation_cache::Snapshot,
     input: &ProfileInput,
-    school_id: Option<&str>,
+    school: Option<&School>,
     scope: RecommendScope,
     requested: &[youth_fit::Target],
     assumed: &[&str],
@@ -385,7 +387,7 @@ fn evaluated(
         std::sync::LazyLock::new(ResultCache::new);
     let section_enabled = verified_section_enabled();
     let request =
-        format!("{input:?}|{school_id:?}|{scope:?}|{requested:?}|{assumed:?}|{section_enabled}");
+        format!("{input:?}|{school:?}|{scope:?}|{requested:?}|{assumed:?}|{section_enabled}");
     let key = ResultKey::new(&request, snapshot.generation, mazimi_core::seoul_date(now));
     if let Some(hit) = RESULTS.get(&key, &request, now) {
         return hit;
@@ -393,7 +395,7 @@ fn evaluated(
     let value = std::sync::Arc::new(evaluate_snapshot(
         snapshot,
         input,
-        school_id,
+        school,
         scope,
         requested,
         assumed,
@@ -415,14 +417,14 @@ fn evaluated(
 fn evaluate_snapshot(
     snapshot: &super::recommendation_cache::Snapshot,
     input: &ProfileInput,
-    school_id: Option<&str>,
+    school: Option<&School>,
     scope: RecommendScope,
     requested: &[youth_fit::Target],
     assumed: &[&str],
     now: DateTime<Utc>,
     section_enabled: bool,
 ) -> Evaluated {
-    let profile = structural_profile(input, school_id);
+    let profile = structural_profile(input, school);
     let audience_profile = audience_profile(input, mazimi_core::seoul_date(now));
     let persona = persona(input);
     let mut decisions: Vec<Result<bool, ExclusionReason>> = Vec::with_capacity(snapshot.rows.len());
@@ -474,7 +476,7 @@ fn evaluate_snapshot(
                 &row.program,
                 row.university_id.as_deref(),
                 input,
-                school_id,
+                school,
                 snapshot.rules.get(&id).map(|r| &**r),
                 &membership,
                 relevance,
@@ -956,7 +958,7 @@ pub(crate) fn decide(
     prog: &Program,
     university_id: Option<&str>,
     input: &ProfileInput,
-    school_id: Option<&str>,
+    school: Option<&School>,
     rule_row: Option<&EligibilityRule>,
     facts: &RowFacts,
     review: ReviewContext<'_>,
@@ -971,7 +973,7 @@ pub(crate) fn decide(
         prog,
         university_id,
         input,
-        school_id,
+        school,
         rule_row,
         &membership,
         Relevance {
@@ -1032,7 +1034,7 @@ pub(crate) async fn decide_on(
     prog: &Program,
     university_id: Option<&str>,
     profile: Option<&mazimi_core::models::UserProfile>,
-    school_id: Option<&str>,
+    school: Option<&School>,
     rule_row: Option<&EligibilityRule>,
     applicant: Option<ReviewEffect>,
 ) -> Result<Option<Listing>, sqlx::Error> {
@@ -1066,7 +1068,7 @@ pub(crate) async fn decide_on(
         prog,
         university_id,
         &input,
-        school_id,
+        school,
         rule_row,
         &facts,
         ReviewContext {
@@ -1249,7 +1251,8 @@ fn regional(prog: &Program) -> bool {
 /// request does not pull the text of the whole catalogue, and
 /// `normalized_payload` (which repeats that text) is reduced to the keys
 /// a decision reads: `enrollment_statuses` and `audience_scope` (the
-/// structural check, [`structural::enrollment_statuses`]),
+/// structural check, [`structural::enrollment_statuses`]), `eligibility_text`
+/// (what the notice text adds to the codes, [`mazimi_core::eligibility_text`]),
 /// `display` (an auto-published corporate offer, [`auto_published_offer`])
 /// and the income codes ([`mazimi_core::income::PAYLOAD_KEYS_SQL`]) with the
 /// two text reductions the income check reads (`income_status_text`,
@@ -1265,6 +1268,7 @@ pub(crate) fn decision_columns() -> &'static str {
              NULL::jsonb AS school_scope, NULL::jsonb AS tags, \
              jsonb_build_object('enrollment_statuses', normalized_payload->'enrollment_statuses', \
                                 'audience_scope', normalized_payload->'audience_scope', \
+                                'eligibility_text', normalized_payload->'eligibility_text', \
                                 'display', normalized_payload->'display', \
                                 'scope_note', normalized_payload->'scope_note', \
                                 {income_keys}, \
@@ -1374,6 +1378,7 @@ impl GateColumns {
         prog: &'a Program,
         applicant: Option<ReviewEffect>,
     ) -> RowFacts<'a> {
+        let (min_age, max_age) = eligibility_text::coded_ages(prog);
         RowFacts {
             classified: None,
             audience: AudienceText {
@@ -1384,8 +1389,8 @@ impl GateColumns {
                 applicant_kinds: self.applicant_kinds.as_deref(),
                 target_tags: self.target_tags.as_deref(),
                 life_stages: self.life_stages.as_deref(),
-                min_age: prog.min_age,
-                max_age: prog.max_age,
+                min_age,
+                max_age,
                 curated_youth: self.curated_youth,
             },
             youth_fit: self.youth_fit.as_deref(),
@@ -1416,11 +1421,11 @@ pub(crate) struct ProgramRow {
     pub university_id: Option<String>,
 }
 
-/// Structural facts of a preview input. `school_id` is the catalogue id the
-/// entered school resolved to.
+/// Structural facts of a preview input. `school` is the catalogue school the
+/// entered name resolved to.
 pub(crate) fn structural_profile<'a>(
     input: &'a ProfileInput,
-    school_id: Option<&'a str>,
+    school: Option<&'a School>,
 ) -> StructuralProfile<'a> {
     StructuralProfile {
         birth_year: Some(input.birth_year),
@@ -1430,8 +1435,11 @@ pub(crate) fn structural_profile<'a>(
             .enrollment_status
             .as_deref()
             .filter(|status| !status.is_empty()),
-        university_id: school_id,
+        university_id: school.map(|s| s.id.as_str()),
         city_code: input.city_code.as_deref(),
+        employment_status: input.employment_status.as_deref(),
+        military_status: input.military_status.as_deref(),
+        school_region: school.and_then(|s| s.region.as_deref()),
     }
 }
 
@@ -1443,7 +1451,7 @@ pub(crate) fn evaluate(
     prog: &Program,
     university_id: Option<&str>,
     input: &ProfileInput,
-    school_id: Option<&str>,
+    school: Option<&School>,
     rule_row: Option<&EligibilityRule>,
 ) -> Result<(f64, RecommendationItem), ExclusionReason> {
     let membership = program_membership(
@@ -1458,7 +1466,7 @@ pub(crate) fn evaluate(
         prog,
         university_id,
         input,
-        school_id,
+        school,
         rule_row,
         &membership,
         Relevance::default(),
@@ -1496,7 +1504,7 @@ pub(crate) fn evaluate_ranked(
     prog: &Program,
     university_id: Option<&str>,
     input: &ProfileInput,
-    school_id: Option<&str>,
+    school: Option<&School>,
     rule_row: Option<&EligibilityRule>,
     membership: &audience::Membership,
     relevance: Relevance,
@@ -1506,7 +1514,7 @@ pub(crate) fn evaluate_ranked(
         prog,
         university_id,
         input,
-        school_id,
+        school,
         rule_row,
         membership,
         relevance,
@@ -1526,14 +1534,14 @@ pub(crate) fn evaluate_assumed(
     prog: &Program,
     university_id: Option<&str>,
     input: &ProfileInput,
-    school_id: Option<&str>,
+    school: Option<&School>,
     rule_row: Option<&EligibilityRule>,
     membership: &audience::Membership,
     relevance: Relevance,
     review: ReviewContext<'_>,
     assumed: &[&str],
 ) -> Result<(f64, RecommendationItem), ExclusionReason> {
-    let profile = structural_profile(input, school_id);
+    let profile = structural_profile(input, school);
     // Rule leaves on `age` count it on the programme's reference days, as
     // the structural age check does ([`rule_engine::AgeBasis`]).
     let basis = rule_engine::AgeBasis::for_program(prog, mazimi_core::seoul_date(review.now));
@@ -1608,7 +1616,17 @@ pub(crate) fn evaluate_assumed(
         stripped.as_ref()
     };
     let override_checks: Vec<&str> = applied.iter().map(|o| o.check_kind.as_str()).collect();
-    let override_exceptions: Vec<&str> = admitting.iter().map(|o| o.target.as_str()).collect();
+    // Listed through an exception: a reviewed override, or one the notice's
+    // own text states (military service, work or study in the area).
+    let override_exceptions: Vec<&str> = admitting
+        .iter()
+        .map(|o| o.target.as_str())
+        .chain(
+            checks
+                .iter()
+                .filter_map(|c| -> Option<&str> { c.exception_target() }),
+        )
+        .collect();
     let structural_pass = structural::combined(&checks) == RuleVerdict::Pass;
     // `None` = the programme states no such condition: nothing to claim.
     // A bare birth year leaves the 만나이 ambiguous by one year; the boundary
@@ -3204,6 +3222,70 @@ mod tests {
         // The sido government's own row is for the whole sido.
         uncollected.provider_name = Some("부산광역시 청년산학국 청년정책과".into());
         assert_eq!(status(&uncollected).as_deref(), Ok("pass"));
+    }
+
+    /// Audit E1: 울산 미혼 직장남녀 만남 (b7eadcb0) also takes people who only
+    /// work in 울산. An employed 부산 user sees it as open, after the rows of
+    /// their own area, never as met; a 서울 user and one without a job do not.
+    #[test]
+    fn a_work_route_lists_a_neighbours_row_below_the_own_area() {
+        let mut ulsan = program("미혼 직장남녀 만남", Some(vec!["ulsan"]), (None, None));
+        ulsan.normalized_payload = Some(json!({"eligibility_text": {"area_routes": [
+            {"relation": "worker", "quote": "관내 기업에 재직중인 청년"}]}}));
+        let own = program("부산 청년 지원", Some(vec!["busan"]), (None, None));
+        let mut worker = input("busan", None);
+        worker.employment_status = Some("employed".into());
+        let (above, _) = evaluate(&own, None, &worker, None, None).expect("own area");
+        let (below, item) = evaluate(&ulsan, None, &worker, None, None).expect("listed");
+        assert!(below < above, "{below} {above}");
+        assert_eq!(item.eligibility_status, "unknown");
+        assert_eq!(item.conditions.conditions_met, 0);
+        assert!(item
+            .remaining_checks
+            .iter()
+            .any(|c| c.label == overrides::exception_label("S-region")));
+        for (region, job) in [("seoul", "employed"), ("busan", "student")] {
+            let mut other = input(region, None);
+            other.employment_status = Some(job.into());
+            assert_eq!(
+                evaluate(&ulsan, None, &other, None, None).map(|_| ()),
+                Err(ExclusionReason::Region),
+                "{region} {job}"
+            );
+        }
+        assert!(decision_columns().contains("'eligibility_text'"));
+    }
+
+    /// Audit E2: 화성시 무상교통 (7982d3c2), coded 65세 이상 with the text
+    /// "6~23세 및 65세 이상 화성시민".
+    #[test]
+    fn a_young_band_the_code_leaves_out_is_not_hidden() {
+        use chrono::Datelike;
+        let mut p = program("화성시 무상교통", Some(vec!["gyeonggi"]), (None, None));
+        p.normalized_payload = Some(json!({"eligibility_text": {"age": {
+            "coded": {"min": 65, "max": null},
+            "stated": [{"min": 6, "max": 23}, {"min": 65, "max": null}],
+            "quote": "6~23세, 65세 이상"}}}));
+        let gate = GateColumns {
+            audience_target: Some("○ 6~23세 및 65세 이상 화성시민".into()),
+            applicant_kinds: Some("개인".into()),
+            ..Default::default()
+        };
+        let year = mazimi_core::seoul_date(Utc::now()).year();
+        let listed = |age: i32| {
+            let mut i = input("gyeonggi", None);
+            i.birth_year = year - age - 1;
+            i.birth_date = chrono::NaiveDate::from_ymd_opt(year - age - 1, 12, 31);
+            let context = ReviewContext {
+                facts: None,
+                now: Utc::now(),
+                section_enabled: true,
+            };
+            decide(&p, None, &i, None, None, &gate.facts(&p, None), context)
+                .map(|decided| decided.item.eligibility_status)
+        };
+        assert_eq!(listed(22).as_deref(), Ok("unknown"));
+        assert_eq!(listed(40), Err(ExclusionReason::Age));
     }
 
     /// A 경남 user and a housing notice whose homes are in 경남, or a pass

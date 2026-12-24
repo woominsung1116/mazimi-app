@@ -308,13 +308,22 @@ fn check_holder_answers(input: &ProfileInput) -> Result<(), Error> {
     Ok(())
 }
 
+/// The catalogue school a saved school name resolves to.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct School {
+    pub id: String,
+    pub name: String,
+    /// Its sido: a student may use what that area offers its students.
+    pub region: Option<String>,
+}
+
 pub(crate) async fn resolve_university<'a>(
     executor: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
     school: &str,
-) -> Result<Option<(String, String)>, Error> {
+) -> Result<Option<School>, Error> {
     sqlx::query_as(
         r#"
-        SELECT id, name
+        SELECT id, name, region
         FROM universities
         WHERE is_active AND (id = $1 OR name = $1 OR $1 = ANY(aliases))
         ORDER BY (id = $1) DESC, id

@@ -85,7 +85,7 @@ async fn viewer(
     };
     Ok(resolve_university(pool, school.trim())
         .await?
-        .map_or(Viewer::CommonOnly, |(id, _)| Viewer::School(id)))
+        .map_or(Viewer::CommonOnly, |school| Viewer::School(school.id)))
 }
 
 pub async fn programs(

@@ -596,23 +596,36 @@ pub fn scholarship_is_loan(p: &Value) -> bool {
 pub const RULE_ORIGIN_KEY: &str = mazimi_core::rule_engine::SOURCE_ORIGIN_KEY;
 pub const RULE_ORIGIN: &str = mazimi_core::rule_engine::SOURCE_ORIGIN;
 
-/// Hard-filter conditions the existing evaluator understands, compiled from
-/// youth codes. Only codes that map to a profile field produce a condition;
-/// an unanswered field stays `unknown` and visible.
-pub fn youth_rule_conditions(conditions: &YouthConditions) -> Vec<Value> {
+/// Conditions the existing evaluator understands, compiled from youth codes.
+/// Only codes that map to a profile field produce one; an unanswered field
+/// stays `unknown` and visible.
+///
+/// A code may hide a user only when the notice's own text (`texts`) states
+/// the same restriction ([`crate::eligibility_text`]); registrars also set
+/// codes for who a notice is mostly for ("관내 대학생 등 시민" coded 대학 재학).
+/// Without the text the code is a named check.
+pub fn youth_rule_conditions(conditions: &YouthConditions, texts: &[&str]) -> Vec<Value> {
+    use crate::eligibility_text as text;
     let mut out = Vec::new();
     if let Some(statuses) = &conditions.employment_statuses {
-        out.push(source_condition("employment_status", "in", json!(statuses)));
+        out.push(stated_condition(
+            text::states_employment(texts, statuses),
+            "employment_status",
+            "in",
+            json!(statuses),
+        ));
     }
     if let Some(stages) = &conditions.education_stages {
         // A set with a school-level code (고졸 미만 … 고교 졸업) is often a
         // 고졸 예정 code on a notice that also admits 졸업자 or 일반인: a
-        // named check, never a hide. University-level sets stay hard.
-        if stages.iter().any(|s| s.starts_with("hs_")) {
-            out.push(label_condition("education_stage", "in", json!(stages)));
-        } else {
-            out.push(source_condition("education_stage", "in", json!(stages)));
-        }
+        // named check, never a hide.
+        let hard = !stages.iter().any(|s| s.starts_with("hs_")) && text::states_education(texts);
+        out.push(stated_condition(
+            hard,
+            "education_stage",
+            "in",
+            json!(stages),
+        ));
     }
     if let Some(categories) = &conditions.major_categories {
         // 계열 sets miss related majors (CS under 이학, 사회복지 under 사회):
@@ -625,15 +638,21 @@ pub fn youth_rule_conditions(conditions: &YouthConditions) -> Vec<Value> {
     if let Some(rule) = conditions
         .target_groups
         .as_deref()
-        .and_then(|groups| group_rule(groups, youth_group_condition))
+        .and_then(|groups| group_rule(groups, |group| youth_group_condition(group, texts)))
     {
         out.push(rule);
     }
     // 기혼 is also how a notice open to 예비부부 (결혼 예정자) must be coded:
-    // a named check. 미혼 is exact: a married user is outside it.
+    // a named check. 미혼 is exact where the text says it too: a married user
+    // is outside it.
     match conditions.marital_status.as_deref() {
         Some("married") => out.push(label_condition("marital_status", "eq", json!("married"))),
-        Some("unmarried") => out.push(source_condition("marital_status", "eq", json!("unmarried"))),
+        Some("unmarried") => out.push(stated_condition(
+            text::states_unmarried(texts),
+            "marital_status",
+            "eq",
+            json!("unmarried"),
+        )),
         _ => {}
     }
     out
@@ -641,17 +660,15 @@ pub fn youth_rule_conditions(conditions: &YouthConditions) -> Vec<Value> {
 
 /// 온통청년 `sbizCd` groups the profile answers. 여성 is the unanswered
 /// `gender`.
-fn youth_group_condition(group: &str) -> Option<Value> {
-    match group {
-        "disabled" => Some(source_condition("has_disability", "is_true", Value::Null)),
-        "basic_livelihood_recipient" => Some(source_condition(
-            "is_low_income_household",
-            "is_true",
-            Value::Null,
-        )),
-        "women" => Some(label_condition("gender", "eq", json!("female"))),
-        _ => None,
-    }
+fn youth_group_condition(group: &str, texts: &[&str]) -> Option<Value> {
+    let field = match group {
+        "disabled" => "has_disability",
+        "basic_livelihood_recipient" => "is_low_income_household",
+        "women" => return Some(label_condition("gender", "eq", json!("female"))),
+        _ => return None,
+    };
+    let stated = crate::eligibility_text::states_group(texts, group);
+    Some(stated_condition(stated, field, "is_true", Value::Null))
 }
 
 /// Coded groups that do not restrict the applicant, so a set holding one
@@ -708,22 +725,28 @@ pub fn stated_lower_age_label(min_age: i32) -> Value {
     label_condition("age", "gte", json!(min_age))
 }
 
-/// Eligibility the notice states as birth years: hard when the range is whole
-/// calendar years (a birth year decides it), else a named check.
-pub fn birth_year_condition(first: i32, last: i32, whole_years: bool) -> Value {
-    let condition = source_condition("birth_year", "between", json!([first, last]));
-    if whole_years {
-        condition
-    } else {
-        let mut condition = condition;
-        condition["severity"] = json!("label");
-        condition
-    }
+/// Eligibility the notice states as birth years: hard when a birth year
+/// decides it (whole calendar years, asked of every applicant), else a named
+/// check. `cohort_year` is the year whose applicants the range names
+/// ([`mazimi_core::rule_engine::RuleNode::Condition`]).
+pub fn birth_year_condition(first: i32, last: i32, cohort_year: i32, decides: bool) -> Value {
+    let mut condition = stated_condition(decides, "birth_year", "between", json!([first, last]));
+    condition["cohort_year"] = json!(cohort_year);
+    condition
 }
 
 /// A source condition: hard filter, marked as compiled from codes.
 fn source_condition(field: &str, op: &str, value: Value) -> Value {
     json!({"field": field, "op": op, "value": value, "weight": 20, RULE_ORIGIN_KEY: RULE_ORIGIN})
+}
+
+/// A coded condition: hard when the notice's text states it, else a label.
+fn stated_condition(stated: bool, field: &str, op: &str, value: Value) -> Value {
+    if stated {
+        source_condition(field, op, value)
+    } else {
+        label_condition(field, op, value)
+    }
 }
 
 /// A non-hiding source condition (`"severity": "label"`): a contradiction
@@ -865,6 +888,78 @@ mod scholarship_lists {
 mod tests {
     use super::*;
 
+    /// The compiled rules of a notice whose text repeats every code.
+    fn stated_rules(conditions: &YouthConditions) -> Vec<Value> {
+        let text = "재직 중인 근로자, 미취업자, 자영업자\n대학생, 졸업자\n미혼 청년\n장애인, 기초생활수급자";
+        youth_rule_conditions(conditions, &[text])
+    }
+
+    /// Audit E5, E6: the codes of these rows say more than their texts.
+    #[test]
+    fn a_code_the_text_does_not_state_never_hides() {
+        let severity = |raw: Value, texts: &[&str]| {
+            let rules = youth_rule_conditions(&youth_conditions(&raw), texts);
+            assert_eq!(rules.len(), 1, "{rules:?}");
+            rules[0]["severity"].as_str().map(str::to_owned)
+        };
+        let label = Some("label".to_owned());
+        for (raw, text, expected) in [
+            // 청년 메이커 아카데미 (b519b837)
+            (
+                json!({"jobCd": "0013003"}),
+                "18~39세 사하구 거주‧활동 청년",
+                label.clone(),
+            ),
+            (json!({"jobCd": "0013003"}), "18~39세 미취업 청년", None),
+            (
+                json!({"jobCd": "0013001"}),
+                "미취업자에게 일자리 제공",
+                label.clone(),
+            ),
+            (json!({"jobCd": "0013001"}), "관내 중소기업 재직 청년", None),
+            // 청년농업인 맞춤형 창업지원 (0123f01d)
+            (
+                json!({"jobCd": "0013008"}),
+                "창농을 희망하는 청년을 대상으로 차세대 영농 리더 육성",
+                label.clone(),
+            ),
+            (json!({"jobCd": "0013008"}), "18~45세 관내 청년농업인", None),
+            // 구미시 대학 어울림 페스티벌 (70dd0852)
+            (
+                json!({"schoolCd": "0049005"}),
+                "관내 대학생 등 시민",
+                label.clone(),
+            ),
+            // 노동인권 강좌 (45e9a25d)
+            (
+                json!({"schoolCd": "0049005"}),
+                "경기도 내 사회초년생, 대학생 대상",
+                label.clone(),
+            ),
+            (json!({"schoolCd": "0049005"}), "관내 대학 재학생", None),
+            // 경기청년 기후특사단 (375c89a3): a preference
+            (
+                json!({"sbizCd": "0014003"}),
+                "사회적 배려층 우대 : 기초생활수급자, 차상위계층",
+                label.clone(),
+            ),
+            (
+                json!({"sbizCd": "0014003"}),
+                "기초생활수급자 및 차상위계층 청년",
+                None,
+            ),
+            // 나만의 특별한 작은 결혼식 (33d8b2bb)
+            (
+                json!({"mrgSttsCd": "0055002"}),
+                "초혼 신혼부부의 소규모 결혼식",
+                label,
+            ),
+            (json!({"mrgSttsCd": "0055002"}), "미혼 청년 만남", None),
+        ] {
+            assert_eq!(severity(raw, &[text]), expected, "{text}");
+        }
+    }
+
     /// The 8 probe personas' top-20 rows (prod, 2026-10-15) with their labels
     /// and the coded fields of each programme's stored payload. Rows are
     /// `persona#rank` keys.
@@ -881,7 +976,7 @@ mod tests {
             let programme = &fixture["programmes"][row["program_id"].as_str().unwrap()];
             let payload = &programme["payload"];
             let rules = match programme["source_type"].as_str().unwrap() {
-                "youth_center" => youth_rule_conditions(&youth_conditions(payload)),
+                "youth_center" => stated_rules(&youth_conditions(payload)),
                 "gov_benefits" => gov_rule_conditions(&gov_conditions(payload)),
                 _ => Vec::new(),
             };
@@ -917,7 +1012,7 @@ mod tests {
         for case in cases {
             let payload = &case["payload"];
             let rules = match case["source_type"].as_str().unwrap() {
-                "youth_center" => youth_rule_conditions(&youth_conditions(payload)),
+                "youth_center" => stated_rules(&youth_conditions(payload)),
                 _ => gov_rule_conditions(&gov_conditions(payload)),
             };
             // 보조금24 groups and 계열 stay as named checks; 졸업-topped
@@ -991,7 +1086,7 @@ mod tests {
     fn a_final_year_student_is_not_hidden_from_a_graduating_programme() {
         use mazimi_core::rule_engine::{evaluate, parse_rule_json, RuleVerdict};
         let c = youth_conditions(&json!({"schoolCd": "0049006"}));
-        let tree = parse_rule_json(&json!({"all": youth_rule_conditions(&c)})).unwrap();
+        let tree = parse_rule_json(&json!({"all": stated_rules(&c)})).unwrap();
         let student = |year: Option<i32>| {
             let mut p: mazimi_core::models::ProfileInput = serde_json::from_value(json!({
                 "birth_year": 2003, "region_code": "busan", "school_type": "university",
@@ -1014,7 +1109,7 @@ mod tests {
         use mazimi_core::rule_engine::{evaluate, parse_rule_json, RuleVerdict};
         let verdict = |school_cd: &str, profile: Value| {
             let c = youth_conditions(&json!({ "schoolCd": school_cd }));
-            let rules = youth_rule_conditions(&c);
+            let rules = stated_rules(&c);
             if rules.is_empty() {
                 return None;
             }
@@ -1120,7 +1215,7 @@ mod tests {
         use mazimi_core::rule_engine::{evaluate, parse_rule_json, RuleVerdict};
         let verdict = |major_cd: &str, major_group: Option<&str>| {
             let c = youth_conditions(&json!({ "plcyMajorCd": major_cd }));
-            let rules = youth_rule_conditions(&c);
+            let rules = stated_rules(&c);
             if rules.is_empty() {
                 return None;
             }
@@ -1137,7 +1232,7 @@ mod tests {
             Some(RuleVerdict::Unknown)
         );
         let c = youth_conditions(&json!({ "plcyMajorCd": "0011005" }));
-        assert_eq!(youth_rule_conditions(&c)[0]["severity"], "label");
+        assert_eq!(stated_rules(&c)[0]["severity"], "label");
         assert_eq!(verdict("0011005", Some("공학")), Some(RuleVerdict::Pass));
         assert_eq!(
             verdict("0011005", Some("컴퓨터공학과")),
@@ -1439,7 +1534,7 @@ mod tests {
             (c.income_annual_min_manwon, c.income_annual_max_manwon),
             (None, Some(5000))
         );
-        let rules = youth_rule_conditions(&c);
+        let rules = stated_rules(&c);
         // employment, education stage, 장애인, 미혼.
         assert_eq!(rules.len(), 4);
         for rule in &rules {
@@ -1464,10 +1559,10 @@ mod tests {
         // 농업인 has no profile field: the set is 장애인 or the unanswered
         // target_group (see an_unanswerable_coded_group_is_unknown_never_pass).
         let c = youth_conditions(&json!({"sbizCd": "0014005,0014006"}));
-        assert!(youth_rule_conditions(&c)[0]["any"].is_array());
+        assert!(stated_rules(&c)[0]["any"].is_array());
         let c = youth_conditions(&json!({"sbizCd": "0014003,0014005"}));
-        assert_eq!(youth_rule_conditions(&c).len(), 1);
-        assert!(youth_rule_conditions(&c)[0]["any"].is_array());
+        assert_eq!(stated_rules(&c).len(), 1);
+        assert!(stated_rules(&c)[0]["any"].is_array());
         let c = youth_conditions(
             &json!({"earnCndSeCd": "0043003", "earnEtcCn": " 중위소득 150% 이하 "}),
         );
@@ -1481,7 +1576,7 @@ mod tests {
     fn employed_youth_fail_an_unemployed_only_rule_and_unknown_stays_visible() {
         use mazimi_core::rule_engine::{evaluate, parse_rule_json, RuleVerdict};
         let c = youth_conditions(&json!({"jobCd": "0013003"}));
-        let tree = parse_rule_json(&json!({"all": youth_rule_conditions(&c)})).unwrap();
+        let tree = parse_rule_json(&json!({"all": stated_rules(&c)})).unwrap();
         let mut input: mazimi_core::models::ProfileInput =
             serde_json::from_value(json!({"birth_year": 1995, "region_code": "seoul"})).unwrap();
         assert_eq!(
@@ -1516,7 +1611,7 @@ mod tests {
     #[test]
     fn coded_marital_status_becomes_a_condition() {
         use mazimi_core::rule_engine::RuleVerdict;
-        let married = youth_rule_conditions(&youth_conditions(&json!({"mrgSttsCd": "0055001"})));
+        let married = stated_rules(&youth_conditions(&json!({"mrgSttsCd": "0055001"})));
         assert!(
             married.iter().any(|r| r["field"] == "marital_status"),
             "{married:?}"
@@ -1529,15 +1624,13 @@ mod tests {
             verdict_of(&married, json!({"marital_status": "married"})),
             RuleVerdict::Pass
         );
-        let single = youth_rule_conditions(&youth_conditions(&json!({"mrgSttsCd": "0055002"})));
+        let single = stated_rules(&youth_conditions(&json!({"mrgSttsCd": "0055002"})));
         assert_eq!(
             verdict_of(&single, json!({"marital_status": "married"})),
             RuleVerdict::Fail
         );
         assert_eq!(verdict_of(&single, json!({})), RuleVerdict::Unknown);
-        assert!(
-            youth_rule_conditions(&youth_conditions(&json!({"mrgSttsCd": "0055003"}))).is_empty()
-        );
+        assert!(stated_rules(&youth_conditions(&json!({"mrgSttsCd": "0055003"}))).is_empty());
     }
 
     #[test]
@@ -1546,7 +1639,7 @@ mod tests {
         for code in [
             "0014007", "0014001", "0014008", "0014006", "0014004", "0014002",
         ] {
-            let rules = youth_rule_conditions(&youth_conditions(&json!({ "sbizCd": code })));
+            let rules = stated_rules(&youth_conditions(&json!({ "sbizCd": code })));
             assert!(!rules.is_empty(), "{code}");
             assert_eq!(
                 verdict_of(&rules, json!({})),
@@ -1555,7 +1648,7 @@ mod tests {
             );
         }
         // 장애인 or 농업인: a disabled user passes, nobody is hidden.
-        let rules = youth_rule_conditions(&youth_conditions(&json!({"sbizCd": "0014005,0014006"})));
+        let rules = stated_rules(&youth_conditions(&json!({"sbizCd": "0014005,0014006"})));
         assert_eq!(
             verdict_of(&rules, json!({"has_disability": true})),
             RuleVerdict::Pass
@@ -1592,7 +1685,7 @@ mod tests {
         let mut missing = Vec::new();
         for (code, key) in SBIZ_CODES {
             assert!(vocabulary.contains(key), "{key}");
-            let rules = youth_rule_conditions(&youth_conditions(&json!({ "sbizCd": code })));
+            let rules = stated_rules(&youth_conditions(&json!({ "sbizCd": code })));
             if rules.is_empty() && !NOT_A_RESTRICTION.contains(key) {
                 missing.push(*code);
             }
@@ -1619,7 +1712,7 @@ mod tests {
         }
         assert!(missing.is_empty(), "codes with no condition: {missing:?}");
         for rule in [
-            youth_rule_conditions(&youth_conditions(&json!({"sbizCd": "0014001,0014007"}))),
+            stated_rules(&youth_conditions(&json!({"sbizCd": "0014001,0014007"}))),
             gov_rule_conditions(&gov_conditions(
                 &json!({"사용자구분": "개인", "supportConditions": {"JA0313": "Y", "JA0102": "Y"}}),
             )),

@@ -974,6 +974,7 @@ pub fn membership(
                 .then_some(holder.field.name()),
             unresolved_scope: false,
             exposure_only: false,
+            exception: false,
         });
     }
     if audience.holder_unreadable {
@@ -983,6 +984,7 @@ pub fn membership(
             missing_field: None,
             unresolved_scope: true,
             exposure_only: false,
+            exception: false,
         });
     }
     Membership { checks }
@@ -1018,6 +1020,7 @@ fn group_checks(parts: &[Vec<(Group, bool)>], profile: &AudienceProfile) -> Vec<
         missing_field,
         unresolved_scope: false,
         exposure_only: false,
+        exception: false,
     };
     let checks = if verdicts.contains(&RuleVerdict::Fail) {
         vec![check(RuleVerdict::Fail, None)]

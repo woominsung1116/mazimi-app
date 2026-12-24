@@ -290,6 +290,21 @@ fn is_label(leaf: &Value) -> bool {
     leaf.get("severity").and_then(Value::as_str) == Some("label")
 }
 
+/// `rule` with every label leaf read as a hard one.
+fn as_hard(mut rule: Value) -> Value {
+    if let Some(leaf) = rule.as_object_mut() {
+        leaf.remove("severity");
+        for children in ["any", "all"] {
+            if let Some(Value::Array(children)) = leaf.get_mut(children) {
+                for child in children {
+                    *child = as_hard(child.take());
+                }
+            }
+        }
+    }
+    rule
+}
+
 fn canonical_field(field: &str) -> &str {
     if field == "region" {
         "region_code"
@@ -503,7 +518,10 @@ pub fn applicable<'a>(
             Some(target) => match (o.action, &o.replacement) {
                 // An unresolved scope is only ever widened to an explicit list.
                 (Action::Drop, _) => !unresolved_scope(&target),
-                (Action::Widen, Some(replacement)) => contains(replacement, &target),
+                // A code the text does not repeat is compiled as a label. The
+                // reviewed rule replaces it all the same: it was read from
+                // the text, and its check is still open.
+                (Action::Widen, Some(replacement)) => contains(replacement, &as_hard(target)),
                 (Action::Widen, None) => false,
             },
         })
@@ -551,7 +569,8 @@ pub fn structural_gate<P: EligibilityProfile>(
 
 /// The applied overrides this profile is listed through: the code rule
 /// each one replaces would hide the profile. For an `S-` target that is the
-/// structural check the gate leaves out (`Fail`, or an unresolved scope);
+/// structural check the gate leaves out (`Fail`, an unresolved scope, or a
+/// stated exception);
 /// for a `C-` target, the source conditions of the active hard filter
 /// (`columns.hard_filter`, before stripping) evaluate to `Fail`. A profile
 /// the code rule passes or leaves unknown is not admitted by the override,
@@ -575,9 +594,10 @@ pub fn admitting<'a, P: EligibilityProfile>(
         .iter()
         .copied()
         .filter(|o| match o.structural_kind() {
-            Some(kind) => checks
-                .iter()
-                .any(|c| c.kind == kind && (c.status == RuleVerdict::Fail || c.unresolved_scope)),
+            Some(kind) => checks.iter().any(|c| {
+                c.kind == kind
+                    && (c.status == RuleVerdict::Fail || c.unresolved_scope || c.exception)
+            }),
             None => target_rule(&o.target, columns)
                 .and_then(|target| rule_engine::parse_rule_json(&target).ok())
                 .is_some_and(|node| {

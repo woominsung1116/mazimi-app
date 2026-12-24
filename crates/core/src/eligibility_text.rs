@@ -1,0 +1,466 @@
+//! What a notice's own text says about who may apply where the source's
+//! codes cannot hold it, or contradict it: `normalized_payload.eligibility_text`.
+//! The worker reads it when it normalises a row (`mazimi_worker::eligibility_text`);
+//! [`crate::structural`] is its only judge. Every fact keeps the words it was
+//! read from.
+//!
+//! None of it can make a user eligible. Text and codes together decide only
+//! when they agree; everything else is a check for the user to confirm.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::models::Program;
+use crate::structural::StructuralProfile;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EligibilityText {
+    /// Set only when the stated ages differ from the coded band.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age: Option<AgeText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_extension: Option<ServiceExtension>,
+    /// Ways in for people who do not live in the area.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub area_routes: Vec<AreaRoute>,
+}
+
+/// Whole 만 나이, both ends inclusive; `None` = no bound stated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgeBand {
+    pub min: Option<i32>,
+    pub max: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgeText {
+    /// The band the source codes. `None`: the codes agree with the several
+    /// bands the text states ("24세 이하 및 65세 이상" coded 24–65), or give none.
+    pub coded: Option<AgeBand>,
+    /// Every band the text states; any one admits.
+    pub stated: Vec<AgeBand>,
+    pub quote: String,
+}
+
+impl AgeText {
+    /// The highest age any band admits; `None` when one has no ceiling.
+    pub fn upper(&self) -> Option<i32> {
+        self.coded
+            .iter()
+            .chain(&self.stated)
+            .map(|b| b.max)
+            .collect::<Option<Vec<i32>>>()?
+            .into_iter()
+            .max()
+    }
+
+    /// The bands as a user reads them ("6~23세, 65세 이상").
+    pub fn display(&self) -> String {
+        self.stated
+            .iter()
+            .map(|band| match (band.min, band.max) {
+                (Some(min), Some(max)) => format!("{min}~{max}세"),
+                (Some(min), None) => format!("{min}세 이상"),
+                (None, Some(max)) => format!("{max}세 이하"),
+                (None, None) => "제한 없음".to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+/// The upper age rises for people who did military service. How much of it
+/// one person gets depends on their months of service, which no profile
+/// answer holds, so it is never more than a check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceExtension {
+    /// The most years the limit rises by.
+    pub years: i32,
+    /// The highest age itself, when the notice states that instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<i32>,
+    pub quote: String,
+}
+
+impl ServiceExtension {
+    /// The highest age the extension reaches over the plain limit `upper`.
+    pub fn upper(&self, upper: i32) -> i32 {
+        self.max_age.unwrap_or(upper + self.years).max(upper)
+    }
+}
+
+/// How the applicant belongs to the area, other than living there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Relation {
+    /// Works or runs a business there.
+    Worker,
+    /// Studies there.
+    Student,
+    /// Is active or spends their days there (활동, 생활권).
+    Active,
+    /// Will move there.
+    FutureResident,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AreaRoute {
+    pub relation: Relation,
+    pub quote: String,
+}
+
+/// The sidos that share a land border or a commuter rail or road link.
+const NEIGHBOURS: &[(&str, &[&str])] = &[
+    ("seoul", &["gyeonggi", "incheon"]),
+    ("incheon", &["seoul", "gyeonggi"]),
+    (
+        "gyeonggi",
+        &["seoul", "incheon", "gangwon", "chungbuk", "chungnam"],
+    ),
+    ("gangwon", &["gyeonggi", "chungbuk", "gyeongbuk"]),
+    (
+        "chungbuk",
+        &[
+            "gyeonggi",
+            "gangwon",
+            "chungnam",
+            "sejong",
+            "daejeon",
+            "jeonbuk",
+            "gyeongbuk",
+        ],
+    ),
+    (
+        "chungnam",
+        &["gyeonggi", "chungbuk", "sejong", "daejeon", "jeonbuk"],
+    ),
+    ("sejong", &["chungnam", "chungbuk", "daejeon"]),
+    ("daejeon", &["chungnam", "chungbuk", "sejong"]),
+    (
+        "jeonbuk",
+        &["chungnam", "chungbuk", "jeonnam", "gyeongbuk", "gyeongnam"],
+    ),
+    ("jeonnam", &["jeonbuk", "gwangju", "gyeongnam"]),
+    ("gwangju", &["jeonnam"]),
+    (
+        "gyeongbuk",
+        &[
+            "gangwon",
+            "chungbuk",
+            "jeonbuk",
+            "gyeongnam",
+            "daegu",
+            "ulsan",
+        ],
+    ),
+    ("daegu", &["gyeongbuk", "gyeongnam"]),
+    (
+        "gyeongnam",
+        &["jeonbuk", "jeonnam", "gyeongbuk", "daegu", "busan", "ulsan"],
+    ),
+    ("busan", &["gyeongnam", "ulsan"]),
+    ("ulsan", &["busan", "gyeongnam", "gyeongbuk"]),
+];
+
+fn neighbours(region: &str) -> &'static [&'static str] {
+    NEIGHBOURS
+        .iter()
+        .find(|(sido, _)| *sido == region)
+        .map_or(&[], |(_, near)| near)
+}
+
+/// The `(min, max)` age the source coded, for readers that classify a row by
+/// its code: the served columns also hold the ages the text states, and are
+/// empty when the two leave a gap.
+pub fn coded_ages(program: &Program) -> (Option<i32>, Option<i32>) {
+    EligibilityText::of(program)
+        .and_then(|text| text.age?.coded)
+        .map_or((program.min_age, program.max_age), |band| {
+            (band.min, band.max)
+        })
+}
+
+impl EligibilityText {
+    pub fn of(program: &Program) -> Option<Self> {
+        let value = program
+            .normalized_payload
+            .as_ref()?
+            .get("eligibility_text")
+            .filter(|v| !v.is_null())?;
+        Self::parse(value)
+    }
+
+    fn parse(value: &Value) -> Option<Self> {
+        Self::deserialize(value).ok()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether a user living outside the programme's area could still
+    /// belong to it by a route the notice states. The profile does not say
+    /// where a user works, so distance stands in for it:
+    ///
+    /// - a worker route needs a job or business, and the area in the user's
+    ///   own or a neighbouring sido; an unanswered job reaches the own sido;
+    /// - a student route follows the user's school when its sido is known,
+    ///   wherever the user lives; an unknown school reads as a workplace;
+    /// - activity and a planned move say nothing the profile can support, so
+    ///   they reach the user's own sido only.
+    pub fn admits_from_outside(&self, program: &Program, profile: &StructuralProfile) -> bool {
+        if self.area_routes.is_empty() {
+            return false;
+        }
+        let (Some(home), Some(listed)) = (
+            profile.region_code.and_then(crate::canonical_region_code),
+            program.regions.as_ref(),
+        ) else {
+            return false;
+        };
+        let lists = |region: &str| listed.iter().any(|r| r == region);
+        let own = lists(home);
+        let near = own || neighbours(home).iter().any(|r| lists(r));
+        let employment = profile
+            .employment_status
+            .and_then(crate::canonical_employment_status);
+        let enrollment = profile
+            .enrollment_status
+            .and_then(crate::canonical_enrollment_status);
+        self.area_routes.iter().any(|route| match route.relation {
+            Relation::Worker => match employment {
+                Some("employed" | "new_hire" | "self_employed") => near,
+                None => own,
+                Some(_) => false,
+            },
+            Relation::Student => match (enrollment, employment) {
+                (Some("enrolled" | "on_leave" | "research_student"), _) | (_, Some("student")) => {
+                    match profile.school_region {
+                        Some(school) => lists(school),
+                        None => near,
+                    }
+                }
+                (None, None) => own,
+                _ => false,
+            },
+            Relation::Active | Relation::FutureResident => own,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rule_engine::RuleVerdict::{self, *};
+    use crate::structural::{structural_checks_at, test_program, CheckKind, StructuralCheck};
+    use serde_json::json;
+
+    fn today() -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 24).unwrap()
+    }
+
+    fn program(regions: &[&str], districts: &[&str], text: Value) -> Program {
+        let mut p = test_program("policy");
+        p.regions = Some(regions.iter().map(|r| r.to_string()).collect());
+        p.region_districts = Some(districts.iter().map(|d| d.to_string()).collect());
+        p.normalized_payload = Some(json!({ "eligibility_text": text }));
+        p
+    }
+
+    fn scope(p: &Program, profile: &StructuralProfile) -> Vec<(CheckKind, RuleVerdict, bool)> {
+        structural_checks_at(p, None, profile, today())
+            .iter()
+            .filter(|c| matches!(c.kind, CheckKind::Region | CheckKind::District))
+            .map(|c| (c.kind, c.status, c.exception))
+            .collect()
+    }
+
+    fn hidden(checks: &[(CheckKind, RuleVerdict, bool)]) -> bool {
+        checks.iter().any(|(_, status, _)| *status == Fail)
+    }
+
+    fn born(year: i32) -> StructuralProfile<'static> {
+        StructuralProfile {
+            birth_year: Some(year),
+            birth_date: chrono::NaiveDate::from_ymd_opt(year, 1, 2),
+            ..Default::default()
+        }
+    }
+
+    fn age(p: &Program, profile: &StructuralProfile) -> StructuralCheck {
+        structural_checks_at(p, None, profile, today())
+            .into_iter()
+            .find(|c| c.kind == CheckKind::Age)
+            .expect("an age check")
+    }
+
+    /// 울산 "주민등록을 두거나, 관내 기업에 재직중인 청년": a worker next
+    /// door may be one, a job seeker or a worker far away is not shown it.
+    #[test]
+    fn a_worker_route_reaches_commuting_distance_only() {
+        let p = program(
+            &["ulsan"],
+            &[],
+            json!({"area_routes": [{"relation": "worker", "quote": "관내 기업에 재직중인"}]}),
+        );
+        let from = |region, employment| {
+            scope(
+                &p,
+                &StructuralProfile {
+                    region_code: Some(region),
+                    employment_status: employment,
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            from("gyeongnam", Some("employed")),
+            [(CheckKind::Region, Unknown, true)]
+        );
+        assert!(hidden(&from("gyeongnam", Some("unemployed"))));
+        assert!(hidden(&from("gyeongnam", None)));
+        assert!(hidden(&from("seoul", Some("employed"))));
+        assert_eq!(
+            from("ulsan", Some("unemployed")),
+            [(CheckKind::Region, Pass, false)]
+        );
+    }
+
+    /// 사하구 "거주‧활동 청년" for a 사상구 resident, and not for 울산.
+    #[test]
+    fn an_activity_route_stays_in_the_own_sido() {
+        let p = program(
+            &["busan"],
+            &["26380"],
+            json!({"area_routes": [{"relation": "active", "quote": "거주‧활동 청년"}]}),
+        );
+        let from = |region, city| {
+            scope(
+                &p,
+                &StructuralProfile {
+                    region_code: Some(region),
+                    city_code: Some(city),
+                    ..Default::default()
+                },
+            )
+        };
+        assert_eq!(
+            from("busan", "26530"),
+            [
+                (CheckKind::Region, Pass, false),
+                (CheckKind::District, Unknown, true)
+            ]
+        );
+        assert!(hidden(&from("ulsan", "31110")));
+    }
+
+    #[test]
+    fn a_student_route_follows_the_school() {
+        let p = program(
+            &["daejeon"],
+            &[],
+            json!({"area_routes": [{"relation": "student", "quote": "대전광역시 소재 대학"}]}),
+        );
+        let student = |region, school_region| {
+            scope(
+                &p,
+                &StructuralProfile {
+                    region_code: Some(region),
+                    enrollment_status: Some("enrolled"),
+                    school_region,
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(!hidden(&student("jeju", Some("daejeon"))));
+        assert!(hidden(&student("sejong", Some("seoul"))));
+        assert!(!hidden(&student("sejong", None)));
+        assert!(hidden(&student("jeju", None)));
+        let graduate = StructuralProfile {
+            region_code: Some("sejong"),
+            enrollment_status: Some("graduated"),
+            ..Default::default()
+        };
+        assert!(hidden(&scope(&p, &graduate)));
+    }
+
+    /// 고흥 "만 30세 이하" coded up to 20: only where both agree is it decided.
+    #[test]
+    fn a_contradicted_band_decides_only_where_text_and_code_agree() {
+        let mut p = program(
+            &[],
+            &[],
+            json!({"age": {"coded": {"min": null, "max": 20},
+                           "stated": [{"min": null, "max": 30}], "quote": "만 30세 이하"}}),
+        );
+        p.max_age = Some(30);
+        assert_eq!(age(&p, &born(2006)).status, Pass);
+        let between = age(&p, &born(2001));
+        assert_eq!((between.status, between.exception), (Unknown, false));
+        assert_eq!(between.missing_field, None);
+        assert_eq!(age(&p, &born(1995)).status, Fail);
+    }
+
+    /// 고궁 "만24세 이하 및 만65세 이상" coded 24–65: two bands, no column.
+    #[test]
+    fn several_bands_leave_out_the_ages_between_them() {
+        let p = program(
+            &[],
+            &[],
+            json!({"age": {"coded": null, "stated": [{"min": null, "max": 24},
+                           {"min": 65, "max": null}], "quote": "만24세 이하 및 만65세 이상"}}),
+        );
+        for (year, expected) in [(2004, Pass), (1990, Fail), (1950, Pass)] {
+            assert_eq!(age(&p, &born(year)).status, expected, "{year}");
+        }
+    }
+
+    /// 청약통장 19–34 "병역기간 최대 6년 인정".
+    #[test]
+    fn a_service_extension_is_a_check_above_the_limit() {
+        let mut p = program(
+            &[],
+            &[],
+            json!({"service_extension": {"years": 6, "quote": "병역기간 최대 6년 인정"}}),
+        );
+        (p.min_age, p.max_age) = (Some(19), Some(34));
+        let at = |year, military_status| {
+            let c = age(
+                &p,
+                &StructuralProfile {
+                    military_status,
+                    ..born(year)
+                },
+            );
+            (c.status, c.exception)
+        };
+        assert_eq!(at(1992, Some("discharged")), (Pass, false));
+        assert_eq!(at(1990, Some("discharged")), (Unknown, true));
+        assert_eq!(at(1990, None), (Unknown, true));
+        assert_eq!(at(1990, Some("none")), (Fail, false));
+        assert_eq!(at(1986, Some("discharged")), (Unknown, true));
+        assert_eq!(at(1985, Some("discharged")), (Fail, false));
+        // Below the floor service changes nothing.
+        assert_eq!(at(2010, Some("serving")), (Fail, false));
+    }
+
+    #[test]
+    fn a_stated_highest_age_replaces_the_years() {
+        let extension = |max_age| ServiceExtension {
+            years: 6,
+            max_age,
+            quote: String::new(),
+        };
+        assert_eq!(extension(Some(42)).upper(39), 42);
+        assert_eq!(extension(None).upper(39), 45);
+        assert_eq!(extension(Some(30)).upper(39), 39);
+    }
+
+    #[test]
+    fn neighbours_are_mutual() {
+        for (sido, near) in NEIGHBOURS {
+            for other in *near {
+                assert!(neighbours(other).contains(sido), "{sido} {other}");
+            }
+        }
+    }
+}

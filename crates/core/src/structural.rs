@@ -9,10 +9,16 @@
 //!   programme's [`rule_engine::AgeBasis`]: the exact 만 나이 on each
 //!   reference day when the date of birth is known, else the bare birth year,
 //!   whose boundary cohort is `Unknown`, not `Fail`. A birthday inside the
-//!   window is `Unknown` too.
+//!   window is `Unknown` too. A band the notice text contradicts, and an
+//!   upper age it raises for military service, are read from
+//!   [`crate::eligibility_text`] ([`age_status`]).
 //! - Region: no regions = nationwide (no check). `["unknown"]` = the source
 //!   scope is unresolved → `Unknown` with `unresolved_scope`. Otherwise the
-//!   saved region (canonicalised) must be listed.
+//!   saved region (canonicalised) must be listed. A notice that also admits
+//!   people who work, study or are active in the area, or will move there,
+//!   turns the mismatch (here and in the district check) into `Unknown` for
+//!   the users that route is plausible for
+//!   ([`crate::eligibility_text::EligibilityText::admits_from_outside`]).
 //! - Exposure only ([`region_is_exposure`]): the `regions` of some rows say
 //!   where the benefit is used or supplied, not where the applicant must
 //!   live. Their region and district checks still decide who the row is
@@ -38,6 +44,7 @@
 //! unresolved scope (a university-only or region-unresolved offer is not a
 //! nationwide offer). The explanation shows those as `Unknown`, never `Fail`.
 use crate::{
+    eligibility_text::EligibilityText,
     models::{ExclusionReason, Program},
     rule_engine::{self, RuleVerdict},
 };
@@ -68,6 +75,25 @@ pub struct StructuralCheck {
     /// ([`region_is_exposure`]): the programme states no such condition, so
     /// a `Pass` is never counted or stated as a condition met.
     pub exposure_only: bool,
+    /// `Unknown` only because the notice states another way in (military
+    /// service above the age limit, work or study in the area): the plain
+    /// condition fails. Such a row is listed after the user's own rows, as
+    /// one admitted by a review override is.
+    pub exception: bool,
+}
+
+impl StructuralCheck {
+    /// The override target ([`crate::condition_review::overrides`]) whose
+    /// exception wording names this check, when it is an [`Self::exception`].
+    pub fn exception_target(&self) -> Option<&'static str> {
+        match self.kind {
+            _ if !self.exception => None,
+            CheckKind::Age => Some("S-age"),
+            CheckKind::Region => Some("S-region"),
+            CheckKind::District => Some("S-district"),
+            CheckKind::School | CheckKind::Enrollment | CheckKind::Audience => None,
+        }
+    }
 }
 
 /// `normalized_payload.scope_note` of a housing notice whose `regions` are
@@ -109,6 +135,13 @@ pub struct StructuralProfile<'a> {
     /// 시군구 code of the user's residence (`city_code`). A value that is not
     /// a 시군구 code, or lies outside `region_code`'s sido, reads as absent.
     pub city_code: Option<&'a str>,
+    /// `employment_status` as saved: whether the user can hold a workplace
+    /// in another area.
+    pub employment_status: Option<&'a str>,
+    /// `none` | `planned` | `serving` | `discharged`.
+    pub military_status: Option<&'a str>,
+    /// The sido of the catalogue school `university_id` names.
+    pub school_region: Option<&'a str>,
 }
 
 /// Canonical 5-digit 시군구 code: an all-digit value of 5 or 10 characters
@@ -534,7 +567,68 @@ fn check(kind: CheckKind, status: RuleVerdict) -> StructuralCheck {
         missing_field: None,
         unresolved_scope: false,
         exposure_only: false,
+        exception: false,
     }
+}
+
+/// The age verdict of `program`, and whether an `Unknown` is only the
+/// stated military extension. `Pass` and `Fail` need the source's coded band
+/// and the ages its text states to agree; where they differ the notice is
+/// the user's to check.
+fn age_status(
+    program: &Program,
+    text: Option<&EligibilityText>,
+    profile: &StructuralProfile,
+    birth_year: i32,
+    basis: &rule_engine::AgeBasis,
+) -> AgeStatus {
+    let gate = |min, max| rule_engine::age_gate_on(birth_year, profile.birth_date, min, max, basis);
+    let (status, open, upper) = match text.and_then(|t| t.age.as_ref()) {
+        None => {
+            let status = gate(program.min_age, program.max_age);
+            (status, status == RuleVerdict::Unknown, program.max_age)
+        }
+        Some(age) => {
+            let coded = age.coded.map(|band| gate(band.min, band.max));
+            let stated: Vec<RuleVerdict> = age.stated.iter().map(|b| gate(b.min, b.max)).collect();
+            let stated = if stated.contains(&RuleVerdict::Pass) {
+                RuleVerdict::Pass
+            } else if stated.contains(&RuleVerdict::Unknown) {
+                RuleVerdict::Unknown
+            } else {
+                RuleVerdict::Fail
+            };
+            let status = match coded {
+                Some(coded) if coded != stated => RuleVerdict::Unknown,
+                _ => stated,
+            };
+            let open = [coded, Some(stated)].contains(&Some(RuleVerdict::Unknown));
+            (status, open, age.upper())
+        }
+    };
+    let extension = text.and_then(|t| t.service_extension.as_ref());
+    if let (RuleVerdict::Fail, Some(upper), Some(extension)) = (status, upper, extension) {
+        let served = !matches!(profile.military_status, Some("none" | "planned"));
+        if served && gate(Some(upper), Some(extension.upper(upper))) != RuleVerdict::Fail {
+            return AgeStatus {
+                status: RuleVerdict::Unknown,
+                date_open: false,
+                exception: true,
+            };
+        }
+    }
+    AgeStatus {
+        status,
+        date_open: open,
+        exception: false,
+    }
+}
+
+struct AgeStatus {
+    status: RuleVerdict,
+    /// The date of birth could still settle it.
+    date_open: bool,
+    exception: bool,
 }
 
 pub fn enrollment_statuses(program: &Program) -> Option<&Vec<Value>> {
@@ -584,24 +678,30 @@ pub fn structural_checks_at(
 ) -> Vec<StructuralCheck> {
     let mut checks = Vec::new();
     let exposure = region_is_exposure(program);
-    if program.min_age.is_some() || program.max_age.is_some() {
+    let text = EligibilityText::of(program);
+    let text = text.as_ref();
+    if program.min_age.is_some()
+        || program.max_age.is_some()
+        || text.is_some_and(|t| t.age.is_some())
+    {
         let mut c = check(CheckKind::Age, RuleVerdict::Unknown);
         match profile.birth_year {
             None => c.missing_field = Some("birth_year"),
             Some(year) => {
-                c.status = rule_engine::age_gate_on(
-                    year,
-                    profile.birth_date,
-                    program.min_age,
-                    program.max_age,
-                    &rule_engine::AgeBasis::for_program(program, today),
-                );
+                let basis = rule_engine::AgeBasis::for_program(program, today);
+                let age = age_status(program, text, profile, year, &basis);
+                c.status = age.status;
+                c.exception = age.exception;
                 // Only a bare birth year is the user's gap: an inverted band
                 // (L7), or a birthday inside the notice window with the date
                 // of birth given, is Unknown whatever the user enters.
                 let inverted = matches!((program.min_age, program.max_age),
                     (Some(min), Some(max)) if min > max);
-                if c.status == RuleVerdict::Unknown && !inverted && profile.birth_date.is_none() {
+                if c.status == RuleVerdict::Unknown
+                    && age.date_open
+                    && !inverted
+                    && profile.birth_date.is_none()
+                {
                     c.missing_field = Some("birth_year");
                 }
             }
@@ -619,6 +719,7 @@ pub fn structural_checks_at(
                 Some(region) => c.status = verdict(regions.iter().any(|r| r == region)),
             }
         }
+        through_route(&mut c, text, program, profile);
         checks.push(c);
     }
     if program.program_type == "campus_benefit" {
@@ -656,6 +757,7 @@ pub fn structural_checks_at(
     }
     if let (Some(mut c), _) = district_check(program, profile) {
         c.exposure_only = exposure;
+        through_route(&mut c, text, program, profile);
         // Where a benefit is used or supplied is nothing to confirm with
         // the user: only a district that is not theirs is kept (it hides).
         if !exposure || c.status != RuleVerdict::Unknown {
@@ -663,6 +765,23 @@ pub fn structural_checks_at(
         }
     }
     checks
+}
+
+/// A residence mismatch the notice's own text may still admit is `Unknown`,
+/// never hidden and never met.
+fn through_route(
+    c: &mut StructuralCheck,
+    text: Option<&EligibilityText>,
+    program: &Program,
+    profile: &StructuralProfile,
+) {
+    if c.status == RuleVerdict::Fail
+        && !c.exposure_only
+        && text.is_some_and(|t| t.admits_from_outside(program, profile))
+    {
+        c.status = RuleVerdict::Unknown;
+        c.exception = true;
+    }
 }
 
 /// Whether a recommendation list may show the programme at all.
