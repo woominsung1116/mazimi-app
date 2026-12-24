@@ -208,11 +208,30 @@ fn names_missing_area(payload: &Value, missing: &[&str]) -> bool {
     .any(|text| text.contains("수도권") || names.iter().any(|name| text.contains(name)))
 }
 
-/// The place of a 복지로 지자체 record without a 시·군·구 field (`sggNm`): the
-/// one its department names after the sido ("인천광역시 동구 보건소
-/// 건강증진과"). A title that names the sido and not the town ("경상남도
-/// 교육지원바우처") may be the sido's own programme: the district is left to
-/// check.
+/// Words of residence in `town`: "강진군에 주소를 둔", "용산구 거주하는",
+/// "주소지가 고양시인".
+fn residence_in(town: &str) -> Regex {
+    Regex::new(&format!(
+        r"{town}(?:에서?)?\s?(?:[0-9]+\s?(?:년|개월)\s?이상\s?)?(?:계속\s?)?(?:거주|주민등록|주소지?를\s?둔)|(?:주소지?|거주지)가\s?{town}(?:인|민)"
+    ))
+    .expect("a town's name is plain text")
+}
+
+// Something beside the residence: a second route, a place of work or study,
+// another place, a preference, a residence that is still to come. It decides
+// nothing by itself: the district is then left to check.
+re!(
+    BESIDE_RESIDENCE,
+    r"및|또는|혹은|거나|우선|누구나|타\s?(?:구|시|군|지역|지자체)|다른|\s외|이외|전국|사업장|사업체|기업|업체|직장|재직|근무|근로|종사|소재|관내|추가|할인|예정|전입|이주|않|아닌|[가-힣]의\s|[자민인람생]\s*[,·/]|[(※]"
+);
+
+/// The place of a 복지로 지자체 record without a 시·군·구 field (`sggNm`).
+/// Its department names the town that runs it ("인천광역시 동구 보건소
+/// 건강증진과"), which says nothing about who may use it: a museum, a night
+/// clinic and a programme for families moving in serve people from elsewhere.
+/// So the record is no programme of the whole sido, and its district is left
+/// to check. The town is stored only where the title or the digest says that
+/// its residents are meant.
 pub fn welfare_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
     // `Some([])`: read as a programme of the whole sido.
     if scope.districts.as_ref().is_none_or(|d| !d.is_empty()) {
@@ -227,25 +246,18 @@ pub fn welfare_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
     if first != sido || !town.ends_with(['시', '군', '구']) {
         return Vec::new();
     }
-    let mut named = payload.clone();
-    named["sggNm"] = town.into();
-    // A town the current table does not know (인천 동구, split in 2026) leaves
-    // the district to check.
-    let mut place = crate::regions::local_welfare_scope(&named);
-    let title = payload["servNm"].as_str().unwrap_or("");
-    let names_sido = title.contains(sido)
-        || crate::regions::SIDO_PREFIXES.iter().any(|(short, region)| {
-            place.regions.iter().any(|r| r == region) && title.contains(short)
-        });
-    let stem = town.trim_end_matches(['시', '군', '구']);
-    let names_town = title.contains(town) || (stem.chars().count() > 1 && title.contains(stem));
-    if names_sido && !names_town {
-        place.districts = None;
+    scope.districts = None;
+    let text = texts(payload, &["servNm", "servDgst"]).join("\n");
+    if residence_in(town).is_match(&text) && !BESIDE_RESIDENCE.is_match(&text) {
+        let mut named = payload.clone();
+        named["sggNm"] = town.into();
+        // A town the current table does not know (인천 동구, split in 2026)
+        // stays to check.
+        let place = crate::regions::local_welfare_scope(&named);
+        if place.districts.is_some() {
+            *scope = place;
+        }
     }
-    if place.districts.is_none() {
-        place.regions = std::mem::take(&mut scope.regions);
-    }
-    *scope = place;
     vec![Finding::applied(DISTRICT_FROM_DEPARTMENT, "", department)]
 }
 
@@ -823,41 +835,45 @@ mod tests {
         assert_eq!(aged("수당", "연령 기준: 18세 이상", 18).min_age, Some(18));
     }
 
+    /// The town that runs a benefit is no residence duty (농촌유학, a museum,
+    /// a night clinic); residents named in the record are.
     #[test]
-    fn a_towns_department_gives_the_town() {
-        let place = |title: &str, department: &str| {
+    fn a_towns_department_leaves_the_district_to_check() {
+        let place = |title: &str, digest: &str, department: &str| {
             let row = json!({
-                "ctpvNm": "인천광역시", "servNm": title, "bizChrDeptNm": department,
+                "ctpvNm": "경기도", "servNm": title, "servDgst": digest,
+                "bizChrDeptNm": department,
             });
             let mut scope = crate::regions::local_welfare_scope(&row);
             let found = welfare_place(&row, &mut scope);
-            (scope.regions, scope.districts, found.len())
+            assert_eq!(scope.regions, ["gyeonggi"], "{title}");
+            (scope.districts, found.len())
         };
-        let incheon = vec!["incheon".to_owned()];
-        let (regions, districts, found) =
-            place("산후조리비용 지원", "인천광역시 미추홀구 보건소 건강증진과");
-        assert_eq!((regions, found), (incheon.clone(), 1));
-        assert!(districts.unwrap().contains(&"28177".to_owned()));
-        assert!(
-            place("인천 미추홀구 청년 응시료", "인천광역시 미추홀구 경제과")
-                .1
-                .is_some_and(|d| !d.is_empty())
-        );
-        // 동구 is no current district of 인천.
+        let guri = "경기도 구리시 보건소 건강증진과";
+        for (title, digest) in [
+            (
+                "구리시 공공심야어린이병원",
+                "야간·휴일 소아 진료 공백 최소화",
+            ),
+            ("농촌유학 지원", "유학 가구의 정착과 인구 유입"),
+            ("박물관 체험 프로그램", "구리시 거주자는 10% 할인"),
+            ("주차요금 감면", "구리시 거주자 및 재직자"),
+            ("구리시 거주 예정자 지원", ""),
+        ] {
+            assert_eq!(place(title, digest, guri), (None, 1), "{title}");
+        }
         assert_eq!(
-            place("산후조리비용 지원", "인천광역시 동구 보건소"),
-            (incheon.clone(), None, 1)
+            place(
+                "아이돌봄 본인부담금",
+                "구리시에 주소를 둔 가정에 지원",
+                guri
+            ),
+            (Some(vec!["41310".to_owned()]), 1)
         );
-        // The sido's name alone: whose programme it is, is left open.
-        assert_eq!(
-            place("인천형 산후조리비", "인천광역시 미추홀구 보건소"),
-            (incheon.clone(), None, 1)
-        );
-        for department in ["인천광역시 여성가족국", "인천광역시", "동구 보건소"]
-        {
+        for department in ["경기도 여성가족국", "경기도", "구리시 보건소"] {
             assert_eq!(
-                place("지원", department),
-                (incheon.clone(), Some(vec![]), 0),
+                place("지원", "", department),
+                (Some(vec![]), 0),
                 "{department}"
             );
         }
