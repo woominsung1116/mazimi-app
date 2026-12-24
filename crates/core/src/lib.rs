@@ -91,6 +91,7 @@ pub mod models;
 pub mod notice_dates;
 pub mod official_page;
 pub mod privacy_policy;
+pub mod programme_name;
 pub mod rule_engine;
 pub mod scholarship;
 pub mod sensitive_digits;

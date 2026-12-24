@@ -76,6 +76,14 @@ pub struct PageFacts {
     /// an application step.
     #[serde(default)]
     pub apply_links: Vec<(String, String)>,
+    /// The page names the programme the candidate row belongs to
+    /// ([`mazimi_core::programme_name`]); `None` for facts stored before
+    /// this was read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<bool>,
+    /// The visible text of this check, whitespace removed. Never stored.
+    #[serde(skip)]
+    pub text: String,
 }
 
 /// One check of one URL.

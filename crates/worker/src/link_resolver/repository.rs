@@ -805,7 +805,14 @@ pub async fn apply(
             ) => Some((
                 *status as i16,
                 final_url.chars().take(2048).collect::<String>(),
-                page.clone(),
+                page.clone().map(|mut p| {
+                    p.names = Some(mazimi_core::programme_name::page_names_programme(
+                        &row.program_title,
+                        &p.title,
+                        &p.text,
+                    ));
+                    p
+                }),
             )),
             _ => None,
         };

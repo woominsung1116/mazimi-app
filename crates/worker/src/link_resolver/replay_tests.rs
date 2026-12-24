@@ -64,6 +64,7 @@ fn observation(record: &Value) -> Observation {
                         .collect()
                 })
                 .unwrap_or_default(),
+            ..PageFacts::default()
         });
     Observation::Fetched {
         status: record["status"].as_u64().unwrap_or(200) as u16,

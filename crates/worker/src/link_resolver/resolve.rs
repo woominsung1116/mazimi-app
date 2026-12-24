@@ -4,6 +4,7 @@
 use super::candidates::{Origin, ONE_HOP_FIELD};
 use super::classify::{self, Class, Context, Kind, Observation};
 use chrono::{DateTime, Duration, Utc};
+use mazimi_core::programme_name::names_programme;
 
 /// The candidate as the policy sees it.
 #[derive(Debug, Clone, Copy)]
@@ -75,28 +76,6 @@ pub(crate) static GATE_TITLE: std::sync::LazyLock<regex::Regex> = std::sync::Laz
 /// Titles of search and listing pages: a form there searches, it does not apply.
 pub(crate) static SEARCH_TITLE: std::sync::LazyLock<regex::Regex> =
     std::sync::LazyLock::new(|| regex::Regex::new(r"찾기|검색|조회|목록|현황").expect("valid"));
-/// Words every programme title shares; they say nothing about which one.
-const COMMON_TITLE_WORDS: &[&str] = &[
-    "청년",
-    "지원",
-    "사업",
-    "지원사업",
-    "신청",
-    "모집",
-    "운영",
-    "프로그램",
-    "안내",
-    "공고",
-    "대상",
-    "참여자",
-    "및",
-    "등",
-    "위한",
-    "사업안내",
-    "지원금",
-    "서비스",
-];
-
 /// The candidate is where an application happens: an application path,
 /// a form service, or a one-hop application link.
 fn application_context(view: CandidateView<'_>, kind: Option<Kind>) -> bool {
@@ -183,26 +162,6 @@ fn form_signal(page: &classify::PageFacts) -> bool {
         && page.inputs + page.textareas + page.selects >= 4
         && !page.password
         && !SEARCH_TITLE.is_match(&page.title)
-}
-
-/// Distinctive words of a programme title (year, common words and
-/// one-character words removed).
-fn distinctive_words(title: &str) -> Vec<String> {
-    title
-        .split(|c: char| !c.is_alphanumeric())
-        .map(|w| w.trim_end_matches('년').to_string())
-        .filter(|w| w.chars().count() >= 2 && !w.chars().all(|c| c.is_ascii_digit()))
-        .filter(|w| !COMMON_TITLE_WORDS.contains(&w.as_str()))
-        .collect()
-}
-
-/// The target page names the programme: one of its distinctive words
-/// appears in the page title (spaces ignored).
-pub fn names_programme(programme: &str, page_title: &str) -> bool {
-    let title: String = page_title.chars().filter(|c| !c.is_whitespace()).collect();
-    distinctive_words(programme)
-        .iter()
-        .any(|w| title.contains(w.as_str()))
 }
 
 /// How the candidate is shown, from `observation`: the last check that
@@ -600,32 +559,6 @@ mod tests {
         assert_eq!(observe(&s, &Liveness::Pass, t(61 * 24)).status, Status::Ok);
     }
 
-    /// The source wrote http://youth.seoul.go.kr: the https address is ours
-    /// until a check has loaded it.
-    #[test]
-    fn an_https_form_is_shown_only_after_it_answered() {
-        let ctx = Context {
-            shared: false,
-            nav_count: &none,
-        };
-        let url = "https://youth.seoul.go.kr/site/plan";
-        let ours = view(
-            url,
-            "온라인신청사이트URL_https",
-            Origin::PublicSector,
-            false,
-        );
-        assert_eq!(shown(ours, None, &ctx), None);
-        assert_eq!(shown(ours, Some(&Observation::Blocked), &ctx), None);
-        assert_eq!(
-            label(ours, &facts(url, "청년몽땅정보통", 0, 0, false)),
-            NOTICE
-        );
-        // The source's own https address keeps today's rule.
-        let named = view(url, "온라인신청사이트URL", Origin::PublicSector, false);
-        assert!(shown(named, None, &ctx).is_some());
-    }
-
     #[test]
     fn cadence_follows_the_design() {
         let ok = CheckState {
@@ -698,6 +631,32 @@ mod tests {
     const DIRECT: Option<(Kind, Access)> = Some((Kind::Application, Access::Direct));
     const LOGIN: Option<(Kind, Access)> = Some((Kind::Application, Access::LoginRequired));
     const NOTICE: Option<(Kind, Access)> = Some((Kind::Notice, Access::Direct));
+
+    /// The source wrote http://youth.seoul.go.kr: the https address is ours
+    /// until a check has loaded it.
+    #[test]
+    fn an_https_form_is_shown_only_after_it_answered() {
+        let ctx = Context {
+            shared: false,
+            nav_count: &none,
+        };
+        let url = "https://youth.seoul.go.kr/site/plan";
+        let ours = view(
+            url,
+            "온라인신청사이트URL_https",
+            Origin::PublicSector,
+            false,
+        );
+        assert_eq!(shown(ours, None, &ctx), None);
+        assert_eq!(shown(ours, Some(&Observation::Blocked), &ctx), None);
+        assert_eq!(
+            label(ours, &facts(url, "청년몽땅정보통", 0, 0, false)),
+            NOTICE
+        );
+        // The source's own https address keeps today's rule.
+        let named = view(url, "온라인신청사이트URL", Origin::PublicSector, false);
+        assert!(shown(named, None, &ctx).is_some());
+    }
 
     #[test]
     fn free_text_robots_and_unfetched_links_never_claim_an_application() {

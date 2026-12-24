@@ -163,6 +163,27 @@ async fn the_selected_link_replaces_the_official_url_with_a_server_chosen_label(
     let a = candidate(&pool, id, "aplyUrlAddr", app, "application", "direct").await;
     let b = candidate(&pool, id, "refUrlAddr1", notice, "notice", "direct").await;
     select(&pool, id, "selected", Some(a), Some(b)).await;
+    // The page is called the notice only when its content names the programme.
+    for (page, label) in [
+        (json!(null), "기관 사이트에서 찾기"),
+        (json!({"title":"예시군청"}), "기관 사이트에서 찾기"),
+        (json!({"title":"예시군청","names":true}), "공고 안내 보기"),
+        (
+            json!({"title":"링크 선택 검증 공고","names":false}),
+            "기관 사이트에서 찾기",
+        ),
+        (json!({"title":"링크 선택 검증 공고"}), "공고 안내 보기"),
+    ] {
+        sqlx::query("UPDATE program_link_candidates SET page=NULLIF($1,'null'::jsonb) WHERE id=$2")
+            .bind(&page)
+            .bind(b)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let policy = &program(&base, id).await["application_policy"];
+        assert_eq!(policy["notice_destination"]["url"], notice);
+        assert_eq!(policy["notice_destination"]["label"], label, "{page}");
+    }
     let detail = program(&base, id).await;
     let policy = &detail["application_policy"];
     assert_eq!(policy["destination"]["url"], app);

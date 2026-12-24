@@ -168,6 +168,9 @@ pub async fn load(
         Option<String>,
         Option<String>,
         Vec<String>,
+        Option<String>,
+        Option<bool>,
+        String,
     );
     let row: Option<Row> = sqlx::query_as(
         "SELECT s.state, c.url, c.kind, c.access, n.url, n.kind, n.access,
@@ -181,7 +184,8 @@ pub async fn load(
                               AND a.kind='information' AND a.check_status IN ('ok','skipped')
                               AND a.origin<>'rejected' AND NOT a.demoted AND NOT a.free_text
                             ORDER BY (a.check_status='ok') DESC, a.field_rank, a.id)
-                     ELSE ARRAY[]::text[] END
+                     ELSE ARRAY[]::text[] END,
+                n.page->>'title', (n.page->>'names')::boolean, p.title
          FROM program_link_selections s
          JOIN programs p ON p.id=s.program_id
          LEFT JOIN program_link_candidates c ON c.id=s.selected_id AND c.program_id=s.program_id
@@ -211,6 +215,9 @@ pub async fn load(
             source_id,
             check,
             alternatives,
+            page_title,
+            names,
+            title,
         )) => match state.as_str() {
             "none" => LinkState::Resolved {
                 selected: None,
@@ -222,8 +229,13 @@ pub async fn load(
                 selected => {
                     // A reviewed application link stays the action. Repair only
                     // the display notice, including in the agent and checklist.
+                    let named = names.unwrap_or_else(|| {
+                        page_title.is_some_and(|page| {
+                            mazimi_core::programme_name::names_programme(&title, &page)
+                        })
+                    });
                     let notice = best_notice(
-                        link(n_url, n_kind, n_access),
+                        link(n_url, n_kind, n_access).map(|l| as_named(l, named)),
                         &source,
                         source_id.as_deref(),
                         check.as_deref(),
@@ -236,6 +248,15 @@ pub async fn load(
         },
         None => LinkState::Pending,
     })
+}
+
+/// A page is the programme's notice only when its content names the
+/// programme. Any other page is the agency's site, and says so.
+fn as_named(mut link: SelectedLink, named: bool) -> SelectedLink {
+    if link.kind == "notice" && !named {
+        link.kind = "portal".into();
+    }
+    link
 }
 
 /// The address of the application site the source names, when the worker's

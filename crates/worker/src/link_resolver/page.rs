@@ -15,6 +15,10 @@ static NON_FIELD_INPUT: LazyLock<Regex> =
 static LINK: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?is)<a\b[^>]*href=["']([^"'#][^"']*)["'][^>]*>(.*?)</a>"#).expect("valid")
 });
+/// Markup whose content no reader sees.
+static UNSEEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?is)<script\b.*?</script>|<style\b.*?</style>|<!--.*?-->").expect("valid")
+});
 static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^>]+>").expect("valid"));
 static SPACE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("valid"));
 static FORM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<form\b").expect("valid"));
@@ -92,6 +96,11 @@ pub fn analyze(html: &str) -> PageFacts {
         selects: count(&SELECT),
         password: low.contains("type=\"password\"") || low.contains("type='password'"),
         apply_links,
+        names: None,
+        text: unescape(&TAG.replace_all(&UNSEEN.replace_all(html, ""), ""))
+            .chars()
+            .filter(|c| !c.is_whitespace() && !c.is_control())
+            .collect(),
     }
 }
 
@@ -124,6 +133,15 @@ mod tests {
                 ("접수 하기".to_string(), "/apply.do?a=1&b=2".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn the_visible_text_is_read_and_never_stored() {
+        let facts = analyze(
+            "<style>.월세{}</style><body>청년 <b>월세</b>\n지원<script>var a='숨김'</script></body>",
+        );
+        assert_eq!(facts.text, "청년월세지원");
+        assert!(!serde_json::to_string(&facts).unwrap().contains("월세"));
     }
 
     #[test]
