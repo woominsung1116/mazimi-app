@@ -6065,7 +6065,7 @@ pub(crate) async fn sync_side_detail(
     }
     // Not while an intake refresh holds what it read: its write would undo
     // the mark below.
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::intake::begin(pool, crate::intake::LOCK_WAIT).await?;
     sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtext('program_intakes'))")
         .execute(&mut *tx)
         .await?;
