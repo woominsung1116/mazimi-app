@@ -63,3 +63,21 @@ test("home invites a member without conditions to enter them, and never blames c
   const invite = home.indexOf("!!user && !profile && activeCategory !== CAMPUS_TAB ? <ConditionsState "), empty = home.indexOf("이 조건에 맞는 혜택이 아직 없어요");
   assert.ok(invite > 0 && invite < empty, "decided before the empty list");
 });
+
+test("the count of other conditions is never shown as the count of these (M9)", async () => {
+  const items = new Map();
+  const { countFor, readCandidateCount, saveCandidateCount } = load("lib/candidateCount.ts", { "@react-native-async-storage/async-storage": { __esModule: true, default: { getItem: async k => items.get(k) ?? null, setItem: async (k, v) => { items.set(k, v); } } } });
+  await saveCandidateCount("u", 475, 12);
+  const stored = await readCandidateCount("u");
+  assert.equal(countFor(stored, null), 475, "a start: the last count until the profile is read");
+  assert.equal(countFor(stored, 12), 475, "the same saved conditions");
+  assert.equal(countFor(stored, 13), null, "changed conditions: 찾는 중이에요");
+  items.set([...items.keys()][0], "475");
+  const old = await readCandidateCount("u");
+  assert.equal(countFor(old, null), 475);
+  assert.equal(countFor(old, 13), null, "a count from an older build is not known to fit");
+});
+
+test("a save returns when the server has saved, not when the recommendations are ready (M9)", () => {
+  assert.doesNotMatch(read("lib/conditions.ts"), /await invalidateAfterWrite/);
+});

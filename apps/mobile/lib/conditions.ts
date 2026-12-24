@@ -82,8 +82,9 @@ export async function saveConditions(client: QueryClient, userId: string | undef
       ...(ANY_OPTIONAL_QUESTION_ENABLED && draft.optional && askedAnswers(draft.replaceOptional ? draft.optional : optionalAnswersForSave(previous, draft.optional))),
     });
     client.setQueryData(["profile", "me", userId], result);
-    // The save waits for the profile and 추천 only; the lists refresh behind it.
-    await invalidateAfterWrite(client, 'profile_patch', { userId, programId: null }, key => key[0] === 'profile' || key[0] === 'recommend');
+    // The answer above is the saved profile, so the save is done: 추천 and the lists are worked out behind it
+    // (seconds on a busy server), and every screen shows them as loading for the new conditions.
+    void invalidateAfterWrite(client, 'profile_patch', { userId, programId: null });
   }
   // 저장하는 사이 로그아웃되면 회원 정보를 기기에 남기지 않는다
   if (userId && useAuthStore.getState().user?.id !== userId) return true;

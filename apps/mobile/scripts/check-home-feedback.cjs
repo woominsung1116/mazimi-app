@@ -410,8 +410,8 @@ test("manage, vault and assistant buttons use the shared pressed-state Tappable 
   for (const file of ["app/(tabs)/manage.tsx", "app/assistant.tsx", "app/document-vault.tsx"]) assert.doesNotMatch(read(file), /TouchableOpacity/, `${file}: no bare TouchableOpacity`);
   assert.doesNotMatch(read("app/(tabs)/manage.tsx"), /<Pressable/);
   assert.doesNotMatch(read("app/assistant.tsx"), /<Pressable/);
-  // The vault keeps Pressable only for the sheet's backdrop and its tap-swallowing body.
-  assert.equal((read("app/document-vault.tsx").match(/<Pressable/g) ?? []).length, 2);
+  // The vault keeps Pressable only for the sheet's backdrop.
+  assert.equal((read("app/document-vault.tsx").match(/<Pressable/g) ?? []).length, 1);
 });
 
 test("비서: no tab of its own (tab bar 121:3977 has four); it opens from a home banner slide, guests see it with one nudge (item 3)", () => {

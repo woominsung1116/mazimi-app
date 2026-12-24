@@ -31,7 +31,7 @@ import { FSS_FINLIFE_URL, openOfficialInfo } from "@/lib/externalInfo";
 import { notify } from "@/lib/notify";
 import { largestStatedAmount } from "@/lib/displayCopy";
 import { noteDetailEntry } from "@/lib/analytics";
-import { readCandidateCount, saveCandidateCount } from "@/lib/candidateCount";
+import { countFor, readCandidateCount, saveCandidateCount, type StoredCount } from "@/lib/candidateCount";
 import { HomeBenefitListSkeleton, HomeTileRowSkeleton } from "@/components/Skeleton";
 
 /** Application states still in progress (이어 신청 팝업 174:896). */
@@ -100,12 +100,13 @@ export default function HomeScreen() {
   const cardsQuery = activeCategory === CAMPUS_TAB ? campus : showRecommended ? recommend : browse;
   const cardsFailed = cardsQuery.isError;
   const candidateCount = recommend.isError ? undefined : recommend.data?.total_available;
-  // The member's last count on this device, shown while the count is read again (none yet: 찾는 중이에요, same line height).
+  // The member's last count on this device, shown while the count is read again (none yet, or changed conditions: 찾는 중이에요, same line height).
+  const profileVersion = profileStatus.version;
   const userId = user?.id;
-  const [lastCount, setLastCount] = useState<{ userId: string; count: number | null }>();
+  const [lastCount, setLastCount] = useState<{ userId: string; count: StoredCount | null }>();
   useEffect(() => { if (!userId) { setLastCount(undefined); return; } let live = true; void readCandidateCount(userId).then(count => { if (live) setLastCount({ userId, count }); }); return () => { live = false; }; }, [userId]);
-  useEffect(() => { if (userId && candidateCount != null) void saveCandidateCount(userId, candidateCount); }, [userId, candidateCount]);
-  const storedCount = lastCount && lastCount.userId === userId ? lastCount.count : null;
+  useEffect(() => { if (userId && candidateCount != null) void saveCandidateCount(userId, candidateCount, profileVersion); }, [userId, candidateCount, profileVersion]);
+  const storedCount = lastCount && lastCount.userId === userId ? countFor(lastCount.count, profileVersion) : null;
   const countPending = candidateCount == null && (recommend.isFetching || restoring || (!!user && profileStatus.state === "loading"));
   const heroCount = candidateCount != null ? `${candidateCount.toLocaleString()}건` : !countPending ? "어떤 혜택이 있을까요?" : storedCount != null ? `${storedCount.toLocaleString()}건` : "찾는 중이에요";
   // 34065:6176 "지원금 최대": only from an amount a 조건 확인됨 candidate states; otherwise the hero keeps the count.

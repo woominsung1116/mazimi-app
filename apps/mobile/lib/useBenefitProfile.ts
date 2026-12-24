@@ -43,9 +43,9 @@ export function profileStateOf(query: { isSuccess: boolean; isError: boolean; er
   return "loading";
 }
 
-/** This member's saved-profile state, and a refetch for the "try again" path. */
-export function useProfileStatus(): { state: ProfileState; retry: () => void } {
+/** This member's saved-profile state, its version (null until read), and a refetch for the "try again" path. */
+export function useProfileStatus(): { state: ProfileState; version: number | null; retry: () => void } {
   const user = useAuthStore(s => s.user);
   const query = useQuery({ queryKey: ["profile", "me", user?.id], queryFn: api.getProfile, enabled: !!user });
-  return { state: user ? profileStateOf(query) : "loading", retry: () => { void query.refetch(); } };
+  return { state: user ? profileStateOf(query) : "loading", version: (user && query.data?.profile?.profile_version) ?? null, retry: () => { void query.refetch(); } };
 }

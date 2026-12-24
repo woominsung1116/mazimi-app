@@ -260,6 +260,7 @@ function renderNicknameStep(nickname) {
     "@/lib/api": { api: {}, ApiRequestError: class extends Error {} },
     "@/lib/conditions": { NICKNAME_MAX: 30, validNickname: value => value.trim().length > 0 && value.trim().length <= 30 },
     "@/lib/optionalAnswers": { savedOptionalAnswers: () => ({}) },
+    "@/lib/useBenefitProfile": { PROFILE_LOAD_ERROR: "" },
   });
   const Onboarding = load("app/onboarding/index.tsx").default;
   return { frame: Onboarding(), pushes };
@@ -284,7 +285,8 @@ test("the nickname step blocks 다음 while empty and explains why", () => {
 test("OnboardingFrame: a disabled 다음 calls onBlocked, never next", () => {
   const element = (type, props) => ({ type, props });
   const load = loader({
-    react: { default: {}, __esModule: true, useEffect() {} },
+    react: { default: {}, __esModule: true, useEffect() {}, useState: init => [init(), () => {}] },
+    "@/lib/stepLock": { createStepLock: () => () => true },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "Fragment" },
     "react-native": { ActivityIndicator: "ActivityIndicator", KeyboardAvoidingView: "KAV", Platform: { OS: "ios" }, Pressable: "Pressable", ScrollView: "ScrollView", StyleSheet: { create: x => x }, View: "View" },
     "expo-router": { useRouter: () => ({ replace() {}, canGoBack: () => true, back() {} }) },
