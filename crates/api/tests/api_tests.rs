@@ -2254,6 +2254,46 @@ async fn get_alert_preference_reflects_subscription_state() {
             assert_eq!(resp.status(), status, "{end} {enabled}");
         }
     }
+
+    // `alerts_on`: something is on and still ahead, for a phone that cannot
+    // receive it. A closed programme's alert is over, and can be turned off.
+    let alerts_on = || async {
+        let body: Value = client
+            .get(format!("{base}/api/v1/alerts/notification-preferences"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        body["alerts_on"].as_bool().unwrap()
+    };
+    let set = |enabled: bool| {
+        let request = client
+            .post(format!("{base}/api/v1/alerts/preferences"))
+            .bearer_auth(&token)
+            .json(&json!({ "program_id": program_id, "enabled": enabled }));
+        async move { request.send().await.unwrap().status() }
+    };
+    assert!(!alerts_on().await);
+    sqlx::query(
+        "UPDATE programs SET application_end_at = now() + interval '20 days' WHERE id = $1",
+    )
+    .bind(program_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(set(true).await, 200);
+    assert!(alerts_on().await);
+    sqlx::query("UPDATE programs SET application_end_at = now() - interval '1 day', is_active = false, program_status = 'closed' WHERE id = $1")
+        .bind(program_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!alerts_on().await);
+    assert_eq!(set(true).await, 404);
+    assert_eq!(set(false).await, 200);
     sqlx::query("DELETE FROM programs WHERE id = $1")
         .bind(program_id)
         .execute(&pool)
@@ -3125,6 +3165,84 @@ async fn register_push_token_moves_another_accounts_token_only_when_stale() {
     age(pool.clone(), push_token.clone(), 31).await;
     assert_eq!(register(other.clone()).await, 200);
     assert_eq!(holder(pool.clone(), push_token.clone()).await, other_id);
+}
+
+/// A sign-out that never reached the server leaves the phone registered to the
+/// old account. The next account proves it holds the same phone with the
+/// device secret; whoever only knows the token stays refused.
+#[tokio::test]
+async fn a_phone_serves_its_next_account_after_an_unfinished_sign_out() {
+    let base = start_test_server().await;
+    let client = Client::new();
+    let (old_id, old, _) = create_test_user(&base).await;
+    let (new_id, new, _) = create_test_user(&base).await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let phone = format!("ExponentPushToken[switch-{}]", Uuid::new_v4().simple());
+    let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let wrong = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let register = |bearer: &str, secret: Option<&str>| {
+        let mut body = json!({ "token": phone, "platform": "ios" });
+        if let Some(secret) = secret {
+            body["device_secret"] = json!(secret);
+        }
+        let request = client
+            .post(format!("{base}/api/v1/push/register"))
+            .bearer_auth(bearer)
+            .json(&body);
+        async move { request.send().await.unwrap().status() }
+    };
+    let release = |user: Uuid, secret: &str| {
+        let request = client
+            .post(format!("{base}/api/v1/push/release"))
+            .json(&json!({ "token": phone, "device_secret": secret, "user_id": user }));
+        async move { request.send().await.unwrap().status() }
+    };
+    let holder = || async {
+        sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM push_tokens WHERE token = $1")
+            .bind(&phone)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+    };
+
+    // A row of an app that sent no secret has no proof to compare with.
+    assert_eq!(register(&old, None).await, 200);
+    assert_eq!(register(&new, Some(&secret)).await, 409);
+    assert_eq!(holder().await, Some(old_id));
+
+    // The updated app adds its secret; the older one never removes it.
+    assert_eq!(register(&old, Some(&secret)).await, 200);
+    assert_eq!(register(&old, None).await, 200);
+    assert_eq!(register(&new, None).await, 409, "the token alone");
+    assert_eq!(register(&new, Some(&wrong)).await, 409, "another phone");
+    assert_eq!(register(&new, Some("short")).await, 400);
+    assert_eq!(holder().await, Some(old_id));
+    assert_eq!(register(&new, Some(&secret)).await, 200, "the same phone");
+    assert_eq!(holder().await, Some(new_id));
+
+    // The old account's late release leaves the new registration alone.
+    assert_eq!(release(old_id, &secret).await, 200);
+    assert_eq!(release(new_id, &wrong).await, 200);
+    assert_eq!(holder().await, Some(new_id));
+    assert_eq!(release(new_id, &secret).await, 200);
+    assert_eq!(holder().await, None, "released without a session");
+
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM push_tokens WHERE device_secret_hash = $1")
+            .bind(&secret)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 0, "never stored as sent");
+    sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+        .bind(vec![old_id, new_id])
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

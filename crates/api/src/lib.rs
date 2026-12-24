@@ -459,6 +459,12 @@ fn build_app_with_options(
     let auth_routes = Router::new()
         .route("/api/v1/auth/refresh", post(routes::auth::refresh))
         .route("/api/v1/auth/logout", post(routes::auth::logout))
+        // After a sign-out the server never saw: no session is left, so it is
+        // limited like the calls that end one.
+        .route(
+            "/api/v1/push/release",
+            post(routes::push::release_push_token),
+        )
         .layer(GovernorLayer::new(Arc::clone(&auth_governor_conf)));
 
     // ── Publisher opt-out: unauthenticated, so its own bucket (burst 5, then
