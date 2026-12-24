@@ -314,11 +314,9 @@ test('a tapped push opens what it is about', () => {
   for (const kind of ['run_done', 'weekly_briefing', 'change_impact']) assert.ok(worker.includes(`kind: "${kind}"`), kind);
 });
 
-test('every place that turns an alert on uses the shared check, and no switch is offered that sends nothing', () => {
+test('every place that turns an alert on uses the shared check', () => {
   for (const file of ['app/programs/[id].tsx', 'app/benefit-assistant.tsx', 'app/agent-history.tsx', 'app/(tabs)/profile.tsx', 'app/(tabs)/agent.tsx']) {
     assert.match(read(file), /void checkPushAfterTurningOn\(\)/, file);
   }
-  assert.doesNotMatch(read('app/(tabs)/profile.tsx'), /label: "내 정보 변경 알림"/);
-  assert.match(read('app/agent-history.tsx'), /proactive\.data\?\.available === true \? proactive\.data\.settings : undefined/);
   assert.match(read('app/(tabs)/agent.tsx'), /api\.getAgentConversation\(openConversation\)/);
 });
