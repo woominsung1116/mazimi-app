@@ -835,6 +835,8 @@ export interface ProgramCorrection {
   /** What the source says since `source_changed_at`; that date is null while nothing changed. */
   source_now: unknown;
   source_changed_at: string | null;
+  /** The source's other values no longer fit it: the source's value applies until an operator decides. */
+  set_aside: boolean;
   corrected_by: string | null;
   corrected_at: string;
   note: string | null;

@@ -305,7 +305,7 @@ try {
     id: PROGRAM, program_type: "policy", title: "처음 제목", summary: null, provider_name: null,
     official_url: "http://www.gov.kr/old", program_status: "active", application_start_at: null,
     application_end_at: "2026-12-31T14:59:59Z", benefit_amount_monthly: 200000, benefit_amount_semester: null,
-    benefit_amount_once: null, min_age: 19, max_age: 34, regions: ["busan", "unknown"], deadline_at: null,
+    benefit_amount_once: null, min_age: 19, max_age: 34, regions: ["busan"], deadline_at: null,
     is_active: false, retired_at: "2026-12-20T00:00:00.123456Z", retirement_reason: "duplicate",
     corrections: [], changes: [], created_at: "2026-12-01T00:00:00Z", updated_at: "2026-12-01T00:00:00Z",
   };
@@ -333,18 +333,18 @@ try {
   const region = name => page.getByRole("group", { name: "지역" }).getByRole("button", { name, exact: true });
   await region("부산").waitFor();
   assert.equal(await region("부산").getAttribute("aria-pressed"), "true", "the stored region is on");
-  assert.equal(await region("확인 필요").getAttribute("aria-pressed"), "true");
   assert.equal(await region("서울").getAttribute("aria-pressed"), "false");
   const saveButton = page.getByRole("button", { name: "저장", exact: true });
   await saveButton.click(); await page.getByText("바뀐 내용이 없어요.").waitFor();
   assert.equal(puts.length, 0);
-  await region("부산").click(); await region("확인 필요").click();
+  await region("부산").click();
+  assert.equal(await region("확인 필요").getAttribute("aria-pressed"), "true", "without a region it is not known, not nationwide");
   await page.getByLabel("최대 나이").fill(""); await page.getByLabel("신청 종료일").fill("");
   await page.getByLabel("월 지원금").fill(""); await page.getByLabel("수정 이유").fill("공고 확인");
   await saveButton.click(); await page.getByText("저장했어요.").waitFor();
   assert.deepEqual(puts.pop(), {
-    seen: { benefit_amount_monthly: 200000, max_age: 34, application_end_at: "2026-12-31T14:59:59Z", regions: ["busan", "unknown"] },
-    note: "공고 확인", fields: { benefit_amount_monthly: null, max_age: null, application_end_at: null, regions: null },
+    seen: { benefit_amount_monthly: 200000, max_age: 34, application_end_at: "2026-12-31T14:59:59Z", regions: ["busan"] },
+    note: "공고 확인", fields: { benefit_amount_monthly: null, max_age: null, application_end_at: null, regions: ["unknown"] },
   });
   assert.equal(await region("부산").getAttribute("aria-pressed"), "false", "a removed region stays removed");
   await page.getByLabel("제목").fill("내 제목");
@@ -373,6 +373,11 @@ try {
   await page.getByRole("button", { name: "원본 값 쓰기" }).click(); await page.getByText("원본 값으로 바꿨어요.").waitFor();
   assert.deepEqual(posts.at(-1), ["/corrections/max_age", { action: "use_source", source_value: 45 }]);
   assert.equal(await page.getByLabel("최대 나이").inputValue(), "45");
+  row = { ...row, corrections: [{ ...row.corrections[0], field: "application_end_at", value: "2026-12-31T14:59:59Z", source_value: "2026-12-19T14:59:59Z", source_now: "2027-12-19T14:59:59Z", source_changed_at: "2026-12-24T00:00:00Z", set_aside: true, corrected_by: "operator", corrected_at: "2026-12-23T00:00:00Z", note: null }] };
+  await page.reload();
+  await page.getByText(/원본이 바뀌어 맞지 않아요. 지금은 원본 값을 써요./).waitFor();
+  await page.getByRole("button", { name: "수정한 값 쓰기" }).click(); await page.getByText("수정한 값을 써요.", { exact: true }).waitFor();
+  assert.deepEqual(posts.at(-1), ["/corrections/application_end_at", { action: "keep", source_value: "2027-12-19T14:59:59Z" }]);
   results.push("The edit form shows and removes stored regions, empties fields, names conflicts and refusals, and settles a correction.");
   // Registering sends what was filled in; the server's reason shows at its field.
   const created = [];

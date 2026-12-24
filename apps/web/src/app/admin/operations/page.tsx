@@ -35,6 +35,8 @@ const issueLabel: Record<string, string> = {
   missing_brand_link: "기업 연결 없음",
   missing_source_monitor: "출처 확인 없음",
   corrected_field_changed: "수정한 값의 원본이 바뀜",
+  corrected_window_ended: "수정한 신청 기간이 끝남, 다음 회차 있음",
+  corrected_row_merged: "수정한 혜택이 중복으로 숨겨짐",
 };
 
 function errorMessage(error: unknown): string {

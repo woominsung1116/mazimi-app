@@ -106,7 +106,7 @@ export default function EditProgramPage() {
 
   const settle = (field: string, action: "keep" | "use_source", sourceValue: unknown) => void run(async () => {
     adopt(await adminApi.settleCorrection(id, field, action, sourceValue));
-    return action === "keep" ? "수정한 값을 유지해요." : "원본 값으로 바꿨어요.";
+    return action === "keep" ? "수정한 값을 써요." : "원본 값으로 바꿨어요.";
   }, () => adminApi.getProgram(id).then(adopt, () => {}));
 
   return (

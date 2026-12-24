@@ -26,6 +26,7 @@ const FIELD_NAMES: Record<string, string> = {
 const NUMBERS = ["benefit_amount_monthly", "benefit_amount_semester", "benefit_amount_once", "min_age", "max_age"];
 const DATES = ["deadline_at", "application_start_at", "application_end_at"];
 const TEXTS = ["program_type", "title", "summary", "provider_name", "official_url"];
+const UNKNOWN = ["unknown"];
 const SIDO = Object.entries(DISTRICT_REGION_LABELS);
 
 export const fieldName = (field: string) => FIELD_NAMES[field] ?? field;
@@ -47,7 +48,7 @@ export function valueText(field: string, value: unknown): string {
 const regionText = (region: unknown) =>
   region === "unknown" ? "확인 필요" : regionLabel(String(region)) || String(region);
 
-/** What the inputs hold: "" is an empty field, `regions` null is "not known" and [] is nationwide. */
+/** What the inputs hold: "" is an empty field, `regions` null is not stated, ["unknown"] not known and [] nationwide. */
 export interface FormState {
   text: Record<string, string>;
   regions: string[] | null;
@@ -140,8 +141,9 @@ export default function ProgramFields({ form, onChange, invalid }: {
       ? regions.filter(r => r !== region)
       // A chosen region answers "unknown" and narrows nationwide.
       : [...(nationwide ? [] : (regions ?? []).filter(r => r !== "unknown")), region].sort();
-    // Removing the last one leaves the region unknown, not nationwide.
-    setRegions(next.length ? next : null);
+    // Removing the last one leaves the region unknown: without any the
+    // benefit would show everywhere.
+    setRegions(next.length ? next : UNKNOWN);
   };
 
   return (
@@ -167,7 +169,7 @@ export default function ProgramFields({ form, onChange, invalid }: {
       <fieldset>
         <legend className="block text-sm font-medium text-gray-700 mb-2">지역</legend>
         <div className="flex flex-wrap gap-2">
-          <button type="button" aria-pressed={nationwide} onClick={() => setRegions(nationwide ? null : [])} className={chip(nationwide)}>전국</button>
+          <button type="button" aria-pressed={nationwide} onClick={() => setRegions(nationwide ? UNKNOWN : [])} className={chip(nationwide)}>전국</button>
           {SIDO.map(([code, name]) => {
             const on = !nationwide && !!regions?.includes(code);
             return <button type="button" key={code} aria-pressed={on} onClick={() => toggle(code)} className={chip(on)}>{name}</button>;
