@@ -13,7 +13,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::routes::programs::{plain, search_patterns, search_text, searched_sql};
+use crate::routes::programs::{plain, search_patterns, search_sql, search_text};
 
 /// A 시·도 or 시·군·구 the search names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -288,26 +288,22 @@ const SCAN_WAIT: Duration = Duration::from_secs(2);
 /// The search with the one word the catalogue does not have replaced by the
 /// nearest one its titles do. `None` when it has all of them, lacks more than
 /// one (that is another subject, not a slip), nothing is near or
-/// [`SCAN_WAIT`] is over. Two scans of the catalogue at most, whatever the number of words.
+/// [`SCAN_WAIT`] is over. One scan of the stored texts for each word, then one
+/// of the titles.
 pub(crate) async fn corrected(pool: &PgPool, search: &Search) -> sqlx::Result<Option<Search>> {
-    let Ok(Ok(_scan)) = tokio::time::timeout(SCAN_WAIT, SCANS.acquire()).await else {
+    let Ok(Ok(scan)) = tokio::time::timeout(SCAN_WAIT, SCANS.acquire()).await else {
         return Ok(None);
     };
     let words: Vec<&str> = search.text.split(' ').collect();
     let columns: Vec<String> = (1..=words.len())
         .map(|n| {
             format!(
-                "COALESCE(bool_or(row.text LIKE ALL(${n}::text[])), false)",
-                n = n
+                "EXISTS (SELECT 1 FROM catalogue_programs programs WHERE {})",
+                search_sql(&format!("${n}"), "programs.")
             )
         })
         .collect();
-    // OFFSET 0 keeps the text of a row computed once for all the words.
-    let known = format!(
-        "SELECT ARRAY[{}] FROM (SELECT {} AS text FROM catalogue_programs programs OFFSET 0) row",
-        columns.join(", "),
-        searched_sql("programs.")
-    );
+    let known = format!("SELECT ARRAY[{}]", columns.join(", "));
     let mut query = sqlx::query_scalar::<_, Vec<bool>>(&known);
     for word in &words {
         query = query.bind(search_patterns(word));
@@ -332,6 +328,7 @@ pub(crate) async fn corrected(pool: &PgPool, search: &Search) -> sqlx::Result<Op
     .bind(half(tail))
     .fetch_all(pool)
     .await?;
+    drop(scan);
     let Some(meant) = nearest(&slip, &titles) else {
         return Ok(None);
     };
@@ -458,13 +455,16 @@ fn nearest(word: &[char], titles: &[String]) -> Option<String> {
                     continue;
                 }
                 let other = jamo(window);
-                let far = distance(&wanted, &other);
                 let slip = n > 3
                     || (other.len() == wanted.len()
                         && wanted.iter().zip(&other).all(|(a, b)| {
                             a == b || alike(*a, *b) || (n == 3 && neighbours(*a, *b))
                         }));
-                let far = if slip { far } else { usize::MAX };
+                let far = if slip {
+                    distance(&wanted, &other)
+                } else {
+                    usize::MAX
+                };
                 seen.insert(window.to_vec(), (far, 1));
             }
         }

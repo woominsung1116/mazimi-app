@@ -123,10 +123,32 @@ pub async fn repair_indexes(pool: &PgPool) -> Result<Vec<&'static str>> {
     Ok(rebuilt)
 }
 
+/// Add the search text (migration 20261225000001) of programmes that have
+/// none: triggers write it, and a restore loads its data with triggers off.
+async fn fill_search_text(pool: &PgPool) -> Result<u64> {
+    Ok(sqlx::query(
+        "INSERT INTO program_search_text (program_id, body, title_text, title_names)
+         SELECT p.id, t.* FROM programs p, program_search_texts(p.title, p.provider_name, p.summary) t
+         WHERE NOT EXISTS (SELECT 1 FROM program_search_text t WHERE t.program_id = p.id)
+         ON CONFLICT (program_id) DO NOTHING",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
 /// The scheduled run: repair the filter indexes if needed, then 20 batches
 /// (10,000 rows) or 60 s. A failure is logged and the next tick retries;
 /// stored categories stay.
 pub async fn refresh_scheduled(pool: &PgPool) -> Option<Refresh> {
+    match fill_search_text(pool).await {
+        Ok(0) => {}
+        Ok(rows) => tracing::warn!(rows, "programmes had no search text"),
+        Err(error) => tracing::error!(
+            error = %crate::error_safety::persisted_error(&error),
+            "filling the search text failed"
+        ),
+    }
     if let Err(error) = repair_indexes(pool).await {
         tracing::error!(
             error = %crate::error_safety::persisted_error(&error),
@@ -332,6 +354,46 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(read().await.1.as_deref(), Some("living"));
+        sqlx::query("DELETE FROM programs WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    /// A restore loads programmes with triggers off (scripts/restore-reset.sql).
+    #[tokio::test]
+    async fn a_programme_without_search_text_gets_it() {
+        let pool = pool().await;
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO programs (title, source_type, source_id, program_type, program_status, is_active)
+             VALUES ('K-패스(교통비)', 'gov_benefits', gen_random_uuid()::text, 'policy', 'active', false) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let take = "DELETE FROM program_search_text WHERE program_id = $1 RETURNING body, title_text, title_names";
+        let written: (String, String, Vec<String>) = sqlx::query_as(take)
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let title = "k-패스(교통비)\nk패스교통비\u{1}k패스교통비";
+        assert_eq!(
+            written,
+            (
+                title.into(),
+                title.into(),
+                vec!["k패스교통비".into(), "k패스".into()]
+            )
+        );
+        assert!(fill_search_text(&pool).await.unwrap() >= 1);
+        let filled: (String, String, Vec<String>) = sqlx::query_as(take)
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(filled, written);
         sqlx::query("DELETE FROM programs WHERE id = $1")
             .bind(id)
             .execute(&pool)

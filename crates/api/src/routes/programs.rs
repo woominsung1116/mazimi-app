@@ -622,13 +622,8 @@ const MARKS: &str = "-·ㆍ・‧,.:/~&()[]（）［］<>「」『』";
 /// Between the text of a row and its title without spaces.
 const UNSPACED: char = '\u{1}';
 
-/// `text` in lower case without [`MARKS`]; `blank`: without spaces too.
-fn plain_sql(text: &str, blank: bool) -> String {
-    let space = if blank { " " } else { "" };
-    format!("lower(translate({text}, '{MARKS}{space}', ''))")
-}
-
-/// [`plain_sql`] of a query, without spaces.
+/// `text` in lower case without [`MARKS`] and spaces, as the migration's
+/// `program_search_texts` writes a title.
 pub(crate) fn plain(text: &str) -> String {
     text.to_lowercase()
         .chars()
@@ -636,8 +631,8 @@ pub(crate) fn plain(text: &str) -> String {
         .collect()
 }
 
-/// The terms of a [`search_text`] as `LIKE` patterns over [`read_sql`]
-/// (`%`, `_` and `\` are literal). A term of four characters
+/// The terms of a [`search_text`] as `LIKE` patterns over the texts of
+/// `program_search_text` (`%`, `_` and `\` are literal). A term of four characters
 /// or more may run over a space ("월세지원" finds "월세 지원"); a shorter one
 /// must not: "부산대" is not "부산 대중교통".
 pub(crate) fn search_patterns(text: &str) -> Vec<String> {
@@ -661,33 +656,17 @@ pub(crate) fn search_patterns(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// What [`search_patterns`] are matched against: the text `sql` as written,
-/// then the title of the row `alias` without marks and without spaces.
-fn read_sql(sql: &str, alias: &str) -> String {
-    let title = format!("{alias}title");
-    format!(
-        "(lower({sql}) || chr(10) || {} || chr({}) || {})",
-        plain_sql(&title, false),
-        UNSPACED as u32,
-        plain_sql(&title, true)
-    )
-}
-
-/// What a search reads of the row `alias`: title, provider and summary.
-pub(crate) fn searched_sql(alias: &str) -> String {
-    read_sql(
-        &format!("concat_ws(chr(10), {alias}title, {alias}provider_name, {alias}summary)"),
-        alias,
-    )
-}
-
 /// SQL predicate of the catalogue search (audit H2): every pattern of the
 /// `text[]` bound at `param` ([`search_patterns`]) occurs somewhere in the
 /// title, provider name or summary of the row `alias` (a substring, so
 /// "월세" finds "청년월세 특별지원"). The one search the catalogue list, its
-/// chip counts and the campus tab apply. Binds nothing.
+/// chip counts and the campus tab apply. Reads the stored text of the row
+/// (`program_search_text`, kept by triggers). Binds nothing.
 pub(crate) fn search_sql(param: &str, alias: &str) -> String {
-    format!("{} LIKE ALL({param}::text[])", searched_sql(alias))
+    format!(
+        "{alias}id IN (SELECT words.program_id FROM program_search_text words \
+          WHERE words.body LIKE ALL({param}::text[]))"
+    )
 }
 
 /// The open state of the row `programs`, the one place the lists read it
@@ -714,7 +693,8 @@ struct Ranking<'a> {
     unresolved_last: bool,
 }
 
-/// The order of a search whose patterns are bound at `$1`: closed rows after
+/// The order of a search whose patterns are bound at `$1`, over the row and
+/// its `program_search_text` as `texts`: closed rows after
 /// all others, however well they match; under a region filter the rows whose
 /// region is open after those of it; rows of a named
 /// 시·군·구; how well the row matches (its whole title or a stored alias,
@@ -722,14 +702,8 @@ struct Ranking<'a> {
 /// after the others; the named 시·도 before the country; open intakes first;
 /// then the more useful row.
 fn search_order(ranking: &Ranking) -> String {
-    let title = read_sql("programs.title", "programs.");
-    let asked = format!("ANY(${}::text[])", ranking.asked);
-    let whole = format!(
-        // "국가장학금(Ⅰ, Ⅱ유형)" is called 국가장학금.
-        "({full} = {asked} OR {head} = {asked})",
-        full = plain_sql("programs.title", true),
-        head = plain_sql("split_part(programs.title, '(', 1)", true),
-    );
+    // "국가장학금(Ⅰ, Ⅱ유형)" is called 국가장학금.
+    let whole = format!("(texts.title_names && ${}::text[])", ranking.asked);
     let named = ranking.named.map_or(String::new(), |p| {
         format!("WHEN programs.id = ANY(${p}) THEN 0 ")
     });
@@ -745,17 +719,13 @@ fn search_order(ranking: &Ranking) -> String {
     let key = |sql: Option<&str>| sql.map(|sql| format!("{sql} ASC, ")).unwrap_or_default();
     format!(
         "({OPEN_STATE_SQL} = {CLOSED}) ASC, {unresolved}{here}CASE {named}{national}WHEN {whole} THEN 1 \
-              WHEN {title} LIKE ALL($1::text[]) THEN 2 \
-              WHEN {provider} LIKE ALL($1::text[]) THEN 3 ELSE 4 END ASC, \
-         (SELECT count(*) FROM unnest($1::text[]) AS term WHERE {title} NOT LIKE term) ASC, \
+              WHEN texts.title_text LIKE ALL($1::text[]) THEN 2 \
+              WHEN concat_ws(chr(10), lower(programs.provider_name), texts.title_text) LIKE ALL($1::text[]) THEN 3 ELSE 4 END ASC, \
+         (SELECT count(*) FROM unnest($1::text[]) AS term WHERE texts.title_text NOT LIKE term) ASC, \
          ({demoted}) ASC, {area}{OPEN_STATE_SQL} ASC, {usefulness} DESC, \
          LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
         unresolved = key(ranking.unresolved_last.then_some(UNRESOLVED_REGION_SQL)),
         here = key(ranking.here),
-        provider = read_sql(
-            "concat_ws(chr(10), programs.title, programs.provider_name)",
-            "programs."
-        ),
         demoted = ranking.demoted,
         area = key(ranking.area),
         usefulness = &*USEFULNESS_SCORE,
@@ -1226,15 +1196,25 @@ async fn list_page(
     let (limit_param, offset_param) = (next + 1, next + 2);
     let category_columns = categories::columns_sql("programs");
     let list_columns = &*LIST_COLUMNS;
+    let texts = match filter.search {
+        Some(_) => "LEFT JOIN program_search_text texts ON texts.program_id = programs.id",
+        None => "",
+    };
+    // The rank among copies is read of the few rows that have one (OFFSET 0
+    // keeps it apart, so the sort carries none of what it reads).
     // Rank IDs in the same snapshot and fetch wide text/JSON columns only
     // for this page. Every sort ends in the unique ID so pagination and the
     // final output share exactly the same order, including ties.
     let items_sql = format!(
         "WITH matched AS MATERIALIZED ( \
             SELECT programs.id AS page_id, copy.programme, \
-                   ROW({OPEN_STATE_SQL} = {CLOSED}, NOT {own}, {copy_rank}) AS copy_rank, \
+                   copies.copy_rank, \
                    row_number() OVER (ORDER BY {order}) AS page_order \
-              FROM catalogue_programs programs {COPIES_JOIN} {where_clause} \
+              FROM catalogue_programs programs {COPIES_JOIN} \
+              LEFT JOIN LATERAL ( \
+                   SELECT ROW({OPEN_STATE_SQL} = {CLOSED}, NOT {own}, {copy_rank}) AS copy_rank \
+                    WHERE copy.programme IS NOT NULL OFFSET 0) copies ON true \
+              {texts} {where_clause} \
          ), page AS MATERIALIZED ( \
             SELECT page_id, page_order, count(*) OVER () AS total_rows FROM matched \
              WHERE programme IS NULL OR NOT EXISTS ( \
@@ -1419,6 +1399,16 @@ pub async fn get_program(
 mod tests {
     /// Review B-M1: a search reads at most five distinct terms; a repeated
     /// or contained term is dropped, a blank one is no search.
+    /// The stored text and a query leave out the same marks.
+    #[test]
+    fn the_stored_search_text_has_no_marks_a_query_drops() {
+        let migration =
+            include_str!("../../../../infra/migrations/20261225000001_program_search_text.sql");
+        assert!(migration.contains(&format!("translate(p_title, '{MARKS}', '')")));
+        assert!(migration.contains(&format!("translate(p_title, '{MARKS} ', '')")));
+        assert!(migration.contains(&format!("chr({})", UNSPACED as u32)));
+    }
+
     #[test]
     fn a_search_reads_a_bounded_set_of_terms() {
         assert_eq!(search_text(Some("  ")), None);
