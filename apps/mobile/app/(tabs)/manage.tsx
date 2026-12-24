@@ -59,7 +59,7 @@ export default function SavedScreen() {
   // (마이페이지, 알림 push it), so the header has the back arrow; the tab history would return to 홈, so 마이페이지 says where it came from.
   return <View style={ui.screen}><ScreenHeader title="관심 혜택" back tabs onBack={from === "profile" ? () => router.navigate("/profile") : undefined} /><CategoryTabs value={activeCategory} showCampus={school.showCampus} onChange={setCategory} />
     <ScrollView contentContainerStyle={[ui.content, { paddingTop: 12 }]} refreshControl={<RefreshControl refreshing={saved.isRefetching} onRefresh={() => { if (user) void saved.refetch(); }} />}>
-      <View style={[ui.row, { minHeight: 35, paddingVertical: 8 }]}><Text style={s.count}>전체 <Text style={s.countNumber}>{saved.isLoading ? "확인 중" : `${items.length}건`}</Text></Text>
+      <View style={[ui.row, { minHeight: 35, paddingVertical: 8 }]}><Text style={s.count}>전체 <Text style={s.countNumber}>{saved.isLoading ? "확인 중" : `${saved.data ? items.length : "—"}건`}</Text></Text>
         <View style={s.controls}>
           {sectionEnabled && <><Tappable accessibilityRole="checkbox" accessibilityState={{ checked: verifiedOnly }} onPress={() => setVerifiedOnly(v => !v)} style={s.control}><FigmaIcon name="checkCircle" size={16} color={verifiedOnly ? fig.color.primary : fig.color.grayE1} /><Text style={s.controlText}>조건 확인됨만 보기</Text></Tappable><View style={s.divider} /></>}
           <Dropdown accessibilityLabel="정렬" options={SORTS} value={sort} onSelect={value => setSort(value as "deadline" | "saved")} style={s.control}><Text style={s.sortText}>{SORTS.find(o => o.value === sort)?.label}</Text><FigmaIcon name="arrow" size={12} color={fig.color.primary} rotate={90} /></Dropdown>

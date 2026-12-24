@@ -61,7 +61,7 @@ export default function RecommendationList({ category, query: search }: { catego
   const openConditions = () => { if (profileStatus.state === "error") { member.say(PROFILE_RETRY_TOAST); profileStatus.retry(); return; } router.push(profile ? "/profile-edit" : "/onboarding?mode=edit"); };
   const editConditions = () => { if (profile) router.push("/profile-edit"); else member.run("conditions", () => login.prompt(GUEST_RECOMMEND_REASON)); };
   const header = query.data ? <>
-    <View style={styles.result}><Text style={styles.count}>전체 <Text style={styles.countNumber}>{items.length}건</Text></Text>
+    <View style={styles.result}><Text style={styles.count}>전체 <Text style={styles.countNumber}>{items.length.toLocaleString()}건</Text></Text>
       <View style={styles.controls}>
         {sectionEnabled && <>
           <Tappable accessibilityRole="checkbox" accessibilityState={{ checked: verifiedOnly }} onPress={() => setVerifiedOnly(v => !v)} style={styles.control}><FigmaIcon name="checkCircle" size={16} color={verifiedOnly ? fig.color.primary : fig.color.grayE1} /><Text style={styles.controlText}>조건 확인됨만 보기</Text></Tappable>

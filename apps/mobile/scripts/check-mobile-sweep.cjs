@@ -96,3 +96,20 @@ test("a failed save gives the server's reason above the button (M11)", () => {
   assert.equal(apiErrorText({ status: 429, message: "요청이 너무 많아요. 1분 뒤 다시 시도해 주세요." }), "요청이 너무 많아요. 1분 뒤 다시 시도해 주세요.");
   assert.equal(apiErrorText({ status: 0, message: "Network request failed" }), "연결을 확인한 뒤 다시 시도해 주세요.");
 });
+
+test("a failed list names the real reason, offers a retry and counts nothing (LOW 1, 4, 5)", () => {
+  assert.match(read("app/notifications.tsx"), /query\.isError \? "다시 시도" : "관심 혜택 보기"/);
+  for (const file of ["app/(tabs)/explore.tsx", "app/(tabs)/index.tsx", "app/notifications.tsx"]) {
+    assert.match(read(file), /\? errorCopy\((programs|cardsQuery|query)\.error\)/, file);
+    assert.doesNotMatch(read(file), /연결을 확인한 뒤 다시 시도해 주세요/, file);
+  }
+  assert.match(read("app/(tabs)/manage.tsx"), /saved\.data \? items\.length : "—"/);
+  assert.equal((read("app/applications.tsx").match(/!query\.data \? label :/g) ?? []).length, 2);
+});
+
+test("도움말 names the buttons as the app does (LOW 9)", () => {
+  const { OFFICIAL_LINK_LABEL } = { OFFICIAL_LINK_LABEL: /OFFICIAL_LINK_LABEL = "([^"]+)"/.exec(read("lib/displayCopy.ts"))[1] };
+  const help = read("app/help.tsx");
+  assert.ok(help.includes(`‘${OFFICIAL_LINK_LABEL}’`));
+  assert.ok(help.includes("마이페이지에서 계정 관리"));
+});

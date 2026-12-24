@@ -16,6 +16,7 @@ import { PROFILE_RETRY_TOAST, useBenefitProfile, useProfileStatus } from "@/lib/
 import { useAuthStore } from "@/store/auth";
 import { useIsGuest } from "@/lib/guest";
 import { SessionErrorBanner, useSessionProblem } from "@/components/SessionProblem";
+import { errorCopy } from "@/lib/errorCopy";
 import { IMMINENT_DAYS, isImminent, notShown } from "@/lib/deadline";
 import { recommendationCardProgram } from "@/components/RecommendationCard";
 import { useQuickSurvey } from "@/components/QuickSurvey";
@@ -163,7 +164,7 @@ export default function HomeScreen() {
           <Tappable accessibilityRole="button" accessibilityLabel="맞춤 혜택 확인" onPress={openRecommendation} style={s.hero}>
             <View style={{ flex: 1, gap: 8 }}>
               {largest ? <View style={{ gap: 4 }}><View><Text style={s.heroLabel}>지원금 최대</Text><Text style={s.heroAmount}>{largest}</Text></View><Text style={s.heroBody}>놓치지 말고{"\n"}간편하게 신청해보세요 !</Text></View>
-                : <View style={{ gap: 4 }}><View><Text style={s.heroLabel}>나에게 맞는 혜택 후보</Text><Text style={s.heroAmount}>{heroCount}</Text></View><Text style={s.heroBody}>조건과 준비 서류를{"\n"}함께 확인해보세요!</Text></View>}
+                : <View style={{ gap: 4 }}><View><Text style={s.heroLabel}>나에게 맞는 혜택 후보</Text><Text lineBreakStrategyIOS="hangul-word" style={s.heroAmount}>{heroCount}</Text></View><Text style={s.heroBody}>조건과 준비 서류를{"\n"}함께 확인해보세요!</Text></View>}
               {largest ? <View style={s.heroNoteRow}><FigmaIcon name="info" size={12} color={fig.color.secondary32} /><Text style={s.heroNote}>실제 수령 금액은 달라질 수 있어요</Text></View> : null}
             </View>
             <Image source={figmaAssets.gift} style={{ width: 124, height: 124 }} resizeMode="contain" />
@@ -199,7 +200,7 @@ export default function HomeScreen() {
           <View style={ui.sectionChevron}><FigmaIcon name="arrow" size={12} color={fig.color.primary} /></View>
         </Tappable>
         <CategoryTabs value={activeCategory} showCampus={school.showCampus} onChange={setCategory} line={fig.color.grayF1} />
-        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>{cards.map(p => { const match = recommendationById.get(p.id); return <BenefitCard key={p.id} home program={p} eligibility={match ? cardEligibility(match, sectionEnabled) : undefined} />; })}{!cards.length && (!!user && !profile && activeCategory !== CAMPUS_TAB ? <ConditionsState state={profileStatus.state} onRetry={profileStatus.retry} onEnter={openRecommendation} /> : !cardsFailed && (cardsQuery.isLoading || categories === undefined || (showRecommended && (recommend.isLoading || topPrograms.isFetching))) ? <HomeBenefitListSkeleton /> : <EmptyState title={cardsFailed ? "혜택을 불러오지 못했어요" : "이 조건에 맞는 혜택이 아직 없어요"} description={cardsFailed ? "연결을 확인한 뒤 다시 시도해 주세요." : undefined} action={cardsFailed ? "다시 시도" : "전체 혜택 보기"} onAction={() => { if (cardsFailed) void cardsQuery.refetch(); else router.push("/explore"); }} />)}</View>
+        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>{cards.map(p => { const match = recommendationById.get(p.id); return <BenefitCard key={p.id} home program={p} eligibility={match ? cardEligibility(match, sectionEnabled) : undefined} />; })}{!cards.length && (!!user && !profile && activeCategory !== CAMPUS_TAB ? <ConditionsState state={profileStatus.state} onRetry={profileStatus.retry} onEnter={openRecommendation} /> : !cardsFailed && (cardsQuery.isLoading || categories === undefined || (showRecommended && (recommend.isLoading || topPrograms.isFetching))) ? <HomeBenefitListSkeleton /> : <EmptyState title={cardsFailed ? "혜택을 불러오지 못했어요" : "이 조건에 맞는 혜택이 아직 없어요"} description={cardsFailed ? errorCopy(cardsQuery.error) : undefined} action={cardsFailed ? "다시 시도" : "전체 혜택 보기"} onAction={() => { if (cardsFailed) void cardsQuery.refetch(); else router.push("/explore"); }} />)}</View>
         {/* 166:1156: a text button with the small arrow (166:1036) opens the full list */}
         <Tappable accessibilityRole="button" accessibilityLabel={moreLabel} onPress={browseAll} style={s.more}><Text style={s.moreText}>{moreLabel}</Text><View style={s.moreArrow}><FigmaIcon name="arrow" size={8} color={fig.color.primary} /></View></Tappable>
       </View>
