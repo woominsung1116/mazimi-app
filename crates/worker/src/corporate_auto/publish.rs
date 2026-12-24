@@ -3425,6 +3425,7 @@ mod detail_table_tests {
                 "application_procedure::guest_stages",
                 "application_resources::load",
                 "evidence::load",
+                "program_content::condition_lines",
                 "program_content::details",
                 "program_content::apply_guide",
                 "required_documents::load"
@@ -3449,6 +3450,7 @@ mod detail_table_tests {
         read.extend(tables(body(procedure, "pub fn guest_stages(")));
         let content = include_str!("../../../api/src/services/program_content.rs");
         read.extend(tables(body(content, "pub fn details(")));
+        read.extend(tables(body(content, "pub fn condition_lines(")));
         read.extend(tables(body(content, "pub(crate) fn apply_guide(")));
         let destination = include_str!("../../../api/src/services/application_destination.rs");
         read.extend(tables(body(destination, "pub async fn load(")));

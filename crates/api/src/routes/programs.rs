@@ -319,7 +319,8 @@ pub(crate) async fn load_program_detail(
         .map(str::to_owned);
     let (detail_summary, benefit_conditions) =
         crate::services::program_content::details(&program, benefit_conditions.as_deref());
-    let conditions_text = mazimi_core::display_text::normalize(benefit_conditions.as_deref());
+    let condition_lines =
+        crate::services::program_content::condition_lines(&program, benefit_conditions.as_deref());
     crate::services::program_content::apply_guide(&mut program);
     let categories = sqlx::query_as::<_, CategoryRow>(&format!(
         "SELECT {} FROM programs WHERE programs.id = $1",
@@ -350,8 +351,9 @@ pub(crate) async fn load_program_detail(
         effective_deadline: program.effective_deadline(),
         deadline_date: program.deadline_date(),
         summary: SummaryDisplay::of(detail_summary.as_deref()),
-        benefit_conditions_display: conditions_text.display,
-        benefit_conditions_lines: conditions_text.lines,
+        benefit_conditions_display: (!condition_lines.is_empty())
+            .then(|| condition_lines.join("\n")),
+        benefit_conditions_lines: condition_lines,
         benefit_conditions,
         application_policy,
         program,
@@ -857,21 +859,12 @@ pub(crate) fn list_filter(
 
     let gate = standing.gate;
     // youth_fit: without a search the list leaves demoted rows out; a search
-    // keeps them, after the rest. A disability or veteran tier is demoted
-    // only for a viewer who answered that flag "no" (no client asks it, so
-    // in practice nobody): the default list keeps those rows, after the fit
-    // ones (review R-M5).
+    // keeps them, after the rest.
     let mut demoted = youth_fit::demoted_sql("programs.id", gate);
-    // The rows the same viewer would lose by answering "no" to the flags
-    // they left open: the tiers shown only because a flag is unanswered.
-    let mut open_tier = youth_fit::demoted_sql(
-        "programs.id",
-        youth_fit::GateProfile {
-            has_disability: gate.has_disability.or(Some(false)),
-            veteran_family: gate.veteran_family.or(Some(false)),
-            ..gate
-        },
-    );
+    // A disability or veteran tier the viewer has not claimed: listed after
+    // the fit rows (review R-M5), unless their own "no" rules the row out
+    // (`standing.hidden`).
+    let mut open_tier = youth_fit::flag_tier_sql("programs.id", gate);
 
     // Public endpoints must never expose drafts created with `publish=false`.
     // Admin listing has a separate authenticated route.

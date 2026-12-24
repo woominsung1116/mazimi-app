@@ -607,7 +607,7 @@ fn evaluate_snapshot(
             &decision,
             &row.program,
             outside_group(cached, &audience_profile),
-            demoted_place(row, gate),
+            demoted_place(cached, gate),
             row.facts(None)
                 .holder
                 .map(|holder| audience_profile.holdings.verdict(&holder))
@@ -1081,6 +1081,7 @@ fn row_gates(
         .classified
         .cloned()
         .unwrap_or_else(|| audience::classify(&facts.audience));
+    let demotion = youth_fit_gate(facts, &classified, input, profile, requested);
     let (youth, membership) = audience_gate(
         classified,
         facts.holder,
@@ -1092,7 +1093,7 @@ fn row_gates(
     if facts.applicant == Some(ReviewEffect::Hide) {
         return Err(ExclusionReason::NotIndividual);
     }
-    youth_fit_gate(facts, input, profile, requested)?;
+    demotion?;
     Ok((youth, membership))
 }
 
@@ -1100,6 +1101,7 @@ fn row_gates(
 /// list in every scope; a row without a stored verdict stays.
 fn youth_fit_gate(
     facts: &RowFacts,
+    audience: &audience::Audience,
     input: &ProfileInput,
     profile: &AudienceProfile,
     requested: &[youth_fit::Target],
@@ -1109,6 +1111,7 @@ fn youth_fit_gate(
     };
     let target = facts.youth_fit_target.and_then(youth_fit::Target::parse);
     let gate = youth_fit_gate_profile(input, profile);
+    let verdict = verdict_for(verdict, audience, gate);
     match youth_fit::recommendation_exclusion(verdict, target, gate, facts.ages(), requested) {
         None => Ok(()),
         Some(youth_fit::Exclusion::NotIndividual) => Err(ExclusionReason::NotIndividual),
@@ -1175,8 +1178,9 @@ pub(crate) struct Decided {
 pub(crate) enum Listing {
     /// Hidden, for this reason.
     Hidden(ExclusionReason),
-    /// Listed as `pass`.
-    Pass,
+    /// Listed as `pass`; `verified` when a review read every condition of
+    /// the notice and each one passed.
+    Pass { verified: bool },
     /// Listed, not `pass`; `audience_open` when an audience check is the
     /// open one (an unanswered flag, an open list).
     Open { audience_open: bool },
@@ -1186,7 +1190,9 @@ impl Listing {
     pub(crate) fn of(decision: &Result<Decided, ExclusionReason>) -> Self {
         match decision {
             Err(reason) => Self::Hidden(*reason),
-            Ok(d) if d.item.eligibility_status == "pass" => Self::Pass,
+            Ok(d) if d.item.eligibility_status == "pass" => Self::Pass {
+                verified: d.item.verified,
+            },
             Ok(d) => Self::Open {
                 audience_open: d.audience_open,
             },
@@ -2225,37 +2231,50 @@ fn for_children_only(
 }
 
 /// Whether the user is known to be outside the group a row is reserved for
-/// ([`audience::outside_group`]). An age group is only a word ("노인"), and
-/// it stands in rows for others too (a water discount for the old, for large
-/// families and for welfare recipients), so a person's age rules a row out
-/// only when they are below the lowest age the row itself states.
+/// ([`audience::outside_group`], which the card and the recommendations read
+/// too).
 pub(super) fn outside_group(
     cached: &super::recommendation_cache::SnapshotRow,
     profile: &AudienceProfile,
 ) -> bool {
-    let row = &cached.row;
-    let tier = row.facts(None).tier();
-    let outside =
-        |profile: &AudienceProfile| audience::outside_group(&cached.audience, tier, profile);
-    outside(profile)
-        && (outside(&AudienceProfile {
-            age: None,
-            youngest_age: None,
-            ..*profile
-        }) || row
-            .program
-            .min_age
-            .filter(|min| *min > 0)
-            .is_some_and(|min| profile.age.is_some_and(|age| age < min)))
+    audience::outside_group(&cached.audience, cached.row.facts(None).tier(), profile)
+}
+
+/// The stored verdict as it reads for this user. A row for disabled children
+/// is one for children to somebody who is not disabled: a parent's "no" is
+/// about themselves.
+fn verdict_for(
+    verdict: youth_fit::Verdict,
+    audience: &audience::Audience,
+    gate: youth_fit::GateProfile,
+) -> youth_fit::Verdict {
+    let of_children = !audience.groups.is_empty()
+        && !audience.names_others
+        && audience
+            .groups
+            .iter()
+            .all(|group| *group == audience::Group::Child);
+    if verdict == youth_fit::Verdict::DisabilityOnly
+        && gate.has_disability == Some(false)
+        && of_children
+    {
+        youth_fit::Verdict::ChildOnly
+    } else {
+        verdict
+    }
 }
 
 /// The place of a row that its stored verdict keeps out of the lists to
 /// browse ([`youth_fit::recommendation_exclusion`]). A stated age settles a
 /// row for the old, "no children" one for children; the other verdicts leave
 /// something nobody asked.
-pub(super) fn demoted_place(row: &CatalogueRow, gate: youth_fit::GateProfile) -> Option<Place> {
-    let facts = row.facts(None);
-    let tier = facts.tier()?;
+pub(super) fn demoted_place(
+    cached: &super::recommendation_cache::SnapshotRow,
+    gate: youth_fit::GateProfile,
+) -> Option<Place> {
+    let facts = cached.row.facts(None);
+    let mut tier = facts.tier()?;
+    tier.verdict = verdict_for(tier.verdict, &cached.audience, gate);
     youth_fit::recommendation_exclusion(tier.verdict, tier.target, gate, facts.ages(), &[])?;
     let settled = match tier.verdict {
         youth_fit::Verdict::ChildOnly => {
@@ -4671,7 +4690,6 @@ mod tests {
         for target in [
             "○ 장애인(지체, 뇌병변)",
             "○ 장애인 및 그 가족",
-            "○ 국가유공자 및 유족",
             "○ 40대 이상 중장년 구직자 및 재직자",
         ] {
             let item = list("생활 지원", target, &no).expect("listed").1;
@@ -4686,6 +4704,11 @@ mod tests {
         // A closed list answered "no": hidden. Answered "yes": pass.
         assert_eq!(
             list("장애인 보조기기 지원", "○ 등록 장애인", &no).err(),
+            Some(ExclusionReason::TargetGroup)
+        );
+        // The veteran question asks of the family too.
+        assert_eq!(
+            list("생활 지원", "○ 국가유공자 및 유족", &no).err(),
             Some(ExclusionReason::TargetGroup)
         );
         let mut yes = unanswered.clone();
@@ -4824,7 +4847,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             control,
-            Some(Listing::Pass),
+            Some(Listing::Pass { verified: false }),
             "the same row passes a valid profile"
         );
         // The card reads `unknown` without a decision
@@ -5041,7 +5064,7 @@ mod tests {
             };
             let card_outcome = match card {
                 Listing::Hidden(_) => "hidden",
-                Listing::Pass => "pass",
+                Listing::Pass { .. } => "pass",
                 Listing::Open {
                     audience_open: true,
                 } => "open_audience",
@@ -5065,7 +5088,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                assert_eq!(card, Some(Listing::Pass), "member card");
+                assert!(matches!(card, Some(Listing::Pass { .. })), "member card");
                 let item = member_list.items.iter().find(|item| item.program_id == *id);
                 assert_eq!(
                     item.map(|i| i.eligibility_status.as_str()),

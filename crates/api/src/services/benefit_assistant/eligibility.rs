@@ -1,13 +1,19 @@
-use crate::services::profile_validation::School;
+use super::wording::{self, Words};
+use crate::services::{profile_validation::School, program_content};
 use mazimi_core::{
     applicant_review::ReviewEffect,
-    condition_review::{self, overrides::CodeOverride},
+    audience::{self, Group},
+    condition_review::{
+        self,
+        overrides::{Action, CodeOverride},
+    },
     eligibility_text::EligibilityText,
+    income::IncomeCondition,
     models::{
         CheckEvidence, EligibilityRule, Evidence, EvidenceCheck, ExclusionReason, Program,
         UserProfile,
     },
-    rule_engine::{self, EligibilityProfile, RuleNode, RuleOp, RuleVerdict},
+    rule_engine::{self, EligibilityProfile, RuleNode, RuleVerdict},
     structural::{self, CheckKind, StructuralProfile},
 };
 use serde::Serialize;
@@ -54,8 +60,11 @@ pub enum Kind {
     District,
     School,
     Enrollment,
-    /// The registered hard-rule bundle ("필수 조건").
+    /// A condition of the registered hard rule, or the lack of one.
     HardRule,
+    /// Conditions the notice only writes out: nothing compared them. The
+    /// row never decides the status, which the list does without it.
+    Stated,
     /// The coded 기준 중위소득 condition ([`mazimi_core::income`]).
     Income,
     ApplicantClass,
@@ -69,23 +78,106 @@ pub enum Kind {
     Window,
 }
 
-#[derive(Serialize)]
+/// One row of the card. Rows about the same thing are one row
+/// ([`add`]), so a label names a row.
 pub struct Check {
-    #[serde(skip)]
     pub kind: Kind,
     pub label: &'static str,
     pub status: RuleVerdict,
-    pub detail: String,
+    pub words: Words,
     /// Citations for this condition; omitted when none exist.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<Evidence>,
-    #[serde(skip)]
     cites: Option<EvidenceCheck>,
-    /// The registered hard-rule bundle ("필수 조건"): unknown, it names
-    /// nothing to check by itself; the assessment's missing profile fields
-    /// do (the 비서's answer says those, never the bundle's label).
-    #[serde(skip)]
+    /// Hard-rule fields the row requires: an approved fact about one of them
+    /// is cited here.
+    fields: Vec<String>,
+    /// Conditions left to the notice as a whole: the row names nothing to
+    /// check by itself; the assessment's missing profile fields do (the
+    /// 비서's answer says those, never this row's label).
     pub bundle: bool,
+    /// The notice's one short condition, shown in place of the label. It is
+    /// the very line the detail page lists, which leaves it out below.
+    title: Option<String>,
+}
+
+impl Check {
+    fn new(kind: Kind, label: &'static str, status: RuleVerdict, words: Words) -> Self {
+        Self {
+            kind,
+            label,
+            status,
+            words,
+            evidence: Vec::new(),
+            cites: None,
+            fields: Vec::new(),
+            bundle: false,
+            title: None,
+        }
+    }
+
+    /// The row without the person's own answers: what the assistant model
+    /// and its answers may read.
+    pub fn detail(&self) -> String {
+        self.words.detail(self.status)
+    }
+}
+
+/// The person's own screen: `detail` includes their answers. Nothing else
+/// serializes a check; the assistant's tools read [`Check::detail`].
+impl Serialize for Check {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Row<'a> {
+            label: &'a str,
+            status: RuleVerdict,
+            detail: String,
+            #[serde(skip_serializing_if = "<[_]>::is_empty")]
+            evidence: &'a [Evidence],
+        }
+        Row {
+            label: self.title.as_deref().unwrap_or(self.label),
+            status: self.status,
+            detail: self.words.shown(self.status),
+            evidence: &self.evidence,
+        }
+        .serialize(serializer)
+    }
+}
+
+/// Add a row, or join it to the row of the same label: both are required, so
+/// the worse status holds and the overall status is the same either way.
+fn add(checks: &mut Vec<Check>, check: Check) {
+    let Some(row) = checks.iter_mut().find(|c| c.label == check.label) else {
+        checks.push(check);
+        return;
+    };
+    row.words.merge(check.words);
+    row.status = worse(row.status, check.status);
+    if row.kind == Kind::HardRule {
+        row.kind = check.kind;
+    }
+    row.cites = row.cites.or(check.cites);
+    row.fields.extend(check.fields);
+    row.bundle |= check.bundle;
+}
+
+/// Label of the row for conditions only the notice states.
+const STATED: &str = "공고에 적힌 조건";
+
+/// Characters of a notice line that still reads as the title of a row.
+const TITLE: usize = 60;
+
+fn stated_row(kind: Kind, program: &Program) -> Check {
+    let words = Words::note("공고에서 직접 확인해 주세요");
+    let title = match program_content::stated_lines(program).as_slice() {
+        [only] if !only.contains('\n') && only.chars().count() <= TITLE => Some(only.clone()),
+        _ => None,
+    };
+    Check {
+        bundle: true,
+        title: title.filter(|_| program_content::states_conditions(program)),
+        ..Check::new(kind, STATED, RuleVerdict::Unknown, words)
+    }
 }
 
 impl Assessment {
@@ -121,22 +213,18 @@ impl Assessment {
             ReviewEffect::None => return,
             ReviewEffect::Hide => (
                 RuleVerdict::Fail,
-                "기관·기업이 신청하는 사업으로 검토됐어요. 개인은 직접 신청할 수 없어요.",
+                "기관·기업이 신청하는 사업이라 개인은 직접 신청할 수 없어요",
             ),
             ReviewEffect::Demote => (
                 RuleVerdict::Unknown,
-                "기업·대학 등 참여기관을 통해 참여하는 사업이에요. 참여기관 선정 여부를 확인해 주세요.",
+                "기업·대학 같은 참여기관을 통해 신청해요. 참여기관인지 확인해 주세요",
             ),
         };
-        self.checks.push(Check {
-            kind: Kind::ApplicantClass,
-            label: "신청 주체",
-            status,
-            detail: detail.into(),
-            evidence: Vec::new(),
-            cites: None,
-            bundle: false,
-        });
+        let words = Words::note(detail);
+        add(
+            &mut self.checks,
+            Check::new(Kind::ApplicantClass, "신청 주체", status, words),
+        );
         self.settle();
     }
 
@@ -158,16 +246,12 @@ impl Assessment {
         match listed {
             Some(Listing::Hidden(reason)) if reason != ExclusionReason::TargetGroup => {
                 let named = self.checks.iter().any(|c| c.status == RuleVerdict::Fail);
-                if let (false, Some((kind, label, status))) = (named, hidden_check(reason)) {
-                    self.checks.push(Check {
-                        kind,
-                        label,
-                        status,
-                        detail: reason.label().into(),
-                        evidence: Vec::new(),
-                        cites: None,
-                        bundle: false,
-                    });
+                if let (false, Some((kind, label, note))) = (named, hidden_check(reason)) {
+                    let words = Words::note(note);
+                    add(
+                        &mut self.checks,
+                        Check::new(kind, label, RuleVerdict::Fail, words),
+                    );
                 }
             }
             // Listed on an open audience check, or hidden for the target
@@ -183,15 +267,15 @@ impl Assessment {
                 .iter()
                 .any(|c| c.kind == Kind::Audience && c.status != RuleVerdict::Pass) =>
             {
-                self.checks.push(Check {
-                    kind: Kind::Audience,
-                    label: "지원 대상",
-                    status: RuleVerdict::Unknown,
-                    detail: condition_review::labels::TARGET.to_owned(),
-                    evidence: Vec::new(),
-                    cites: None,
-                    bundle: false,
-                });
+                let words = Words::note("공고에서 대상을 확인해 주세요");
+                add(
+                    &mut self.checks,
+                    Check::new(Kind::Audience, "지원 대상", RuleVerdict::Unknown, words),
+                );
+            }
+            // Every condition of the notice was reviewed and passed.
+            Some(Listing::Pass { verified: true }) => {
+                self.checks.retain(|c| c.kind != Kind::Stated);
             }
             _ => {}
         }
@@ -199,16 +283,21 @@ impl Assessment {
         self.settle();
     }
 
-    /// Status and summary from the checks and the list's decision.
+    /// Status and summary from the checks and the list's decision; the rows
+    /// that need the person first (failed, open, passed).
     fn settle(&mut self) {
         let status = if self.checks.iter().any(|c| c.status == RuleVerdict::Fail) {
             RuleVerdict::Fail
-        } else if self.listed == Some(crate::services::recommendations::Listing::Pass)
-            // A demoted applicant class keeps the list's status (review M2).
-            && self
-                .checks
-                .iter()
-                .all(|c| c.status == RuleVerdict::Pass || c.kind == Kind::ApplicantClass)
+        } else if matches!(
+            self.listed,
+            Some(crate::services::recommendations::Listing::Pass { .. })
+        )
+            // A demoted applicant class keeps the list's status (review M2),
+            // and so do conditions nothing compared.
+            && self.checks.iter().all(|c| {
+                c.status == RuleVerdict::Pass
+                    || matches!(c.kind, Kind::ApplicantClass | Kind::Stated)
+            })
         {
             RuleVerdict::Pass
         } else {
@@ -216,14 +305,26 @@ impl Assessment {
         };
         self.status = status;
         self.summary = summary(status);
+        self.checks.sort_by_key(|c| match c.status {
+            RuleVerdict::Fail => 0,
+            // Last: the app draws the notice's own lines under it.
+            RuleVerdict::Unknown if c.bundle => 3,
+            RuleVerdict::Unknown => 1,
+            RuleVerdict::Pass => 2,
+        });
     }
 
     /// Attach each citation to the check it supports.
     pub fn cite(&mut self, evidence: &[CheckEvidence]) {
         for check in &mut self.checks {
-            if let Some(kind) = check.cites {
-                check.evidence = crate::services::evidence::for_check(evidence, kind);
-            }
+            check.evidence = evidence
+                .iter()
+                .filter(|e| match &e.rule_field {
+                    Some(field) => check.fields.contains(field),
+                    None => check.cites == Some(e.check),
+                })
+                .map(|e| e.evidence.clone())
+                .collect();
         }
     }
 }
@@ -309,7 +410,7 @@ pub fn assess(
 }
 
 /// The structural check an `S-` target replaces, its card label and the
-/// evidence it cites; `C-` targets are named after the notice condition.
+/// evidence it cites; `C-` targets are named after the rule fields.
 fn override_card(
     target: &CodeOverride,
 ) -> (Option<CheckKind>, &'static str, Option<EvidenceCheck>) {
@@ -326,7 +427,16 @@ fn override_card(
             "학적",
             Some(EvidenceCheck::Enrollment),
         ),
-        _ => (None, "공고 조건", None),
+        _ => (
+            None,
+            match target.target.as_str() {
+                "C-job" => "취업 상태",
+                "C-school" => "학력",
+                "C-major" => "전공 계열",
+                _ => "지원 대상",
+            },
+            None,
+        ),
     }
 }
 
@@ -385,67 +495,145 @@ pub fn assess_with_overrides(
             CheckKind::Enrollment => Some(EvidenceCheck::Enrollment),
             CheckKind::School | CheckKind::Audience => None,
         };
-        let (label, detail) = match check.kind {
+        let mine = |field| profile.and_then(|p| wording::mine(field, p, &basis));
+        let districts = || {
+            program
+                .region_districts
+                .as_deref()
+                .and_then(|codes| wording::districts(codes, profile))
+        };
+        // Region and 시·군·구 of one status are one row, which names the
+        // 시·군·구 and the person's own.
+        let same = |c: &Check| c.kind == Kind::Region && c.status == check.status;
+        if let (CheckKind::District, Some(region), Some(districts)) =
+            (check.kind, checks.iter_mut().find(|c| same(c)), districts())
+        {
+            let place = mine("city_code").or_else(|| mine("region_code"));
+            region.words.condition = Words::asks(districts).mine(place).condition;
+            region.words.enter.extend(
+                check
+                    .missing_field
+                    .and_then(|field| wording::enter(field, None)),
+            );
+            continue;
+        }
+        let (label, mut words) = match check.kind {
             CheckKind::Age => {
                 // Ages the text states otherwise than the code: the stated
-                // ones ("6~23세, 65세 이상").
-                let stated = EligibilityText::of(program).and_then(|t| t.age);
-                let bounds = match &stated {
-                    Some(age) => age.display(),
-                    None => [
-                        program.min_age.map(|n| format!("{n}세 이상")),
-                        program.max_age.map(|n| format!("{n}세 이하")),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · "),
+                // ones ("만 6~23세, 만 65세 이상").
+                let bands = match EligibilityText::of(program).and_then(|t| t.age) {
+                    Some(age) => age.stated.iter().map(|b| (b.min, b.max)).collect(),
+                    None => vec![(program.min_age, program.max_age)],
                 };
-                if facts.birth_date.is_some() {
-                    ("연령", format!(
-                        "등록된 연령 범위: {bounds}. 공고의 만 나이 기준일이 다를 수 있으니 공고에서 확인해 주세요."
-                    ))
-                } else {
-                    ("연령", format!(
-                        "등록된 연령 범위: {bounds}. 저장한 출생연도로 비교하므로 생일 전후로 한 해 차이가 날 수 있어요. 경계에 있으면 생년월일 확인 필요로 표시하고, 정확한 만 나이 기준일은 공고에서 확인해 주세요."
-                    ))
+                let bounds = bands
+                    .iter()
+                    .filter_map(|(min, max)| wording::ages(*min, *max))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                // Another reference day moves the age by a year at most.
+                let day_decides = facts.birth_year.is_some_and(|year| {
+                    let today = rule_engine::AgeBasis::today();
+                    let (age, _) = rule_engine::ages(year, facts.birth_date, &today);
+                    let inside = |age: i32| {
+                        bands.iter().any(|(min, max)| {
+                            min.is_none_or(|min| age >= min) && max.is_none_or(|max| age <= max)
+                        })
+                    };
+                    inside(age - 1) != inside(age) || inside(age + 1) != inside(age)
+                });
+                let mut words = match bounds.is_empty() {
+                    true => Words::default(),
+                    false => Words::asks(bounds),
                 }
+                .mine(mine("age"));
+                // The birthday is known and still does not settle it.
+                if facts.birth_date.is_some() && !check.exception && day_decides {
+                    words
+                        .notes
+                        .push("공고의 나이 기준일을 확인해 주세요".into());
+                }
+                ("연령", words)
             }
-            CheckKind::Region if check.unresolved_scope => ("지역", "공고의 대상 지역이 아직 확인되지 않았어요. 전국 대상이나 거주지 불일치로 단정하지 않아요.".into()),
-            CheckKind::Region => ("지역", format!(
-                "등록된 대상 지역: {}",
-                mazimi_core::regions_display(program.shown_regions().iter().flatten().map(String::as_str))
-                    .unwrap_or_else(|| "지역 정보 확인 필요".into())
-            )),
-            CheckKind::District => ("시·군·구", "공고에 등록된 대상 시·군·구와 저장한 시·군·구를 비교했어요. 시·군·구를 저장하지 않았으면 확인 필요로 표시해요.".into()),
-            CheckKind::School => ("학교", "학교 전용 혜택은 선택한 학교와 공고의 소속 학교가 일치해야 해요. 학교 인증은 별도로 필요할 수 있어요.".into()),
-            CheckKind::Enrollment => ("학적", "공고에 등록된 재학·휴학 등의 대상 조건과 비교했어요.".into()),
+            CheckKind::Region => {
+                let regions = program
+                    .shown_regions()
+                    .filter(|_| !check.unresolved_scope)
+                    .and_then(|r| mazimi_core::regions_display(r.iter().map(String::as_str)));
+                let words = match regions {
+                    Some(regions) => {
+                        let values = regions.split(" · ").map(str::to_owned).collect();
+                        let text = regions.replace(" · ", "·");
+                        Words::asks(wording::Condition::any_of(text, values))
+                    }
+                    None => Words::note("대상 지역을 공고에서 확인해 주세요"),
+                };
+                ("지역", words.mine(mine("region_code")))
+            }
+            CheckKind::District => {
+                let words = match districts() {
+                    Some(districts) => Words::asks(districts),
+                    None => Words::note("대상 시·군·구를 공고에서 확인해 주세요"),
+                };
+                let mine = mine("city_code").or_else(|| mine("region_code"));
+                ("시·군·구", words.mine(mine))
+            }
+            CheckKind::School => (
+                "학교",
+                Words::asks(
+                    program
+                        .provider_name
+                        .clone()
+                        .unwrap_or_else(|| "공고를 낸 학교".into()),
+                )
+                .mine(profile.and_then(|p| p.school_name.clone())),
+            ),
+            CheckKind::Enrollment => (
+                "학적",
+                Words::asks(wording::asked(
+                    &rule_engine::RuleNode::Condition {
+                        field: "enrollment_status".into(),
+                        op: rule_engine::RuleOp::In,
+                        value: structural::enrollment_statuses(program)
+                            .cloned()
+                            .unwrap_or_default()
+                            .into(),
+                        weight: 1.0,
+                        severity: Default::default(),
+                        cohort_year: None,
+                    },
+                    None,
+                ))
+                .mine(mine("enrollment_status")),
+            ),
             CheckKind::Audience => unreachable!("structural_checks has no audience check"),
         };
+        words.enter.extend(
+            check
+                .missing_field
+                .and_then(|field| wording::enter(field, None)),
+        );
         // Listed through an exception the notice states: the list's wording.
-        let detail = match check.exception_target() {
-            Some(target) => format!(
-                "{}. {detail}",
-                condition_review::overrides::exception_label(target)
-            ),
-            None => detail,
+        if let Some(target) = check.exception_target() {
+            words.notes.insert(
+                0,
+                condition_review::overrides::exception_label(target).into(),
+            );
+        }
+        let kind = match check.kind {
+            CheckKind::Age => Kind::Age,
+            CheckKind::Region => Kind::Region,
+            CheckKind::District => Kind::District,
+            CheckKind::School => Kind::School,
+            CheckKind::Enrollment => Kind::Enrollment,
+            CheckKind::Audience => Kind::Audience,
         };
-        checks.push(Check {
-            kind: match check.kind {
-                CheckKind::Age => Kind::Age,
-                CheckKind::Region => Kind::Region,
-                CheckKind::District => Kind::District,
-                CheckKind::School => Kind::School,
-                CheckKind::Enrollment => Kind::Enrollment,
-                CheckKind::Audience => Kind::Audience,
+        add(
+            &mut checks,
+            Check {
+                cites,
+                ..Check::new(kind, label, check.status, words)
             },
-            label,
-            status: check.status,
-            detail,
-            evidence: Vec::new(),
-            cites,
-            bundle: false,
-        });
+        );
     }
     // Who the row is reserved for: the list's membership check, read from
     // the same text and stored tier (`audience::membership`), so the card
@@ -456,40 +644,81 @@ pub fn assess_with_overrides(
     );
     let membership =
         crate::services::recommendations::program_membership(program, tier, &audience_profile);
+    let audience = mazimi_core::youth_fit::program_audience(program);
+    // Everything that decides the check, each with the groups it means: the
+    // text's groups, what must be held, and the classifier's own group.
+    let mut reserved: Vec<(String, Vec<Group>)> = Vec::new();
+    let outside_service = audience.outside_service(&audience_profile);
+    if outside_service {
+        reserved.push((wording::service(&audience.service), Vec::new()));
+    } else {
+        // Each list is one condition: any of its groups, and both must admit.
+        for groups in [&audience.groups, &audience.open_groups] {
+            if !groups.is_empty() {
+                let mut names: Vec<_> = groups.iter().map(|g| wording::group(*g)).collect();
+                names.dedup();
+                reserved.push((names.join(", "), groups.clone()));
+            }
+        }
+        if let Some(holder) = &audience.holder {
+            let held = rule_engine::field_label(holder.field.name());
+            reserved.push((format!("{held} 조건"), Vec::new()));
+        }
+        if let Some((tier, group)) = tier.and_then(|t| Some((t, audience::tier_group(t)?))) {
+            // Beside groups the text names, only for another group and where
+            // they alone would not give this answer.
+            let of_text = audience::membership(&audience, None, &audience_profile);
+            let first = |m: &audience::Membership| m.checks().first().map(|c| c.status);
+            let mut lists = audience.groups.iter().chain(&audience.open_groups);
+            let explained = lists.clone().next().is_some() && first(&of_text) == first(&membership)
+                || lists.any(|g| *g == group);
+            let label = tier.verdict.label().filter(|_| !explained);
+            reserved.extend(label.map(|label| (label.to_owned(), vec![group])));
+        }
+    }
     for check in membership.checks() {
         if let Some(field) = check.missing_field {
             missing.insert(field.to_owned());
         }
-        let detail = match (check.status, check.missing_field) {
-            (RuleVerdict::Pass, _) => String::new(),
-            (_, Some(field)) => condition_review::profile_label(field),
-            (_, None) => condition_review::labels::TARGET.to_owned(),
-        };
-        checks.push(Check {
-            kind: Kind::Audience,
-            label: "지원 대상",
-            status: check.status,
-            detail,
-            evidence: Vec::new(),
-            cites: None,
-            bundle: false,
-        });
+        let mut words = Words::default();
+        for (text, groups) in &reserved {
+            let mut one = Words::asks(text.as_str());
+            if let Some(p) = profile.filter(|_| check.status != RuleVerdict::Unknown) {
+                for group in groups {
+                    one = one.mine(wording::group_answer(*group, p));
+                }
+                if outside_service {
+                    one = one.mine(wording::service_answer(p));
+                }
+            }
+            words.merge(one);
+        }
+        match check.missing_field.map(|f| wording::enter(f, profile)) {
+            Some(Some(enter)) => words.enter.push(enter),
+            _ => words.notice = true,
+        }
+        add(
+            &mut checks,
+            Check::new(Kind::Audience, "지원 대상", check.status, words),
+        );
     }
     // Overrides the profile is listed through (the code rule hides it): the
     // card names the exception with the list's wording.
+    let columns = condition_review::overrides::CodeColumns::of(
+        program,
+        rule.and_then(|r| r.hard_filter_json.as_ref()),
+    );
     let admitted = condition_review::overrides::admitting(
         program,
         program_university_id,
         &facts,
         &optional,
         overrides,
-        &condition_review::overrides::CodeColumns::of(
-            program,
-            rule.and_then(|r| r.hard_filter_json.as_ref()),
-        ),
+        &columns,
         mazimi_core::seoul_date(chrono::Utc::now()),
     );
     for o in overrides {
+        let mut words = Words::default();
         let status = match &o.replacement {
             Some(replacement) => {
                 let evaluation = condition_review::overrides::evaluate_replacement(
@@ -501,6 +730,9 @@ pub fn assess_with_overrides(
                     missing.extend(
                         rule_engine::fields_to_ask(&evaluation.unknown_rules).map(str::to_owned),
                     );
+                }
+                if let Ok(node) = serde_json::from_value(replacement.clone()) {
+                    words = part_words(profile, &node, &evaluation, &basis);
                 }
                 match evaluation.verdict {
                     RuleVerdict::Fail => RuleVerdict::Fail,
@@ -528,20 +760,29 @@ pub fn assess_with_overrides(
             .iter()
             .find(|(k, _)| *k == o.check_kind)
             .map_or("추가 자격 조건 확인이 필요해요", |(_, label)| label);
-        let intro =
-            "공고 원문이 등록된 코드 조건보다 넓은 대상을 포함해, 넓힌 조건으로 비교했어요.";
-        checks.push(Check {
-            kind: card_kind,
-            label,
-            status,
-            detail: match exception {
-                Some(exception) => format!("{exception}. {intro} {note}"),
-                None => format!("{intro} {note}"),
+        // An age band widened for some ("군 복무 기간만큼 연장") asks nothing
+        // more of a person the plain band already admits.
+        let inside = o.structural_kind() == Some(CheckKind::Age)
+            && o.action == Action::Widen
+            && condition_review::overrides::target_rule(&o.target, &columns)
+                .and_then(|band| rule_engine::parse_rule_json(&band).ok())
+                .is_some_and(|band| {
+                    rule_engine::evaluate(&optional, &band, &basis).verdict == RuleVerdict::Pass
+                });
+        if !inside {
+            words
+                .notes
+                .extend(exception.into_iter().chain([note]).map(str::to_owned));
+        }
+        // The note names the check.
+        words.notice = false;
+        add(
+            &mut checks,
+            Check {
+                cites,
+                ..Check::new(card_kind, label, status, words)
             },
-            evidence: Vec::new(),
-            cites,
-            bundle: false,
-        });
+        );
     }
     // Compiled source conditions an override replaced are not compared.
     let code_targets: Vec<&CodeOverride> = overrides
@@ -567,65 +808,102 @@ pub fn assess_with_overrides(
         if result.verdict == RuleVerdict::Unknown {
             missing.extend(rule_engine::fields_to_ask(&result.unknown_rules).map(str::to_owned));
         }
-        let explanation = match result.verdict {
-            RuleVerdict::Pass => "등록된 필수 조건 중 확인한 항목은 저장한 정보와 맞아요. 최종 자격은 기관 확인이 필요해요.",
-            RuleVerdict::Fail => "등록된 필수 조건 묶음에 맞지 않는 항목이 있어요. 프로필과 공식 대상 조건을 확인해 주세요.",
-            RuleVerdict::Unknown => "일부 정보가 없어 등록된 필수 조건을 모두 비교하지 못했어요.",
-        };
         income_in_rule = income_leaves(&optional, &node, &basis, true);
-        checks.push(Check {
-            kind: Kind::HardRule,
-            label: "필수 조건",
-            status: result.verdict,
-            detail: format!("{explanation}\n등록된 조건식: {}", describe_rule(&node, 0)),
-            evidence: Vec::new(),
-            cites: Some(EvidenceCheck::HardRule),
-            bundle: true,
-        });
-    } else {
-        checks.push(Check {
-            kind: Kind::HardRule,
-            label: "필수 조건",
-            status: RuleVerdict::Unknown,
-            detail: if hard.is_some() {
-                "조건 데이터를 점검 중이에요. 자동으로 자격을 확정할 수 없어요."
-            } else {
-                "구조화된 필수 조건이 부족해요. 공식 공고에서 대상과 제외 조건을 확인해 주세요."
+        // One row per required part. A failed leaf of an OR group is not a
+        // failed condition: the group is one row with its own verdict.
+        for part in required_parts(&node) {
+            let result = rule_engine::evaluate(&optional, part, &basis);
+            let label = wording::label(part);
+            let kind = match label {
+                "지원 대상" => Kind::Audience,
+                _ => Kind::HardRule,
+            };
+            add(
+                &mut checks,
+                Check {
+                    fields: match part {
+                        RuleNode::Condition { field, .. } => vec![field.clone()],
+                        _ => Vec::new(),
+                    },
+                    ..Check::new(
+                        kind,
+                        label,
+                        result.verdict,
+                        part_words(profile, part, &result, &basis),
+                    )
+                },
+            );
+        }
+        // A list and a rule part that name the same groups are one condition,
+        // in the rule's more exact words. Where one names a group the other
+        // lacks both stay: either may be incomplete.
+        let parts = required_parts(&node);
+        for (text, groups) in reserved.iter().filter(|(_, groups)| !groups.is_empty()) {
+            for part in &parts {
+                let codes = wording::target_codes(part);
+                let names = |g: &Group, code: &String| wording::kinds(*g).contains(&code.as_str());
+                if codes.len() >= wording::leaves(part).len()
+                    && codes
+                        .iter()
+                        .all(|code| groups.iter().any(|g| names(g, code)))
+                    && groups
+                        .iter()
+                        .all(|g| codes.iter().any(|code| names(g, code)))
+                {
+                    for row in checks.iter_mut().filter(|c| c.kind == Kind::Audience) {
+                        row.words.say_once(text, &wording::condition(part));
+                    }
+                }
             }
-            .into(),
-            evidence: Vec::new(),
-            cites: None,
-            bundle: true,
-        });
+        }
+        if program_content::states_conditions(program) {
+            add(&mut checks, stated_row(Kind::Stated, program));
+        }
+    } else {
+        add(&mut checks, stated_row(Kind::HardRule, program));
     }
     // A coded income condition is named and never decided, as on the
     // recommendation card ([`mazimi_core::income`]).
     let band = profile.and_then(|p| p.income_median_band.as_deref());
     if let Some(income) = mazimi_core::income::check(program, band) {
         let status = income.verdict;
-        let detail = match status {
-            RuleVerdict::Unknown if income.status_unconfirmed => {
-                "저장한 소득 구간은 공고의 기준 중위소득 상한 안에 있지만, 공고가 수급자·차상위 등 자격을 정하고 있어 그 자격은 공고에서 확인해 주세요."
+        let bound = mazimi_core::income::decision_bound(program);
+        let mut words = match (bound, mazimi_core::income::condition(program)) {
+            (Some(bound), _) => Words::asks(format!("기준 중위소득 {bound}% 이하")),
+            (None, Some(IncomeCondition::AnnualIncome { min, max })) => {
+                Words::asks(wording::annual_income(min, max))
             }
-            RuleVerdict::Pass => "공고에 등록된 기준 중위소득 상한 안에 저장한 소득 구간이 있어요. 소득 산정 방식은 공고에서 확인해 주세요.",
-            RuleVerdict::Fail => "저장한 기준 중위소득 구간이 공고에 등록된 소득 상한보다 높아요.",
-            RuleVerdict::Unknown if band.is_none_or(|b| b == mazimi_core::rule_engine::INCOME_MEDIAN_UNKNOWN) => {
-                "공고에 소득 기준이 등록돼 있어요. 기준 중위소득 구간을 입력하면 확인할 수 있어요."
-            }
-            RuleVerdict::Unknown => "공고에 소득 기준이 등록돼 있지만 저장한 구간만으로는 확정할 수 없어요. 공고의 소득 기준을 확인해 주세요.",
+            _ => Words::asks("소득 기준 있음"),
         };
-        checks.push(Check {
-            kind: Kind::Income,
-            label: "소득",
-            status,
-            detail: detail.into(),
-            evidence: Vec::new(),
-            cites: None,
-            bundle: false,
-        });
+        if bound.is_some() {
+            words = words.mine(profile.and_then(wording::median_band));
+        }
+        if income.status_unconfirmed {
+            words
+                .notes
+                .push("수급자·차상위 같은 자격을 공고에서 확인해 주세요".into());
+        } else if bound.is_some()
+            && band.is_none_or(|b| b == mazimi_core::rule_engine::INCOME_MEDIAN_UNKNOWN)
+        {
+            words
+                .enter
+                .extend(wording::enter("income_median_pct", profile));
+        } else {
+            words.notice = true;
+        }
+        add(&mut checks, Check::new(Kind::Income, "소득", status, words));
     }
     if program.program_type == "corporate_benefit" {
-        checks.push(Check { kind: Kind::CorporateTerms, label:"기업 이용 조건", status:RuleVerdict::Unknown, detail:"회원 인증·결제수단 등 별도 이용 조건이 있을 수 있어요. 등록된 연령이나 학생 조건의 일치만으로 사용 가능을 확정하지 않아요.".into(), evidence: Vec::new(), cites: None, bundle: false });
+        let words = Words::note("회원 인증·결제수단 같은 이용 조건을 확인해 주세요");
+        add(
+            &mut checks,
+            Check::new(
+                Kind::CorporateTerms,
+                "기업 이용 조건",
+                RuleVerdict::Unknown,
+                words,
+            ),
+        );
     }
     let mut assessment = Assessment {
         status: RuleVerdict::Unknown,
@@ -646,14 +924,22 @@ pub fn assess_with_overrides(
     assessment
 }
 
-/// The check a hidden row's reason adds to the card, `None` when the card
+/// The failed check a hidden row's reason adds to the card, `None` when the card
 /// already states it or the row's data could not be read. A target-group
 /// hide never comes here ([`Assessment::apply_list_decision`]).
-fn hidden_check(reason: ExclusionReason) -> Option<(Kind, &'static str, RuleVerdict)> {
+fn hidden_check(reason: ExclusionReason) -> Option<(Kind, &'static str, &'static str)> {
     Some(match reason {
-        ExclusionReason::HardRule => (Kind::Notice, "공고 조건", RuleVerdict::Fail),
-        ExclusionReason::NotIndividual => (Kind::ApplicantClass, "신청 주체", RuleVerdict::Fail),
-        ExclusionReason::NotOpen => (Kind::Window, "신청 기간", RuleVerdict::Fail),
+        ExclusionReason::HardRule => (
+            Kind::Notice,
+            "공고 조건",
+            "내 정보와 다른 조건이 있어요. 공고에서 확인해 주세요",
+        ),
+        ExclusionReason::NotIndividual => (
+            Kind::ApplicantClass,
+            "신청 주체",
+            "개인은 직접 신청할 수 없는 사업이에요",
+        ),
+        ExclusionReason::NotOpen => (Kind::Window, "신청 기간", "지금은 신청 기간이 아니에요"),
         ExclusionReason::TargetGroup
         | ExclusionReason::Age
         | ExclusionReason::Region
@@ -721,170 +1007,45 @@ fn summary(status: RuleVerdict) -> &'static str {
     }
 }
 
-/// Preserve AND/OR grouping in a bounded, deterministic explanation instead of
-/// claiming that every failed leaf is a mandatory failure.
-/// "부산 금정구" for a 시·군·구 code (current or retired), from the official
-/// district table; "기타 시·군·구" for any other value. Never the code.
-fn district_label(code: &str) -> String {
-    use mazimi_worker::district_codes::DISTRICTS;
-    let Some((_, sido, name)) = mazimi_worker::regions::canonical_district(code.trim())
-        .and_then(|current| DISTRICTS.iter().find(|(c, ..)| *c == current))
-    else {
-        return "기타 시·군·구".into();
-    };
-    let regions = mazimi_worker::regions::province_label(sido, Some(name));
-    let sido = match regions.as_slice() {
-        [region] => mazimi_core::region_label(region),
-        _ => "",
-    };
-    [sido, name]
-        .iter()
-        .filter(|s| !s.is_empty())
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// "만 19~24세" for an `age_band` such as "19-24", "만 35세 이상" for "35+";
-/// "기타 연령대" otherwise.
-fn age_band_label(band: &str) -> String {
-    let band = band.trim();
-    let number = |s: &str| s.parse::<u8>().ok();
-    if let Some((low, high)) = band.split_once('-') {
-        if let (Some(low), Some(high)) = (number(low), number(high)) {
-            return format!("만 {low}~{high}세");
-        }
-    }
-    match band.strip_suffix('+').and_then(number) {
-        Some(low) => format!("만 {low}세 이상"),
-        None => "기타 연령대".into(),
-    }
-}
-
-fn describe_rule(node: &RuleNode, depth: usize) -> String {
-    if depth >= 5 {
-        return "세부 조건은 공식 공고 확인".into();
-    }
+/// The parts of a rule that must all pass.
+fn required_parts(node: &RuleNode) -> Vec<&RuleNode> {
     match node {
-        RuleNode::All { all } | RuleNode::Any { any: all } => {
-            let label = if matches!(node, RuleNode::All { .. }) {
-                "모두 필요"
-            } else {
-                "하나 이상 필요"
-            };
-            let mut parts: Vec<_> = all
-                .iter()
-                .take(6)
-                .map(|n| describe_rule(n, depth + 1))
-                .collect();
-            if all.len() > 6 {
-                parts.push("나머지 조건은 공식 공고 확인".into());
-            }
-            format!("{label} [{}]", parts.join("; "))
-        }
-        RuleNode::Condition {
-            field, op, value, ..
-        } => {
-            // Coded fields are shown by label, never by code.
-            let code_label: Option<fn(&str) -> String> = match field.as_str() {
-                "education_stage" => {
-                    Some(|v| mazimi_core::education::education_stage_label(v).into())
+        RuleNode::All { all } => all.iter().flat_map(required_parts).collect(),
+        part => vec![part],
+    }
+}
+
+/// The words of one rule part: what it asks, the answers that decided it and
+/// what would settle it. Of an OR group that passed, only the ways that did.
+fn part_words(
+    profile: Option<&UserProfile>,
+    part: &RuleNode,
+    result: &rule_engine::RuleEvalResult,
+    basis: &rule_engine::AgeBasis,
+) -> Words {
+    let group = matches!(part, RuleNode::Any { .. });
+    let mut words = Words::asks(wording::asked(part, profile));
+    for (field, leaf) in wording::leaves(part) {
+        let shown = !group
+            || match result.verdict {
+                RuleVerdict::Fail => true,
+                RuleVerdict::Unknown => false,
+                RuleVerdict::Pass => {
+                    rule_engine::evaluate(&OptionalProfile(profile), leaf, basis).verdict
+                        == RuleVerdict::Pass
                 }
-                "major_category" => {
-                    Some(|v| mazimi_core::education::major_category_label(v).into())
-                }
-                "major_group" => Some(|v| {
-                    mazimi_core::education::canonical_major_category(v)
-                        .map_or("기타", mazimi_core::education::major_category_label)
-                        .into()
-                }),
-                "enrollment_status" => Some(|v| mazimi_core::enrollment_status_label(v).into()),
-                "employment_status" => Some(|v| mazimi_core::employment_status_label(v).into()),
-                "region_code" | "region" => {
-                    Some(|v| mazimi_core::region_display(v).unwrap_or_else(|| "기타".into()))
-                }
-                "city_code" => Some(district_label),
-                "age_band" => Some(age_band_label),
-                "marital_status" => Some(|v| {
-                    match v.trim() {
-                        "married" => "기혼",
-                        "unmarried" => "미혼",
-                        _ => "기타",
-                    }
-                    .into()
-                }),
-                "housing_type" => Some(|v| mazimi_core::housing_type_label(v).into()),
-                "school_type" => Some(|v| mazimi_core::education::school_type_label(v).into()),
-                _ => None,
             };
-            let field = match field.as_str() {
-                "age" => "연령",
-                "birth_year" => "출생연도",
-                "region_code" | "region" => "거주 지역",
-                "income_bracket" => "소득 구간",
-                "kosaf_support_bracket" => "학자금 지원구간",
-                "enrollment_status" => "학적 상태",
-                "employment_status" => "고용 상태",
-                "school_name" => "학교",
-                "school_year" => "학년",
-                "school_type" => "학교 유형",
-                "housing_type" => "주거 형태",
-                "household_size" => "가구원 수",
-                "major_group" => "전공 계열",
-                "has_disability" => "장애 해당",
-                "is_multicultural_family" => "다문화가정 해당",
-                "is_low_income_household" => "저소득가구 해당",
-                "veteran_family" => "보훈가족 해당",
-                "education_stage" => "학력",
-                "major_category" => "전공 계열",
-                other => rule_engine::field_label(other),
-            };
-            let item = |v: &Value| match (v.as_str(), code_label) {
-                (Some(s), Some(label)) => label(s),
-                (Some(s), None) => s.to_owned(),
-                (None, _) => v.to_string(),
-            };
-            let value = match value.as_array() {
-                Some(items) => {
-                    let mut labels: Vec<String> = Vec::new();
-                    for label in items.iter().map(item) {
-                        if !labels.contains(&label) {
-                            labels.push(label);
-                        }
-                    }
-                    labels.join(", ")
-                }
-                None => item(value),
-            };
-            let value = if value.chars().count() > 120 {
-                "상세 값은 공식 공고 확인".into()
-            } else {
-                value
-            };
-            match op {
-                RuleOp::IsTrue => format!("{field}: 해당"),
-                RuleOp::IsFalse => format!("{field}: 비해당"),
-                RuleOp::IsNull => format!("{field}: 정보 없음"),
-                RuleOp::IsNotNull => format!("{field}: 정보 있음"),
-                _ => format!(
-                    "{field} {} {value}",
-                    match op {
-                        RuleOp::Eq => "=",
-                        RuleOp::Ne => "≠",
-                        RuleOp::In => "다음 중 포함:",
-                        RuleOp::NotIn => "다음에서 제외:",
-                        RuleOp::Between => "범위:",
-                        RuleOp::Gte => "≥",
-                        RuleOp::Lte => "≤",
-                        RuleOp::Gt => ">",
-                        RuleOp::Lt => "<",
-                        RuleOp::Contains => "포함:",
-                        _ => unreachable!(),
-                    }
-                ),
-            }
+        let answer = profile.filter(|_| shown);
+        words = words.mine(answer.and_then(|p| wording::mine(field, p, basis)));
+    }
+    for open in &result.unknown_rules {
+        match wording::enter(&open.field, profile).filter(|_| open.actual.is_none()) {
+            Some(enter) if !words.enter.contains(&enter) => words.enter.push(enter),
+            Some(_) => {}
+            None => words.notice = true,
         }
     }
+    words
 }
 
 #[cfg(test)]
@@ -1322,7 +1483,7 @@ mod tests {
                                                         use crate::services::recommendations::Listing;
                                                         a.apply_list_decision(Some(
                                                             if item.eligibility_status == "pass" {
-                                                                Listing::Pass
+                                                                Listing::Pass { verified: false }
                                                             } else {
                                                                 Listing::Open {
                                                                     audience_open: false,
@@ -1386,7 +1547,7 @@ mod tests {
             "every check of the card passes on its own"
         );
         let mut passed = card();
-        passed.apply_list_decision(Some(Listing::Pass));
+        passed.apply_list_decision(Some(Listing::Pass { verified: false }));
         assert_eq!(passed.status, RuleVerdict::Pass);
         for listing in [
             Listing::Open {
@@ -1481,9 +1642,9 @@ mod tests {
         let age = after.checks.iter().find(|c| c.label == "연령").unwrap();
         assert_eq!(age.status, RuleVerdict::Unknown);
         assert!(
-            age.detail.contains("병역 조건 확인이 필요해요"),
+            age.detail().contains("병역 조건 확인이 필요해요"),
             "{}",
-            age.detail
+            age.detail()
         );
         let v = verdict::verdict(
             "나이 제한 있어?",
@@ -1498,13 +1659,13 @@ mod tests {
         assert_eq!(v.status, RuleVerdict::Unknown);
         // Listed only through the exception: the list's wording, on both.
         let exception = "연령 조건 예외에 해당하는지 확인이 필요해요";
-        assert!(age.detail.starts_with(exception), "{}", age.detail);
+        assert!(age.detail().contains(exception), "{}", age.detail());
         assert!(v.summary.starts_with(exception), "{}", v.summary);
         // Inside the code band the override admits nothing: no exception.
         let younger = saved(&input(year - 30, "busan", None, None));
         let inside = assess_with_overrides(&p, None, Some(&younger), None, None, &[&veteran], None);
         let age = inside.checks.iter().find(|c| c.label == "연령").unwrap();
-        assert!(!age.detail.contains(exception), "{}", age.detail);
+        assert!(!age.detail().contains(exception), "{}", age.detail());
         let v = verdict::verdict(
             "나이 제한 있어?",
             &[Topic::Eligibility],
@@ -1989,7 +2150,7 @@ mod tests {
                     assess_with_overrides(&p, None, Some(&profile), None, hard.as_ref(), &[], tier);
                 card.apply_list_decision(Some(listing));
                 if member {
-                    assert_eq!(listing, Listing::Pass, "{title}");
+                    assert_eq!(listing, Listing::Pass { verified: false }, "{title}");
                     assert_eq!(card.status, RuleVerdict::Pass, "{title}");
                 } else {
                     assert_eq!(
@@ -2244,14 +2405,17 @@ mod tests {
             {"field": "city_code", "op": "in", "value": ["26410", "99999"]}
         ]}))
         .unwrap();
-        // describe_rule lists six conditions per group; the rest go in a second rule.
         let more = rule_engine::parse_rule_json(&json!({"any": [
             {"field": "major_group", "op": "in", "value": ["engineering", "it"]},
             {"field": "age_band", "op": "eq", "value": "19-24"},
             {"field": "marital_status", "op": "eq", "value": "married"}
         ]}))
         .unwrap();
-        let text = format!("{}\n{}", describe_rule(&node, 0), describe_rule(&more, 0));
+        let text = format!(
+            "{}\n{}",
+            wording::condition(&node),
+            wording::condition(&more)
+        );
         for code in [
             "preparing",
             "student",
@@ -2271,26 +2435,26 @@ mod tests {
         ] {
             assert!(!text.contains(code), "{code} in {text}");
         }
-        assert!(
-            text.contains("고용 상태 다음 중 포함: 취업 준비, 학생, 미취업"),
-            "{text}"
+        assert_eq!(
+            text,
+            "취업 준비·학생·미취업, 그리고 재학·휴학, 그리고 임차·하숙, 그리고 울산, \
+             그리고 부산대학교, 그리고 부산 금정구, 기타 시·군·구\n\
+             다음 중 하나: 공학계열, 기타 전공, 만 19~24세, 기혼"
         );
-        assert!(
-            text.contains("학적 상태 다음 중 포함: 재학, 휴학"),
-            "{text}"
-        );
-        assert!(text.contains("거주 지역 = 울산"), "{text}");
-        assert!(text.contains("학교 다음 중 포함: 부산대학교"), "{text}");
-        assert!(
-            text.contains("거주 시·군·구 다음 중 포함: 부산 금정구, 기타 시·군·구"),
-            "{text}"
-        );
-        assert!(
-            text.contains("전공 계열 다음 중 포함: 공학계열, 기타"),
-            "{text}"
-        );
-        assert!(text.contains("연령대 = 만 19~24세"), "{text}");
-        assert!(text.contains("혼인 여부 = 기혼"), "{text}");
+        // Every stored code of a listed domain has a label.
+        for (field, codes) in [
+            ("target_group", mazimi_core::models::TARGET_GROUPS),
+            ("gender", mazimi_core::models::GENDERS),
+        ] {
+            for code in codes {
+                let leaf = json!({"field": field, "op": "in", "value": [code]});
+                let label = wording::condition(&serde_json::from_value(leaf).unwrap());
+                assert!(
+                    label != "공고가 정한 대상" && label != "기타" && !label.contains(code),
+                    "{code}: {label}"
+                );
+            }
+        }
 
         let p = program(
             "policy",
@@ -2304,6 +2468,402 @@ mod tests {
             .into_iter()
             .find(|c| c.label == "지역")
             .expect("region check");
-        assert_eq!(region.detail, "등록된 대상 지역: 울산 · 부산");
+        assert_eq!(region.detail(), "울산·부산");
+    }
+
+    /// (label, status, detail) of each row as the app receives it.
+    fn rows(card: &Assessment) -> Vec<(String, String, String)> {
+        let card = serde_json::to_value(card).unwrap();
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        card["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| (text(&c["label"]), text(&c["status"]), text(&c["detail"])))
+            .collect()
+    }
+
+    fn row(card: &Assessment, label: &str) -> (String, String) {
+        let rows = rows(card);
+        let found: Vec<_> = rows.iter().filter(|r| r.0 == label).collect();
+        assert_eq!(found.len(), 1, "one {label} row in {rows:?}");
+        (found[0].1.clone(), found[0].2.clone())
+    }
+
+    fn is(status: &str, detail: &str) -> (String, String) {
+        (status.into(), detail.into())
+    }
+
+    /// The production row of the report (2026-12-24, "대학생 학습지원단 운영",
+    /// 공주시): four rows that named no condition and one line of rule text.
+    /// Now each condition is a row with what is asked and the answer.
+    #[test]
+    fn each_required_condition_is_a_row_with_what_is_asked_and_my_answer() {
+        let mut p = program(
+            "policy",
+            Some(vec!["chungnam"]),
+            Some(vec!["enrolled", "on_leave"]),
+            (None, None),
+        );
+        p.source_type = "youth_center".into();
+        p.region_districts = Some(vec!["44150".into()]);
+        p.raw_payload = Some(
+            json!({"addAplyQlfcCndCn": "학습지원단의 성격상 교원양성전문대학에 가산점 적용", "ptcpPrpTrgtCn": "해당없음"}),
+        );
+        let hard = rule(Some(json!({"all": [
+            {"field": "employment_status", "op": "in", "value": ["preparing", "student", "unemployed"]},
+            {"field": "education_stage", "op": "in", "value": ["univ_enrolled", "univ_expected", "postgrad"]}
+        ]})));
+        let mut profile = saved(&input(2004, "chungnam", Some("enrolled"), None));
+        profile.city_code = Some("44150".into());
+        profile.employment_status = Some("student".into());
+        profile.school_type = Some("university".into());
+        profile.school_year = Some(3);
+        let card = assess(&p, None, Some(&profile), None, hard.as_ref());
+        assert_eq!(card.status, RuleVerdict::Pass);
+        // A bonus is no condition: nothing is left to check.
+        assert_eq!(
+            rows(&card),
+            [
+                ("지역", "충남 공주시\n내 정보: 충남 공주시"),
+                ("학적", "재학·휴학\n내 정보: 재학"),
+                ("취업 상태", "취업 준비·학생·미취업\n내 정보: 학생"),
+                (
+                    "학력",
+                    "대학 재학, 대졸 예정, 석·박사\n내 정보: 대학교 재학 3학년"
+                ),
+            ]
+            .map(|(label, detail)| (label.into(), "pass".into(), detail.into()))
+        );
+
+        // One condition fails and one answer is missing: they come first and
+        // say what to do; the others keep their own mark.
+        profile.employment_status = Some("employed".into());
+        profile.city_code = None;
+        let card = assess(&p, None, Some(&profile), None, hard.as_ref());
+        assert_eq!(card.status, RuleVerdict::Fail);
+        let labels: Vec<_> = rows(&card).into_iter().map(|r| r.0).collect();
+        assert_eq!(labels[..2], ["취업 상태", "시·군·구"]);
+        assert_eq!(
+            row(&card, "취업 상태"),
+            is(
+                "fail",
+                "취업 준비·학생·미취업\n내 정보: 재직\n내 정보가 다르면 수정해 주세요"
+            )
+        );
+        assert_eq!(
+            row(&card, "시·군·구"),
+            is(
+                "unknown",
+                "충남 공주시\n내 정보: 충남\n시·군·구를 입력해 주세요"
+            )
+        );
+        assert_eq!(row(&card, "학력").0, "pass");
+
+        // The assistant model reads the same rows without the answers.
+        for check in &card.checks {
+            assert!(!check.detail().contains("내 정보:"), "{}", check.detail());
+        }
+
+        // A written condition nobody compared is one open row, and the
+        // status stays the list's.
+        p.raw_payload = Some(json!({"addAplyQlfcCndCn": "직전 학기 평균 B학점 이상"}));
+        profile.employment_status = Some("student".into());
+        profile.city_code = Some("44150".into());
+        let card = assess(&p, None, Some(&profile), None, hard.as_ref());
+        assert_eq!(card.status, RuleVerdict::Pass);
+        // A short one is the row itself, in the very words of the detail
+        // page's line; the model's row keeps the plain label.
+        assert_eq!(
+            row(&card, "필수 자격: 직전 학기 평균 B학점 이상"),
+            is("unknown", "공고에서 직접 확인해 주세요")
+        );
+        assert!(card.checks.iter().any(|c| c.label == STATED));
+        p.raw_payload =
+            Some(json!({"addAplyQlfcCndCn": "- 직전 학기 평균 B학점 이상\n- 중복지원 불가"}));
+        let long = assess(&p, None, Some(&profile), None, hard.as_ref());
+        assert_eq!(
+            row(&long, STATED),
+            is("unknown", "공고에서 직접 확인해 주세요")
+        );
+        let mut reviewed = assess(&p, None, Some(&profile), None, hard.as_ref());
+        reviewed.apply_list_decision(Some(crate::services::recommendations::Listing::Pass {
+            verified: true,
+        }));
+        assert!(reviewed.checks.iter().all(|c| c.label != STATED));
+        assert_eq!(reviewed.status, RuleVerdict::Pass);
+    }
+
+    /// Everything that decides the 지원 대상 row is named in it, and an
+    /// answer never outlives the text it answers (production rows cb5a4f45,
+    /// 9080f97f).
+    #[test]
+    fn the_target_row_names_what_decides_it() {
+        use mazimi_core::youth_fit::Tier;
+        let card = |tier: Option<Tier>, group: &str, title: &str, profile: &UserProfile| {
+            let mut p = program("policy", None, None, (None, None));
+            p.title = title.into();
+            let hard = rule(Some(
+                json!({"field": "target_group", "op": "in", "value": [group]}),
+            ));
+            assess_with_overrides(&p, None, Some(profile), None, hard.as_ref(), &[], tier)
+        };
+        let mut profile = saved(&input(2000, "busan", None, None));
+        profile.has_disability = Some(false);
+        profile.employment_status = Some("self_employed".into());
+        let detail = |card: &Assessment| row(card, "지원 대상").1;
+        // The classifier decides, the rule names another group: both stay.
+        let disability = Tier::parse("disability_only", None);
+        let shown = detail(&card(disability, "patient", "의료비 지원", &profile));
+        assert!(shown.contains("장애인 대상일 수 있음"), "{shown}");
+        assert!(shown.contains("내 정보: 장애 없음"), "{shown}");
+        // The text's own group already gives this answer: no second guess.
+        let child = Tier::parse("child_only", None);
+        let shown = detail(&card(child, "patient", "장애인 의료비 지원", &profile));
+        assert!(!shown.contains("수 있음"), "{shown}");
+        // The rule names the same group: its words stand alone.
+        let shown = detail(&card(disability, "disabled", "의료비 지원", &profile));
+        assert!(!shown.contains("수 있음"), "{shown}");
+        assert_eq!(shown.matches("장애 없음").count(), 1, "{shown}");
+        // A pass shows the answer that passed.
+        let business = Tier::parse("business_only", None);
+        let shown = detail(&card(business, "patient", "융자 지원", &profile));
+        assert!(shown.contains("내 정보: 자영업"), "{shown}");
+        // Military service: the stage and the saved answer.
+        profile.military_status = Some("none".into());
+        let shown = detail(&card(None, "patient", "군인 금연 지원", &profile));
+        assert!(shown.contains("군 복무 중"), "{shown}");
+        assert!(shown.contains("내 정보: 군 복무 해당 없음"), "{shown}");
+    }
+
+    /// Two lists of the same groups are one line; a group only one of them
+    /// names is never left out (production rows f5975767, fb2ca2c1, 37fd4683).
+    #[test]
+    fn the_target_row_merges_only_the_same_groups() {
+        use mazimi_core::youth_fit::Tier;
+        let mut profile = saved(&input(2000, "busan", None, None));
+        profile.has_disability = Some(false);
+        let shown = |title: &str, tier: Option<Tier>, codes: &[&str]| {
+            let mut p = program("policy", None, None, (None, None));
+            p.title = title.into();
+            let hard = rule(Some(
+                json!({"field": "target_group", "op": "in", "value": codes}),
+            ));
+            let card =
+                assess_with_overrides(&p, None, Some(&profile), None, hard.as_ref(), &[], tier);
+            row(&card, "지원 대상").1
+        };
+        let same = shown("장애인 의료비 지원", None, &["disabled"]);
+        assert!(same.starts_with("장애인\n내 정보: 장애 없음\n"), "{same}");
+        for (title, codes, lines) in [
+            (
+                "노인 및 장애인 이동 지원",
+                ["disabled"].as_slice(),
+                "어르신, 장애인\n장애인\n",
+            ),
+            (
+                "장애인가정 출산지원금",
+                &["childbirth_adoption"],
+                "장애인, 임신·출산 가정\n출산·입양 가정\n",
+            ),
+            (
+                "장애인 요금 감면",
+                &["disabled", "veteran"],
+                "장애인\n장애인, 보훈 대상자·가족\n",
+            ),
+            (
+                "장애인 의료비 지원",
+                &["patient"],
+                "장애인\n질병이 있는 분\n",
+            ),
+        ] {
+            let detail = shown(title, None, codes);
+            assert!(detail.starts_with(lines), "{detail}");
+        }
+        // The classifier names a group the text names.
+        let tier = Tier::parse("disability_only", None);
+        let detail = shown("노인 및 장애인 이동 지원", tier, &["patient"]);
+        assert!(
+            detail.starts_with("어르신, 장애인\n질병이 있는 분\n"),
+            "{detail}"
+        );
+    }
+
+    /// The reference day is named only where a year could change the answer,
+    /// and a band widened for service says nothing to those inside anyway.
+    #[test]
+    fn an_age_row_asks_only_what_could_change_it() {
+        let year = mazimi_core::seoul_year(chrono::Utc::now());
+        let age = |age: i32, bounds, overrides: &[&CodeOverride]| {
+            let p = program("policy", None, None, bounds);
+            let mut profile = saved(&input(year - age, "busan", None, None));
+            profile.birth_date = chrono::NaiveDate::from_ymd_opt(year - age, 1, 1);
+            let card = assess_with_overrides(&p, None, Some(&profile), None, None, overrides, None);
+            row(&card, "연령")
+        };
+        let day = "공고의 나이 기준일을 확인해 주세요";
+        assert!(!age(27, (Some(65), None), &[]).1.contains(day));
+        assert!(age(64, (Some(65), None), &[]).1.contains(day));
+        assert!(age(35, (Some(19), Some(34)), &[]).1.contains(day));
+        // 03163bd8: 18~34, up to 39 with service.
+        let wider: CodeOverride = serde_json::from_value(json!({
+            "target": "S-age", "action": "widen", "check_kind": "military_service",
+            "replacement": {"field": "age", "op": "between", "value": [18, 39]},
+            "evidence": "군 경력자는 복무기간에 비례하여 참여 제한 연령을 연동하여 적용"
+        }))
+        .unwrap();
+        let service = |years| age(years, (Some(18), Some(34)), &[&wider]);
+        assert_eq!(
+            service(29),
+            is(
+                "unknown",
+                "만 18~39세\n내 정보: 만 29세\n공고에서 확인해 주세요"
+            )
+        );
+        assert!(service(37).1.contains("병역 조건 확인이 필요해요"));
+    }
+
+    /// A long region list names the person's own first, on their screen only.
+    #[test]
+    fn a_long_place_list_shows_the_persons_own() {
+        let mut p = program("policy", Some(vec!["gyeonggi"]), None, (None, None));
+        let codes = [
+            "41150", "41210", "41220", "41250", "41310", "41360", "41370", "41390", "41410",
+            "41430", "41450", "41480",
+        ];
+        p.region_districts = Some(codes.map(str::to_owned).to_vec());
+        let mut profile = saved(&input(2000, "gyeonggi", None, None));
+        profile.city_code = Some("41480".into());
+        let card = assess(&p, None, Some(&profile), None, None);
+        let (status, shown) = row(&card, "지역");
+        assert_eq!(status, "pass");
+        assert!(shown.starts_with("경기 파주시·"), "{shown}");
+        let region = card.checks.iter().find(|c| c.label == "지역").unwrap();
+        assert!(!region.detail().contains("파주시"), "{}", region.detail());
+    }
+
+    /// An OR group is one row that lists the ways in; a way that fails is
+    /// not a failed condition, and a passed group shows the way that did.
+    #[test]
+    fn an_or_group_is_one_row() {
+        let p = program("policy", Some(vec!["busan"]), None, (None, None));
+        let hard = rule(Some(json!({"all": [{"any": [
+            {"field": "employment_status", "op": "in", "value": ["unemployed", "preparing"]},
+            {"field": "has_disability", "op": "is_true"},
+            {"field": "children_count", "op": "gte", "value": 2}
+        ]}]})));
+        let asks = "다음 중 하나: 미취업, 취업 준비, 장애인, 자녀 2명 이상";
+        let mut profile = saved(&input(2000, "busan", None, None));
+        profile.employment_status = Some("employed".into());
+        let card = |profile: &UserProfile| {
+            row(
+                &assess(&p, None, Some(profile), None, hard.as_ref()),
+                "지원 대상",
+            )
+        };
+        // The app asks neither open way: the notice settles them.
+        assert_eq!(
+            card(&profile),
+            is("unknown", &format!("{asks}\n공고에서 확인해 주세요"))
+        );
+        profile.has_disability = Some(true);
+        assert_eq!(
+            card(&profile),
+            is("pass", &format!("{asks}\n내 정보: 장애인"))
+        );
+        profile.has_disability = Some(false);
+        profile.children_count = Some(0);
+        assert_eq!(
+            card(&profile),
+            is(
+                "fail",
+                &format!(
+                    "{asks}\n내 정보: 재직, 장애 없음, 자녀 없음\n내 정보가 다르면 수정해 주세요"
+                )
+            )
+        );
+    }
+
+    /// Two required conditions of one label keep both texts, whichever failed
+    /// (production, 2026-12-24: "장애인" was lost from a row it had failed).
+    #[test]
+    fn a_failed_condition_is_never_dropped_from_its_row() {
+        let mut p = program("policy", Some(vec!["busan"]), None, (None, None));
+        p.title = "장애인 가구 지원".into();
+        p.summary = Some("장애인만 신청할 수 있어요".into());
+        let hard = rule(Some(json!({"all": [
+            {"field": "has_disability", "op": "is_true"},
+            {"any": [
+                {"field": "is_multicultural_family", "op": "is_true"},
+                {"field": "homeless_household", "op": "is_true"}
+            ]}
+        ]})));
+        let mut profile = saved(&input(2000, "busan", None, None));
+        profile.has_disability = Some(false);
+        profile.is_multicultural_family = Some(true);
+        let card = assess(&p, None, Some(&profile), None, hard.as_ref());
+        let (status, detail) = row(&card, "지원 대상");
+        assert_eq!(status, "fail");
+        assert!(
+            detail.starts_with("장애인\n다음 중 하나: 다문화가족, 무주택 세대\n"),
+            "{detail}"
+        );
+    }
+
+    /// Age, income and conditions of the same label.
+    #[test]
+    fn ages_incomes_and_same_label_conditions_read_as_one_row_each() {
+        let mut p = program("policy", Some(vec!["busan"]), None, (Some(19), Some(34)));
+        p.normalized_payload = Some(json!({"income_median_bands": ["0-50"]}));
+        p.raw_payload = Some(json!({"지원대상": "기준 중위소득 50% 이하 청년"}));
+        let hard = rule(Some(json!({"all": [
+            {"field": "region_code", "op": "eq", "value": "busan"},
+            {"field": "target_group", "op": "in", "value": ["farmer", "fisher"], "severity": "label"},
+            {"field": "gender", "op": "eq", "value": "female", "severity": "label"}
+        ]})));
+        let year = mazimi_core::seoul_year(chrono::Utc::now());
+        let mut profile = saved(&input(year - 25, "busan", None, None));
+        let card = assess(&p, None, Some(&profile), None, hard.as_ref());
+        assert_eq!(row(&card, "지역"), is("pass", "부산\n내 정보: 부산"));
+        assert_eq!(
+            row(&card, "연령"),
+            is("pass", &format!("만 19~34세\n내 정보: {}년생", year - 25))
+        );
+        assert_eq!(
+            row(&card, "소득"),
+            is(
+                "unknown",
+                "기준 중위소득 50% 이하\n소득 구간을 입력해 주세요"
+            )
+        );
+        assert_eq!(
+            row(&card, "지원 대상"),
+            is("unknown", "농업인·어업인\n공고에서 확인해 주세요")
+        );
+        assert_eq!(
+            row(&card, "성별"),
+            is("unknown", "여성\n공고에서 확인해 주세요")
+        );
+        // The year alone cannot settle the edge: the birthday can.
+        profile.birth_year = Some(year - 35);
+        profile.income_median_band = Some("le120".into());
+        let card = assess(&p, None, Some(&profile), None, hard.as_ref());
+        assert_eq!(
+            row(&card, "연령"),
+            is(
+                "unknown",
+                &format!(
+                    "만 19~34세\n내 정보: {}년생\n생년월일을 입력해 주세요",
+                    year - 35
+                )
+            )
+        );
+        assert_eq!(
+            row(&card, "소득"),
+            is(
+                "fail",
+                "기준 중위소득 50% 이하\n내 정보: 기준 중위소득 100~120%\n내 정보가 다르면 수정해 주세요"
+            )
+        );
     }
 }

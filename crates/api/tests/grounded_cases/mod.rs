@@ -270,7 +270,7 @@ async fn approved_facts_are_cited_with_their_source_span_until_the_source_change
     let checks = guidance["eligibility"]["checks"].as_array().unwrap();
     let age_check = checks.iter().find(|c| c["label"] == "연령").unwrap();
     assert_eq!(quotes(&age_check["evidence"]), ["만 19세~34세"]);
-    let rule_check = checks.iter().find(|c| c["label"] == "필수 조건").unwrap();
+    let rule_check = checks.iter().find(|c| c["label"] == "소득").unwrap();
     assert_eq!(quotes(&rule_check["evidence"]), ["소득분위 8분위 이하"]);
     let eligibility_section = guidance["sections"]
         .as_array()

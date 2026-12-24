@@ -91,7 +91,11 @@ fn bounded_quote(text: &str) -> Option<String> {
 }
 
 fn cite(check: EvidenceCheck, evidence: Evidence) -> CheckEvidence {
-    CheckEvidence { check, evidence }
+    CheckEvidence {
+        check,
+        evidence,
+        rule_field: None,
+    }
 }
 
 fn structured(program: &Program, field: &str) -> Evidence {
@@ -377,18 +381,23 @@ pub(crate) async fn load(
             continue;
         };
         cited.insert((row.program_id, row.fact_key.clone()));
-        out.entry(row.program_id).or_default().push(cite(
-            check,
-            Evidence {
-                kind: EvidenceKind::AiExtractedApproved,
-                quote: bounded_quote(&span.quote),
-                source_label: text_label(program, section_at(text, span.start)),
-                source_url: safe_official_url(program.official_url.as_deref()),
-                captured_at: Some(row.checked_at),
-                approved_at: row.reviewed_at,
-                subject,
-            },
-        ));
+        out.entry(row.program_id).or_default().push(CheckEvidence {
+            rule_field: rule_condition(&value)
+                .filter(|_| check == EvidenceCheck::HardRule)
+                .and_then(|c| c["field"].as_str().map(str::to_owned)),
+            ..cite(
+                check,
+                Evidence {
+                    kind: EvidenceKind::AiExtractedApproved,
+                    quote: bounded_quote(&span.quote),
+                    source_label: text_label(program, section_at(text, span.start)),
+                    source_url: safe_official_url(program.official_url.as_deref()),
+                    captured_at: Some(row.checked_at),
+                    approved_at: row.reviewed_at,
+                    subject,
+                },
+            )
+        });
     }
     if stale > 0 {
         // Fails closed (no quote), but a source-assembly change or an

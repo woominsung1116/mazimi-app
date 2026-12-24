@@ -152,8 +152,10 @@ export default function ProgramDetail() {
   const regionText = regionLine(p);
   const ageText = p.min_age != null || p.max_age != null ? `연령: ${p.min_age != null ? `만 ${p.min_age}세 이상` : ''}${p.min_age != null && p.max_age != null ? ' - ' : ''}${p.max_age != null ? `만 ${p.max_age}세 이하` : ''}` : null;
   const benefitConditionLines = benefitConditionLinesOf(p);
-  const conditions = [ageText, regionText, ...benefitConditionLines].filter((line): line is string => !!line);
+  const stated = [ageText, regionText].filter((line): line is string => !!line);
+  const conditions = [...stated, ...benefitConditionLines];
   const checked = user ? conditionStatus(guidance.data?.eligibility?.checks) : null;
+  const noticeLines = benefitConditionLines.filter(line => !checked?.rows.some(row => row.title === line));
   const docRows = user && docs.length ? documentStatus(docs.map(d => ({ name: d.document_name, detail: d.description })), vault) : null;
   const cleanSummary = summaryLinesOf(p);
   const summaryLines = cleanSummary.length ? cleanSummary : ['공식 안내에서 지원 내용을 확인해 주세요.'];
@@ -240,9 +242,9 @@ export default function ProgramDetail() {
         {sectionHeader('자격 조건', checked?.count ?? '확인 필요', { label: '내 조건·남은 준비 확인', onPress: () => router.push(`/benefit-assistant?programId=${id}`) }, '700', C.charcoal)}
         {checked ? <CheckBreakdown rows={checked.rows} /> : null}
         <View style={styles.box}>
-          {(checked?.rows ?? conditions.map(title => ({ title, note: null, mark: 'unknown' as RowMark }))).map((row, index, rows) => <View key={index} style={[styles.item, index === rows.length - 1 && styles.itemLast]}>{mark(row.mark)}<View style={{ flex: 1, gap: 4 }}><Text style={styles.itemText}>{row.title}</Text>{row.note ? <Text style={styles.itemNote}>{row.note}</Text> : null}</View></View>)}
-          {checked && benefitConditionLines.filter(line => !checked.rows.some(row => row.title === line)).map((line, i) =>
-            <Text key={i} style={styles.body}>{line}</Text>)}
+          {(checked?.rows ?? stated.map(title => ({ title, note: null, mark: 'unknown' as RowMark }))).map((row, index, rows) => <View key={index} style={[styles.item, index === rows.length - 1 && styles.itemLast]}>{mark(row.mark)}<View style={{ flex: 1, gap: 4 }}><Text style={styles.itemText}>{row.title}</Text>{row.note ? <Text style={styles.itemNote}>{row.note}</Text> : null}</View></View>)}
+          {/* The notice's own conditions, compared with nobody's profile: under the server's row that says so, else under a heading */}
+          {noticeLines.length ? <View style={{ gap: 8 }}>{checked?.rows.some(row => row.title === '공고에 적힌 조건') ? null : <Text style={styles.itemText}>공고에 적힌 조건</Text>}{noticeLines.map((line, i) => <Text key={i} style={styles.body}>{line}</Text>)}</View> : null}
           {/* 자격 안내 보충 174:1158 */}
           <View style={styles.notes}><Text style={styles.note}>지역과 거주 요건은 공식 공고를 확인해 주세요.</Text><Text style={styles.note}>최종 자격은 담당 기관에서 확인해요.</Text></View>
           <Tappable accessibilityRole="button" hitSlop={3} onPress={() => editConditions()} style={styles.outline}><Text style={styles.small}>자격 조건 수정</Text></Tappable>

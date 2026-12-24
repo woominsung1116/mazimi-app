@@ -364,6 +364,8 @@ test("client display normalizer matches the server's rules (M1)", () => {
   assert.deepEqual(lines("-10% 할인"), ["-10% 할인"]);
   assert.deepEqual(lines("○ 월 20만원 지원(※ 예산 소진 시 종료)"), ["월 20만원 지원(※ 예산 소진 시 종료)"]);
   assert.deepEqual(lines("• 첫째  ·  둘째"), ["첫째 · 둘째"], "• bullet stripped, inner middle dot kept, whitespace collapsed");
+  assert.deepEqual(lines("① 신청서, ② 이력서, ③ 통장사본"), ["신청서,", "이력서,", "통장사본"]);
+  assert.deepEqual(lines("①,②,③ 전부\n① 거주"), [",②,③ 전부", "거주"]);
   assert.deepEqual(normalizeDisplayText(null), { display: null, lines: [] });
   assert.deepEqual(normalizeDisplayText("  \n ○ \n"), { display: null, lines: [] });
 });

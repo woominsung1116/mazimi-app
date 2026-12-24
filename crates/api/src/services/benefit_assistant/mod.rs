@@ -5,6 +5,7 @@ pub mod bundles;
 mod eligibility;
 pub mod graph;
 pub mod search;
+mod wording;
 use super::application_preparation::{self, Error, Plan};
 use super::{
     profile_validation::{resolve_university, School},

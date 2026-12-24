@@ -171,7 +171,7 @@ async fn placed(
     let places = snapshot.rows.iter().map(|cached| {
         if recommendations::outside_group(cached, &answers) {
             Place::Outside
-        } else if let Some(place) = recommendations::demoted_place(&cached.row, gate) {
+        } else if let Some(place) = recommendations::demoted_place(cached, gate) {
             place
         } else if reserved(cached, &answers) {
             Place::Open
