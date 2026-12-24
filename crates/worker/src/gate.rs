@@ -13,7 +13,7 @@ use crate::eligibility_codes::GovConditions;
 use crate::regions::{Scope, NOTE_NATIONAL_AREA_CONDITION, UNKNOWN};
 use regex::Regex;
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::{collections::BTreeSet, sync::LazyLock};
 
 macro_rules! re {
     ($name:ident, $pattern:expr) => {
@@ -368,8 +368,8 @@ re!(
 );
 re!(FIRST_CHILD, r"첫\s*(?:째|번째|아이|아|자녀|만남)");
 
-/// The fewest children (two or more) `text` speaks of.
-fn fewest_children(text: &str) -> Option<i32> {
+/// The numbers of children (two or more) `text` speaks of.
+fn numbers_of_children(text: &str) -> BTreeSet<i32> {
     CHILDREN
         .captures_iter(text)
         .filter_map(|c| {
@@ -383,7 +383,7 @@ fn fewest_children(text: &str) -> Option<i32> {
             }
         })
         .filter(|n| *n >= 2)
-        .min()
+        .collect()
 }
 
 fn texts<'a>(payload: &'a Value, fields: &[&str]) -> Vec<&'a str> {
@@ -498,11 +498,11 @@ pub fn ages(
 
 /// The group codes of a 보조금24 record held against its text.
 ///
-/// - A child's band on a notice that names the applicant by the child: the
-///   parent applies ([`GovConditions::for_parents_of_children`]).
-/// - 다자녀 has no number of its own: it is the fewest children the target
-///   text names, or the benefit text when the target names none. None when
-///   the two differ or a first child is served too.
+/// - A child's band on a notice that names the applicant by the child, or the
+///   child as the one it is for: an adult applies for the child ([`GovConditions::for_parents_of_children`]).
+/// - 다자녀 has no number of its own: it is the one the target text names, or
+///   the benefit text when the target names none. None when a text names
+///   several, the benefit starts below the target or a first child is served.
 /// - "women only" on a notice that names a father or either parent claims
 ///   nothing.
 pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Finding> {
@@ -513,10 +513,15 @@ pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Findin
         .as_ref()
         .is_some_and(|kinds| kinds.iter().any(|k| k == "multi_child"));
     if multi_child && !FIRST_CHILD.is_match(&target) {
-        conditions.children_from = match (fewest_children(&target), fewest_children(benefit)) {
+        // An exception, an exclusion and next year's rule look the same as the
+        // rule itself, so two numbers in one text give none.
+        let only = |numbers: &BTreeSet<i32>| (numbers.len() == 1).then(|| numbers.first().copied());
+        let (asked, served) = (numbers_of_children(&target), numbers_of_children(benefit));
+        conditions.children_from = match (asked.first(), served.first()) {
             (Some(asked), Some(served)) if served < asked => None,
             (None, _) if FIRST_CHILD.is_match(benefit) => None,
-            (asked, served) => asked.or(served),
+            (Some(_), _) => only(&asked).flatten(),
+            (None, _) => only(&served).flatten(),
         };
     }
 
@@ -652,10 +657,16 @@ mod tests {
             .children_from
         };
         for (target, expected) in [
+            ("○ 두 자녀 이상의 다자녀 가정", Some(2)),
+            // Two numbers: a preference, an exception, an exclusion, two years.
+            ("○ 두 자녀 이상의 다자녀 가정(세 자녀 이상 가정 우선)", None),
             (
-                "○ 두 자녀 이상의 다자녀 가정(세 자녀 이상 가정 우선)",
-                Some(2),
+                "셋째아 이상 출산가정 ※ 둘째, 셋째가 쌍둥이일 경우 둘째도 지원",
+                None,
             ),
+            ("3자녀 이상 가정 (2자녀 이하 제외)", None),
+            ("3자녀 이상 가정 ※ 2자녀 가정은 별도 사업 문의", None),
+            ("2026년 3자녀 이상, 2027년부터 2자녀 이상", None),
             ("만18세 이하 자녀가 2명 이상인 가구", Some(2)),
             ("관내 주소를 둔 셋째아 이상 출산가정", Some(3)),
             (
