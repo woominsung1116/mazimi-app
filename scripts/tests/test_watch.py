@@ -7,7 +7,7 @@ from ops_stubs import REPO, HostScripts
 
 INSPECT = '''
 case "$1" in
-  ps) for a; do case "$a" in *service=*) echo "id-${a##*service=}" ;; esac; done ;;
+  ps) for a; do case "$a" in *service="${GONE:-}") ;; *service=*) echo "id-${a##*service=}" ;; esac; done ;;
   inspect) for id; do :; done; cat "%s/state-$id" 2>/dev/null || echo "running healthy" ;;
   restart) exit ${RESTART_FAILS:-0} ;;
   compose) case "$*" in *ops-notify*) exit ${TOOL_FAILS:-0} ;; esac ;;
@@ -78,6 +78,31 @@ class Watch(HostScripts):
         self.state('worker', 'restarting ')
         self.watch()
         self.assertEqual(len(self.told('ops-notify open restart-worker')), 1)
+
+    def test_a_service_that_never_started_or_is_gone_is_told(self):
+        self.settings('OPS_HOST_HEARTBEAT_URL=https://beat.example/host')
+        self.state('web', 'created ')
+        self.watch(GONE='api')
+        self.assertEqual(self.called('docker restart'), ['docker restart id-web'])
+        self.assertEqual(len(self.told('ops-notify open restart-web')), 1)
+        self.assertEqual(len(self.told('ops-notify open restart-api')), 1)
+        self.assertFalse(self.pinged())
+
+    def test_a_service_that_is_starting_is_given_time(self):
+        self.state('web', 'running starting')
+        self.watch()
+        self.assertFalse(self.called('docker restart') + self.told())
+
+    def test_a_running_deploy_is_left_alone_but_not_a_dead_one(self):
+        (self.root / 'backups').mkdir()
+        mark = self.root / 'backups' / '.deploy-running'
+        mark.touch()
+        self.state('api', 'exited ')
+        self.watch()
+        self.assertFalse(self.called('docker restart') + self.told())
+        os.utime(mark, (time.time() - 3600,) * 2)
+        self.watch()
+        self.assertEqual(len(self.told()), 1)
 
     def test_one_off_containers_are_not_services(self):
         self.watch()

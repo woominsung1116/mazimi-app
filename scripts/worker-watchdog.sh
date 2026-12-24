@@ -15,12 +15,24 @@ if [ -e "$here/../backups/.restore-in-progress" ]; then
   exit 0
 fi
 
+# deploy.sh replaces the services and checks them itself. A mark older than half
+# an hour is from a deploy that was killed.
+if [ -n "$(find "$here/../backups/.deploy-running" -mmin -30 2>/dev/null)" ]; then
+  echo "a deploy is replacing the services"
+  exit 0
+fi
+
 well=true
 # Recovery is scoped to this Compose project; existing Oracle workloads are untouched.
 for service in api worker web caddy; do
   # Without one-off containers (docker compose run), which carry the service's name.
   ids=$(docker ps -aq --filter label=com.docker.compose.project=mazimi --filter label=com.docker.compose.service="$service" --filter label=com.docker.compose.oneoff=False)
-  [ -n "$ids" ] || { echo "$service has no container"; well=false; }
+  if [ -z "$ids" ]; then
+    echo "$service has no container"
+    well=false
+    touch "$marks/$service"
+    notify open "restart-$service" error "$service 서비스의 컨테이너가 없습니다. 서버에서 sudo ./scripts/deploy.sh 를 실행하세요."
+  fi
   for id in $ids; do
     state=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")
     told=
@@ -32,13 +44,15 @@ for service in api worker web caddy; do
           notify close "restart-$service"
         fi
         continue ;;
-      *unhealthy*|exited*|dead*)
+      *unhealthy*|exited*|dead*|created*)
         if docker restart "$id" >/dev/null; then
           told="$service 서비스가 멈췄거나 응답하지 않아 자동으로 다시 시작했습니다."
         else
           told="$service 서비스가 멈췄고 자동으로 다시 시작하지 못했습니다."
         fi ;;
+      "running starting") ;;
       restarting*) told="$service 서비스가 켜지지 못하고 계속 다시 시작하고 있습니다." ;;
+      *) told="$service 서비스가 동작하지 않습니다($state)." ;;
     esac
     well=false
     [ -n "$told" ] || continue
