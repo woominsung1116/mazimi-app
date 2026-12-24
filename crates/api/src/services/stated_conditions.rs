@@ -82,7 +82,7 @@ re!(
 );
 re!(
     EXCLUDED,
-    r"((신청|참여|지원|수혜|수급|대출|가입|이용) ?(불가(능)?|제한)|제외(됩니다|됨|함|될 수 있음)?|금지|취학시 제한)$"
+    r"((신청|참여|지원|수혜|수급|대출|가입|이용) ?(불가(능)?|제한)|제외(됩니다|됨|함|될 수 있음)?|금지)$"
 );
 re!(EXCLUDED_LIST, r"등은 (\S+ ){0,3}제외\S*( 수 있음)?$");
 re!(
@@ -137,6 +137,25 @@ fn kind(text: &str) -> Stated {
     } else {
         Stated::Other
     }
+}
+
+/// Whether a line under another takes something away: one of its clauses
+/// does and none before it states a condition of its own.
+fn takes_away(item: &OutlineItem) -> bool {
+    let main = PARENTHESES.replace_all(&item.text, "");
+    // "A / B 제외", "A는 가능. B는 불가": the line says both.
+    if main.contains('/') || main.trim_end_matches(['.', ' ']).contains(". ") {
+        return false;
+    }
+    let ends = |clause: &str| {
+        let clause = clause.trim_end_matches(['.', '*', ' ']);
+        EXCLUDED.is_match(clause.strip_suffix(" 단").unwrap_or(clause))
+    };
+    let clauses: Vec<&str> = main.split(',').map(str::trim).collect();
+    clauses.iter().position(|c| ends(c)).is_some_and(|at| {
+        let before = &clauses[..at];
+        item.note || before.iter().all(|c| kind(c) == Stated::Other)
+    })
 }
 
 /// Characters of a line that can be a title.
@@ -239,7 +258,8 @@ pub(crate) fn of(p: &Program) -> Groups {
     ] {
         // Some notices write one text in two fields.
         let shown = groups.texts();
-        let mut parent = Stated::Other;
+        // The kind of the last line at each depth.
+        let mut kinds: Vec<Stated> = Vec::new();
         let items = field(key).unwrap_or_default();
         for (at, item) in items.iter().enumerate() {
             if says_nothing(&item.text) || shown.contains(&item.text) {
@@ -248,10 +268,10 @@ pub(crate) fn of(p: &Program) -> Groups {
             let own = match (kind(&item.text), named) {
                 // Some notices write a preference in the exclusion field.
                 (Stated::Bonus, _) => Stated::Bonus,
-                (_, Some(Stated::Excluded)) if !item.sub && ADMITS.is_match(&item.text) => {
+                (_, Some(Stated::Excluded)) if item.depth == 0 && ADMITS.is_match(&item.text) => {
                     Stated::Eligible
                 }
-                (_, Some(Stated::Excluded)) if !item.sub && BOUND.is_match(&item.text) => {
+                (_, Some(Stated::Excluded)) if item.depth == 0 && BOUND.is_match(&item.text) => {
                     Stated::Other
                 }
                 // The income field also holds who may apply.
@@ -262,25 +282,32 @@ pub(crate) fn of(p: &Program) -> Groups {
                 }
                 (_, Some(named)) => named,
                 // A short title says who may apply when the line under it does.
-                (Stated::Other, None) if !item.sub && item.text.chars().count() <= TITLE => items
-                    .get(at + 1)
-                    .filter(|next| next.sub && !next.note)
-                    .map(|next| kind(&next.text))
-                    .filter(|next| *next == Stated::Eligible)
-                    .unwrap_or(Stated::Other),
+                (Stated::Other, None) if item.depth == 0 && item.text.chars().count() <= TITLE => {
+                    items
+                        .get(at + 1)
+                        .filter(|next| next.depth > 0 && !next.note)
+                        .map(|next| kind(&next.text))
+                        .filter(|next| *next == Stated::Eligible)
+                        .unwrap_or(Stated::Other)
+                }
                 (own, None) => own,
             };
             // A line under another belongs to it, unless it takes something
-            // away from, or adds something to, who may apply.
-            let kind = match (item.sub, parent) {
-                (false, _) => own,
-                (true, Stated::Eligible) if !matches!(own, Stated::Other) => own,
-                (true, parent) => parent,
+            // away from, or adds something to, who may apply. The lines under
+            // it then go with it.
+            let depth = item.depth.min(kinds.len());
+            let above = depth.checked_sub(1).map(|above| kinds[above]);
+            let kind = match above {
+                None => own,
+                Some(Stated::Eligible) if takes_away(item) => Stated::Excluded,
+                Some(Stated::Eligible) if own != Stated::Other => own,
+                Some(above) => above,
             };
-            if !item.sub {
-                parent = own;
+            if !item.note {
+                kinds.truncate(depth);
+                kinds.push(kind);
             }
-            let sub = item.sub && kind == parent;
+            let sub = above == Some(kind);
             let item = item.clone();
             groups.push(kind, Line { item, sub });
         }
@@ -378,6 +405,29 @@ mod tests {
             "필수 자격: 남성의 경우 병역을 필하였거나 면제된 자\n\
              제외 대상: 본 사업과 유사한 장학사업과의 중복지원 불가\n\
              공고의 추가 조건: 대학 졸업 후 인천의료원 간호사로 2년간 의무 근무"
+        );
+    }
+
+    /// What takes something away is no requirement, with a comma or without,
+    /// and the list under a line goes where the line goes (production rows
+    /// 940b328a, ccbd62bd).
+    #[test]
+    fn an_exclusion_takes_its_list_along() {
+        assert_eq!(
+            added(
+                "신청자\n□ 신용도 : 아래 요건을 모두 충족하는 자\n  - 신용평가가 일정점수 이상인 경우\n  - 아래의 신용정보가 남아있는 경우 대출 불가능\n    1) 연체, 부도, 관련인 정보\n    2) 신용회복지원등록정보\n  - 그 외, 내규로 대출을 제한하고 있는 경우에는 대출 불가능\n□ 무주택 : 세대원 전원이 무주택인 자"
+            )
+            .0,
+            "필수 자격\n· 신청자\n  - 신용도 : 아래 요건을 모두 충족하는 자\n  - 신용평가가 일정점수 이상인 경우\n  - 무주택 : 세대원 전원이 무주택인 자\n\
+             제외 대상\n· 아래의 신용정보가 남아있는 경우 대출 불가능\n  1) 연체, 부도, 관련인 정보\n  2) 신용회복지원등록정보\n· 그 외, 내규로 대출을 제한하고 있는 경우에는 대출 불가능"
+        );
+        assert_eq!(
+            added(
+                "무주택 대상자\n ※ 2년 미만 단기 임대차는 제외, 예산 소진 시 지원이 종료될 수 있음,\n ※ 다른 기관, 부서 등에서 지원을 받은 경우 지급 제외\n ※ 현역군인, 상근예비역 등 / 직업군인, 사회복무요원 제외"
+            )
+            .0,
+            "필수 자격\n· 무주택 대상자\n  ※ 현역군인, 상근예비역 등 / 직업군인, 사회복무요원 제외\n\
+             제외 대상\n※ 2년 미만 단기 임대차는 제외, 예산 소진 시 지원이 종료될 수 있음,\n※ 다른 기관, 부서 등에서 지원을 받은 경우 지급 제외"
         );
     }
 

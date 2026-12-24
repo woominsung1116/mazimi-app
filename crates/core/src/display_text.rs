@@ -179,9 +179,16 @@ pub(crate) fn pieces(line: &str) -> Vec<&str> {
     for (i, c) in line.char_indices() {
         let before = line[start..i].trim_end();
         // "(※ 참고)": a symbol right after an opening bracket is quoted.
-        // "①,②,③" names items, it does not start them.
-        let listed = is_circled_number(c)
-            && (before.ends_with(',') || line[i + c.len_utf8()..].starts_with(','));
+        // "①,②,③" names items, it does not start them: a bare number
+        // stands on the other side of the comma ("① 신청서, ②" is a list).
+        let named_before = before
+            .strip_suffix(',')
+            .is_some_and(|s| s.trim_end().ends_with(is_circled_number));
+        let named_after = line[i + c.len_utf8()..]
+            .trim_start()
+            .strip_prefix(',')
+            .is_some_and(|s| s.trim_start().starts_with(is_circled_number));
+        let listed = is_circled_number(c) && (named_before || named_after);
         if i > start
             && !listed
             && (INLINE.contains(&c) || is_circled_number(c))
@@ -264,8 +271,9 @@ pub struct OutlineItem {
     /// The source's own number ("①", "1.", "(2)"); empty for a symbol.
     pub number: String,
     pub text: String,
-    /// A line under the item before it, by its list symbol.
-    pub sub: bool,
+    /// 0 for a line of the list itself, one more for each list it is under,
+    /// by the list symbols.
+    pub depth: usize,
     /// A remark on the item before it ("※ …", "* …", "단, …").
     pub note: bool,
 }
@@ -298,6 +306,9 @@ pub fn outline(text: &str) -> Vec<OutlineItem> {
         }
     }
     let mut top = None;
+    // The symbol of each open list, and the depth a symbol was first seen at.
+    let mut open: Vec<Option<char>> = Vec::new();
+    let mut seen: Vec<(Option<char>, usize)> = Vec::new();
     let mut out = Vec::new();
     for item in &items {
         let (text, removed) = clean_traced(item);
@@ -318,6 +329,22 @@ pub fn outline(text: &str) -> Vec<OutlineItem> {
             symbol.is_none() && text.starts_with('(') && text.find(')') == Some(text.len() - 1);
         let sub = !out.is_empty() && (remark || aside || (symbol.is_some() && symbol != top));
         let note = sub && (remark || matches!(symbol, Some('※' | '*')));
+        let depth = if !sub {
+            0
+        } else if note || aside {
+            open.len()
+        } else {
+            let known = open.iter().position(|s| *s == symbol).or_else(|| {
+                let first = seen.iter().find(|(s, _)| *s == symbol)?;
+                Some(first.1.min(open.len()))
+            });
+            known.unwrap_or(open.len()).max(1)
+        };
+        if !(note || aside && sub) {
+            open.truncate(depth);
+            open.push(symbol);
+            seen.push((symbol, depth));
+        }
         let number = removed
             .chars()
             .any(|c| c.is_alphanumeric() || is_circled_number(c))
@@ -325,7 +352,7 @@ pub fn outline(text: &str) -> Vec<OutlineItem> {
         out.push(OutlineItem {
             number: number.unwrap_or_default(),
             text,
-            sub,
+            depth,
             note,
         });
     }
@@ -559,6 +586,11 @@ mod tests {
             normalize(Some("<지원대상> ①,②,③ 전부\n① 시에 거주\n② 육아휴직")).lines,
             ["<지원대상> ①,②,③ 전부", "시에 거주", "육아휴직"]
         );
+        // A comma alone does not make a reference of a list.
+        assert_eq!(
+            normalize(Some("① 신청서, ② 이력서, ③ 통장사본")).lines,
+            ["신청서,", "이력서,", "통장사본"]
+        );
     }
 
     #[test]
@@ -566,15 +598,15 @@ mod tests {
         let rows = outline("1. 신청인 요건\n - 18세 이상\n ※ 서류 필요\n2. 사업장 요건");
         let rows: Vec<_> = rows
             .iter()
-            .map(|r| (r.number.as_str(), r.text.as_str(), r.sub, r.note))
+            .map(|r| (r.number.as_str(), r.text.as_str(), r.depth, r.note))
             .collect();
         assert_eq!(
             rows,
             [
-                ("1.", "신청인 요건", false, false),
-                ("", "18세 이상", true, false),
-                ("", "서류 필요", true, true),
-                ("2.", "사업장 요건", false, false),
+                ("1.", "신청인 요건", 0, false),
+                ("", "18세 이상", 1, false),
+                ("", "서류 필요", 2, true),
+                ("2.", "사업장 요건", 0, false),
             ]
         );
     }
