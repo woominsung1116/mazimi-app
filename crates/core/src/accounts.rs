@@ -7,14 +7,28 @@ use uuid::Uuid;
 /// Deletes the account. Every personal row goes with it in this one
 /// statement (ON DELETE CASCADE from `users`). The API revokes an Apple
 /// grant before this when the app sends a fresh authorization code.
+///
+/// For a Kakao account the same statement leaves its Kakao member number in
+/// `kakao_unlink_jobs`, which the worker unlinks at Kakao
+/// (`mazimi_worker::kakao_unlink`). Kakao is never asked here, so it cannot
+/// hold up a deletion.
 pub async fn delete_account<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     user_id: Uuid,
 ) -> sqlx::Result<bool> {
-    let deleted = sqlx::query("DELETE FROM users WHERE id=$1")
-        .bind(user_id)
-        .execute(executor)
-        .await?
-        .rows_affected();
-    Ok(deleted == 1)
+    sqlx::query_scalar(
+        "WITH gone AS (
+             DELETE FROM users WHERE id = $1 RETURNING id, auth_provider, auth_provider_id
+         ), unlink AS (
+             INSERT INTO kakao_unlink_jobs (kakao_id)
+             SELECT auth_provider_id FROM gone
+              WHERE auth_provider = 'kakao' AND auth_provider_id ~ '^[0-9]{1,19}$'
+             ON CONFLICT (kakao_id) DO UPDATE
+                 SET requested_at = now(), attempts = 0, next_attempt_at = now()
+         )
+         SELECT EXISTS (SELECT 1 FROM gone)",
+    )
+    .bind(user_id)
+    .fetch_one(executor)
+    .await
 }

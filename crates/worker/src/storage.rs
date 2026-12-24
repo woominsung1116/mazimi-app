@@ -1136,6 +1136,8 @@ mod tests {
     /// or earlier when the pseudonym is removed. Campaigns stay intact.
     /// `behavior_daily_counts` member rows are replaced by their
     /// rebuild from raw events (`behavior_counts.rs`), never removed.
+    /// `kakao_unlink_jobs` holds numbers of deleted accounts until Kakao has
+    /// unlinked them, 7 days at most (`kakao_unlink.rs`).
     #[test]
     fn every_worker_delete_names_a_reviewed_table() {
         const REVIEWED: &[&str] = &[
@@ -1155,6 +1157,7 @@ mod tests {
             "eligibility_rules",
             "expo_push_tickets",
             "ingestion_items",
+            "kakao_unlink_jobs",
             "program_ai_extraction_queue",
             "program_ai_field_overrides",
             "program_documents",

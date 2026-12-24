@@ -46,6 +46,20 @@ code, the account is deleted anyway and the API logs
 `Apple token revocation skipped` with the reason. The App ID needs the
 "Sign in with Apple" capability.
 
+### Kakao unlink on account deletion
+
+| Variable | Meaning | Read by |
+|---|---|---|
+| `KAKAO_ADMIN_KEY` | Admin key of the Kakao app that `KAKAO_CLIENT_ID` belongs to ([앱] > [어드민 키] at developers.kakao.com; only the app owner sees it) | worker (`crates/worker/src/kakao_unlink.rs`), not the API |
+
+Kakao requires a service to unlink a member who withdraws. Deleting the
+account writes the Kakao member number to `kakao_unlink_jobs`; the worker asks
+Kakao every ten minutes and deletes the row once Kakao has unlinked, or after
+7 days. Where the key limits its APIs or IP addresses ([사용 가능 API],
+[호출 허용 IP 주소]), allow 연결 해제 and the server's outgoing address. Without
+the key the worker warns once at start, deletions work as before, and nobody
+is unlinked. A refused key opens the operational event `job:kakao_unlink`.
+
 ### General financial products (금융 콘텐츠 운영 E안)
 
 | Variable | Meaning | Read by |
