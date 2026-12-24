@@ -12,6 +12,7 @@ import { useLoginPrompt } from "@/components/LoginPromptDialog";
 import { useMemberAction } from "@/components/MemberAction";
 import { useSchoolSelection } from "@/lib/useSchoolSelection";
 import { api, ApiRequestError, displayTitle, programTypeLabel, summaryLine } from "@/lib/api";
+import { usePullToRefresh } from "@/lib/usePullToRefresh";
 import { PROFILE_RETRY_TOAST, useBenefitProfile, useProfileStatus } from "@/lib/useBenefitProfile";
 import { useAuthStore } from "@/store/auth";
 import { useIsGuest } from "@/lib/guest";
@@ -112,7 +113,7 @@ export default function HomeScreen() {
   const heroCount = candidateCount != null ? `${candidateCount.toLocaleString()}건` : !countPending ? "어떤 혜택이 있을까요?" : storedCount != null ? `${storedCount.toLocaleString()}건` : "찾는 중이에요";
   // 34065:6176 "지원금 최대": only from an amount a 조건 확인됨 candidate states; otherwise the hero keeps the count.
   const largest = recommend.isError ? null : largestStatedAmount(recommend.data);
-  const refresh = () => { survey.refresh(); void deadlines.refetch(); if (user && profile) void recommend.refetch(); void cardsQuery.refetch(); };
+  const pull = usePullToRefresh(() => { survey.refresh(); if (user && profile) void recommend.refetch(); void cardsQuery.refetch(); return deadlines.refetch(); });
   // 166:1156: the list's own name, the selected tab's when one is chosen ("장학금 혜택 전체 보기")
   const tabName = TAB_NAMES.get(activeCategory);
   const moreLabel = `${tabName ? (tabName.endsWith("혜택") ? tabName : `${tabName} 혜택`) : showRecommended ? "추천 혜택" : "혜택 둘러보기"} 전체 보기`;
@@ -158,7 +159,7 @@ export default function HomeScreen() {
     <ScrollView showsVerticalScrollIndicator={false}
       onLayout={e => { viewport.current.height = e.nativeEvent.layout.height; checkVisibility(); }}
       onScroll={e => { viewport.current.top = e.nativeEvent.contentOffset.y; checkVisibility(); }} scrollEventThrottle={120}
-      refreshControl={<RefreshControl refreshing={deadlines.isRefetching} onRefresh={refresh} />} contentContainerStyle={{ paddingTop: 8, paddingBottom: 16, gap: 8 }}>
+      refreshControl={<RefreshControl {...pull} />} contentContainerStyle={{ paddingTop: 8, paddingBottom: 16, gap: 8 }}>
       <View style={s.heroSection}>
         <LockedSection locked={isGuest} message="로그인하면 내 조건에 맞는 혜택 수를 알려드려요">
           <Tappable accessibilityRole="button" accessibilityLabel="맞춤 혜택 확인" onPress={openRecommendation} style={s.hero}>

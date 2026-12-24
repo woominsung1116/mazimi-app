@@ -202,3 +202,20 @@ test("preparation and assistant of a closed benefit say so and offer no retry (M
   assert.equal(detail({ program_status: "active" }), "retry", "open: the failed request may be tried again");
   assert.equal(show(E => ({ error: new E(503) })), "retry");
 });
+
+test("the refresh spinner turns only for the user's own pull", async () => {
+  const states = [];
+  const { usePullToRefresh } = load("lib/usePullToRefresh.ts", { react: { useState: v => [v, next => states.push(next)] } });
+  let finish;
+  const pull = usePullToRefresh(() => new Promise(resolve => { finish = resolve; }));
+  assert.equal(pull.refreshing, false);
+  pull.onRefresh();
+  assert.deepEqual(states, [true]);
+  finish(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(states, [true, false]);
+  const failing = usePullToRefresh(() => Promise.reject(new Error("offline")));
+  failing.onRefresh(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(states.at(-1), false, "a failed refresh ends it too");
+  const files = ["app", "components"].flatMap(dir => fs.readdirSync(path.resolve(__dirname, "..", dir), { recursive: true }).filter(f => f.endsWith(".tsx")).map(f => `${dir}/${f}`));
+  assert.deepEqual(files.filter(f => /refreshing=\{[^}]*isRefetching/.test(read(f))), [], "a refetch behind the user's back turns no spinner");
+});

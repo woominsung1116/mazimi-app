@@ -14,6 +14,7 @@ import { CATEGORY_STYLE, type CategoryCode } from "@/constants/categoryStyle";
 import { FIELD_LABELS, PROVIDER_TABS } from "@/constants/fields";
 import { fig } from "@/constants/theme";
 import { api, type ApplicationDetail, type ApplicationListResponse } from "@/lib/api";
+import { usePullToRefresh } from "@/lib/usePullToRefresh";
 import { deadlineLabel } from "@/lib/deadline";
 import { documentStatus } from "@/lib/detailStatus";
 import { notify } from "@/lib/notify";
@@ -35,6 +36,7 @@ export default function ApplicationsScreen() {
   const router = useRouter(); const user = useAuthStore(s => s.user); const client = useQueryClient();
   const insets = useSafeAreaInsets();
   const query = useQuery({ queryKey: ["applications", user?.id], queryFn: api.getMyApplications, enabled: !!user });
+  const pull = usePullToRefresh(() => user ? query.refetch() : undefined);
   const vault = useVaultDocuments();
   const [tab, setTab] = useState<Tab>("progress");
   const [sort, setSort] = useState<Sort>("latest");
@@ -73,7 +75,7 @@ export default function ApplicationsScreen() {
       <Dropdown accessibilityLabel="정렬" accessibilityValue={{ text: SORTS.find(o => o.value === sort)?.label ?? "" }} options={SORTS} value={sort} onSelect={value => setSort(value as Sort)} style={a.sort}><Text style={a.sortText}>{SORTS.find(o => o.value === sort)?.label}</Text><FigmaIcon name="arrow" size={12} color={fig.color.primary} rotate={90} /></Dropdown>
       <Tappable accessibilityRole="button" accessibilityState={{ selected: editing }} onPress={() => setEditing(e => !e)} style={a.edit}><Text style={a.editText}>{editing ? "완료" : "편집"}</Text></Tappable>
     </View>}
-    <ScrollView contentContainerStyle={a.list} refreshControl={<RefreshControl refreshing={query.isRefetching} onRefresh={() => { if (user) void query.refetch(); }} />}>
+    <ScrollView contentContainerStyle={a.list} refreshControl={<RefreshControl {...pull} />}>
       {sorted.map(({ item, docs }) => <ApplicationCard key={item.program_id} item={item} docs={docs} done={tab === "done"} editing={editing} onOpen={() => router.push(`/application/${item.program_id}`)} onHide={() => remove(item)} />)}
       {!user ? <NonMemberState title="로그인하고 신청 이력을 모아보세요" /> : query.isLoading ? <EmptyState loading title="신청 이력을 불러오고 있어요" /> : !sorted.length && <EmptyState title={query.isError ? "신청 이력을 불러오지 못했어요" : !records.length ? "아직 신청 이력이 없어요" : tab === "progress" ? "신청 중인 혜택이 없어요" : "신청을 마친 혜택이 없어요"} action={query.isError ? "다시 시도" : "혜택 탐색하기"} onAction={() => { if (query.isError) void query.refetch(); else router.push("/explore"); }} />}
     </ScrollView>

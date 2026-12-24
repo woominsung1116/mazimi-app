@@ -9,6 +9,7 @@ import ConditionsState from "./ConditionsState";
 import { Dropdown, EmptyState, FigmaIcon, ui } from "./FigmaUI";
 import { fig } from "@/constants/theme";
 import { ApiRequestError, displayTitle } from "@/lib/api";
+import { usePullToRefresh } from "@/lib/usePullToRefresh";
 import { useRecommendations } from "@/lib/catalogue";
 import { matchesTab, type CategoryTab } from "@/constants/fields";
 import { PROFILE_RETRY_TOAST, useBenefitProfile, useProfileStatus } from "@/lib/useBenefitProfile";
@@ -35,6 +36,7 @@ export default function RecommendationList({ category, query: search }: { catego
   const restoring = useAuthStore(s => s.isLoading);
   const profilePending = useIsFetching({ queryKey: ["profile", "me", user?.id] }) > 0 || restoring;
   const query = useRecommendations(profile);
+  const pull = usePullToRefresh(() => profile ? query.refetch() : undefined);
   // 409 profile_required: saved conditions are incomplete, same as having none.
   const incomplete = query.error instanceof ApiRequestError && query.error.status === 409;
   const key = search.toLocaleLowerCase();
@@ -76,7 +78,7 @@ export default function RecommendationList({ category, query: search }: { catego
     <RecommendationCard data={item} sectionEnabled={sectionEnabled} />
   </>}
     initialNumToRender={6} maxToRenderPerBatch={8} windowSize={7} showsVerticalScrollIndicator={false} contentContainerStyle={ui.content} keyboardShouldPersistTaps="handled"
-    refreshing={query.isRefetching} onRefresh={() => { if (profile) void query.refetch(); }}
+    {...pull}
     ListHeaderComponent={header}
     ListEmptyComponent={onlyVerified && ranked.length ? <EmptyState title="조건 확인됨 혜택이 아직 없어요" description="확인이 필요한 혜택은 전체 목록에 있어요." action="전체 보기" onAction={() => setVerifiedOnly(false)} /> : user && !profile ? <ConditionsState state={profilePending ? "loading" : profileStatus.state} onRetry={profileStatus.retry} onEnter={editConditions} /> : <EmptyState loading={(!profile && profilePending) || (!!profile && query.isLoading)} title={incomplete ? "조건을 마저 입력해 주세요" : !user && !profilePending ? "로그인하고 맞춤 혜택을 받아보세요" : !profile ? "저장된 조건을 불러오고 있어요" : query.isError ? "추천 혜택을 불러오지 못했어요" : query.isLoading ? "맞춤 혜택을 찾고 있어요" : search ? "검색어에 맞는 추천 혜택이 없어요" : "이 조건의 추천 혜택이 아직 없어요"} description={!profile ? "지역과 나이를 입력하면 받을 수 있는 혜택을 찾아드려요." : undefined} action={incomplete ? "내 조건 입력" : query.isError ? "다시 시도" : !profile && profilePending ? undefined : !profile ? "내 조건 입력" : undefined} onAction={() => incomplete ? editConditions() : query.isError ? void query.refetch() : editConditions()} />} />{login.dialog}{member.toastElement}</>;
 }
