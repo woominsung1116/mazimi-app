@@ -222,7 +222,7 @@ fn residence_in(town: &str) -> Regex {
 // nothing by itself: the district is then left to check.
 re!(
     BESIDE_RESIDENCE,
-    r"및|또는|혹은|거나|우선|누구나|타\s?(?:구|시|군|지역|지자체)|다른|\s외|이외|전국|사업장|사업체|기업|업체|직장|재직|근무|근로|종사|소재|관내|추가|할인|예정|전입|이주|않|아닌|[가-힣]의\s|[자민인람생]\s*[,·/]|[(※]"
+    r"및|또는|혹은|거나|우선|누구나|타\s?(?:구|시|군|지역|지자체)|다른|\s외|이외|전국|사업장|사업체|기업|업체|직장|재직|근무|근로|종사|소재|관내|추가|할인|예정|전입|이주|않|아닌|[자민인람생]\s*[,·/]|[(※]"
 );
 
 /// The place of a 복지로 지자체 record without a 시·군·구 field (`sggNm`).
@@ -264,15 +264,18 @@ pub fn welfare_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
 /// The town of a 보조금24 record of a local foundation or corporation, whose
 /// `소관기관코드` names the parent government exactly ("재단법인안성시민장학회",
 /// 경기도 안성시). Such bodies serve people from elsewhere too (a car park, a
-/// museum), so the town is a condition only where the whole of 지원대상 is one
-/// statement that the applicant lives there ("안성시에 주소지를 둔 …
-/// 재학생"). Anything else leaves the district to check:
+/// museum), so the town is a condition only where 지원대상 is one statement
+/// that begins with the residence there ("안성시에 주소지를 둔 … 재학생") and
+/// has nothing beside it ([`BESIDE_RESIDENCE`]). Anything else leaves the
+/// district to check:
 /// - a list ("안산시민", "장애인", …): each entry is a route of its own;
-/// - the town beside something else ("영등포구 관내 초, 중, 고등학교 학생,
-///   관내 거주 대학생");
+/// - a second route or place ("용산구 거주자 및 재직자", "용산구에 주소를 둔
+///   사업장의 근로자", "거주자 우선, 타구 주민도 신청 가능");
 /// - the town named twice ("고양시 초,중,고 동아리 … 및 고양시 거주 청소년");
 /// - somebody else's residence ("부모의 주민등록이 …").
 pub fn foundation_town(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
+    static BOUND: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\([^()]*(?:이상|이하|미만)\)").expect("static pattern"));
     static OF_ANOTHER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"부모|보호자|친권자|세대주|가족").expect("static pattern")
     });
@@ -295,15 +298,21 @@ pub fn foundation_town(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
         if listed || statement.matches(town).count() != 1 || OF_ANOTHER.is_match(statement) {
             return None;
         }
-        let lives_there = regex::Regex::new(&format!(
-            r"{town}[^,.·/()\n]{{0,12}}(?:거주|주소|주민등록)|(?:거주|주소|주민등록)[^,.·/()\n]{{0,6}}{town}"
-        ))
-        .ok()?;
-        if !lives_there.is_match(statement) {
+        // "(2자녀 이상)" bounds the person, it names no other one.
+        let plain = BOUND.replace_all(statement, "");
+        let starts_there = residence_in(town).find(&plain).is_some_and(|m| {
+            matches!(plain[..m.start()].trim(), "" | "주민등록 상" | "주민등록상")
+        });
+        let criteria = payload["선정기준"].as_str().unwrap_or("").trim();
+        // "주소를 둔 학교의 학생": the residence is the school's.
+        if !starts_there
+            || BESIDE_RESIDENCE.is_match(&plain)
+            || plain.contains("의 ")
+            || !criteria.is_empty()
+        {
             return None;
         }
-        let criteria = payload["선정기준"].as_str().unwrap_or("");
-        let stated = crate::regions::stated_place(&format!("{statement}\n{criteria}"), label)?;
+        let stated = crate::regions::stated_place(statement, label)?;
         (stated == (scope.regions.clone(), districts.clone())).then_some((
             districts,
             label,
@@ -865,7 +874,7 @@ mod tests {
         assert_eq!(
             place(
                 "아이돌봄 본인부담금",
-                "구리시에 주소를 둔 가정에 지원",
+                "구리시에 주소를 둔 가정에 지원해 구성원의 삶의 질을 높임",
                 guri
             ),
             (Some(vec!["41310".to_owned()]), 1)
@@ -910,6 +919,29 @@ mod tests {
             ),
             Some(vec!["41550".to_owned()])
         );
+        for who in [
+            "안성시 거주하는 다둥이 행복카드 소지자(2자녀 이상)",
+            "안성시에 주소를 둔 자",
+            "주민등록 상 주소지가 안성시민",
+        ] {
+            let stored = place(code("경기도 안성시"), "안성시장학회", scholars, who);
+            assert_eq!(stored, Some(vec!["41550".to_owned()]), "{who}");
+        }
+        for who in [
+            "안성시 거주자 및 재직자",
+            "안성시에 주소를 둔 사업장의 근로자",
+            "안성시에 거주하는 시민 또는 관내 학교 재학생",
+            "안성시 거주자 우선, 타시 주민도 신청 가능",
+            "경기도민 (안성시 거주자는 10% 추가 할인)",
+            "안성시에 거주하거나 직장이 있는 사람",
+            "안성시에 주소를 둔 학교의 학생",
+            "안성시 거주자, 인근 시군 주민",
+            "안성시 거주 예정자",
+            "안성시 거주자 (평택시민은 별도 문의)",
+        ] {
+            let stored = place(code("경기도 안성시"), "안성시장학회", scholars, who);
+            assert_eq!(stored, None, "{who}");
+        }
         for (town, provider, kind, who) in [
             (
                 "경기도 안양시",
