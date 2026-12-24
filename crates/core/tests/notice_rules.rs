@@ -537,3 +537,66 @@ fn a_preference_reaches_only_the_list_it_announces() {
     let lines = sorted("지원 대상", list).expect("a list with a title");
     assert!(lines.contains("우선 선발·가산점\n"), "{lines}");
 }
+
+/// The part of the shown lines that is under `label`.
+fn part<'a>(lines: &'a str, label: &str) -> &'a str {
+    let labels = [
+        "지원 대상",
+        "필수 조건",
+        "제외 대상",
+        "우선 선발·가산점",
+        "공고의 추가 조건",
+    ];
+    let Some(from) = lines
+        .match_indices(label)
+        .map(|(at, _)| at)
+        .find(|at| *at == 0 || lines[..*at].ends_with('\n'))
+    else {
+        return "";
+    };
+    let rest = &lines[from..];
+    let end = labels
+        .iter()
+        .filter_map(|next| rest.find(&format!("\n{next}")))
+        .min();
+    &rest[..end.unwrap_or(rest.len())]
+}
+
+#[test]
+fn who_may_apply_is_not_read_among_the_excluded_alone() {
+    for text in [
+        "○ 보성군에 주소를 둔 국가보훈대상자\n - 참전명예수당 지급대상자 제외",
+        "○ 관내 어린이집 시설 현원 기준에 따른 차등 지원\n - (제외) 공공기관 운영비 지원 시설",
+        "○ 15세~64세 주소지상 청양군민\n - 예방접종 금기자 제외",
+        "○ 유치원에 다니는 3~5세 특수교육대상 유아\n - 지원 제외 대상\n  · 초등학교 입학연기 아동",
+    ] {
+        let lines = shown("지원 대상", text);
+        let who = text.lines().next().unwrap().trim_start_matches("○ ");
+        assert!(part(&lines, "지원 대상").contains(who), "{lines}");
+        assert!(!part(&lines, "제외 대상").is_empty(), "{lines}");
+    }
+    let both = "중소기업기본법에 따른 중소기업으로 공공기관 및 공공시설은 제외";
+    assert_eq!(sorted("지원 대상", both), None);
+}
+
+#[test]
+fn groups_and_the_let_in_are_no_requirements() {
+    let text = "○ 소득기준 : 기준중위소득 140% 이하\n○ 자격기준\n - 만 60세 이상인 자\n - 지체 및 뇌병변 등록 장애인\n - 상이등급 판정을 받은 자";
+    let lines = shown("지원 대상", text);
+    assert!(part(&lines, "지원 대상").contains("등록 장애인"), "{lines}");
+    assert!(!part(&lines, "필수 조건").contains("장애인"), "{lines}");
+    let text = "관내 거주하는 95세 이상 어르신\n - 사망, 전출 제외\n - 장기입원자 인정";
+    if let Some(lines) = sorted("지원 대상", text) {
+        assert!(!part(&lines, "필수 조건").contains("장기입원자"), "{lines}");
+    }
+    let text = "○ 대한민국 국적을 보유한 아동\n - 부모가 외국인이어도 아동이 한국 국적이면 요건 충족\n - 난민 인정 아동 포함";
+    assert!(!shown("지원 대상", text).contains("필수 조건"));
+    let text = "○ 자산형성지원사업\n - 희망저축계좌 : 소득인정액이 기준 중위소득 40% 이하인 수급가구\n - 청년내일저축계좌 : 소득인정액이 기준 중위소득 50% 이하인 차상위 가구";
+    assert!(!shown("지원 대상", text).contains("필수 조건"));
+    let text = "○ 보호를 받은 자로서 다음 사항 중 어느 하나에 해당하는 경우\n - 만기 보호종료된 자\n - 조기 보호종료된 자";
+    assert!(!shown("지원 대상", text).contains("필수 조건"));
+    let listed = "○ 취약계층 범위\n - 국민기초생활보장 수급자\n - 한부모가족\n - 특수교육대상자\n - 소득인정액이 기준중위소득 60% 이하";
+    assert_eq!(sorted("지원 대상", listed), None);
+    let unpaid = "○ 관내 어업인\n○ 전부미지급\n - 거짓으로 직불금을 신청한 경우";
+    assert_eq!(sorted("지원 대상", unpaid), None);
+}

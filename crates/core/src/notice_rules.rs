@@ -42,7 +42,6 @@ re!(
     r"소득|재산|자산|성적|학점|연령|나이|거주|주소|학력|취업|응시|무주택|세대주|신용|기준$"
 );
 re!(NAME_CONDITION, r"(요건|조건)$");
-re!(REQUIRED_NAME, r"요건|조건|기준|충족");
 re!(NAME_TARGET, r"대상자?$|자격$|자격 ?요건$");
 // How a statement ends.
 re!(
@@ -85,7 +84,7 @@ re!(
 );
 re!(
     PERSON,
-    r"(자|인|생|청년|소년|년층|영유아|계층|인력|연구원|창업가|가구|가정|부부|가족|세대|세대주|주민|시민|도민|구민|국민|기업|업체|단체|사업장|사업주|근로자|노동자|아동|장병|여성|대학|대학교|학교|동아리|팀|회원|사람|분|산모|임산부|임신부|부모|본인|군인|교직원|부사관|환자|유공자|유족|권리자|학생|농가|구성원|수급권자|예술인|어르신|노인|시설)( ?\d+\S*)?( ?(대상|누구나|포함|중심|전체|전원))?( ?등)?[”’\x22'」]*$"
+    r"(자|인|생|청년|소년|년층|영유아|계층|소득층|인력|연구원|창업가|가구|가정|부부|가족|세대|세대주|민|기업|업체|단체|사업장|사업주|근로자|노동자|아동|장병|여성|대학|대학교|학교|동아리|팀|회원|사람|분|산모|임산부|임신부|부모|본인|군인|교직원|부사관|환자|유공자|유족|권리자|학생|농가|구성원|수급권자|예술인|어르신|노인|시설)( ?\d+\S*)?( ?(대상|누구나|포함|중심|전체|전원))?( ?등)?[”’\x22'」]*$"
 );
 // "…인 사람으로서," goes on in the pieces under it.
 re!(GOES_ON, r"(사람|자|인|원|생|가구|세대)(으)?로(서)?,?$");
@@ -172,6 +171,26 @@ re!(
 re!(
     PREFERRED_LABEL,
     r"^[^%]{0,16}(우선 ?(순위|선발|선정|지원|공급|배정|입주|신청|대상)|우대 ?(사항|조건|대상|요건)|우대|가산점|가점)( ?(대상자?|기준|요건|조건|사항|순위|고려대상|선정기준|지원기준|부여|별 선정비율))*$"
+);
+re!(
+    LET_IN,
+    r"(인정|포함|((신청|참여|지원|가입|이용|선정) ?)?가능)(함|됨|합니다|됩니다)?$"
+);
+re!(ALSO, r"(도|라도|예외적?으로|예외)( .{0,14})?$");
+// "부모가 외국인이어도 아동이 한국 국적이면 요건 충족"
+re!(EVEN_IF, r"(어|여|아|더라|이라)도 .*(충족|인정|포함|가능)$");
+re!(ONLY, r"만 |한하여|한해|하여야|되어야|있어야|반드시|모두");
+re!(BOTH_SIDES, r"(으로서?|로서|이며|이고|이되),? ");
+// "문제발생 등으로", and "…지급받는 자로서 …인 자는 제외", which is one person.
+re!(NO_GROUP, r"(등|[는은인한된] 자)$");
+// What happens to those who break the rules.
+re!(
+    UNPAID,
+    r"(미지급|부지급|(지급|지원|수급) ?(정지|중지|중단)|환수)( ?(조치|대상))?(함|됨|한다|합니다|됩니다)?$"
+);
+re!(
+    UNPAID_CASE,
+    r"^\S{0,4} ?(미지급|부지급|(지급|지원|수급) ?(정지|중지|중단)|환수)"
 );
 re!(REFUSES, r"(제외|불가|제한|금지|배제)$");
 re!(HANDED_IN, r"(제출|첨부|지참)(함|하여야 함|해야 함)?$");
@@ -412,6 +431,22 @@ fn names_people(text: &str) -> bool {
     PERSON.is_match(&main_clause(name.unwrap_or(body)))
 }
 
+/// Whether a line is one group of people, by itself or as one part of a benefit
+/// with its people. "연령기준 : …인 자" is one side of everybody.
+fn names_a_group(text: &str) -> bool {
+    let (name, body) = name_of(text);
+    match name {
+        Some(name) if is_aspect(name) => false,
+        Some(_) => names_people(text) || PERSON.is_match(&main_clause(body)),
+        None => names_people(text),
+    }
+}
+
+/// "소득기준", "주 소 지", but not "저소득층", which is a group.
+fn is_aspect(name: &str) -> bool {
+    ASPECT.is_match(&name.replace(' ', "")) && !PERSON.is_match(name)
+}
+
 /// The slot the source gives a whole field, if any.
 fn field_slot(field: &str) -> Option<Slot> {
     Some(match field {
@@ -467,6 +502,42 @@ re!(
     r"(대상자?|자격|요건|조건|기준|사유|내용|방법|절차|한도|서류|우선순위|순위)$"
 );
 
+/// The pieces of the list `at` is in, itself among them.
+fn beside(pieces: &[Piece], over: &[Vec<usize>], at: usize) -> Vec<usize> {
+    let up = above(pieces, at);
+    (0..pieces.len())
+        .filter(|k| {
+            pieces[*k].field == pieces[at].field
+                && pieces[*k].depth == pieces[at].depth
+                && over[*k] == over[at]
+                && above(pieces, *k) == up
+        })
+        .collect()
+}
+
+/// "장기입원자 인정", "휴학생도 신청 가능": who is let in as well.
+fn lets_in_also(main: &str) -> bool {
+    let still = EVEN_IF.is_match(main) && !ONLY.is_match(main);
+    still
+        || LET_IN.find(main).is_some_and(|found| {
+            let who = main[..found.start()].trim_end();
+            !ONLY.is_match(main)
+                && (ALSO.is_match(who) || PERSON.is_match(who.trim_end_matches(['은', '는'])))
+        })
+}
+
+/// "…중소기업으로 공공기관은 제외": who may apply, and who not, in one sentence.
+fn says_both(text: &str) -> bool {
+    BOTH_SIDES.find_iter(text).any(|found| {
+        let (first, rest) = (&text[..found.start()], &text[found.end()..]);
+        PERSON.is_match(first)
+            && !NO_GROUP.is_match(first)
+            && !DENIES.is_match(first)
+            && rest.contains(['은', '는'])
+            && EXCLUDED.is_match(&main_clause(rest))
+    })
+}
+
 fn over_a_list(pieces: &[Piece], at: usize) -> bool {
     pieces.get(at + 1).is_some_and(|next| {
         next.field == pieces[at].field && next.depth > pieces[at].depth && !next.note
@@ -504,9 +575,68 @@ fn rank_slot(pieces: &[Piece], over: &[Vec<usize>], placed: &[Placed], at: usize
 
 /// The slot of every piece.
 pub fn sort(pieces: &[Piece]) -> Vec<Placed> {
+    let mut whom = vec![false; pieces.len()];
+    loop {
+        let placed = sort_knowing(pieces, &whom);
+        let only_left_out = left_out_alone(pieces, &placed);
+        if only_left_out.is_empty() {
+            return placed;
+        }
+        for at in only_left_out {
+            whom[at] = true;
+        }
+    }
+}
+
+/// The titles that say whom the notice is for and have only exclusions or
+/// preferences under them: "관내 국가보훈대상자", then "수당 수급자 제외". As
+/// titles they would be read among the excluded alone.
+fn left_out_alone(pieces: &[Piece], placed: &[Placed]) -> Vec<usize> {
+    let heading = |at: usize| placed[at].slot == Slot::Heading;
+    let over = headings(pieces, &heading);
+    let aside = |slot: Slot| matches!(slot, Slot::Excluded | Slot::Preferred);
+    (0..pieces.len())
+        .filter(|at| heading(*at) && says_whom(&pieces[*at].text))
+        .filter(|at| field_slot(pieces[*at].field) != Some(Slot::Excluded))
+        .filter(|at| {
+            !over[*at]
+                .iter()
+                .any(|up| heading_slot(&pieces[*up].text).is_some_and(aside))
+        })
+        .filter(|at| {
+            let mut under = (at + 1..pieces.len())
+                .filter(|k| over[*k].contains(at) && !heading(*k))
+                .map(|k| placed[k].slot)
+                .peekable();
+            let mut some = false;
+            under.peek().is_some()
+                && under.all(|slot| {
+                    some |= aside(slot);
+                    slot != Slot::Target
+                })
+                && some
+        })
+        .collect()
+}
+
+/// Whether a title speaks of people or cases, and not of a topic only.
+fn says_whom(text: &str) -> bool {
+    let people = PERSON.is_match(&main_clause(text));
+    let open = match heading_slot(text) {
+        None | Some(Slot::Target) => people || text.chars().count() > 12,
+        Some(Slot::Required) => people,
+        _ => false,
+    };
+    open && !names_excluded(text)
+        && !NAME_PREFERRED.is_match(text)
+        && !notice_format::says_no_more_than_a_label(text)
+}
+
+/// [`sort`], where the titles marked in `whom` are no titles.
+fn sort_knowing(pieces: &[Piece], whom: &[bool]) -> Vec<Placed> {
     let mut placed: Vec<Placed> = (0..pieces.len())
         .map(|at| Placed {
-            slot: if is_heading(pieces, at) {
+            slot: if is_heading(pieces, at) && !whom[at] {
                 Slot::Heading
             } else {
                 Slot::Other
@@ -652,6 +782,17 @@ pub fn sort(pieces: &[Piece]) -> Vec<Placed> {
             }
             _ => slot,
         };
+        let slot = match slot {
+            _ if whom[at] => Some(Slot::Target),
+            // "장기입원자 인정", "…도 신청 가능": let in, not asked for.
+            Some(Slot::Required)
+                if lets_in_also(&main)
+                    && !(piece.note && up.is_some_and(|up| placed[up].slot == Slot::Required)) =>
+            {
+                Some(Slot::Target)
+            }
+            slot => slot,
+        };
         placed[at] = Placed {
             slot: slot.unwrap_or(Slot::Other),
             sure: ranked.is_some()
@@ -662,12 +803,35 @@ pub fn sort(pieces: &[Piece]) -> Vec<Placed> {
         let from_above = up.is_some_and(|up| hands[up] && placed[up].slot == placed[at].slot);
         hands[at] = hands_down(pieces, &over, at, placed[at].slot, from_above);
     }
-    // "아래 요건을 모두 충족하는 자": who, and what they must meet, are one list.
-    let heading: Vec<bool> = placed.iter().map(|p| p.slot == Slot::Heading).collect();
+    // "자격기준" over groups of people, or "치료비 : …자" beside "장례비 : …유족":
+    // any one of them may apply, unless the notice asks for all.
     for at in 0..pieces.len() {
+        let asked = |up: &usize| ALL_OF.is_match(&pieces[*up].text);
+        let up = above(pieces, at);
+        if over[at].iter().any(asked) || up.as_ref().is_some_and(asked) {
+            continue;
+        }
+        let one_of = |k: &usize| !pieces[*k].note && names_a_group(&pieces[*k].text);
+        let list: Vec<usize> = beside(pieces, &over, at)
+            .into_iter()
+            .filter(one_of)
+            .collect();
+        let of = |slot: Slot| list.iter().filter(|k| placed[**k].slot == slot).count();
+        if of(Slot::Required) > 1 || (up.is_some() && of(Slot::Target) > 0) {
+            for k in list {
+                if placed[k].slot == Slot::Required {
+                    placed[k].slot = Slot::Target;
+                }
+            }
+        }
+    }
+    // "아래 요건을 모두 충족하는 자": who, and what they must meet, are one list,
+    // and the line that opens it goes with it. The deepest list comes first.
+    let heading: Vec<bool> = placed.iter().map(|p| p.slot == Slot::Heading).collect();
+    for at in (0..pieces.len()).rev() {
         let list = announced(pieces, &over, &|k| heading[k], at);
         if list.iter().any(|k| placed[*k].slot == Slot::Target) {
-            for k in list {
+            for k in list.into_iter().chain([at]) {
                 if placed[k].slot == Slot::Required {
                     placed[k].slot = Slot::Target;
                 }
@@ -829,6 +993,20 @@ pub fn doubted(pieces: &[Piece], sorted: &[Sorted]) -> Option<usize> {
         {
             return false;
         }
+        // "전부미지급" over the cases of it: nobody is eligible by them.
+        let unpaid = |k: usize| {
+            let text = &pieces[k].text;
+            let name = name_of(text).0.unwrap_or(text);
+            UNPAID.is_match(&main_clause(text)) || (UNPAID_CASE.is_match(name))
+        };
+        if matches!(sorted[at].slot, Slot::Target | Slot::Required)
+            && (unpaid(at) || parent.is_some_and(unpaid) || over[at].iter().any(|k| unpaid(*k)))
+        {
+            return false;
+        }
+        if sorted[at].slot == Slot::Excluded && says_both(&clean) {
+            return false;
+        }
         if MARKED.is_match(text) || (ANY_OF.is_match(text.trim()) && !over_a_list(pieces, at)) {
             return false;
         }
@@ -896,7 +1074,9 @@ pub fn doubted(pieces: &[Piece], sorted: &[Sorted]) -> Option<usize> {
             .filter(|(slot, own)| *slot != Slot::Excluded || *own != Some(Slot::Excluded))
             .map(|(slot, _)| slot);
         let first = list.next();
-        list.all(|slot| Some(slot) == first)
+        // The line that opens a list of people is no requirement beside them.
+        let apart = sorted[at].slot == Slot::Required && first == Some(Slot::Target);
+        !apart && list.all(|slot| Some(slot) == first)
     };
     // Groups that each get a part of one benefit are one list, and so are the
     // people named one after another where nothing asks for all of them.
@@ -914,11 +1094,21 @@ pub fn doubted(pieces: &[Piece], sorted: &[Sorted]) -> Option<usize> {
                     && list.all(|k| Some(sorted[k].slot) == first)
                     && matches!(first, None | Some(Slot::Target)));
         }
-        let asks = REQUIRED_NAME.is_match(&pieces[at].text) || ALL_OF.is_match(&pieces[at].text);
-        let people = list
-            .filter(|k| sorted[*k].slot == Slot::Required && names_people(&pieces[*k].text))
-            .count();
-        asks || people < 3
+        let asks = ALL_OF.is_match(&pieces[at].text);
+        let list: Vec<usize> = list.collect();
+        let people = |slot: Slot| {
+            list.iter()
+                .filter(|k| sorted[**k].slot == slot && names_people(&pieces[**k].text))
+                .count()
+        };
+        // "수급자", "한부모가족", "중위소득 60% 이하": one more of them, or asked
+        // of them all?
+        let stray = people(Slot::Target) > 2
+            && list.iter().any(|k| {
+                sorted[*k].slot == Slot::Required
+                    && !name_of(&pieces[*k].text).0.is_some_and(is_aspect)
+            });
+        asks || (people(Slot::Required) < 3 && !stray)
     };
     // "의료비 : 유공자", "예우수당 : 65세 이상": parts of one benefit, each with
     // its people. One of them alone is no requirement of the others.
@@ -927,18 +1117,11 @@ pub fn doubted(pieces: &[Piece], sorted: &[Sorted]) -> Option<usize> {
             && !heading(at)
             && name_of(&pieces[at].text)
                 .0
-                .is_some_and(|name| !ASPECT.is_match(name))
+                .is_some_and(|name| !is_aspect(name))
     };
     let split_off = |at: usize| {
-        let beside = |k: &usize| {
-            pieces[*k].field == pieces[at].field
-                && pieces[*k].depth == pieces[at].depth
-                && above(pieces, *k) == above(pieces, at)
-                && over[*k] == over[at]
-        };
-        let targets = |is: &dyn Fn(usize) -> bool| {
-            (0..pieces.len()).filter(beside).filter(|k| is(*k)).count()
-        };
+        let list = beside(pieces, &over, at);
+        let targets = |is: &dyn Fn(usize) -> bool| list.iter().filter(|k| is(**k)).count();
         targets(&|k| named(k, Slot::Target)) > 1 && named(at, Slot::Required)
             || targets(&|k| sorted[k].slot == Slot::Target) > 2
                 && sorted[at].slot == Slot::Required
