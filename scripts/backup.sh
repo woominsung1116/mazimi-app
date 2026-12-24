@@ -6,8 +6,13 @@
 # Crontab example (daily at 03:00):
 #   0 3 * * * /opt/mazimi/scripts/backup.sh >> /var/log/mazimi-backup.log 2>&1
 #
-# Optional S3 upload: set USE_S3=true and configure S3_BUCKET + AWS credentials.
+# Optional off-host copy (off until OFFSITE_BACKUP_TARGET is set): the backup and
+# the settings file, both encrypted for a public key whose private half is not
+# on this host. docs/oracle-runbook.md, section 5.
 # Backups older than RETENTION_DAYS are automatically pruned.
+#
+# Exit status: 0 everything asked for was done; 3 the backup on this host is
+# good but the off-host part is not; anything else, no backup was made.
 # =============================================================================
 set -euo pipefail
 # Backups may contain personal application records.
@@ -41,9 +46,6 @@ fi
 # Resolve settings after loading the file so scheduled runs honor it too.
 BACKUP_DIR="${1:-${BACKUP_DIR:-$REPO_ROOT/backups}}"
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-7}"
-USE_S3="${USE_S3:-false}"
-S3_BUCKET="${S3_BUCKET:-}"
-S3_ENDPOINT_URL="${S3_ENDPOINT_URL:-}"
 [[ "$RETENTION_DAYS" =~ ^[1-9][0-9]*$ ]] || die "BACKUP_RETENTION_DAYS must be a positive integer"
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
 BACKUP_FILE="$BACKUP_DIR/wello_${TIMESTAMP}.sql.gz"
@@ -52,7 +54,8 @@ CHECKSUM_FILE="$BACKUP_FILE.sha256"
 
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
-cleanup_partial() { rm -f "$PARTIAL_FILE"; }
+SEALED_FILE="$BACKUP_FILE.age.partial"
+cleanup_partial() { rm -f "$PARTIAL_FILE" "$SEALED_FILE"; }
 trap cleanup_partial EXIT
 
 log "Starting backup -> $BACKUP_FILE"
@@ -107,23 +110,89 @@ BACKUP_SIZE=$(du -sh "$BACKUP_FILE" | cut -f1)
 ok "Backup written: $BACKUP_FILE ($BACKUP_SIZE)"
 
 # -----------------------------------------------------------------------------
-# Optional: upload to S3
+# Optional: off-host copy
 # -----------------------------------------------------------------------------
-if [[ "$USE_S3" == "true" ]]; then
-    [[ "$S3_BUCKET" == s3://* ]] || die "S3_BUCKET must be an s3:// URL when USE_S3=true"
-    log "Uploading to S3: $S3_BUCKET"
-    if ! command -v aws >/dev/null 2>&1; then
-        warn "aws CLI not found — skipping S3 upload"
+OFFSITE_TARGET="${OFFSITE_BACKUP_TARGET:-}"
+OFFSITE_TARGET="${OFFSITE_TARGET%/}"
+OFFSITE_KEY="${OFFSITE_BACKUP_AGE_RECIPIENT:-}"
+OFFSITE_DAYS="${OFFSITE_BACKUP_RETENTION_DAYS:-7}"
+
+offsite_error() { echo -e "${RED}[error]${NC} off-host copy: $*" >&2; }
+
+# offsite_put <file> <name>: one upload, checked against what was sent. The
+# target may be an upload link, which is a secret: curl reads it from stdin.
+offsite_put() {
+    local file="$1" name="$2" size sent
+    if [[ "$OFFSITE_TARGET" == https://* ]]; then
+        # The server refuses a body that does not match Content-MD5.
+        printf 'url = "%s/%s"\nheader = "Content-MD5: %s"\n' "$OFFSITE_TARGET" "$name" \
+            "$(openssl md5 -binary "$file" | openssl base64)" \
+            | curl --config - --fail --silent --show-error --retry 3 --max-time 900 \
+                --output /dev/null --upload-file "$file"
     else
-        AWS_ENDPOINT_ARGS=()
-        if [[ -n "$S3_ENDPOINT_URL" ]]; then
-            AWS_ENDPOINT_ARGS=(--endpoint-url "$S3_ENDPOINT_URL")
-        fi
-        aws "${AWS_ENDPOINT_ARGS[@]}" s3 cp "$BACKUP_FILE" "$S3_BUCKET/$(basename "$BACKUP_FILE")" \
-            --storage-class STANDARD_IA
-        aws "${AWS_ENDPOINT_ARGS[@]}" s3 cp "$CHECKSUM_FILE" "$S3_BUCKET/$(basename "$CHECKSUM_FILE")" \
-            --storage-class STANDARD_IA
-        ok "Uploaded to $S3_BUCKET"
+        rclone copyto "$file" "$OFFSITE_TARGET/$name" || return 1
+        size=$(wc -c < "$file" | tr -d ' ')
+        sent=$(rclone lsf --format s "$OFFSITE_TARGET/$name") || return 1
+        [[ "$sent" == "$size" ]]
+    fi
+}
+
+offsite_put_sealed() {
+    age -r "$OFFSITE_KEY" -o "$SEALED_FILE" "$1" || { offsite_error "encryption failed"; return 1; }
+    offsite_put "$SEALED_FILE" "$2" || { offsite_error "$2 was not uploaded"; return 1; }
+    rm -f "$SEALED_FILE"
+}
+
+# Called in a condition, where `set -e` does not apply: every step returns.
+offsite_copy() {
+    local tool=rclone
+    if [[ -z "$OFFSITE_TARGET" ]]; then
+        offsite_error "USE_S3 is replaced by OFFSITE_BACKUP_TARGET, which is not set"
+        return 1
+    fi
+    case "$OFFSITE_TARGET" in
+        https://*) tool=curl ;;
+        *://*) offsite_error "an upload link must start with https://"; return 1 ;;
+    esac
+    # Without a remote name rclone writes to a folder of this machine.
+    if [[ "$tool" == rclone && ! "$OFFSITE_TARGET" =~ ^[A-Za-z0-9_-]+:.+ ]]; then
+        offsite_error "OFFSITE_BACKUP_TARGET must be an https:// upload link or <rclone remote>:<path>"
+        return 1
+    fi
+    if [[ ! "$OFFSITE_KEY" =~ ^age1[0-9a-z]+$ ]]; then
+        offsite_error "OFFSITE_BACKUP_AGE_RECIPIENT must be the public key (age1...); the private key must not be on this host"
+        return 1
+    fi
+    if [[ ! "$OFFSITE_DAYS" =~ ^[1-7]$ ]]; then
+        offsite_error "OFFSITE_BACKUP_RETENTION_DAYS must be 1 to 7; the privacy policy promises that no backup outlives 8 days"
+        return 1
+    fi
+    command -v age >/dev/null 2>&1 || { offsite_error "age is not installed"; return 1; }
+    command -v "$tool" >/dev/null 2>&1 || { offsite_error "$tool is not installed"; return 1; }
+
+    offsite_put_sealed "$BACKUP_FILE" "$(basename "$BACKUP_FILE").age" || return 1
+    # Of the plain file: restore.sh checks it after decryption.
+    offsite_put "$CHECKSUM_FILE" "$(basename "$CHECKSUM_FILE")" \
+        || { offsite_error "the checksum was not uploaded"; return 1; }
+    offsite_put_sealed "$ENV_FILE" "settings_${TIMESTAMP}.env.age" || return 1
+
+    # Only after a good copy, so the last good one is never the one removed.
+    # An upload link cannot delete: there the storage's own rule must.
+    if [[ "$tool" == rclone ]]; then
+        rclone delete "$OFFSITE_TARGET" --min-age "${OFFSITE_DAYS}d" --max-depth 1 \
+            --include 'wello_*.sql.gz.age' --include 'wello_*.sql.gz.sha256' --include 'settings_*.env.age' \
+            || { offsite_error "copies older than $OFFSITE_DAYS days could not be deleted"; return 1; }
+    fi
+}
+
+OFFSITE_STATE=off
+if [[ -n "$OFFSITE_TARGET" || "${USE_S3:-false}" == "true" ]]; then
+    log "Copying the backup and the settings off this host"
+    if offsite_copy; then
+        OFFSITE_STATE=ok
+        ok "Encrypted copies are off this host"
+    else
+        OFFSITE_STATE=failed
     fi
 fi
 
@@ -137,7 +206,7 @@ while IFS= read -r old_file; do
     rm -f "$old_file.sha256"
     log "  Removed: $(basename "$old_file")"
     PRUNED=$((PRUNED + 1))
-done < <(find "$BACKUP_DIR" -name "wello_*.sql.gz" -mtime "+${RETENTION_DAYS}" 2>/dev/null || true)
+done < <(find "$BACKUP_DIR" -name "wello_*.sql.gz" -mmin "+$((RETENTION_DAYS * 1440))" 2>/dev/null || true)
 
 if [[ $PRUNED -eq 0 ]]; then
     ok "No old backups to prune"
@@ -164,3 +233,12 @@ echo ""
 echo "To restore from this backup with checksum verification and a pre-restore snapshot:"
 echo "  ./scripts/restore.sh $BACKUP_FILE"
 echo ""
+
+# The daily summary and the "no recent backup" alarm read this. A backup is
+# good without it, and a report that stays away raises that alarm.
+"$REPO_ROOT/scripts/ops-notify.sh" backup "$OFFSITE_STATE" || warn "The backup could not be reported to the app"
+
+if [[ "$OFFSITE_STATE" == failed ]]; then
+    offsite_error "NOT made; the only copy of this backup is on this host"
+    exit 3
+fi

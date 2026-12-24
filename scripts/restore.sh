@@ -58,12 +58,20 @@ if [[ "${RESTORE_CONFIRM:-}" != "RESTORE" ]]; then
     [[ "$confirmation" == "RESTORE" ]] || die "Restore cancelled"
 fi
 
+# The watchdog leaves the services stopped while this file exists. A failed
+# restore keeps it; the next restore or deploy that succeeds removes it.
+RESTORE_MARK="$REPO_ROOT/backups/.restore-in-progress"
+mkdir -p "$REPO_ROOT/backups"
+touch "$RESTORE_MARK"
+trap '[[ ! -e "$RESTORE_MARK" ]] || log "The restore did not finish. The services stay stopped and the watchdog leaves them alone. To start them on the data as it is: rm $RESTORE_MARK, then docker compose up -d"' EXIT
+
 log "Stopping write-capable application services"
 $COMPOSE stop api worker web >/dev/null 2>&1 || true
 
 if [[ "${SKIP_PRE_RESTORE_BACKUP:-false}" != "true" ]]; then
     log "Creating pre-restore safety backup"
-    "$REPO_ROOT/scripts/backup.sh" "$REPO_ROOT/backups/pre-restore"
+    # Status 3: the backup is good, only its off-host copy is missing.
+    "$REPO_ROOT/scripts/backup.sh" "$REPO_ROOT/backups/pre-restore" || [[ $? -eq 3 ]]
 else
     log "SKIP_PRE_RESTORE_BACKUP=true — no safety backup will be created"
 fi
@@ -86,6 +94,7 @@ if ! {
     die "Restore failed. Application services remain stopped; inspect PostgreSQL before restarting them."
 fi
 
+rm -f "$RESTORE_MARK"
 log "Starting application services"
 $COMPOSE up -d api worker web caddy
 
