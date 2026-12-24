@@ -14,7 +14,7 @@ use mazimi_core::{
     models::Program,
 };
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -74,7 +74,7 @@ fn rows_sql() -> String {
 /// whose dated intake ended last, this year or the year before: 온통청년
 /// retires a round's row with the round, and that end is what a silent copy
 /// must not deny. After the new year it still tells that 상시 was not true.
-async fn programmes(pool: &PgPool, now: DateTime<Utc>) -> Result<HashMap<Uuid, Vec<Uuid>>> {
+async fn programmes(db: &mut PgConnection, now: DateTime<Utc>) -> Result<HashMap<Uuid, Vec<Uuid>>> {
     let since = mazimi_core::seoul_date(now).year() - 1;
     let rows: Vec<copies::Row> = sqlx::query_as(&format!(
         "WITH own AS (
@@ -99,7 +99,7 @@ async fn programmes(pool: &PgPool, now: DateTime<Utc>) -> Result<HashMap<Uuid, V
     ))
     .bind(since)
     .bind(now)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await
     .context("intake copies query failed")?;
     let mut members: HashMap<usize, Vec<Uuid>> = HashMap::new();
@@ -115,22 +115,31 @@ async fn programmes(pool: &PgPool, now: DateTime<Utc>) -> Result<HashMap<Uuid, V
 
 /// Reads every stale row, and the other rows of its programme, once.
 /// Returns how many were written.
+///
+/// Two runs may overlap (the worker starts two): each batch is read and
+/// written under one lock, so the later run waits and finds only the rows
+/// still stale. It must not skip, expiry reads what is stored after it.
 pub async fn refresh(pool: &PgPool, now: DateTime<Utc>) -> Result<usize> {
     let (stale_sql, rows_sql) = (stale_sql(), rows_sql());
     let mut programmes_of: Option<HashMap<Uuid, Vec<Uuid>>> = None;
     let mut after: Option<Uuid> = None;
     let mut written = 0;
     loop {
+        let mut tx = pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('program_intakes'))")
+            .execute(&mut *tx)
+            .await
+            .context("intake lock failed")?;
         // The database's clock, taken before the read: a row written while
         // the batch is computed is read again next time.
         let read_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(pool)
+            .fetch_one(&mut *tx)
             .await?;
         let stale: Vec<Uuid> = sqlx::query_scalar(&stale_sql)
             .bind(RULES_VERSION)
             .bind(after)
             .bind(now + Duration::days(RENEW_DAYS))
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await
             .context("stale intakes query failed")?;
         let Some(last) = stale.last() else {
@@ -139,7 +148,7 @@ pub async fn refresh(pool: &PgPool, now: DateTime<Utc>) -> Result<usize> {
         after = Some(*last);
         let copies = match &mut programmes_of {
             Some(known) => known,
-            none => none.insert(programmes(pool, now).await?),
+            none => none.insert(programmes(&mut tx, now).await?),
         };
         let ids: HashSet<Uuid> = stale
             .iter()
@@ -148,7 +157,7 @@ pub async fn refresh(pool: &PgPool, now: DateTime<Utc>) -> Result<usize> {
             .collect();
         let rows: Vec<(Uuid, bool, Value)> = sqlx::query_as(&rows_sql)
             .bind(ids.into_iter().collect::<Vec<_>>())
-            .fetch_all(pool)
+            .fetch_all(&mut *tx)
             .await
             .context("intake inputs query failed")?;
         let mut read = HashMap::new();
@@ -167,8 +176,10 @@ pub async fn refresh(pool: &PgPool, now: DateTime<Utc>) -> Result<usize> {
                 stored(program, own.clone().with_copies(others.collect()), now)
             })
             .collect();
-        written += timelines.len();
-        write(pool, timelines, now, read_at).await?;
+        let count = timelines.len();
+        write(&mut tx, timelines, now, read_at).await?;
+        tx.commit().await?;
+        written += count;
     }
 }
 
@@ -195,7 +206,7 @@ fn stored(p: &Program, evidence: Evidence, now: DateTime<Utc>) -> Value {
 }
 
 async fn write(
-    pool: &PgPool,
+    db: &mut PgConnection,
     rows: Vec<Value>,
     now: DateTime<Utc>,
     read_at: DateTime<Utc>,
@@ -214,6 +225,7 @@ async fn write(
               src_status text, src_start_at timestamptz, src_end_at timestamptz,
               src_deadline_at timestamptz, src_valid_until timestamptz)
          JOIN programs p ON p.id = x.program_id
+         ORDER BY x.program_id
          ON CONFLICT (program_id) DO UPDATE SET
            from_at = EXCLUDED.from_at, phases = EXCLUDED.phases, opens_at = EXCLUDED.opens_at,
            closes_at = EXCLUDED.closes_at, bases = EXCLUDED.bases, rolling = EXCLUDED.rolling,
@@ -226,7 +238,7 @@ async fn write(
     .bind(RULES_VERSION)
     .bind(now + Duration::days(HORIZON_DAYS as i64))
     .bind(read_at)
-    .execute(pool)
+    .execute(db)
     .await
     .context("intake upsert failed")?;
     Ok(())
@@ -514,6 +526,40 @@ mod tests {
     /// 예비창업패키지 (2026-12-24): 온통청년's dated row is over and retired,
     /// 보조금24's says "공고 확인". The copy closes with it, in one region it
     /// does not, and a new dated round opens it again without its own change.
+    /// The worker starts two refreshes at once: neither fails, and each row
+    /// is written by one of them.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_refreshes_at_once_share_the_rows() {
+        let pool = pool().await;
+        refresh(&pool, Utc::now()).await.unwrap();
+        let ids: Vec<Uuid> = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,program_status,
+                 is_active,regions,raw_payload)
+             SELECT 'policy','national_welfare','intake-' || gen_random_uuid(),'동시 사업 ' || n,
+                 'active',true,'{}','{}' FROM generate_series(1, 1200) n RETURNING id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let now = Utc::now();
+        let run = || {
+            let pool = pool.clone();
+            tokio::spawn(async move { refresh(&pool, now).await })
+        };
+        let (one, two) = (run(), run());
+        let (one, two) = (one.await.unwrap(), two.await.unwrap());
+        let left: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM programs p WHERE p.id = ANY($1)
+             AND NOT EXISTS (SELECT 1 FROM program_intakes i WHERE i.program_id = p.id)",
+        )
+        .bind(&ids)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        delete(&pool, &ids).await;
+        assert_eq!((one.unwrap() + two.unwrap(), left), (ids.len(), 0));
+    }
+
     #[tokio::test]
     async fn a_dated_round_of_one_copy_closes_and_opens_the_silent_one() {
         let pool = pool().await;
