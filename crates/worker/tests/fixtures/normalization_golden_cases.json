@@ -1522,6 +1522,13 @@
       "application_start_at": null,
       "benefit_category": "housing",
       "company_name": null,
+      "gate": [
+        {
+          "against": "the age of a child",
+          "check": "childs_age",
+          "source": "11~18"
+        }
+      ],
       "income_median_bands": [
         "0-50",
         "51-75",
@@ -1555,14 +1562,11 @@
         "weight": 20
       },
       {
-        "cohort_year": 2026,
-        "field": "birth_year",
-        "op": "between",
+        "field": "children_count",
+        "op": "gte",
         "origin": "source_codes",
-        "value": [
-          2008,
-          2015
-        ],
+        "severity": "label",
+        "value": 1,
         "weight": 20
       }
     ]
