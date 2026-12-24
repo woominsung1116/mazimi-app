@@ -211,15 +211,10 @@ robots 정책, 허용 경로와 내부 승인이 모두 확인된 뒤에만 도�
 
 ---
 
-## 9. 자동 백업 설정 (crontab)
+## 9. 자동 백업
 
-```bash
-# 매일 새벽 3시 자동 백업 + 7일 보관
-crontab -e
-
-# 아래 줄 추가:
-0 3 * * * /opt/mazimi/scripts/backup.sh >> /var/log/mazimi-backup.log 2>&1
-```
+`deploy.sh`가 매일 백업 타이머를 포함한 서버 타이머를 설치한다. 서버 밖 백업, 알림, 복구는
+[oracle-runbook.md](oracle-runbook.md) 5장에 있다. cron에 같은 백업을 또 넣지 않는다.
 
 수동 백업:
 ```bash
@@ -229,9 +224,9 @@ make backup
 ```
 
 백업·복구는 애플리케이션용 로컬 DB 이미지와 분리된 PostgreSQL 17
-클라이언트 컨테이너를 사용한다. 따라서 PostgreSQL 17 기반 Supabase와 기존
-PostgreSQL 16 로컬 볼륨을 모두 다룰 수 있다. Supabase의 메이저 버전이
-바뀌면 `POSTGRES_CLIENT_IMAGE`도 같은 버전 이상으로 올린다.
+클라이언트 컨테이너를 사용한다. 로컬 DB 이미지도 17이다. 17에서 만든 백업은
+16에 복구되지 않는다. Supabase의 메이저 버전이 바뀌면 `POSTGRES_CLIENT_IMAGE`와
+로컬 DB 이미지도 같은 버전 이상으로 올린다.
 
 백업에는 Supabase가 관리하는 내부 스키마·전용 확장을 넣지 않고 `public`
 애플리케이션 데이터만 저장한다. 복구 시 현재 코드의 SQLx 마이그레이션으로
@@ -247,6 +242,29 @@ PostgreSQL 16 로컬 볼륨을 모두 다룰 수 있다. Supabase의 메이저 �
 만든다.
 
 백업 파일 위치: `/opt/mazimi/backups/wello_YYYYMMDD_HHMMSS.sql.gz`
+
+### 로컬 DB를 PostgreSQL 17로 옮기기
+
+PostgreSQL 16이 만든 볼륨은 17이 열지 못한다. `db` 컨테이너는 이유를 로그에 적고 시작하지 않으며
+볼륨은 바꾸지 않는다. 개발용 데이터를 버려도 되면 `docker compose -f compose.dev.yml down -v`로
+볼륨을 지우고 다시 시작한다. 데이터를 지켜야 하면(`DATABASE_MODE=local`) 다음 순서로 옮긴다.
+
+```bash
+C="docker compose --env-file .env.production -f compose.yml"
+mkdir -p backups && touch backups/.restore-in-progress   # 감시 타이머가 다시 켜지 않게 한다. restore.sh가 지운다
+$C stop api worker web
+LOCAL_POSTGRES_IMAGE=postgres:16-alpine $C up -d db
+./scripts/backup.sh                       # 파일 이름을 적어 둔다
+$C rm -sf db
+# 예전 볼륨은 지우지 말고 복사해 둔다
+docker volume create mazimi_pgdata16
+docker run --rm -v mazimi_pgdata:/from:ro -v mazimi_pgdata16:/to alpine cp -a /from/. /to/
+docker volume rm mazimi_pgdata
+$C up -d db                               # 빈 17 볼륨
+SKIP_PRE_RESTORE_BACKUP=true ./scripts/restore.sh backups/<적어 둔 파일>
+```
+
+바로 옮길 수 없으면 `.env.production`에 `LOCAL_POSTGRES_IMAGE=postgres:16-alpine`을 넣어 예전처럼 쓴다.
 
 ---
 
@@ -295,19 +313,18 @@ make deploy
 이전 커밋의 `api-migrate`가 "previously applied but is missing in the resolved migrations"로 멈춘다.
 데이터베이스는 그대로 두고 이전 이미지로 컨테이너만 바꾼다.
 
+`deploy.sh`는 빌드 전에 실행 중인 api, worker, web 이미지에 `rollback-<UTC 시각>` 태그를 붙인다.
+새 버전이 켜지지 않거나 정상이 되지 않으면 그 이미지를 스스로 되돌리고 실패로 끝난다. 이미지만
+되돌리고, 체크아웃한 코드, `compose.yml`, Caddyfile, 데이터베이스는 새 버전 그대로다.
+
+배포가 성공한 뒤에 되돌려야 하면 직접 한다.
+
 ```bash
 cd /opt/mazimi
 C="docker compose --env-file .env.production -f compose.yml"
 # deploy.sh가 planner/team 파일을 더했다면 여기에도 같은 -f 를 붙인다.
-# 배포 전: 실행 중인 이미지에 태그를 붙여 둔다
-OLD=rollback-$(date +%Y%m%d%H%M)
-for s in api worker web; do
-  docker tag "$(docker inspect -f '{{.Image}}' "$($C ps -q "$s")")" "mazimi-$s:$OLD"
-done
-echo "$OLD"; git rev-parse HEAD
-
-# 롤백: 그 태그를 latest로 되돌리고 빌드 없이 다시 띄운다
-OLD=<위에서 출력한 태그>
+docker image ls mazimi-api                # rollback- 태그를 고른다
+OLD=rollback-<UTC 시각>
 for s in api worker web; do
   docker tag "mazimi-$s:$OLD" "mazimi-$s:latest"
 done
