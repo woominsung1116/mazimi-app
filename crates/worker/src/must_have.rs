@@ -78,19 +78,24 @@ fn squash(title: &str) -> String {
         .collect()
 }
 
+/// Whether the benefit's nationwide rows, none of them visible, say its last
+/// round is over. The one place that reads intake state from stored dates.
+fn closed_for_now(rows: &[&Row], now: DateTime<Utc>) -> bool {
+    let last_end = rows.iter().filter_map(|r| r.ends_at).max();
+    last_end.is_some_and(|end| end <= now && now - end <= chrono::Duration::days(ROUND_WITHIN_DAYS))
+}
+
 fn judge(benefit: &Benefit, rows: &[Row], now: DateTime<Utc>) -> Finding {
     let rows: Vec<&Row> = rows
         .iter()
         .filter(|r| benefit.titles.iter().any(|t| r.title.contains(t.as_str())))
         .collect();
     let last_round_end = rows.iter().filter_map(|r| r.ends_at).max();
-    let recent = last_round_end
-        .is_some_and(|end| end <= now && now - end <= chrono::Duration::days(ROUND_WITHIN_DAYS));
     let state = if rows.iter().any(|r| r.visible) {
         State::Visible
     } else if benefit.ended.is_some() {
         State::Ended
-    } else if recent {
+    } else if closed_for_now(&rows, now) {
         State::ClosedForNow
     } else {
         State::Missing
@@ -208,16 +213,18 @@ mod tests {
         }
     }
 
-    /// Production rows of 2026-12-24.
+    /// Titles and states as in production on 2026-12-24.
     #[test]
     fn closed_for_now_is_not_missing() {
         let round = [
-            row("주거안정장학금 지원", "closed", Some(106), false),
-            row("주거안정장학금", "closed", Some(549), false),
+            row("청년문화예술패스", "closed", Some(177), false),
+            row("2025년 청년문화예술패스", "closed", Some(549), false),
         ];
-        assert_eq!(state("주거안정장학금", &round), State::ClosedForNow);
-        assert_eq!(state("주거안정장학금", &round[1..]), State::Missing);
-        assert_eq!(state("주거안정장학금", &[]), State::Missing);
+        assert_eq!(state("청년문화예술패스", &round), State::ClosedForNow);
+        assert_eq!(state("청년문화예술패스", &round[1..]), State::Missing);
+        assert_eq!(state("청년문화예술패스", &[]), State::Missing);
+        let merged = [row("주거안정장학금 지원", "closed", Some(106), false)];
+        assert_eq!(state("주거안정장학금", &merged), State::Ended);
         let held = [row(
             "중소기업 취업 청년 소득세 감면",
             "review_required",
