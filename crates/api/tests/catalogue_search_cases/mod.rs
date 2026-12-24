@@ -157,6 +157,55 @@ async fn a_search_is_ordered_by_how_well_a_row_matches() {
 
 /// S4: a place in the query is the region asked for, not the profile's; a
 /// word that only looks like a place stays a word.
+/// The text a search reads is stored; it follows every write to the row.
+#[tokio::test]
+async fn a_search_reads_the_row_as_it_is_now() {
+    let catalogue =
+        Catalogue::new(&[("gov_benefits", "K-패스 교통비 지원", "국토교통부", &[], &[])]).await;
+    let found = |q: &'static str| {
+        let catalogue = &catalogue;
+        async move { catalogue.search(q, None).await }
+    };
+    for q in ["k패스", "국토교통부", "패스교통비"] {
+        assert_eq!(found(q).await, ["K-패스 교통비 지원"], "{q}");
+    }
+    catalogue
+        .set(
+            "K-패스 교통비 지원",
+            "title = '강아지 등록비', provider_name = '양천구', summary = '반려동물 내장칩'",
+        )
+        .await;
+    for q in ["강아지", "양천구 등록비", "내장칩"] {
+        assert_eq!(found(q).await, ["강아지 등록비"], "{q}");
+    }
+    assert!(found("국토교통부").await.is_empty());
+    let texts = |pool: sqlx::PgPool, kind: String| async move {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM program_search_text WHERE body LIKE '%내장칩%'
+             AND (program_id IN (SELECT id FROM programs WHERE program_type = $1)
+                  OR NOT EXISTS (SELECT 1 FROM programs p WHERE p.id = program_id))",
+        )
+        .bind(kind)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        texts(catalogue.pool.clone(), catalogue.kind.clone()).await,
+        1
+    );
+    sqlx::query("DELETE FROM programs WHERE program_type = $1")
+        .bind(&catalogue.kind)
+        .execute(&catalogue.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        texts(catalogue.pool.clone(), catalogue.kind.clone()).await,
+        0
+    );
+    catalogue.clean().await;
+}
+
 #[tokio::test]
 async fn a_place_in_the_query_takes_the_place_of_the_profile_region() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
