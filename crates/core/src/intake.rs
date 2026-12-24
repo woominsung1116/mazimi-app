@@ -25,6 +25,12 @@
 //! it is over the row is unknown until [`held_until`], because the source
 //! rewrites such rows weeks or months into the new year.
 //!
+//! 온통청년's period field ends on 31 December also where it only repeats the
+//! project's year: 부산's row says "20260801 ~ 20261231", the intake ran for a
+//! week in August. Such an end ([`Evidence::year_end`]) needs the row's own
+//! text beside it, or a project that ends on another day; else the row is
+//! open without a date until then.
+//!
 //! The worker stores [`Evidence::timeline`] in `program_intakes`, and the view
 //! `current_programs` picks the entry of `now()`: an opening or closing takes
 //! effect without a refresh.
@@ -41,7 +47,7 @@ use serde::Deserialize;
 use std::sync::LazyLock;
 
 /// Bump when the reading changes: every stored timeline is computed again.
-pub const RULES_VERSION: &str = "intake-8";
+pub const RULES_VERSION: &str = "intake-9";
 
 /// The `raw_payload` keys [`Evidence::of`] reads, for a query that does not
 /// fetch whole payloads. `detail` is reduced to its `신청방법`.
@@ -253,6 +259,8 @@ pub struct Evidence {
     /// The stored window is a business period, and no text says it is when
     /// applications are taken.
     business: bool,
+    /// The stored end is a 31 December nothing confirms: no day to apply by.
+    year_end: bool,
     /// What the source says in its period field, or a badge.
     stated: StatedWindow,
     /// The period field says 상시.
@@ -304,6 +312,19 @@ impl Evidence {
                 matches!(window, StatedWindow::Dated { end: Some(end), end_day: true, .. } if *end == last)
             })
         });
+        // 수시, 상시 or a second round beside the day does not take it back.
+        let named = days.is_some_and(|(_, last)| {
+            mentioned.iter().any(|window| {
+                matches!(window, StatedWindow::Dated { end: Some(end), end_day: true, .. } if *end == last)
+            })
+        });
+        let year_end = p.source_type == "youth_center"
+            && days.is_some_and(|(_, last)| {
+                (last.month(), last.day()) == (12, 31)
+                    && raw
+                        .and_then(stated_business_period)
+                        .is_none_or(|(_, end)| end == last)
+            });
         let period = stated_period(p);
         Self {
             closed: p.program_status == "closed",
@@ -311,6 +332,7 @@ impl Evidence {
             start: p.application_start_at,
             end,
             business: business && !confirmed,
+            year_end: year_end && !confirmed && !named,
             stated: window(p),
             rolling: period.is_some_and(stated_window::always),
             worded: period.is_some_and(|text| !text.trim().is_empty()),
@@ -419,7 +441,7 @@ impl Evidence {
 
     /// A date the row states has not come yet: nothing weaker doubts it.
     fn dated_open(&self, today: NaiveDate) -> bool {
-        self.end.is_some()
+        (self.end.is_some() && !self.year_end)
             || [self.stated]
                 .iter()
                 .chain(&self.labelled)
@@ -494,7 +516,12 @@ impl Evidence {
         } else {
             Phase::Open
         };
-        Intake::new(phase, Basis::StoredDate).dated(self.start, self.end)
+        let intake = Intake::new(phase, Basis::StoredDate);
+        match phase {
+            Phase::Open if self.year_end => intake,
+            Phase::Upcoming if self.year_end => intake.dated(self.start, None),
+            _ => intake.dated(self.start, self.end),
+        }
     }
 
     /// A row without stored dates.
@@ -1225,17 +1252,77 @@ mod tests {
             phase(&p("20260301", "2026-12-31T14:59:59Z"), AFTER),
             Phase::Unknown
         );
+        // 서귀포 응시료, 익산 주택구입: another start, and the notices say
+        // "예산 소진 시까지".
         let own = p("20260101", "2026-12-31T14:59:59Z");
-        assert_eq!(
-            Evidence::of(&own).at(at(TODAY)).closes_at,
-            own.application_end_at
-        );
+        assert_eq!(Evidence::of(&own).at(at(TODAY)).closes_at, None);
         assert_eq!(phase(&own, BEFORE), Phase::Open);
         assert_eq!(phase(&own, AFTER), Phase::Closed);
         assert_eq!(
             phase(&p("20260301", "2026-11-30T14:59:59Z"), TODAY),
             Phase::Closed
         );
+    }
+
+    /// 부산 중개보수 및 이사비: "20260801 ~ 20261231" was entered in May, the
+    /// intake ran from 18 to 24 August.
+    #[test]
+    fn a_year_end_nothing_confirms_is_no_deadline() {
+        let p = |raw: Value| {
+            row(json!({
+                "application_start_at": "2026-07-31T15:00:00Z", "application_end_at": "2026-12-31T14:59:59Z",
+                "raw_payload": raw,
+            }))
+        };
+        for raw in [
+            json!({"bizPrdBgngYmd": "        ", "bizPrdEndYmd": "        ", "bizPrdEtcCn": "상시"}),
+            // The project ends that day too.
+            json!({"bizPrdBgngYmd": "20260209", "bizPrdEndYmd": "20261231"}),
+        ] {
+            let p = p(raw);
+            let intake = Evidence::of(&p).at(at(TODAY));
+            assert_eq!(
+                (intake.phase, intake.opens_at, intake.closes_at),
+                (Phase::Open, None, None)
+            );
+            assert_eq!(phase(&p, "2026-07-01T03:00:00Z"), Phase::Upcoming);
+            assert_eq!(phase(&p, BEFORE), Phase::Open);
+            assert_eq!(phase(&p, AFTER), Phase::Closed);
+        }
+        // The text names another intake.
+        let another = p(json!({"plcyAplyMthdCn": "신청기간 : 2026. 8. 18. ~ 8. 24. 18:00"}));
+        assert_eq!(phase(&another, TODAY), Phase::Unknown);
+    }
+
+    /// 삼척 청년몰: the text gives the same day. 영월 주거비: the project ends
+    /// on another day, so the date is the intake's own.
+    #[test]
+    fn a_confirmed_or_separate_year_end_keeps_its_date() {
+        for (source, raw) in [
+            (
+                "youth_center",
+                json!({"plcyAplyMthdCn": "◦ (신청서접수) 2026. 8. 31.(월) ~ 12. 31.(목)\n◦ 상시 상담"}),
+            ),
+            (
+                "youth_center",
+                json!({"bizPrdBgngYmd": "20260202", "bizPrdEndYmd": "20270202"}),
+            ),
+            // Read from the source's own sentence.
+            (
+                "gov_benefits",
+                json!({"신청기한": "2026. 8. 1. ~ 2026. 12. 31."}),
+            ),
+        ] {
+            let p = row(json!({
+                "source_type": source, "raw_payload": raw,
+                "application_start_at": "2026-07-31T15:00:00Z", "application_end_at": "2026-12-31T14:59:59Z",
+            }));
+            let intake = Evidence::of(&p).at(at(TODAY));
+            assert_eq!(
+                (intake.phase, intake.closes_at),
+                (Phase::Open, p.application_end_at)
+            );
+        }
     }
 
     /// 대전 결혼장려금, 한방난임: the text says applications end that day.
@@ -1749,7 +1836,17 @@ mod tests {
                 ));
             }
         }
-        assert_eq!((RULES_VERSION, print), ("intake-8", 16437673472069310479));
+        for biz in [
+            json!({}),
+            json!({"bizPrdBgngYmd": "20260202", "bizPrdEndYmd": "20270202"}),
+        ] {
+            let row = row(json!({
+                "application_start_at": "2026-07-31T15:00:00Z",
+                "application_end_at": "2026-12-31T14:59:59Z", "raw_payload": biz,
+            }));
+            add(&format!("{:?}", Evidence::of(&row).at(at(TODAY))));
+        }
+        assert_eq!((RULES_VERSION, print), ("intake-9", 9289307417414429200));
     }
 
     #[test]
