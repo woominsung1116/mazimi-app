@@ -40,7 +40,8 @@ pub struct AgeText {
     pub stated: Vec<AgeBand>,
     /// The text states several bands and, beside them, people admitted by
     /// something other than their age ("장애인 및 국가유공자 등"): an age
-    /// outside every band refuses nobody.
+    /// outside every band refuses nobody. Also set when the source's band
+    /// is an entry error and the text stands alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub other_routes: bool,
     pub quote: String,

@@ -13,7 +13,7 @@ fn regions(codes: &[&str]) -> Vec<String> {
 }
 
 fn ages(text: &str, coded: AgeBand) -> Option<(Vec<AgeBand>, AgeBand)> {
-    let (facts, served) = read(&[text], &["지원"], coded, &[]);
+    let (facts, served) = read(&[text], &["지원"], Some(coded), &[]);
     facts.and_then(|f| f.age).map(|a| (a.stated, served))
 }
 
@@ -72,7 +72,7 @@ fn several_bands_are_several_bands() {
         "- 만24세 이하 및 만65세 이상 내국인 등",
         "○ 만24세 이하 및 만 65세 이상 내국인(단, 외국인은 만18세이하 및 만65세 이상)",
     ] {
-        let (facts, served) = read(&[text], &["무료 관람"], band(24, 65), &[]);
+        let (facts, served) = read(&[text], &["무료 관람"], Some(band(24, 65)), &[]);
         let age = facts.and_then(|f| f.age).expect(text);
         assert_eq!(age.coded, None, "{text}");
         assert!(age.stated.contains(&band(None, 24)) && age.stated.contains(&band(65, None)));
@@ -180,7 +180,7 @@ fn military_words_that_raise_no_age_limit_are_not_an_extension() {
     let (facts, _) = read(
         &["19세 이상(병역기간 최대 6년 인정)"],
         &[],
-        band(19, None),
+        Some(band(19, None)),
         &[],
     );
     assert_eq!(facts, None);
@@ -267,7 +267,7 @@ fn groups_beside_the_bands_are_other_routes() {
         // 7982d3c2: ages alone
         ("○ 6~23세 및 65세 이상 화성시민", band(65, None), false),
     ] {
-        let age = read(&[text], &["지원"], coded, &[]).0.and_then(|f| f.age).expect(text);
+        let age = read(&[text], &["지원"], Some(coded), &[]).0.and_then(|f| f.age).expect(text);
         assert_eq!(age.other_routes, other, "{text}");
     }
 }

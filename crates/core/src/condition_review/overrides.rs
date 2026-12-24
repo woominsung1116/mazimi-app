@@ -16,6 +16,8 @@
 //! check, and a row with an applied override is never "조건 확인됨": an
 //! override marks a place where the codes and the text disagree, and whether
 //! a replacement admits exactly what the text admits is not machine-checked.
+//! A widened age band concerns only people outside the plain one: inside it
+//! the code rule stands ([`CodeOverride::idle`]).
 //!
 //! An override is applied only while its review is current (text hash) and
 //! only while the target still exists and the replacement still contains it
@@ -79,6 +81,24 @@ impl CodeOverride {
             "S-enrollment" => CheckKind::Enrollment,
             _ => return None,
         })
+    }
+
+    /// Whether the profile needs no wider band: this widens the age, and the
+    /// plain band already admits the profile (`checks`, the code rules read
+    /// as they stand).
+    pub fn idle(&self, checks: &[StructuralCheck]) -> bool {
+        self.action == Action::Widen
+            && self.structural_kind() == Some(CheckKind::Age)
+            && checks
+                .iter()
+                .any(|c| c.kind == CheckKind::Age && c.status == RuleVerdict::Pass)
+    }
+
+    /// Whether the override leaves its check open for the profile. An idle
+    /// one for military service says only how far the age rises; any other
+    /// check may state a condition of its own.
+    pub fn leaves_check(&self, checks: &[StructuralCheck]) -> bool {
+        self.check_kind != "military_service" || !self.idle(checks)
     }
 
     /// Why the list hides a row whose replacement the profile contradicts:
@@ -530,7 +550,7 @@ pub fn applicable<'a>(
 
 /// Structural checks of a row with its applied `S-` overrides: an
 /// overridden check is left out and its replacement (if any) is evaluated
-/// instead. `Err` = hidden, with the reason the filter summary counts.
+/// instead, unless the override is idle for the profile. `Err` = hidden, with the reason the filter summary counts.
 /// `Ok` carries the remaining checks and the replacements' evaluations.
 /// `today` is the caller's Korean date (the request clock), so the checks
 /// and the replacements count 만 나이 on the days the caller's own rules do
@@ -546,6 +566,11 @@ pub fn structural_gate<P: EligibilityProfile>(
     let basis = rule_engine::AgeBasis::for_program(program, today);
     let mut checks =
         structural::structural_checks_at(program, program_university_id, structural_profile, today);
+    let overrides: Vec<&CodeOverride> = overrides
+        .iter()
+        .copied()
+        .filter(|o| !o.idle(&checks))
+        .collect();
     checks.retain(|c| {
         !overrides
             .iter()
