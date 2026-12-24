@@ -7,6 +7,7 @@
 //! A catalogue row is {title, source_type, program_type, conditions, raw}.
 use mazimi_core::{
     notice_format::{self, Slot},
+    notice_gate,
     notice_pieces::{self, Piece},
     notice_rules,
 };
@@ -25,6 +26,7 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     let (mut notices, mut sorted_all, mut total, mut unsure) = (0, 0, 0, 0);
     let mut slots: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut gated: BTreeMap<notice_gate::Reason, usize> = BTreeMap::new();
     let mut slowest = 0.0f64;
     let mut faults = Vec::new();
     let started = Instant::now();
@@ -71,6 +73,9 @@ fn main() {
         notices += 1;
         let sorted = notice_rules::sorting(&pieces);
         let lines = sorted.as_ref().map(|s| notice_format::render(&pieces, s));
+        let gate = lines
+            .as_ref()
+            .and_then(|lines| notice_gate::keeps_old(&fields, lines));
         slowest = slowest.max(asked.elapsed().as_secs_f64());
         if mode == "show" {
             println!(
@@ -105,6 +110,13 @@ fn main() {
                     println!("in doubt: {:?} {}", sorted[at].slot, pieces[at].text);
                 }
             }
+            if let Some((reason, text)) = gate {
+                println!("gate {reason:?}: {text}");
+                if std::env::var("GATED").is_err() {
+                    println!("(rule-based form of today)\n");
+                    continue;
+                }
+            }
             println!(
                 "{}\n",
                 lines.map_or("(rule-based form of today)".into(), |l| l.join("\n"))
@@ -119,6 +131,10 @@ fn main() {
         let Some((sorted, lines)) = sorted.zip(lines) else {
             continue;
         };
+        if let Some((reason, _)) = gate {
+            *gated.entry(reason).or_insert(0) += 1;
+            continue;
+        }
         sorted_all += 1;
         if notice_rules::sorting(&pieces).as_ref() != Some(&sorted) {
             faults.push(format!("not deterministic: {}", text("id")));
@@ -151,6 +167,7 @@ fn main() {
     if mode == "check" {
         println!("{notices} notices with conditions, {sorted_all} sorted, {total} pieces, {unsure} without evidence");
         println!("pieces per slot {slots:?}");
+        println!("kept in the old form by the gate {gated:?}");
         println!(
             "{:.2} ms per notice, slowest {:.1} ms",
             started.elapsed().as_secs_f64() * 1000.0 / f64::from(notices),

@@ -13,6 +13,7 @@
 | 칸 고르기 | `crates/core/src/notice_rules.rs` | 조각마다 칸 하나를 고른다 |
 | 의심 | `notice_rules.rs` `doubted` | 고른 칸이 글과 어긋나면 그 공고 전체를 정리하지 않는다(§3) |
 | 검사와 글 | `crates/core/src/notice_format.rs` | §3 검사, 칸별 목록 작성, 원문 대조 |
+| 마지막 문 | `crates/core/src/notice_gate.rs` | 공고 원문과 완성된 글만 보고, 오해를 부르면 정리하기 전의 형식으로 되돌린다(§3) |
 | 표시 | `crates/api/src/services/program_content.rs` `condition_lines` | `benefit_conditions_lines`, `benefit_conditions_display`에 싣는다. 설치된 앱과 웹이 이미 그리는 필드다 |
 
 ## 2. 칸
@@ -60,6 +61,17 @@
 3. 만든 글을 원문 조각과 다시 대조한다. 빠진 글, 두 번 나온 글, 공고에 없는 글이 하나라도 있으면 그 공고는 정리하기 전의 형식으로 보인다.
 4. 조건으로 분류된 조각이 하나도 없어도 같다(`공고문 참고`뿐인 공고).
 
+마지막으로 `notice_gate`가 원문과 완성된 글만 보고 판단한다. 칸을 고른 규칙이나 이유는 모르고 규칙을 함께 쓰지도 않는다. 하나라도 맞으면 공고 전체가 정리하기 전의 형식으로 보인다. 잘못 걸린 공고는 새 형식을 잃을 뿐이다.
+
+| 이유 | 막는 글 |
+|---|---|
+| `OnlyExcluded` | 제외를 말하지 않는 줄이나 받는 집단의 이름이 제외 대상에만 있다 |
+| `NobodyEligible` | 제외 대상은 있는데 받는 사람이 지원 대상에도 필수 조건에도 없다 |
+| `BothSides` | 받는 쪽과 빼는 쪽을 함께 말한 문장이 제외 대상에 있다 |
+| `Alternatives` | 하나만 맞으면 되는 집단들이 필수 조건에 나란히 있거나, `어느 하나`를 말한 제목이 사라졌다 |
+| `Admission` | 더 받아 주는 글(`인정`, `가능`)이 필수 조건에 있다 |
+| `Unpaid` | 받지 못하는 경우가 지원 대상이나 필수 조건에 있다 |
+
 글은 공고의 낱말 그대로다. 바뀌는 것은 줄머리 기호와 `(성적기준) x` → `성적기준: x`뿐이다. 들여쓰기와 묶음은 공고의 기호와 제목에서만 온다. 칸 이름을 되풀이할 뿐인 제목은 생략하되 `모두`, `어느 하나`가 든 제목은 남기고, 어느 칸에도 실리지 못한 제목은 추가 조건에 보인다.
 
 기업 혜택의 `이용 조건`은 ` · `로 이어 적은 글이라 하나씩 나눈다. 결제 방식은 추가 조건이다.
@@ -68,4 +80,4 @@
 
 ## 4. 재는 법
 
-`cargo run -p mazimi-core --example notice_sort -- letters|show|check`. 데이터베이스와 모델을 쓰지 않는다. `letters`는 조각 목록을 받아 공고마다 글자열을 내고, `check`는 공고 목록 전체에서 누락, 중복, 결정성, 시간을 잰다. 승인된 예시 12건과 사람이 분류한 30건은 `crates/core/tests/notice_rules.rs`, `notice_format_labels.rs`에서 시험한다.
+`cargo run -p mazimi-core --example notice_sort -- letters|show|check`. 데이터베이스와 모델을 쓰지 않는다. `letters`는 조각 목록을 받아 공고마다 글자열을 내고, `check`는 공고 목록 전체에서 누락, 중복, 결정성, 시간과 마지막 문에 걸린 공고 수를 이유별로 잰다. `GATED=1 … show`는 걸린 공고의 이유와 막힌 글을 보여 준다. 승인된 예시 12건과 사람이 분류한 30건은 `crates/core/tests/notice_rules.rs`, `notice_format_labels.rs`에서 시험한다.

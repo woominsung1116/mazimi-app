@@ -351,12 +351,17 @@ fn split_field(field: &'static str, text: &str, seen: &mut HashSet<String>, out:
 
 /// The pieces of every condition text of `p`, in reading order.
 pub fn split(p: &Program) -> Vec<Piece> {
+    split_fields(texts(p).into_iter())
+}
+
+/// Every condition text of `p`, each under its source's name.
+pub fn texts(p: &Program) -> Vec<(&'static str, &str)> {
     let conditions = p
         .normalized_payload
         .as_ref()
         .and_then(|v| v.get("conditions")?.as_str());
     let raw = p.raw_payload.as_ref();
-    split_fields(fields(&p.source_type, &p.program_type, conditions, raw).into_iter())
+    fields(&p.source_type, &p.program_type, conditions, raw)
 }
 
 /// The field of a text whose terms are separated by " · ".

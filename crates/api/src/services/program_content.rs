@@ -7,7 +7,7 @@ use mazimi_core::{
     intake::{self, stated_period, Evidence, Intake, Phase},
     intake_rounds,
     models::Program,
-    notice_format, notice_pieces, notice_rules, scholarship, seoul_date,
+    notice_format, notice_gate, notice_pieces, notice_rules, scholarship, seoul_date,
     stated_window::{self, After, StatedWindow},
 };
 use std::sync::LazyLock;
@@ -243,7 +243,8 @@ pub fn details(p: &Program, conditions: Option<&str>) -> (Option<String>, Option
 
 /// The conditions of a notice as people read them: every notice in the one
 /// format of docs/mazimi-notice-format.md, its statements sorted by the
-/// notice's own words. A notice the rules cannot sort keeps [`source_lines`].
+/// notice's own words. A notice the rules cannot sort, or whose lines
+/// [`notice_gate`] finds misleading, keeps [`source_lines`].
 pub fn condition_lines(p: &Program, conditions: Option<&str>) -> Vec<String> {
     let lines = source_lines(p, conditions);
     if lines.is_empty() {
@@ -252,6 +253,7 @@ pub fn condition_lines(p: &Program, conditions: Option<&str>) -> Vec<String> {
     let pieces = notice_pieces::split(p);
     notice_rules::sorting(&pieces)
         .and_then(|sorted| notice_format::lines(&pieces, &sorted))
+        .filter(|sorted| notice_gate::keeps_old(&notice_pieces::texts(p), sorted).is_none())
         .unwrap_or(lines)
 }
 
@@ -407,6 +409,11 @@ mod tests {
         let p = notice("사업별 지원대상 상이");
         assert_eq!(stated_lines(&p), ["지원 대상 · 사업별 지원대상 상이"]);
         assert!(states_conditions(&p));
+        // The gate: "차상위계층" alone under 제외 대상 would mislead.
+        let text = "○ 60세 이상 수급자 또는 차상위계층\n - 차상위계층: 차상위장애인, 차상위자활\n  ※ 행려환자는 지원 불가";
+        let lines = stated_lines(&notice(text)).join("\n");
+        assert!(lines.contains("행려환자는 지원 불가"), "{lines}");
+        assert!(!lines.contains("제외 대상"), "{lines}");
         let p = notice("");
         assert!(stated_lines(&p).is_empty() && !states_conditions(&p));
     }

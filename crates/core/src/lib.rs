@@ -90,6 +90,7 @@ pub mod intake_rounds;
 pub mod models;
 pub mod notice_dates;
 pub mod notice_format;
+pub mod notice_gate;
 pub mod notice_pieces;
 pub mod notice_rules;
 pub mod official_page;
