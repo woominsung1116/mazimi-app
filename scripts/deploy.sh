@@ -32,6 +32,8 @@ command -v docker >/dev/null 2>&1 || die "Docker is not installed. See https://d
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 plugin not found. Run: apt install docker-compose-plugin"
 command -v openssl >/dev/null 2>&1 || die "openssl is required for secret generation."
 
+command -v curl >/dev/null 2>&1 || die "curl is required to check the proxy."
+
 DOCKER_VERSION=$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo "unknown")
 ok "Docker $DOCKER_VERSION detected"
 
@@ -206,13 +208,20 @@ PREVIOUS=" "          # the services with an image to go back to
 SWITCHED=false        # true while the new version is started but not proven
 FAILED=""
 
+# The containers of a service, stopped ones too, without one-off containers
+# (docker compose run), which carry the service's name.
+containers() {
+    docker ps -aq --filter label=com.docker.compose.project=mazimi \
+        --filter label=com.docker.compose.oneoff=False --filter "label=com.docker.compose.service=$1"
+}
+
 # The image to go back to: the one that runs and is healthy; else the last one
 # that was (`last-good`); else, before the first `last-good`, that of a stopped
 # container. Never `latest`, and never one that runs but is not healthy: their
 # migrations or the images themselves may not work.
 previous_image() {
     local service="$1" ids id state good stopped=""
-    ids=$($COMPOSE ps -aq "$service") || return 2
+    ids=$(containers "$service") || return 2
     for id in $ids; do
         state=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id") || continue
         case "$state" in
@@ -292,13 +301,13 @@ fi
 # projects may be reached over networks that were connected by hand.
 proxy_networks() {
     local id
-    id=$($COMPOSE ps -aq caddy) && [[ -n "$id" ]] || return 0
+    id=$(containers caddy) && [[ -n "$id" ]] || return 0
     docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$id"
 }
 PROXY_NETWORKS=$(proxy_networks) || die "The networks of the proxy could not be read"
 keep_proxy_networks() {
     local network id present
-    id=$($COMPOSE ps -aq caddy) && present=$(proxy_networks) || { warn "The networks of the proxy could not be checked"; return 0; }
+    id=$(containers caddy) && present=$(proxy_networks) || { warn "The networks of the proxy could not be checked"; return 0; }
     for network in $PROXY_NETWORKS; do
         grep -qxF "$network" <<<"$present" || docker network connect "$network" "$id" \
             || warn "The proxy could not join the network ${network}; sites of other projects may not answer"

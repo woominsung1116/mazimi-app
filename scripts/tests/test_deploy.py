@@ -13,7 +13,7 @@ switched() { grep -q "docker tag mazimi-api:candidate mazimi-api:latest" "%(call
 back() { grep -q "docker tag mazimi-api:rollback-.* mazimi-api:latest" "%(calls)s"; }
 for last; do :; done
 case "$*" in
-  *" ps -aq "*) [ -z "${PS_FAILS:-}" ] || exit 1; case " ${FIRST:-} ${MISSING:-} " in *" $last "*|*" all "*) ;; *) echo "id-$last" ;; esac ;;
+  "ps -aq "*oneoff=False*) [ -z "${PS_FAILS:-}" ] || exit 1; last=${last##*=}; case " ${FIRST:-} ${MISSING:-} " in *" $last "*|*" all "*) ;; *) echo "id-$last" ;; esac ;;
   *" ps -q "*) echo "id-$last" ;;
   *"image inspect"*) case " ${GOOD:-} " in *" $last "*) echo sha256:good ;; *) echo; exit 1 ;; esac ;;
   *psql*) [ -z "${PENDING:-}" ] && ls "%(root)s/infra/migrations" | sed 's/_.*//' ;;
@@ -131,6 +131,15 @@ class Deploy(HostScripts):
 
     def test_a_docker_that_does_not_answer_is_not_a_first_deploy(self):
         self.assertUntouched(self.deploy(PS_FAILS='1'))
+
+    def test_without_curl_nothing_starts(self):
+        (self.bin / 'curl').unlink()
+        for name in ('bash', 'dirname', 'docker', 'openssl'):
+            if not (self.bin / name).exists():
+                (self.bin / name).symlink_to(shutil.which(name))
+        done = self.deploy(PATH=str(self.bin))
+        self.assertUntouched(done)
+        self.assertIn('curl is required', done.stderr)
 
     def test_a_first_deploy_has_nothing_to_go_back_to(self):
         self.assertEqual(self.deploy(FIRST='all').returncode, 0)
