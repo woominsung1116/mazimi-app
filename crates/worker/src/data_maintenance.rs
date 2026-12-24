@@ -61,6 +61,9 @@ pub async fn run(pool: &PgPool) -> Result<MaintenanceSummary> {
     if let Err(error) = crate::rule_health::monitor(pool).await {
         tracing::warn!(error = %error, "rule health check failed");
     }
+    if let Err(error) = crate::must_have::monitor(pool).await {
+        tracing::warn!(error = %error, "must-have benefit check failed");
+    }
     // The rule_v1 text-rule refresh is not here: its first backfill is
     // proportional to the catalogue, so it runs as its own bounded scheduled
     // job (worker main, every ten minutes).
