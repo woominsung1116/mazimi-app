@@ -298,6 +298,7 @@ async fn set_password(pool: &sqlx::PgPool, admin: Uuid, login_id: &str, password
 
 #[tokio::test]
 async fn wrong_passwords_shut_out_their_own_address_and_not_the_admin() {
+    let _passwords = PASSWORD_TEST_LOCK.lock().await;
     let pool = pool().await;
     let base = start_test_server().await;
     let (admin, _) = create_test_admin(&base).await;
@@ -320,6 +321,7 @@ async fn wrong_passwords_shut_out_their_own_address_and_not_the_admin() {
 
 #[tokio::test]
 async fn wrong_passwords_from_many_addresses_tell_the_operators() {
+    let _passwords = PASSWORD_TEST_LOCK.lock().await;
     let pool = pool().await;
     let base = start_test_server().await;
     let (admin, _) = create_test_admin(&base).await;
@@ -355,6 +357,7 @@ async fn wrong_passwords_from_many_addresses_tell_the_operators() {
 
 #[tokio::test]
 async fn a_password_reset_ends_the_admins_sessions() {
+    let _passwords = PASSWORD_TEST_LOCK.lock().await;
     let pool = pool().await;
     let base = start_test_server().await;
     let (admin, _) = create_test_admin(&base).await;
@@ -378,6 +381,7 @@ async fn a_password_reset_ends_the_admins_sessions() {
 
 #[tokio::test]
 async fn a_rate_limit_counts_one_ipv6_customer_once() {
+    let _passwords = PASSWORD_TEST_LOCK.lock().await;
     let base = start_test_server().await;
     let client = Client::new();
     let mut refused = false;

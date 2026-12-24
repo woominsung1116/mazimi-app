@@ -54,6 +54,8 @@ static PROGRAM_CATALOG_TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> =
 /// One test marks a migration as missing for a moment; no other may ask the
 /// shared database whether its schema is complete meanwhile.
 static SCHEMA_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The server checks two admin passwords at a time and turns a third away.
+static PASSWORD_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
 async fn account_deletion_is_confirmed_scoped_and_invalidates_old_tokens() {

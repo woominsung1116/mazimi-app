@@ -32,6 +32,7 @@ pub(super) async fn call(base: &str, path: &str, data: Value) -> (u16, Value) {
 
 #[tokio::test]
 async fn credentials_require_a_single_use_grant_and_a_current_admin_role() {
+    let _passwords = PASSWORD_TEST_LOCK.lock().await;
     let pool = PgPoolOptions::new()
         .max_connections(2)
         .connect(&DATABASE_URL)
