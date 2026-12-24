@@ -484,9 +484,14 @@ pub async fn corporate_category_counts(
     Query(params): Query<ProgramQuery>,
 ) -> Result<(HeaderMap, Json<CorporateCategoryCounts>), (StatusCode, Json<Value>)> {
     let (viewer, gate) = viewer_gate(&pool, &secret, &headers).await;
-    let search = catalogue_search::read(&pool, params.q.as_deref(), params.region.as_deref())
-        .await
-        .map_err(db_error)?;
+    let search = catalogue_search::read(
+        &pool,
+        params.q.as_deref(),
+        params.region.as_deref(),
+        params.district.as_deref(),
+    )
+    .await
+    .map_err(db_error)?;
     let filter = list_filter(&params, search.as_ref(), gate, false)?;
     // The stored chip (mazimi_core::corporate_categories::refresh). A row not
     // filled yet (NULL) has no chip but is in 전체, as in the list.
@@ -656,19 +661,21 @@ fn read_sql(sql: &str, alias: &str) -> String {
     )
 }
 
+/// What a search reads of the row `alias`: title, provider and summary.
+pub(crate) fn searched_sql(alias: &str) -> String {
+    read_sql(
+        &format!("concat_ws(chr(10), {alias}title, {alias}provider_name, {alias}summary)"),
+        alias,
+    )
+}
+
 /// SQL predicate of the catalogue search (audit H2): every pattern of the
 /// `text[]` bound at `param` ([`search_patterns`]) occurs somewhere in the
 /// title, provider name or summary of the row `alias` (a substring, so
 /// "월세" finds "청년월세 특별지원"). The one search the catalogue list, its
 /// chip counts and the campus tab apply. Binds nothing.
 pub(crate) fn search_sql(param: &str, alias: &str) -> String {
-    format!(
-        "{} LIKE ALL({param}::text[])",
-        read_sql(
-            &format!("concat_ws(chr(10), {alias}title, {alias}provider_name, {alias}summary)"),
-            alias
-        )
-    )
+    format!("{} LIKE ALL({param}::text[])", searched_sql(alias))
 }
 
 /// The open state of the row `programs`, the one place the lists read it
@@ -1243,9 +1250,14 @@ pub async fn list_programs(
     let per_page = params.per_page.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * per_page;
     let (viewer, gate) = viewer_gate(&pool, &secret, &headers).await;
-    let mut search = catalogue_search::read(&pool, params.q.as_deref(), params.region.as_deref())
-        .await
-        .map_err(db_error)?;
+    let mut search = catalogue_search::read(
+        &pool,
+        params.q.as_deref(),
+        params.region.as_deref(),
+        params.district.as_deref(),
+    )
+    .await
+    .map_err(db_error)?;
     let list = |search: Option<Search>| {
         let (pool, params) = (&pool, &params);
         async move {

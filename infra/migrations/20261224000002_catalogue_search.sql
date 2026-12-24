@@ -1,3 +1,8 @@
+SET LOCAL lock_timeout = '5s';
+-- sqlx runs this file in one transaction, so the setting lasts until commit.
+-- Nothing below locks `programs`; if another session holds what this file
+-- needs, it fails after 5s, leaves nothing behind and can be run again.
+
 -- What the catalogue search and list order read besides `programs`
 -- (api services::catalogue_search, mazimi_core::copies).
 --
@@ -18,7 +23,9 @@
 -- CONCURRENTLY programs_search_support, DROP FUNCTION program_search_tsv
 -- (text, text, text, jsonb), DROP TABLE program_copies, program_search_aliases.
 CREATE TABLE IF NOT EXISTS program_copies (
-    program_id  UUID PRIMARY KEY REFERENCES programs(id) ON DELETE CASCADE,
+    -- No foreign key: adding one makes every write to programs wait. A
+    -- deleted programme's row is read by nobody and leaves at the next run.
+    program_id  UUID PRIMARY KEY,
     -- One of the programme's rows, the same for all of them.
     programme   UUID NOT NULL,
     computed_at TIMESTAMPTZ NOT NULL DEFAULT now()

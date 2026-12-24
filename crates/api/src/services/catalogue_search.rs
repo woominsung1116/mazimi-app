@@ -9,9 +9,10 @@
 use mazimi_core::{canonical_region_code, structural};
 use mazimi_worker::district_codes::DISTRICTS;
 use sqlx::PgPool;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::routes::programs::{plain, search_patterns, search_sql, search_text};
+use crate::routes::programs::{plain, search_patterns, search_text, searched_sql};
 
 /// A 시·도 or 시·군·구 the search names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,18 +61,28 @@ pub(crate) async fn read(
     pool: &PgPool,
     q: Option<&str>,
     region: Option<&str>,
+    district: Option<&str>,
 ) -> sqlx::Result<Option<Search>> {
     let Some(whole) = search_text(q) else {
         return Ok(None);
     };
     let words: Vec<&str> = whole.split(' ').collect();
     let viewer = region.and_then(canonical_region_code);
+    // The viewer's own 시·군·구, as the district table holds it.
+    let home = match district.map(structural::current_district) {
+        Some(structural::Current::Current(code))
+            if structural::district_region(&code) == viewer =>
+        {
+            Some(code)
+        }
+        _ => None,
+    };
     let mut search = Search {
         text: whole.clone(),
         whole: whole.clone(),
         ..Search::default()
     };
-    match place(&words, viewer) {
+    match place(&words, viewer, home.as_deref()) {
         Reading::Place(place, certain) => {
             if certain || is_a_place_in_titles(pool, &place.words, &[place.region]).await? {
                 let named: Vec<&str> = place.words.split(' ').collect();
@@ -128,7 +139,33 @@ fn districts(word: &str) -> Vec<(String, &'static str, bool)> {
         .collect()
 }
 
-fn place(words: &[&str], viewer: Option<&str>) -> Reading {
+/// [`read_place`], where a name that is a 시·도 and also a 시 is the viewer's
+/// own 시 ("광주" for a member in 경기 광주), if it names nothing further.
+fn place(words: &[&str], viewer: Option<&str>, home: Option<&str>) -> Reading {
+    let reading = read_place(words, viewer, home);
+    let Reading::Place(place, _) = &reading else {
+        return reading;
+    };
+    if place.district.is_some() || Some(place.region) == viewer {
+        return reading;
+    }
+    match districts(&place.words)
+        .into_iter()
+        .find(|d| Some(d.0.as_str()) == home)
+    {
+        Some((code, region, _)) => Reading::Place(
+            Place {
+                region,
+                district: Some(code),
+                words: place.words.clone(),
+            },
+            true,
+        ),
+        None => reading,
+    }
+}
+
+fn read_place(words: &[&str], viewer: Option<&str>, home: Option<&str>) -> Reading {
     let mut sido: Option<&'static str> = None;
     let mut district: Option<(String, &'static str, bool)> = None;
     let mut elsewhere = None;
@@ -164,7 +201,10 @@ fn place(words: &[&str], viewer: Option<&str>) -> Reading {
                 let regions = found.iter().map(|d| d.1).collect();
                 elsewhere = Some(Reading::Elsewhere(word.to_string(), regions, official));
             }
-        } else if found[0].2 && canonical_region_code(word.trim_end_matches('시')).is_some() {
+        } else if found[0].2
+            && Some(found[0].0.as_str()) != home
+            && canonical_region_code(word.trim_end_matches('시')).is_some()
+        {
             // "광주시" is a city of 경기 and what people call the 광역시.
             continue;
         }
@@ -237,49 +277,59 @@ async fn named(pool: &PgPool, search: &Search) -> sqlx::Result<Vec<Uuid>> {
     .await
 }
 
-/// The search with each word the catalogue does not have replaced by the
-/// nearest one its titles do; `None` when no word changes.
+/// The search with the one word the catalogue does not have replaced by the
+/// nearest one its titles do. `None` when it has all of them, lacks more than
+/// one (that is another subject, not a slip) or nothing is near. Two scans of
+/// the catalogue at most, whatever the number of words.
 pub(crate) async fn corrected(pool: &PgPool, search: &Search) -> sqlx::Result<Option<Search>> {
+    // Anyone may send unknown words: the scans of many wait for each other
+    // here, not in the pool every other request uses.
+    static SCANS: Semaphore = Semaphore::const_new(2);
+    let _scan = SCANS.acquire().await;
+    let words: Vec<&str> = search.text.split(' ').collect();
+    let columns: Vec<String> = (1..=words.len())
+        .map(|n| {
+            format!(
+                "COALESCE(bool_or(row.text LIKE ALL(${n}::text[])), false)",
+                n = n
+            )
+        })
+        .collect();
+    // OFFSET 0 keeps the text of a row computed once for all the words.
     let known = format!(
-        "SELECT EXISTS (SELECT 1 FROM current_programs programs WHERE {})",
-        search_sql("$1", "programs.")
+        "SELECT ARRAY[{}] FROM (SELECT {} AS text FROM current_programs programs OFFSET 0) row",
+        columns.join(", "),
+        searched_sql("programs.")
     );
-    let mut words = Vec::new();
-    let mut changed = false;
-    for word in search.text.split(' ') {
-        let plain: Vec<char> = plain(word).chars().collect();
-        if plain.len() < 2
-            || plain.iter().any(|c| !c.is_alphanumeric())
-            || sqlx::query_scalar::<_, bool>(&known)
-                .bind(search_patterns(word))
-                .fetch_one(pool)
-                .await?
-        {
-            words.push(word.to_owned());
-            continue;
-        }
-        // One slip leaves one half of the word as it is.
-        let (head, tail) = plain.split_at(plain.len() / 2);
-        let half = |part: &[char]| format!("%{}%", part.iter().collect::<String>());
-        let titles: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT title FROM current_programs
-             WHERE replace(title, ' ', '') ILIKE $1 OR replace(title, ' ', '') ILIKE $2",
-        )
-        .bind(half(head))
-        .bind(half(tail))
-        .fetch_all(pool)
-        .await?;
-        match nearest(&plain, &titles) {
-            Some(found) => {
-                changed = true;
-                words.push(found);
-            }
-            None => words.push(word.to_owned()),
-        }
+    let mut query = sqlx::query_scalar::<_, Vec<bool>>(&known);
+    for word in &words {
+        query = query.bind(search_patterns(word));
     }
-    if !changed {
+    let known = query.fetch_one(pool).await?;
+    let mut unknown = (0..words.len()).filter(|at| !known[*at]);
+    let (Some(at), None) = (unknown.next(), unknown.next()) else {
+        return Ok(None);
+    };
+    let slip: Vec<char> = plain(words[at]).chars().collect();
+    if slip.len() < 2 || slip.iter().any(|c| !c.is_alphanumeric()) {
         return Ok(None);
     }
+    // One slip leaves one half of the word as it is.
+    let (head, tail) = slip.split_at(slip.len() / 2);
+    let half = |part: &[char]| format!("%{}%", part.iter().collect::<String>());
+    let titles: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT title FROM current_programs
+         WHERE replace(title, ' ', '') ILIKE $1 OR replace(title, ' ', '') ILIKE $2",
+    )
+    .bind(half(head))
+    .bind(half(tail))
+    .fetch_all(pool)
+    .await?;
+    let Some(meant) = nearest(&slip, &titles) else {
+        return Ok(None);
+    };
+    let mut words: Vec<String> = words.into_iter().map(str::to_owned).collect();
+    words[at] = meant;
     let text = words.join(" ");
     let mut search = Search {
         whole: text.clone(),
@@ -324,24 +374,77 @@ fn distance(a: &[char], b: &[char]) -> usize {
     row[b.len()]
 }
 
-/// The run of letters in `titles` one jamo away from `word`, the one most
-/// titles have first. A two-syllable word is close to many others, so there only a vowel
-/// that sounds the same may differ ("월새" → "월세").
+/// Two jamo a slip swaps: vowels that sound the same, or keys that touch on
+/// the 두벌식 keyboard (a tense consonant is the shifted plain one).
+fn alike(a: char, b: char) -> bool {
+    ["ㅐㅒㅔㅖ", "ㅙㅚㅞ"]
+        .iter()
+        .any(|same| same.contains(letter(a)) && same.contains(letter(b)))
+}
+
+fn neighbours(a: char, b: char) -> bool {
+    const ROWS: [&str; 3] = [
+        "ㅂㅈㄷㄱㅅㅛㅕㅑㅐㅔ",
+        "ㅁㄴㅇㄹㅎㅗㅓㅏㅣ",
+        "ㅋㅌㅊㅍㅠㅜㅡ",
+    ];
+    const SHIFTED: [(char, char); 7] = [
+        ('ㅃ', 'ㅂ'),
+        ('ㅉ', 'ㅈ'),
+        ('ㄸ', 'ㄷ'),
+        ('ㄲ', 'ㄱ'),
+        ('ㅆ', 'ㅅ'),
+        ('ㅒ', 'ㅐ'),
+        ('ㅖ', 'ㅔ'),
+    ];
+    let key = |c: char| {
+        let c = letter(c);
+        let c = SHIFTED.iter().find(|(s, _)| *s == c).map_or(c, |k| k.1);
+        ROWS.iter().enumerate().find_map(|(row, keys)| {
+            let column = keys.chars().position(|k| k == c)?;
+            Some((row as i32, column as i32))
+        })
+    };
+    let (Some(mut a), Some(mut b)) = (key(a), key(b)) else {
+        return false;
+    };
+    if a.0 > b.0 {
+        std::mem::swap(&mut a, &mut b);
+    }
+    match b.0 - a.0 {
+        0 => (a.1 - b.1).abs() <= 1,
+        // A lower row sits half a key to the right.
+        1 => matches!(a.1 - b.1, 0 | 1),
+        _ => false,
+    }
+}
+
+/// The letter of a jamo of [`jamo`], the same for an initial and a final.
+fn letter(c: char) -> char {
+    const INITIALS: &str = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+    const VOWELS: &str = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ";
+    const FINALS: &str = "ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ";
+    [(0x1100, INITIALS), (0x1161, VOWELS), (0x11A8, FINALS)]
+        .iter()
+        .find_map(|(base, letters)| letters.chars().nth((c as u32).checked_sub(*base)? as usize))
+        .unwrap_or(c)
+}
+
+/// The wording in `titles` one jamo away from `word`, the one most titles
+/// have first. A word of up to three syllables is one jamo from many others
+/// ("강아지" from a piece of "온라인강의지원", "비행기" from "보행기"), so there
+/// only a whole word of a title counts, and only one a slip explains: the
+/// jamo swapped is [`alike`] or, of three syllables, a key beside
+/// ([`neighbours`]; "장학굼" → "장학금").
 fn nearest(word: &[char], titles: &[String]) -> Option<String> {
     let (n, wanted) = (word.len(), jamo(word));
-    // ㅐㅒㅔㅖ, ㅙㅚㅞ
-    let alike = |a: &char, b: &char| {
-        [
-            "\u{1162}\u{1164}\u{1166}\u{1168}",
-            "\u{116b}\u{116c}\u{1170}",
-        ]
-        .iter()
-        .any(|same| same.contains(*a) && same.contains(*b))
-    };
     let mut seen: std::collections::HashMap<Vec<char>, (usize, usize)> = Default::default();
     for title in titles {
         for run in title.split(|c: char| !c.is_alphanumeric()) {
             let run: Vec<char> = run.chars().collect();
+            if n <= 3 && run.len() != n {
+                continue;
+            }
             for window in run.windows(n) {
                 if let Some(entry) = seen.get_mut(window) {
                     entry.1 += 1;
@@ -349,13 +452,12 @@ fn nearest(word: &[char], titles: &[String]) -> Option<String> {
                 }
                 let other = jamo(window);
                 let far = distance(&wanted, &other);
-                let sounds = n > 2
+                let slip = n > 3
                     || (other.len() == wanted.len()
-                        && wanted
-                            .iter()
-                            .zip(&other)
-                            .all(|(a, b)| a == b || alike(a, b)));
-                let far = if sounds { far } else { usize::MAX };
+                        && wanted.iter().zip(&other).all(|(a, b)| {
+                            a == b || alike(*a, *b) || (n == 3 && neighbours(*a, *b))
+                        }));
+                let far = if slip { far } else { usize::MAX };
                 seen.insert(window.to_vec(), (far, 1));
             }
         }
@@ -371,7 +473,7 @@ mod tests {
     use super::*;
 
     fn read(q: &str, viewer: Option<&str>) -> Reading {
-        place(&q.split(' ').collect::<Vec<_>>(), viewer)
+        place(&q.split(' ').collect::<Vec<_>>(), viewer, None)
     }
 
     fn at(region: &'static str, district: Option<&str>, words: &str, certain: bool) -> Reading {
@@ -452,6 +554,30 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_name_is_the_viewers_own_city() {
+        let read = |q: &str, viewer, home| place(&q.split(' ').collect::<Vec<_>>(), viewer, home);
+        let own = |words| at("gyeonggi", Some("41610"), words, true);
+        let metropolis = at("gwangju", None, "광주", true);
+        let member = |q| read(q, Some("gyeonggi"), Some("41610"));
+        assert_eq!(member("광주 월세"), own("광주"));
+        assert_eq!(member("광주시 월세"), own("광주시"));
+        // More words say which 광주 is meant.
+        assert_eq!(
+            member("광주 북구 월세"),
+            at("gwangju", Some("29170"), "광주 북구", true)
+        );
+        assert_eq!(member("부산 월세"), at("busan", None, "부산", true));
+        // Another city of 경기, no city, no region.
+        for (viewer, home) in [
+            (Some("gyeonggi"), Some("41110")),
+            (Some("gyeonggi"), None),
+            (None, None),
+        ] {
+            assert_eq!(read("광주 월세", viewer, home), metropolis);
+        }
+    }
+
+    #[test]
     fn a_slip_is_read_as_the_nearest_wording_of_the_titles() {
         let titles: Vec<String> = [
             "국가장학금(Ⅰ, Ⅱ유형)",
@@ -463,6 +589,12 @@ mod tests {
             "청년내일채움공제",
             "청년월세 특별지원",
             "월사금 지원",
+            "저소득층 장학금 지원",
+            "청년 월세 지원",
+            "음성군 중고등학생 온라인강의지원",
+            "장애인도우미 지원",
+            "배상책임보험 가입",
+            "노인 보행기 지원",
         ]
         .map(str::to_owned)
         .to_vec();
@@ -477,8 +609,16 @@ mod tests {
         ] {
             assert_eq!(near(slip).as_deref(), Some(meant), "{slip}");
         }
-        for word in ["청년도약게좌", "청년도약계좌", "넷플릭스", "월급", "주식"]
-        {
+        for word in [
+            "청년도약게좌",
+            "청년도약계좌",
+            "넷플릭스",
+            "월급",
+            "주식",
+            "강아지",
+            "윈도우",
+            "암보험",
+        ] {
             assert_eq!(near(word), None, "{word}");
         }
     }

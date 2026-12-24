@@ -76,11 +76,17 @@ impl Catalogue {
 
     /// Titles as the installed app searches: always with `sort=deadline`.
     async fn search(&self, q: &str, region: Option<&str>) -> Vec<String> {
-        let mut query = vec![("q", q), ("sort", "deadline")];
+        let mut query = vec![("q", q)];
         query.extend(region.map(|region| ("region", region)));
+        self.search_with(&query).await
+    }
+
+    async fn search_with(&self, query: &[(&str, &str)]) -> Vec<String> {
+        let mut query = query.to_vec();
+        query.push(("sort", "deadline"));
         let body = self.page(&query, None).await;
         let titles = titles(&body);
-        assert_eq!(body["total"], titles.len(), "{q}");
+        assert_eq!(body["total"], titles.len(), "{query:?}");
         titles
     }
 
@@ -223,6 +229,42 @@ async fn a_place_in_the_query_takes_the_place_of_the_profile_region() {
     assert_eq!(county, ["고령 농업인 보행기 지원"]);
 }
 
+/// A name that is a 광역시 and the member's own city is their city.
+#[tokio::test]
+async fn a_shared_place_name_is_read_from_the_members_own_district() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let c = Catalogue::new(&[
+        (
+            "manual",
+            "청년 월세 한시 특별지원",
+            "전남광주통합특별시",
+            &["gwangju"],
+            &[],
+        ),
+        (
+            "manual",
+            "광주시 청년 월세 지원",
+            "경기도 광주시",
+            &["gyeonggi"],
+            &["41610"],
+        ),
+    ])
+    .await;
+    let query = |district| {
+        [
+            ("q", "광주 월세"),
+            ("region", "gyeonggi"),
+            ("district", district),
+        ]
+    };
+    let own = c.search_with(&query("41610")).await;
+    let other = c.search_with(&query("41110")).await;
+    c.clean().await;
+    // The other one carries the name in its text, so it stays, after.
+    assert_eq!(own, ["광주시 청년 월세 지원", "청년 월세 한시 특별지원"]);
+    assert_eq!(other[0], "청년 월세 한시 특별지원", "{other:?}");
+}
+
 /// S7: the everyday name, the support text and a slip find the programme;
 /// none of them adds a row to a search that finds something itself.
 #[tokio::test]
@@ -278,6 +320,10 @@ async fn a_search_without_a_match_is_rescued_and_never_diluted() {
     let exact = c.search("국가장학금", None).await;
     let school = c.search("부산대", None).await;
     let nothing = c.search("스타벅스", None).await;
+    // Another word, and two unknown ones: no slip of one.
+    let other = c.search("비행기", None).await;
+    let two = c.search("국가장항금 스타벅스", None).await;
+    let beside = c.search("국가장항금 교육부", None).await;
     sqlx::query("DELETE FROM program_search_aliases WHERE source_id = $1")
         .bind(&id)
         .execute(&c.pool)
@@ -291,6 +337,9 @@ async fn a_search_without_a_match_is_rescued_and_never_diluted() {
     assert_eq!(exact, slip);
     assert_eq!(school, Vec::<String>::new(), "부산대 is not 부산 대중교통");
     assert_eq!(nothing, Vec::<String>::new());
+    assert_eq!(other, nothing);
+    assert_eq!(two, nothing);
+    assert_eq!(beside, slip);
 }
 
 /// S5: the amounts read from the text order the list and are not served.
