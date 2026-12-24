@@ -79,7 +79,7 @@ const GOV_PUPIL_FLAGS: &[&str] = &["JA0317", "JA0318", "JA0319"];
 
 /// An upper age below this is a child's band whoever applies: nobody under
 /// 13 applies for a public service themselves.
-const CHILD_APPLIES_FROM: i32 = 13;
+pub(crate) const CHILD_APPLIES_FROM: i32 = 13;
 
 /// Applicant kinds from 보조금24 `사용자구분` ("개인||가구").
 const GOV_APPLICANTS: &[(&str, &str)] = &[
@@ -724,6 +724,12 @@ pub fn stated_upper_age_label(max_age: i32) -> Value {
     label_condition("age", "lte", json!(max_age))
 }
 
+/// The applicant is the parent of the child a record's age band describes: a
+/// named check on having children.
+pub fn parent_condition() -> Value {
+    label_condition("children_count", "gte", json!(1))
+}
+
 /// A stated lower age a widened band admits below: a named check.
 pub fn stated_lower_age_label(min_age: i32) -> Value {
     label_condition("age", "gte", json!(min_age))
@@ -833,9 +839,11 @@ pub fn gov_rule_conditions(conditions: &GovConditions) -> Vec<Value> {
     if let Some(rule) = conditions
         .target_household_types
         .as_deref()
-        .and_then(|kinds| group_rule(kinds, |kind| {
+        .and_then(|kinds| {
+            group_rule(kinds, |kind| {
                 gov_household_condition(kind, conditions.children_from)
-            }))
+            })
+        })
     {
         out.push(rule);
     }
@@ -843,7 +851,7 @@ pub fn gov_rule_conditions(conditions: &GovConditions) -> Vec<Value> {
         out.push(label_condition("gender", "eq", json!(gender)));
     }
     if conditions.for_parents_of_children {
-        out.push(label_condition("children_count", "gte", json!(1)));
+        out.push(parent_condition());
     }
     out
 }

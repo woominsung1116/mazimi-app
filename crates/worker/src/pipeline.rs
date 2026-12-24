@@ -8027,7 +8027,8 @@ fn normalize_youth_center(
     let min_age = parse_youth_age(p["sprtTrgtMinAge"].as_str());
     let max_age = parse_youth_age(p["sprtTrgtMaxAge"].as_str());
     let age_entry_error = starts_where_youth_ends(min_age, max_age);
-    let (min_age, max_age) = if age_entry_error {
+    let childs_band = crate::gate::is_childs_band(min_age, max_age);
+    let (min_age, max_age) = if age_entry_error || childs_band {
         (None, None)
     } else {
         (min_age, max_age)
@@ -8061,7 +8062,15 @@ fn normalize_youth_center(
     let combined = format!("{} {} {} {}", title, lclsf, mclsf, keyword);
 
     let mut scope = crate::regions::youth_scope(p);
-    let gate = crate::gate::youth_place(p, &mut scope);
+    let mut gate = crate::gate::youth_place(p, &mut scope);
+    if childs_band {
+        let coded = |field: &str| parse_youth_age(p[field].as_str());
+        gate.push(crate::gate::childs_age(
+            coded("sprtTrgtMinAge"),
+            coded("sprtTrgtMaxAge"),
+            "the age of a child",
+        ));
+    }
     let conditions = crate::eligibility_codes::youth_conditions(p);
     let mut rule_texts = texts_of(p, YOUTH_TEXT_FIELDS);
     rule_texts.push(&title);
@@ -8127,7 +8136,17 @@ fn normalize_youth_center(
         &texts_of(p, &["addAplyQlfcCndCn", "ptcpPrpTrgtCn", "plcyExplnCn"]),
         &mut norm,
     );
-    apply_eligibility_text(&texts_of(p, YOUTH_TEXT_FIELDS), !age_entry_error, &mut norm);
+    if childs_band {
+        norm.source_rule_conditions
+            .push(crate::eligibility_codes::parent_condition());
+    }
+    let texts = texts_of(p, YOUTH_TEXT_FIELDS);
+    let coded = mazimi_core::eligibility_text::AgeBand {
+        min: norm.min_age,
+        max: norm.max_age,
+    };
+    apply_eligibility_text(&texts, !age_entry_error && !childs_band, &mut norm);
+    crate::gate::ages(&texts, coded, &mut norm);
     norm
 }
 
@@ -8433,7 +8452,12 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
     };
     let texts = texts_of(p, &["지원대상", "선정기준"]);
     apply_age_statements(&texts, &mut norm);
+    let coded = mazimi_core::eligibility_text::AgeBand {
+        min: norm.min_age,
+        max: norm.max_age,
+    };
     apply_eligibility_text(&texts, true, &mut norm);
+    crate::gate::ages(&texts, coded, &mut norm);
     norm
 }
 

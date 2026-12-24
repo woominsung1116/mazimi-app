@@ -58,6 +58,9 @@ pub const DISTRICT_AGAINST_OPERATOR: &str = "district_against_operator";
 pub const REGION_AGAINST_OPERATOR: &str = "region_against_operator";
 pub const LOCAL_WITH_NATIONWIDE_LIST: &str = "local_with_nationwide_list";
 pub const NATIONWIDE_WITH_GAPS: &str = "nationwide_with_gaps";
+pub const CHILDS_AGE: &str = "childs_age";
+pub const AGE_OF_ONE_GROUP: &str = "age_of_one_group";
+pub const AGE_WITHOUT_TEXT: &str = "age_without_text";
 pub const GENDER_AGAINST_TEXT: &str = "gender_against_text";
 
 /// The sidos a complete `zipCd` list resolves to.
@@ -162,10 +165,16 @@ fn names_missing_area(payload: &Value, missing: &[&str]) -> bool {
             .map(|(name, _)| *name)
     };
     let names: Vec<&str> = missing.iter().filter_map(|r| short(r)).collect();
-    ["plcyNm", "addAplyQlfcCndCn", "ptcpPrpTrgtCn", "plcyExplnCn", "plcySprtCn"]
-        .iter()
-        .filter_map(|field| payload[*field].as_str())
-        .any(|text| text.contains("수도권") || names.iter().any(|name| text.contains(name)))
+    [
+        "plcyNm",
+        "addAplyQlfcCndCn",
+        "ptcpPrpTrgtCn",
+        "plcyExplnCn",
+        "plcySprtCn",
+    ]
+    .iter()
+    .filter_map(|field| payload[*field].as_str())
+    .any(|text| text.contains("수도권") || names.iter().any(|name| text.contains(name)))
 }
 
 // ── who a 보조금24 record is for ────────────────────────────────────────────
@@ -212,8 +221,105 @@ fn texts<'a>(payload: &'a Value, fields: &[&str]) -> Vec<&'a str> {
 
 const GOV_TARGET_FIELDS: &[&str] = &["서비스명", "지원대상", "선정기준"];
 
+// The notice names the applicant by a child: "미성년 자녀를 키우는", "부모와
+// 자녀", "입양한 가정", "유공자의 미성년 자녀".
+re!(
+    NAMED_BY_A_CHILD,
+    r"자녀[를을][^.\n]{0,12}(?:키우|양육|둔|부양)|부모와|자녀가\s?있는\s?(?:가구|가정|세대)|입양한\s?(?:가정|가구)|의\s?미성년"
+);
+
+/// A band that starts below the age anyone applies at and ends before 19: a
+/// child's, whoever applies.
+pub fn is_childs_band(min: Option<i32>, max: Option<i32>) -> bool {
+    max.is_some_and(|max| max < 19)
+        && min.is_none_or(|min| min < crate::eligibility_codes::CHILD_APPLIES_FROM)
+}
+
+fn band(min: Option<i32>, max: Option<i32>) -> String {
+    let bound = |age: Option<i32>| age.map_or(String::new(), |age| age.to_string());
+    format!("{}~{}", bound(min), bound(max))
+}
+
+/// The finding of a child's band read as nobody's age limit.
+pub fn childs_age(min: Option<i32>, max: Option<i32>, against: &str) -> Finding {
+    Finding::applied(CHILDS_AGE, band(min, max), against)
+}
+
+// The service is for seniors by its own name, so its other groups are
+// seniors too. 노인장기요양보험 is the name of an insurance.
+re!(
+    FOR_SENIORS,
+    r"(?:노인|어르신|경로|고령|시니어|실버|독거|치매|효도)"
+);
+const SENIOR_FROM: i32 = 60;
+
+// Any word of an age: "만 65세", "노인", "연령 무관".
+re!(
+    AGE_WORD,
+    r"[0-9]\s?세|노인|어르신|고령|경로|연령|나이|시니어|실버|독거|치매|노후|장년|중년|장수|은퇴|출생"
+);
+/// From here on a coded lower bound without a word of it in the text is
+/// reviewed. A younger one (18, 19) is the usual bound of an adult.
+const UNSAID_FROM: i32 = 40;
+
+/// The coded band `coded` held against texts that name people outside it:
+/// seniors as one group of several on a band that starts at 60 or later, or
+/// a group with no age limit. The band is one group's, so it refuses nobody
+/// and is not served as the limit. Runs after the text's own ages are read.
+///
+/// An older people's code the text has no word of is only reviewed: on
+/// 참전명예수당 and the like it is true and the text leaves it out.
+pub fn ages(
+    texts: &[&str],
+    coded: mazimi_core::eligibility_text::AgeBand,
+    norm: &mut crate::pipeline::NormalizedProgram,
+) {
+    if coded.min.is_none() && coded.max.is_none() {
+        return;
+    }
+    let title = norm.title.replace("노인장기요양", "");
+    let seniors = (coded.min.is_some_and(|min| min >= SENIOR_FROM)
+        && !FOR_SENIORS.is_match(&title))
+    .then(|| crate::eligibility_text::seniors_are_one_of_several(texts))
+    .flatten();
+    let Some(quote) = seniors.or_else(|| crate::eligibility_text::group_without_age_limit(texts))
+    else {
+        if coded.min.is_some_and(|min| min >= UNSAID_FROM)
+            && !AGE_WORD.is_match(&norm.title)
+            && !texts.iter().any(|text| AGE_WORD.is_match(text))
+        {
+            norm.gate.push(Finding::review(
+                AGE_WITHOUT_TEXT,
+                band(coded.min, coded.max),
+                "no age in the text",
+            ));
+        }
+        return;
+    };
+    let facts = norm.eligibility_text.get_or_insert_with(Default::default);
+    match &mut facts.age {
+        Some(age) => age.other_routes = true,
+        None => {
+            facts.age = Some(mazimi_core::eligibility_text::AgeText {
+                coded: None,
+                stated: vec![coded],
+                other_routes: true,
+                quote: quote.clone(),
+            })
+        }
+    }
+    (norm.min_age, norm.max_age) = (None, None);
+    norm.gate.push(Finding::applied(
+        AGE_OF_ONE_GROUP,
+        band(coded.min, coded.max),
+        quote,
+    ));
+}
+
 /// The group codes of a 보조금24 record held against its text.
 ///
+/// - A child's band on a notice that names the applicant by the child: the
+///   parent applies ([`GovConditions::for_parents_of_children`]).
 /// - 다자녀 has no number of its own: it is the fewest children the target
 ///   text names, or the benefit text when the target names none. None when
 ///   the two differ or a first child is served too.
@@ -235,6 +341,14 @@ pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Findin
     }
 
     let mut found = Vec::new();
+    let (min, max) = (conditions.min_age, conditions.max_age);
+    if is_childs_band(min, max) {
+        if let Some(named) = NAMED_BY_A_CHILD.find(&target) {
+            found.push(childs_age(min, max, named.as_str()));
+            (conditions.min_age, conditions.max_age) = (None, None);
+            conditions.for_parents_of_children = true;
+        }
+    }
     if conditions.target_gender.as_deref() == Some("female") {
         let summary = payload["서비스목적요약"].as_str().unwrap_or("");
         let named = [target.as_str(), benefit, summary]
@@ -280,12 +394,16 @@ mod tests {
     #[test]
     fn a_district_that_is_not_the_operators_is_unknown() {
         // 서산시 건강증진과, coded 태안군.
-        let row = json!({"zipCd": "44825", "sprvsnInstCd": "4530135", "sprvsnInstCdNm": "건강증진과"});
+        let row =
+            json!({"zipCd": "44825", "sprvsnInstCd": "4530135", "sprvsnInstCdNm": "건강증진과"});
         let (scope, found) = place(row);
         assert_eq!(scope.regions, ["chungnam"]);
         assert_eq!(scope.districts, None, "neither town is refused");
         assert_eq!(found[0].check, DISTRICT_AGAINST_OPERATOR);
-        assert_eq!((found[0].source.as_str(), found[0].against.as_str()), ("44825", "충청남도 서산시"));
+        assert_eq!(
+            (found[0].source.as_str(), found[0].against.as_str()),
+            ("44825", "충청남도 서산시")
+        );
         assert!(!found[0].review_only);
     }
 
@@ -354,10 +472,16 @@ mod tests {
             .children_from
         };
         for (target, expected) in [
-            ("○ 두 자녀 이상의 다자녀 가정(세 자녀 이상 가정 우선)", Some(2)),
+            (
+                "○ 두 자녀 이상의 다자녀 가정(세 자녀 이상 가정 우선)",
+                Some(2),
+            ),
             ("만18세 이하 자녀가 2명 이상인 가구", Some(2)),
             ("관내 주소를 둔 셋째아 이상 출산가정", Some(3)),
-            ("3명 이상의 자녀를 둔 가구 중 자녀 1명 이상이 미성년", Some(3)),
+            (
+                "3명 이상의 자녀를 둔 가구 중 자녀 1명 이상이 미성년",
+                Some(3),
+            ),
             ("관내 5자녀 이상 가구", Some(5)),
             ("다둥이 행복카드 소지자", None),
             ("출생아(첫째 20만원, 둘째 50만원)", None),
@@ -367,7 +491,10 @@ mod tests {
         assert_eq!(from("다자녀가정", "자녀 2명 이상인 가구 50% 감면"), Some(2));
         assert_eq!(from("다자녀가정", "첫째 100만원, 둘째 200만원"), None);
         assert_eq!(
-            from("※ 넷째아 이상부터는 거주기간 확인", "둘째아 10만원, 넷째아 50만원"),
+            from(
+                "※ 넷째아 이상부터는 거주기간 확인",
+                "둘째아 10만원, 넷째아 50만원"
+            ),
             None,
             "the two texts disagree"
         );
@@ -382,10 +509,16 @@ mod tests {
             crate::eligibility_codes::gov_rule_conditions(&conditions).remove(0)
         };
         let named = rule("다둥이 행복카드 소지자");
-        assert_eq!((&named["field"], &named["value"]), (&json!("target_group"), &json!(["multi_child"])));
+        assert_eq!(
+            (&named["field"], &named["value"]),
+            (&json!("target_group"), &json!(["multi_child"]))
+        );
         assert_eq!(named["severity"], "label");
         let counted = rule("두 자녀 이상 가정");
-        assert_eq!((&counted["field"], &counted["value"]), (&json!("children_count"), &json!(2)));
+        assert_eq!(
+            (&counted["field"], &counted["value"]),
+            (&json!("children_count"), &json!(2))
+        );
     }
 
     #[test]
@@ -406,8 +539,108 @@ mod tests {
         ] {
             assert_eq!(gender(text), None, "{text}");
         }
-        for text in ["관내 거주 산모", "한부모가족 여성", "조부모와 사는 임신부", "부모급여를 받는 산모"] {
+        for text in [
+            "관내 거주 산모",
+            "한부모가족 여성",
+            "조부모와 사는 임신부",
+            "부모급여를 받는 산모",
+        ] {
             assert_eq!(gender(text).as_deref(), Some("female"), "{text}");
         }
+    }
+
+    #[test]
+    fn a_childs_age_refuses_no_parent() {
+        assert!(is_childs_band(Some(1), Some(18)) && is_childs_band(None, Some(2)));
+        assert!(!is_childs_band(Some(13), Some(18)) && !is_childs_band(Some(9), Some(24)));
+        let ages = |target: &str| {
+            let (conditions, _) = groups(json!({
+                "지원대상": target,
+                "supportConditions": {"JA0110": 0, "JA0111": 18, "JA0322": "Y"},
+            }));
+            (conditions.max_age, conditions.for_parents_of_children)
+        };
+        assert_eq!(ages("미성년 자녀를 키우는 양육비 채권자"), (None, true));
+        assert_eq!(ages("만 18세 미만의 학대 피해 아동"), (Some(18), false));
+    }
+
+    fn aged(title: &str, target: &str, min: i32) -> crate::pipeline::NormalizedProgram {
+        let coded = mazimi_core::eligibility_text::AgeBand {
+            min: Some(min),
+            max: None,
+        };
+        let mut norm = crate::pipeline::NormalizedProgram {
+            title: title.into(),
+            min_age: coded.min,
+            ..Default::default()
+        };
+        ages(&[target], coded, &mut norm);
+        norm
+    }
+
+    #[test]
+    fn a_senior_code_on_several_groups_is_one_groups_age() {
+        for target in [
+            "기초생활수급자, 국가유공자, 장애인, 다자녀가정, 만65세 이상 노인",
+            "○ 장애인 : 장애인복지카드 소지자\n○ 경로우대자 : 경로우대를 받는 65세 이상 노인\n○ 수급자 : 기초생활수급자",
+            "보험료가 최저보험료 이하인 노인·장애인·한부모세대",
+            "○ 경로우대, 국민기초생활보장수급자, 한부모가정(30%)",
+        ] {
+            let norm = aged("체육시설 이용요금 감면", target, 65);
+            assert_eq!(norm.min_age, None, "{target}");
+            let age = norm.eligibility_text.unwrap().age.unwrap();
+            assert!(age.other_routes && age.stated[0].min == Some(65), "{target}");
+            assert_eq!(norm.gate[0].check, AGE_OF_ONE_GROUP);
+        }
+    }
+
+    #[test]
+    fn an_age_every_applicant_needs_is_kept() {
+        for (title, target) in [
+            (
+                "임플란트 지원",
+                "65세 이상 기초생활수급자 및 차상위계층, 한부모가족",
+            ),
+            (
+                "대상포진 예방접종",
+                "○ 65세 이상\n○ 1년 이상 고성군 거주자\n○ 대상포진 미접종자\n○ 기초수급자",
+            ),
+            (
+                "수술비 지원",
+                "○ (연령) 만 60세 이상인 사람\n○ (질환) 인정기준에 준하는 질환자\n○ (소득) 수급자",
+            ),
+            (
+                "저소득 어르신 안전물품",
+                "기초수급자, 차상위계층, 저소득 어르신가구",
+            ),
+        ] {
+            assert_eq!(aged(title, target, 65).min_age, Some(65), "{title}");
+        }
+    }
+
+    #[test]
+    fn an_age_the_text_leaves_out_is_only_reviewed() {
+        let norm = aged("참전명예수당", "국가보훈부에 등록된 참전유공자", 65);
+        assert_eq!(norm.min_age, Some(65));
+        assert_eq!(norm.gate[0].check, AGE_WITHOUT_TEXT);
+        assert!(norm.gate[0].review_only);
+        for (title, target, min) in [
+            ("참전명예수당", "65세 이상 참전유공자", 65),
+            ("창업 지원", "예비 창업자", 19),
+        ] {
+            assert!(aged(title, target, min).gate.is_empty(), "{target}");
+        }
+    }
+
+    #[test]
+    fn a_group_without_an_age_limit_is_not_refused() {
+        let norm = aged(
+            "행복주택",
+            "- 청년 : 18세 이상\n- 신혼부부 : 연령 제한 없음",
+            18,
+        );
+        assert_eq!(norm.min_age, None);
+        assert!(norm.eligibility_text.unwrap().age.unwrap().other_routes);
+        assert_eq!(aged("수당", "연령 기준: 18세 이상", 18).min_age, Some(18));
     }
 }

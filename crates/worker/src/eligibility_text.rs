@@ -164,7 +164,7 @@ fn names_people(phrase: &str) -> bool {
 
 re!(
     AGE_RANGE,
-    r"(?:만\s?)?(\d{1,2})\s?세?\s?(?:이상|부터)?\s?[~∼〜～–-]\s?(?:만\s?)?(\d{1,2})\s?세\s?(이하|미만|까지)?|(?:만\s?)?(\d{1,2})\s?세\s?이상\s?[~∼,]?\s?(?:이고\s?|부터\s?)?(?:만\s?)?(\d{1,2})\s?세\s?(이하|미만|까지)"
+    r"(?:만\s?)?(\d{1,2})\s?세?\s?(?:이상|부터)?\s?[~∼〜～–-]\s{0,2}(?:만\s?)?(\d{1,2})\s?세\s?(이하|미만|까지)?|(?:만\s?)?(\d{1,2})\s?세\s?이상\s?[~∼,]?\s?(?:이고\s?|부터\s?)?(?:만\s?)?(\d{1,2})\s?세\s?(이하|미만|까지)"
 );
 re!(
     AGE_BOUND,
@@ -408,6 +408,162 @@ fn names_people_beside_ages(texts: &[&str]) -> bool {
         }
     }
     beside
+}
+
+// Groups a benefit lists beside each other, wider than [`PEOPLE`].
+re!(
+    LISTED_GROUP,
+    r"(?:자|인|민|생|청년|사람|분|부부|가구|가족|가정|세대|부모|여성|남성|남녀|아동|어린이|유아|청소년|유족|군경|회원|장병|농가|임신부|임산부|직원|계층)(?:\s?(?:등|본인))?[\s.,;:]*$"
+);
+re!(
+    CITED_LAW,
+    r"[「｢][^」｣]*[」｣](?:에\s?(?:따른|의한|의하여))?"
+);
+// An entry that is the senior group and nothing else: "65세 이상인 사람",
+// "경로우대자", "만65세 이상 노인세대", not "65세 이상 기초생활수급자".
+re!(
+    SENIORS,
+    r"^(?:주민등록상\s*)?(?:(?:만\s?)?\d\d\s?세\s?이상(?:의|인)?\s?)?(?:고령\s?)?(?:노인|어르신|고령자|경로|경로자|경로우대|경로우대자|경로우대대상자|사람|자|시민|주민)?(?:\s?(?:세대|가구|가정))?(?:\s?등)?$"
+);
+re!(SENIOR_WORD, r"\d\s?세|노인|어르신|고령|경로");
+// The same at the end of a clause that binds the whole list ("최저보험료
+// 이하인 노인, 장애인, 한부모세대").
+re!(
+    ENDS_IN_SENIORS,
+    r"(?:^|\s)(?:(?:만\s?)?\d\d\s?세\s?이상(?:의|인)?\s?)?(?:노인|어르신|고령자|경로자|경로우대자?|\d\d\s?세\s?이상(?:인 (?:사람|자))?)(?:\s?(?:세대|가구|가정))?$"
+);
+
+/// `phrase` without its brackets, nested ones too.
+fn bare(phrase: &str) -> String {
+    let mut out = phrase.to_owned();
+    loop {
+        let next = BRACKETS.replace_all(&out, "").into_owned();
+        if next == out {
+            return out.trim().to_owned();
+        }
+        out = next;
+    }
+}
+
+fn is_group(phrase: &str) -> bool {
+    let bare = bare(phrase);
+    LISTED_GROUP.is_match(&bare) && !NOT_PEOPLE.is_match(&bare) && !EXCLUDES.is_match(&bare)
+}
+
+fn ends_in_seniors(phrase: &str) -> bool {
+    ENDS_IN_SENIORS.is_match(&bare(phrase))
+}
+
+fn is_seniors(phrase: &str) -> bool {
+    let named = CITED_LAW.replace_all(phrase, "");
+    let named = bare(named.split([':', '：']).next().unwrap_or(""));
+    let mut named = named.trim_matches([' ', '.', ',', ';']).to_owned();
+    if named.chars().count() < 14 {
+        named.retain(|c| c != ' ');
+    }
+    SENIORS.is_match(&named) && SENIOR_WORD.is_match(&named)
+}
+
+/// The groups `line` lists, cut at a separator that follows one.
+fn listed_groups(line: &str) -> Vec<&str> {
+    let mut depth = 0i32;
+    let (mut out, mut from, mut skip) = (Vec::new(), 0, 0);
+    for (at, c) in line.char_indices() {
+        if at < skip {
+            continue;
+        }
+        match c {
+            '(' | '[' | '「' | '｢' | '『' => depth += 1,
+            ')' | ']' | '」' | '｣' | '』' => depth -= 1,
+            _ => {}
+        }
+        if depth > 0 {
+            continue;
+        }
+        let rest = &line[at..];
+        let word = ["또는 ", "혹은 ", "및 ", ",", "/", "·", "ㆍ"]
+            .iter()
+            .find(|word| rest.starts_with(**word))
+            .filter(|_| is_group(&line[from..at]) || ends_in_seniors(&line[from..at]));
+        if let Some(word) = word {
+            out.push(line[from..at].trim());
+            skip = at + word.len();
+            from = skip;
+        }
+    }
+    out.push(line[from..].trim());
+    out.retain(|group| !group.is_empty());
+    out
+}
+
+/// The line of a notice that names seniors as one of three or more groups
+/// ("국가유공자, 장애인, 65세 이상 노인", or a bullet each): the age is that
+/// group's, not a condition of the others. A list of conditions, which
+/// labels the age or asks for residence, is not a list of groups.
+pub fn seniors_are_one_of_several(texts: &[&str]) -> Option<String> {
+    let other = |phrase: &str| {
+        is_group(phrase) && !is_seniors(phrase) && !SENIOR_WORD.is_match(&bare(phrase))
+    };
+    for text in texts {
+        let items = items(text);
+        for (at, item) in items.iter().enumerate() {
+            let parent = item.parent.map_or("", |p| items[p].text);
+            let label = item.text.split(')').next().unwrap_or("");
+            if item.note || AGE_LABEL.is_match(before(label, label.len(), 12)) {
+                continue;
+            }
+            if AGE_LABEL.is_match(parent) || EXCLUDES.is_match(parent) {
+                continue;
+            }
+            let groups = listed_groups(item.text);
+            let named = groups.iter().any(|g| is_seniors(g))
+                || (groups.len() >= 3 && groups.iter().any(|g| ends_in_seniors(g)));
+            if !named {
+                continue;
+            }
+            let beside: Vec<&Item> = items
+                .iter()
+                .enumerate()
+                .filter(|(i, other)| *i != at && other.parent == item.parent && !other.note)
+                .map(|(_, other)| other)
+                .collect();
+            if beside.iter().any(|i| bare(i.text).ends_with("거주자")) {
+                continue;
+            }
+            let inside = groups
+                .iter()
+                .filter(|g| !ends_in_seniors(g) && other(g))
+                .count();
+            let lines = beside
+                .iter()
+                .filter(|i| {
+                    let label = i.text.split([':', '：']).next().unwrap_or("");
+                    let first = listed_groups(i.text).first().copied().unwrap_or("");
+                    other(first) || (other(label) && !SENIOR_WORD.is_match(&bare(first)))
+                })
+                .count();
+            if inside + lines >= 2 {
+                return Some(quote(item.text));
+            }
+        }
+    }
+    None
+}
+
+re!(
+    NO_AGE_LIMIT,
+    r"(?:연령|나이)\s?(?:제한\s?(?:이\s?)?없|(?:에\s?)?(?:무관|관계\s?없|상관\s?없)|\s?:\s?(?:무관|제한\s?없))"
+);
+
+/// The words that say a group the notice names has no age limit
+/// ("신혼부부 : 연령 제한 없음"). About the applicant, not a child.
+pub fn group_without_age_limit(texts: &[&str]) -> Option<String> {
+    texts.iter().find_map(|text| {
+        NO_AGE_LIMIT
+            .find_iter(text)
+            .find(|m| !OTHER_PERSON.is_match(before(text, m.start(), 6)))
+            .map(|m| quote(&format!("{}{}", before(text, m.start(), 20), m.as_str())))
+    })
 }
 
 /// The band to serve in `min_age`/`max_age`, which every client shows and
