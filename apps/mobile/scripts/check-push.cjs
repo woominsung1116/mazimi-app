@@ -299,6 +299,10 @@ test('an older server and a locked key store: registration works as before', asy
   assert.equal(await N.pushReach(false), 'ready');
 });
 
+test('먼저 알려 주기 is offered only when the server sends it', () => {
+  assert.match(read('app/agent-history.tsx'), /proactive\.data\?\.available === true \? proactive\.data\.settings : undefined/);
+});
+
 test('a tapped push opens what it is about', () => {
   const { pushTarget } = require('../lib/pushTarget.ts');
   const id = '11111111-1111-4111-8111-111111111111';

@@ -44,7 +44,8 @@ function History({ userId }: { userId: string }) {
     onSuccess: () => void client.invalidateQueries({ queryKey: ['agent-proactive', userId] }),
     onError: (e: Error) => setError(e.message),
   });
-  const settings = proactive.data?.settings;
+  // Only when the server sends them: a switch that does nothing is not offered.
+  const settings = proactive.data?.available === true ? proactive.data.settings : undefined;
   return <ScrollView contentContainerStyle={s.content}>
     <Text style={s.heading}>대화 기록</Text>
     {list.isLoading ? <Text style={s.note}>불러오는 중…</Text> : null}
@@ -69,8 +70,8 @@ function History({ userId }: { userId: string }) {
         <Pressable accessibilityRole="button" accessibilityLabel={`${item.title} 삭제 확인`} disabled={remove.isPending} onPress={() => remove.mutate(item.id)} style={s.small}><Text style={s.danger}>삭제</Text></Pressable>
       </View> : <Pressable accessibilityRole="button" accessibilityLabel={`${item.title} 삭제`} onPress={() => setConfirming(item.id)} style={s.small}><Text style={s.danger}>삭제</Text></Pressable>}
     </View>)}
-    <Text style={[s.heading, { marginTop: 16 }]}>먼저 알려 주기</Text>
-    <Text style={s.note}>{PROACTIVE.some(option => settings?.[option.key]) ? '' : '모두 꺼져 있어요. '}켠 항목만, 알림 설정에서 푸시를 허용했을 때 오전 9시~오후 9시 사이에 하루 최대 1건 보내요.</Text>
+    {settings ? <Text style={[s.heading, { marginTop: 16 }]}>먼저 알려 주기</Text> : null}
+    {settings ? <Text style={s.note}>{PROACTIVE.some(option => settings[option.key]) ? '' : '모두 꺼져 있어요. '}켠 항목만, 알림 설정에서 푸시를 허용했을 때 오전 9시~오후 9시 사이에 하루 최대 1건 보내요.</Text> : null}
     {settings ? PROACTIVE.map(option => <View key={option.key} style={[s.card, s.row]}>
       <View style={{ flex: 1 }}>
         <Text style={s.title}>{option.label}</Text>
