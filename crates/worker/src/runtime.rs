@@ -69,6 +69,17 @@ impl SchedulerLease {
         Ok(Self { connection })
     }
 
+    /// Does the database answer? Asked on the lease's own connection: the
+    /// refreshes spawned at start can hold the rest of the pool for longer
+    /// than the acquire timeout.
+    pub async fn check(&mut self) -> Result<()> {
+        sqlx::query_scalar::<_, i32>("SELECT 1")
+            .fetch_one(&mut *self.connection)
+            .await
+            .context("the database did not answer on the scheduler lock connection")?;
+        Ok(())
+    }
+
     pub async fn release(mut self) {
         if let Err(error) = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
             .bind(SCHEDULER_LOCK_KEY)
@@ -122,4 +133,32 @@ pub async fn shutdown_signal() {
 
     #[cfg(not(unix))]
     ctrl_c.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2026-12-24: the refreshes spawned at start held every connection for
+    /// 15 s, and the readiness check that waited for one ended the worker.
+    #[tokio::test]
+    async fn the_readiness_check_does_not_wait_for_the_pool() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_millis(200))
+            .connect(&url)
+            .await
+            .expect("test database");
+        let mut lease = SchedulerLease::acquire(&pool).await.unwrap();
+        let busy = pool.acquire().await.unwrap();
+        assert!(matches!(
+            sqlx::query("SELECT 1").execute(&pool).await,
+            Err(sqlx::Error::PoolTimedOut)
+        ));
+        lease.check().await.unwrap();
+        drop(busy);
+        lease.release().await;
+    }
 }

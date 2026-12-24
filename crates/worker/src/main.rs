@@ -28,7 +28,7 @@ async fn main() -> anyhow::Result<()> {
     mazimi_worker::corporate_auto::evidence::log_way_back_setting();
 
     let pool = runtime::connect_worker_pool().await?;
-    let scheduler_lease = runtime::SchedulerLease::acquire(&pool).await?;
+    let mut scheduler_lease = runtime::SchedulerLease::acquire(&pool).await?;
 
     tracing::info!(
         service = "mazimi-worker",
@@ -1106,9 +1106,7 @@ async fn main() -> anyhow::Result<()> {
 
     // The container is ready only after the scheduler is running and the DB
     // responded successfully. The periodic health job refreshes this file.
-    sqlx::query_scalar::<_, i32>("SELECT 1")
-        .fetch_one(&pool)
-        .await?;
+    scheduler_lease.check().await?;
     runtime::write_worker_heartbeat().await?;
 
     tracing::info!(service = "mazimi-worker", "worker scheduler started");
