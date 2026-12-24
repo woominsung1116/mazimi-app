@@ -73,8 +73,12 @@ $COMPOSE run --rm --no-deps api api-migrate
 
 log "Replacing application data in one transaction"
 if ! {
-    # One chain: a failure of any part must reach the exit status.
-    cat "$RESET_SQL" && gunzip -c "$BACKUP_FILE" && cat "$FINISH_SQL"
+    # psql commits when its input ends, so input that breaks off must end in an
+    # error: close a table's open data, then raise. The exit status fails too.
+    { cat "$RESET_SQL" && gunzip -c "$BACKUP_FILE" && cat "$FINISH_SQL"; } || {
+        printf '\n\\.\n;\nDO $$ BEGIN RAISE EXCEPTION %s; END $$;\n' "'the backup could not be read to its end'"
+        false
+    }
 } | $COMPOSE run --rm -T --no-deps db-tools psql \
         --dbname="$DATABASE_URL" \
         --set=ON_ERROR_STOP=on \
