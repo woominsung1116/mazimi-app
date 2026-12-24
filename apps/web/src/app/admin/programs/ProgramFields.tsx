@@ -136,8 +136,10 @@ export default function ProgramFields({ form, onChange, invalid }: {
   const others = (regions ?? []).filter(r => !(r in DISTRICT_REGION_LABELS) && regionLabel(r) !== "전국");
   const setRegions = (next: string[] | null) => onChange({ ...form, regions: next });
   const toggle = (region: string) => {
-    const kept = nationwide ? [] : (regions ?? []).filter(r => r !== region && r !== "unknown");
-    const next = regions?.includes(region) ? kept : [...kept, region].sort();
+    const next = regions?.includes(region)
+      ? regions.filter(r => r !== region)
+      // A chosen region answers "unknown" and narrows nationwide.
+      : [...(nationwide ? [] : (regions ?? []).filter(r => r !== "unknown")), region].sort();
     // Removing the last one leaves the region unknown, not nationwide.
     setRegions(next.length ? next : null);
   };
