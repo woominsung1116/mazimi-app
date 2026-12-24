@@ -725,6 +725,20 @@ async fn an_area_left_to_check_is_listed_everywhere_and_never_told_as_nationwide
         .await;
         assert_eq!(stored["regions"], json!([]));
     }
+    let cards = get(
+        format!("{base}/api/v1/admin/programs?q={term}&compact=true"),
+        admin_token.clone(),
+    )
+    .await;
+    let card = |id: Uuid| {
+        let items = cards["items"].as_array().unwrap();
+        let item = items.iter().find(|item| item["id"] == id.to_string());
+        item.unwrap()["regions"].clone()
+    };
+    assert_eq!(
+        (card(area), card(nationwide)),
+        (json!(["unknown"]), json!([]))
+    );
     let applications = get(format!("{base}/api/v1/my/applications"), token.clone()).await;
     let line = |id: Uuid| {
         let items = applications["items"].as_array().unwrap();

@@ -2912,6 +2912,37 @@ mod lifecycle_tests {
             (false, Some("duplicate".into()), Some(gov_id.to_string()))
         );
 
+        // For high-school pupils "from 19" (현장실습 지원금, B55252900218): an
+        // 18-year-old can see only the copy, so it comes back. An age that
+        // admits them, or a group of adults, retires it again.
+        for (min_age, group, active) in [
+            (19, "high_school_student", true),
+            (16, "high_school_student", false),
+            (19, "high_school_student", true),
+            (19, "university_student", false),
+        ] {
+            sqlx::query("UPDATE programs SET min_age=$2, target_groups=ARRAY[$3] WHERE id=$1")
+                .bind(gov_id)
+                .bind(min_age)
+                .bind(group)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let caches = load_dedup_caches(&pool, "national_welfare").await;
+            process_record(
+                &pool,
+                "national_welfare",
+                run,
+                &record("v2"),
+                &caches,
+                &HashSet::new(),
+                RecordOrigin::FreshFetch,
+            )
+            .await
+            .unwrap();
+            assert_eq!(state().await.0, active, "{group} from {min_age}");
+        }
+
         sqlx::query("UPDATE programs SET is_active=false WHERE id=$1")
             .bind(gov_id)
             .execute(&pool)
@@ -10307,7 +10338,10 @@ impl GovCacheEntry {
 }
 
 /// The 보조금24 rows a 복지로 copy may be retired behind. One whose area is
-/// left to check is none: the copy may state the whole country plainly.
+/// left to check is none: the copy may state the whole country plainly. Nor
+/// is one for school pupils whose minimum age is above theirs (현장실습
+/// 지원금: 고등학교 3학년, from 19): behind it the pupils would lose the only
+/// row they can see.
 async fn load_gov_benefits_cache(pool: &PgPool) -> Result<Vec<GovCacheEntry>> {
     #[allow(clippy::type_complexity)]
     let rows: Vec<(
@@ -10321,7 +10355,9 @@ async fn load_gov_benefits_cache(pool: &PgPool) -> Result<Vec<GovCacheEntry>> {
         "SELECT p.id, p.title, p.provider_name, p.regions, p.applicant_types, \
                 p.raw_payload->>'전화문의' FROM programs p \
          WHERE p.source_type = $1 AND {} \
-           AND p.normalized_payload->>'scope_note' IS DISTINCT FROM '{}'",
+           AND p.normalized_payload->>'scope_note' IS DISTINCT FROM '{}' \
+           AND (COALESCE(p.min_age, 0) <= 18 OR NOT COALESCE(p.target_groups, '{{}}') && \
+                ARRAY['elementary_student', 'middle_school_student', 'high_school_student'])",
         WELFARE_TARGET_SQL,
         crate::regions::NOTE_NATIONAL_AREA_CONDITION
     ))
