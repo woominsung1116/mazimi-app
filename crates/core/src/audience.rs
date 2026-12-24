@@ -1004,7 +1004,6 @@ fn group_membership(group: Group, profile: &AudienceProfile) -> RuleVerdict {
 
 /// The group a stored youth_fit tier reserves a row for, read with its
 /// stored target: one closed part of [`membership`]. `None` for a fit row.
-/// The group a stored youth_fit verdict reserves the row for.
 pub fn tier_group(tier: crate::youth_fit::Tier) -> Option<Group> {
     use crate::youth_fit::{Target, Verdict};
     let by_target = |target: Option<Target>| match target {

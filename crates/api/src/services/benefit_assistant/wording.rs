@@ -141,16 +141,17 @@ impl Words {
         self.notice |= other.notice;
     }
 
-    /// Leave out the condition `text` where `exact` says the same: the
-    /// answers to one answer the other.
-    pub fn say_once(&mut self, text: &str, exact: &str) {
-        if !self.condition.iter().any(|c| c.text == exact) {
+    /// Leave out the condition `wide` where `narrow` says all that both say.
+    /// Of its answers those in `kept` answer the narrow one too.
+    pub fn say_once(&mut self, wide: &str, narrow: &str, kept: &[String]) {
+        if wide == narrow || !self.condition.iter().any(|c| c.text == narrow) {
             return;
         }
-        if let Some(at) = self.condition.iter().position(|c| c.text == text) {
-            let answers = self.condition.remove(at).mine;
-            if let Some(exact) = self.condition.iter_mut().find(|c| c.text == exact) {
-                union(&mut exact.mine, answers);
+        if let Some(at) = self.condition.iter().position(|c| c.text == wide) {
+            let mut answers = self.condition.remove(at).mine;
+            answers.retain(|answer| kept.contains(answer));
+            if let Some(narrow) = self.condition.iter_mut().find(|c| c.text == narrow) {
+                union(&mut narrow.mine, answers);
             }
         }
     }
@@ -544,6 +545,18 @@ pub fn target_codes(node: &RuleNode) -> Vec<String> {
     leaves(node)
         .into_iter()
         .flat_map(|(field, leaf)| match (field, leaf) {
+            // One that leaves a group out names nobody it is for.
+            (
+                _,
+                RuleNode::Condition {
+                    op: RuleOp::Ne | RuleOp::NotIn | RuleOp::IsFalse,
+                    ..
+                }
+                | RuleNode::Condition {
+                    value: Value::Bool(false),
+                    ..
+                },
+            ) => Vec::new(),
             ("target_group", RuleNode::Condition { value, .. }) => value
                 .as_array()
                 .map(|codes| codes.iter().collect())
@@ -559,9 +572,9 @@ pub fn target_codes(node: &RuleNode) -> Vec<String> {
         .collect()
 }
 
-/// Whether one of `codes` is a kind of `group`.
-pub fn names(codes: &[String], group: Group) -> bool {
-    let kinds: &[&str] = match group {
+/// The `target_group` codes that are kinds of `group`.
+pub fn kinds(group: Group) -> &'static [&'static str] {
+    match group {
         Group::Disability => &["disabled"],
         Group::Veteran => &["veteran"],
         Group::Multicultural => &["multicultural"],
@@ -573,8 +586,7 @@ pub fn names(codes: &[String], group: Group) -> bool {
             "high_school_student",
         ],
         _ => &[],
-    };
-    codes.iter().any(|code| kinds.contains(&code.as_str()))
+    }
 }
 
 /// Who a row is reserved for, and the person's own answer about it.

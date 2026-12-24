@@ -4,6 +4,7 @@
 //! does not show stays under a neutral label.
 use mazimi_core::{
     display_text::{self, OutlineItem},
+    education,
     models::Program,
 };
 use regex::Regex;
@@ -70,6 +71,9 @@ re!(
 );
 // A bare bound: in the exclusion field it may be either side of the line.
 re!(BOUND, r"(이상|이하|미만|이내|가입|무주택)$");
+// Names an age band, or people at a school, and nothing beside them.
+re!(AGES, r"(\d+)세?\s*~\s*(?:만\s*)?(\d+)세");
+re!(AT_SCHOOL, r"^[^,/]*(재학생|대학생)( 및 휴학생)?$");
 // Says who may apply, even in the exclusion field.
 re!(
     ADMITS,
@@ -156,6 +160,26 @@ fn takes_away(item: &OutlineItem) -> bool {
         let before = &clauses[..at];
         item.note || before.iter().all(|c| kind(c) == Stated::Other)
     })
+}
+
+/// Whether a line names the very people the row's own codes require.
+fn restates_a_code(p: &Program, text: &str) -> bool {
+    let main = PARENTHESES.replace_all(text, "");
+    let ages = AGES.captures(&main).is_some_and(|band| {
+        let age = |n: usize| band[n].parse::<i32>().ok();
+        age(1) == p.min_age && age(2) == p.max_age
+    });
+    let raw = p.raw_payload.as_ref();
+    let schools = raw.and_then(|raw| raw.get("schoolCd")?.as_str());
+    let stage = match main.contains("고등학교") {
+        true => "hs_enrolled",
+        false => "univ_enrolled",
+    };
+    ages || (AT_SCHOOL.is_match(main.trim())
+        && schools.is_some_and(|codes| {
+            let mut codes = codes.split(',').map(str::trim);
+            codes.any(|code| education::school_stage(code) == Some(stage))
+        }))
 }
 
 /// Characters of a line that can be a title.
@@ -271,7 +295,10 @@ pub(crate) fn of(p: &Program) -> Groups {
                 (_, Some(Stated::Excluded)) if item.depth == 0 && ADMITS.is_match(&item.text) => {
                     Stated::Eligible
                 }
-                (_, Some(Stated::Excluded)) if item.depth == 0 && BOUND.is_match(&item.text) => {
+                (_, Some(Stated::Excluded))
+                    if item.depth == 0
+                        && (BOUND.is_match(&item.text) || restates_a_code(p, &item.text)) =>
+                {
                     Stated::Other
                 }
                 // The income field also holds who may apply.
@@ -450,6 +477,19 @@ mod tests {
         ] {
             assert_eq!(field(key, text), (format!("{label}: {text}"), checked));
         }
+        // What the row itself codes as required cannot be left out by the
+        // same words; without the code the field is believed (production rows
+        // c366fff0, 15f66ccb, ae89b350).
+        for (code, label) in [("0049005", "공고의 추가 조건"), ("0049010", "제외 대상")]
+        {
+            let text = "공동캠퍼스 입주대학 재학생";
+            let raw = json!({ "ptcpPrpTrgtCn": text, "schoolCd": code });
+            assert_eq!(shown(raw).0, format!("{label}: {text}"));
+        }
+        let mut p = program(json!({ "ptcpPrpTrgtCn": "취업 이력이 없는 만 18세~34세 청년" }));
+        assert!(of(&p).entries()[0].starts_with("제외 대상"));
+        (p.min_age, p.max_age) = (Some(18), Some(34));
+        assert!(of(&p).entries()[0].starts_with("공고의 추가 조건"));
         let twice = json!({ "addAplyQlfcCndCn": "군복무 청년", "ptcpPrpTrgtCn": "군복무 청년" });
         assert_eq!(shown(twice).0, "필수 자격: 군복무 청년");
     }
