@@ -57,3 +57,9 @@ test("a failed profile or settings read is never shown as an answer (M7)", () =>
   const state = read("components/ConditionsState.tsx");
   assert.ok(state.indexOf('state === "error"') < state.indexOf("맞춤 혜택을 찾아볼까요?"));
 });
+
+test("home invites a member without conditions to enter them, and never blames conditions nobody gave (M8)", () => {
+  const home = read("app/(tabs)/index.tsx");
+  const invite = home.indexOf("!!user && !profile && activeCategory !== CAMPUS_TAB ? <ConditionsState "), empty = home.indexOf("이 조건에 맞는 혜택이 아직 없어요");
+  assert.ok(invite > 0 && invite < empty, "decided before the empty list");
+});

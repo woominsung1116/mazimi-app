@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import Text from "@/components/Text";
 import Tappable from "@/components/Tappable";
 import LockedSection from "@/components/LockedSection";
+import ConditionsState from "@/components/ConditionsState";
 import DeadlineBadge from "@/components/DeadlineBadge";
 import { BenefitCard, CategoryTabs, EmptyState, figmaAssets, FigmaIcon, ScreenHeader, SectionTitle, ui } from "@/components/FigmaUI";
 import { useLoginPrompt } from "@/components/LoginPromptDialog";
@@ -197,7 +198,7 @@ export default function HomeScreen() {
           <View style={ui.sectionChevron}><FigmaIcon name="arrow" size={12} color={fig.color.primary} /></View>
         </Tappable>
         <CategoryTabs value={activeCategory} showCampus={school.showCampus} onChange={setCategory} line={fig.color.grayF1} />
-        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>{cards.map(p => { const match = recommendationById.get(p.id); return <BenefitCard key={p.id} home program={p} eligibility={match ? cardEligibility(match, sectionEnabled) : undefined} />; })}{!cards.length && (!cardsFailed && (cardsQuery.isLoading || categories === undefined || (showRecommended && (recommend.isLoading || topPrograms.isFetching))) ? <HomeBenefitListSkeleton /> : <EmptyState title={cardsFailed ? "혜택을 불러오지 못했어요" : "이 조건에 맞는 혜택이 아직 없어요"} description={cardsFailed ? "연결을 확인한 뒤 다시 시도해 주세요." : undefined} action={cardsFailed ? "다시 시도" : "전체 혜택 보기"} onAction={() => { if (cardsFailed) void cardsQuery.refetch(); else router.push("/explore"); }} />)}</View>
+        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>{cards.map(p => { const match = recommendationById.get(p.id); return <BenefitCard key={p.id} home program={p} eligibility={match ? cardEligibility(match, sectionEnabled) : undefined} />; })}{!cards.length && (!!user && !profile && activeCategory !== CAMPUS_TAB ? <ConditionsState state={profileStatus.state} onRetry={profileStatus.retry} onEnter={openRecommendation} /> : !cardsFailed && (cardsQuery.isLoading || categories === undefined || (showRecommended && (recommend.isLoading || topPrograms.isFetching))) ? <HomeBenefitListSkeleton /> : <EmptyState title={cardsFailed ? "혜택을 불러오지 못했어요" : "이 조건에 맞는 혜택이 아직 없어요"} description={cardsFailed ? "연결을 확인한 뒤 다시 시도해 주세요." : undefined} action={cardsFailed ? "다시 시도" : "전체 혜택 보기"} onAction={() => { if (cardsFailed) void cardsQuery.refetch(); else router.push("/explore"); }} />)}</View>
         {/* 166:1156: a text button with the small arrow (166:1036) opens the full list */}
         <Tappable accessibilityRole="button" accessibilityLabel={moreLabel} onPress={browseAll} style={s.more}><Text style={s.moreText}>{moreLabel}</Text><View style={s.moreArrow}><FigmaIcon name="arrow" size={8} color={fig.color.primary} /></View></Tappable>
       </View>
