@@ -23,10 +23,15 @@ const BATCH: i64 = 500;
 /// computed again.
 const HORIZON_DAYS: u64 = 60;
 const RENEW_DAYS: i64 = 30;
+/// Longest wait for another run's batch, and longest pause of a batch before
+/// the database ends it and frees the lock.
+const LOCK_WAIT: &str = "30s";
+const IDLE_LIMIT: &str = "60s";
 /// Longest text field read, in characters: a stated period is near the top.
 const FIELD_CHARS: usize = 4000;
 
-/// Programmes to read again, at most [`BATCH`] after `$2`.
+/// Programmes to read again (`computed_at` is the `updated_at` of the row
+/// that was read, not a time of reading), at most [`BATCH`] after `$2`.
 fn stale_sql() -> String {
     format!(
         "SELECT p.id FROM programs p LEFT JOIN program_intakes i ON i.program_id = p.id
@@ -119,13 +124,30 @@ async fn programmes(db: &mut PgConnection, now: DateTime<Utc>) -> Result<HashMap
 /// Two runs may overlap (the worker starts two): each batch is read and
 /// written under one lock, so the later run waits and finds only the rows
 /// still stale. It must not skip, expiry reads what is stored after it.
+///
+/// A run waits [`LOCK_WAIT`] at most and then fails, so a frozen holder
+/// stops neither the refresh nor the expiry after it.
 pub async fn refresh(pool: &PgPool, now: DateTime<Utc>) -> Result<usize> {
+    refresh_within(pool, now, LOCK_WAIT).await
+}
+
+async fn refresh_within(pool: &PgPool, now: DateTime<Utc>, lock_wait: &str) -> Result<usize> {
     let (stale_sql, rows_sql) = (stale_sql(), rows_sql());
     let mut programmes_of: Option<HashMap<Uuid, Vec<Uuid>>> = None;
     let mut after: Option<Uuid> = None;
     let mut written = 0;
     loop {
         let mut tx = pool.begin().await?;
+        // As SET LOCAL: for this batch only.
+        sqlx::query(
+            "SELECT set_config('lock_timeout', $1, true),
+                    set_config('idle_in_transaction_session_timeout', $2, true)",
+        )
+        .bind(lock_wait)
+        .bind(IDLE_LIMIT)
+        .execute(&mut *tx)
+        .await
+        .context("intake timeouts failed")?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('program_intakes'))")
             .execute(&mut *tx)
             .await
@@ -483,28 +505,17 @@ mod tests {
     #[sqlx::test(migrations = "../../infra/migrations")]
     async fn only_changed_rows_are_read_again(pool: PgPool) {
         let id = insert(&pool, "active", "", None).await;
-        let computed = || async {
-            sqlx::query_scalar::<_, DateTime<Utc>>(
-                "SELECT computed_at FROM program_intakes WHERE program_id = $1",
-            )
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-        };
         refresh(&pool, Utc::now()).await.unwrap();
-        let first = computed().await;
-        refresh(&pool, Utc::now()).await.unwrap();
-        let unchanged = computed().await;
+        let unchanged = refresh(&pool, Utc::now()).await.unwrap();
         sqlx::query("UPDATE programs SET summary = '모집기간: 2025.5.4. ~ 2025.5.20.', updated_at = now() WHERE id = $1")
             .bind(id)
             .execute(&pool)
             .await
             .unwrap();
-        refresh(&pool, Utc::now()).await.unwrap();
+        let changed = refresh(&pool, Utc::now()).await.unwrap();
         let phase = shown(&pool, id).await.unwrap().0;
         delete(&pool, &[id]).await;
-        assert_eq!(first, unchanged);
+        assert_eq!((unchanged, changed), (0, 1));
         assert_eq!(phase, "closed");
     }
 
@@ -522,6 +533,37 @@ mod tests {
         refresh(&pool, Utc::now()).await.unwrap();
         writer.commit().await.unwrap();
         refresh(&pool, Utc::now()).await.unwrap();
+        assert_eq!(shown(&pool, id).await.unwrap().0, "closed");
+    }
+
+    /// A run that cannot get the lock gives up and keeps what is stored; the
+    /// next one reads the row.
+    #[sqlx::test(migrations = "../../infra/migrations")]
+    async fn a_refresh_gives_up_while_the_lock_is_held(pool: PgPool) {
+        let id = insert(&pool, "active", "", None).await;
+        refresh(&pool, Utc::now()).await.unwrap();
+        sqlx::query("UPDATE programs SET summary = '모집기간: 2025.5.4. ~ 2025.5.20.', updated_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('program_intakes'))")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let blocked = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            refresh_within(&pool, Utc::now(), "200ms"),
+        )
+        .await
+        .expect("the run gives up by itself");
+        let kept = shown(&pool, id).await.unwrap().0;
+        holder.rollback().await.unwrap();
+        refresh(&pool, Utc::now()).await.unwrap();
+        let error = format!("{:#}", blocked.unwrap_err());
+        assert!(error.contains("lock timeout"), "{error}");
+        assert_eq!(kept, "unknown");
         assert_eq!(shown(&pool, id).await.unwrap().0, "closed");
     }
 
