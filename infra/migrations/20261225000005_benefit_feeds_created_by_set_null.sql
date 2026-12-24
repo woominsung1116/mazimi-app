@@ -9,6 +9,9 @@
 --   DROP CONSTRAINT benefit_feeds_created_by_fkey,
 --   ADD CONSTRAINT benefit_feeds_created_by_fkey FOREIGN KEY (created_by) REFERENCES users(id);
 --   (NOT NULL can return only while no feed has lost its creator.)
+-- Behind a long transaction the migration fails instead of holding up writes.
+SET LOCAL lock_timeout = '5s';
+
 ALTER TABLE benefit_feeds
     ALTER COLUMN created_by DROP NOT NULL,
     DROP CONSTRAINT benefit_feeds_created_by_fkey,
