@@ -276,6 +276,7 @@ pub async fn refresh_scheduled(pool: &PgPool) {
 mod tests {
     use super::*;
     use mazimi_core::intake::{held_until, is_business_period, stated_business_period};
+    use sqlx::{postgres::PgConnectOptions, Connection, Executor};
 
     type Shown = (
         String,
@@ -285,7 +286,62 @@ mod tests {
         Option<DateTime<Utc>>,
     );
 
-    // Each test has a database of its own: a refresh reads every row.
+    /// A migrated database for one test: a refresh reads every row. The name
+    /// is new each time (`#[sqlx::test]` takes the test's own name, which two
+    /// checkouts on one server share).
+    struct Database {
+        pool: PgPool,
+        name: String,
+    }
+
+    impl Database {
+        fn server() -> PgConnectOptions {
+            std::env::var("TEST_DATABASE_URL")
+                .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into())
+                .parse()
+                .unwrap()
+        }
+
+        async fn new() -> Self {
+            let name = format!("intake_test_{}", Uuid::new_v4().simple());
+            let mut server = PgConnection::connect_with(&Self::server()).await.unwrap();
+            server
+                .execute(format!("CREATE DATABASE {name}").as_str())
+                .await
+                .unwrap();
+            let pool = PgPool::connect_with(Self::server().database(&name))
+                .await
+                .unwrap();
+            let db = Self { pool, name };
+            sqlx::migrate!("../../infra/migrations")
+                .run(&db.pool)
+                .await
+                .unwrap();
+            db
+        }
+    }
+
+    impl Drop for Database {
+        /// Also when the test panics, so on a thread with its own runtime.
+        fn drop(&mut self) {
+            let sql = format!("DROP DATABASE {} WITH (FORCE)", self.name);
+            let dropped = std::thread::spawn(move || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let mut server = PgConnection::connect_with(&Self::server()).await?;
+                        server.execute(sql.as_str()).await
+                    })
+            })
+            .join();
+            if !matches!(dropped, Ok(Ok(_))) {
+                eprintln!("test database {} was not dropped", self.name);
+            }
+        }
+    }
+
     async fn insert(pool: &PgPool, status: &str, summary: &str, days: Option<(i64, i64)>) -> Uuid {
         let at = |days: i64| Utc::now() + Duration::days(days);
         sqlx::query_scalar(
@@ -325,8 +381,10 @@ mod tests {
     /// The view closes a row by its text, opens and closes by the clock
     /// without a refresh, and reads the row's own columns again as soon as
     /// they change.
-    #[sqlx::test(migrations = "../../infra/migrations")]
-    async fn the_view_follows_the_clock_and_the_row(pool: PgPool) {
+    #[tokio::test]
+    async fn the_view_follows_the_clock_and_the_row() {
+        let db = Database::new().await;
+        let pool = db.pool.clone();
         let closed = insert(
             &pool,
             "active",
@@ -386,8 +444,10 @@ mod tests {
 
     /// Over the new year a business year stays and an intake of its own ends,
     /// read by the worker or not; expiry agrees with the view.
-    #[sqlx::test(migrations = "../../infra/migrations")]
-    async fn a_business_year_is_held_and_expiry_agrees(pool: PgPool) {
+    #[tokio::test]
+    async fn a_business_year_is_held_and_expiry_agrees() {
+        let db = Database::new().await;
+        let pool = db.pool.clone();
         // The SQL function and the rule in core answer alike.
         let year = ("2026-01-01", "2026-12-31");
         let march = ("2026-03-01", "2026-12-31");
@@ -502,8 +562,10 @@ mod tests {
     }
 
     /// Only a row written since is read again.
-    #[sqlx::test(migrations = "../../infra/migrations")]
-    async fn only_changed_rows_are_read_again(pool: PgPool) {
+    #[tokio::test]
+    async fn only_changed_rows_are_read_again() {
+        let db = Database::new().await;
+        let pool = db.pool.clone();
         let id = insert(&pool, "active", "", None).await;
         refresh(&pool, Utc::now()).await.unwrap();
         let unchanged = refresh(&pool, Utc::now()).await.unwrap();
@@ -521,8 +583,10 @@ mod tests {
 
     /// A text written before a refresh reads and committed after it is read
     /// by the next one.
-    #[sqlx::test(migrations = "../../infra/migrations")]
-    async fn a_text_written_during_a_refresh_is_read_by_the_next(pool: PgPool) {
+    #[tokio::test]
+    async fn a_text_written_during_a_refresh_is_read_by_the_next() {
+        let db = Database::new().await;
+        let pool = db.pool.clone();
         let id = insert(&pool, "active", "", None).await;
         let mut writer = pool.begin().await.unwrap();
         sqlx::query("UPDATE programs SET summary = '모집기간: 2025.5.4. ~ 2025.5.20.', updated_at = now() WHERE id = $1")
@@ -538,8 +602,10 @@ mod tests {
 
     /// A run that cannot get the lock gives up and keeps what is stored; the
     /// next one reads the row.
-    #[sqlx::test(migrations = "../../infra/migrations")]
-    async fn a_refresh_gives_up_while_the_lock_is_held(pool: PgPool) {
+    #[tokio::test]
+    async fn a_refresh_gives_up_while_the_lock_is_held() {
+        let db = Database::new().await;
+        let pool = db.pool.clone();
         let id = insert(&pool, "active", "", None).await;
         refresh(&pool, Utc::now()).await.unwrap();
         sqlx::query("UPDATE programs SET summary = '모집기간: 2025.5.4. ~ 2025.5.20.', updated_at = now() WHERE id = $1")
@@ -567,10 +633,51 @@ mod tests {
         assert_eq!(shown(&pool, id).await.unwrap().0, "closed");
     }
 
+    /// A detail that changes while a refresh holds the row it read is still
+    /// marked for the next one.
+    #[tokio::test]
+    async fn a_detail_written_during_a_refresh_is_read_by_the_next() {
+        let db = Database::new().await;
+        let pool = db.pool.clone();
+        let id = insert(&pool, "active", "", None).await;
+        let source_id: String = sqlx::query_scalar("SELECT source_id FROM programs WHERE id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        refresh(&pool, Utc::now()).await.unwrap();
+        // A refresh that has read the row and not yet written it.
+        let mut batch = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('program_intakes'))")
+            .execute(&mut *batch)
+            .await
+            .unwrap();
+        let writer = tokio::spawn({
+            let pool = pool.clone();
+            let payload = json!({"detail": {"신청방법": "모집기간: 2025.5.4. ~ 2025.5.20."}});
+            async move {
+                crate::pipeline::sync_side_detail(&pool, "national_welfare", &payload, &source_id)
+                    .await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        sqlx::query("UPDATE program_intakes SET rules_version = $2 WHERE program_id = $1")
+            .bind(id)
+            .bind(RULES_VERSION)
+            .execute(&mut *batch)
+            .await
+            .unwrap();
+        batch.commit().await.unwrap();
+        writer.await.unwrap().unwrap();
+        assert_eq!(refresh(&pool, Utc::now()).await.unwrap(), 1);
+    }
+
     /// The worker starts two refreshes at once: neither fails, and each row
     /// is written by one of them.
-    #[sqlx::test(migrations = "../../infra/migrations")]
-    async fn two_refreshes_at_once_share_the_rows(pool: PgPool) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_refreshes_at_once_share_the_rows() {
+        let db = Database::new().await;
+        let pool = db.pool.clone();
         // The migrations' own rows.
         refresh(&pool, Utc::now()).await.unwrap();
         let ids: Vec<Uuid> = sqlx::query_scalar(
@@ -604,8 +711,10 @@ mod tests {
     /// 예비창업패키지 (2026-12-24): 온통청년's dated row is over and retired,
     /// 보조금24's says "공고 확인". The copy closes with it, in one region it
     /// does not, and a new dated round opens it again without its own change.
-    #[sqlx::test(migrations = "../../infra/migrations")]
-    async fn a_dated_round_of_one_copy_closes_and_opens_the_silent_one(pool: PgPool) {
+    #[tokio::test]
+    async fn a_dated_round_of_one_copy_closes_and_opens_the_silent_one() {
+        let db = Database::new().await;
+        let pool = db.pool.clone();
         let title = format!("창업패키지 {}", Uuid::new_v4().simple());
         let insert = |source: &'static str, regions: &'static str, days: Option<(i64, i64)>| {
             let (pool, title) = (pool.clone(), title.clone());
@@ -653,8 +762,10 @@ mod tests {
     /// A copy marked only 상시 stays closed with the dated copy's round until
     /// the year ends and is unknown after it, also when it is read from
     /// nothing in the new year. It never turns open again.
-    #[sqlx::test(migrations = "../../infra/migrations")]
-    async fn a_standing_badge_stays_doubted_after_new_year(pool: PgPool) {
+    #[tokio::test]
+    async fn a_standing_badge_stays_doubted_after_new_year() {
+        let db = Database::new().await;
+        let pool = db.pool.clone();
         let title = format!("상시 표기 {}", Uuid::new_v4().simple());
         let mut ids = vec![];
         for (source, status, end) in [

@@ -36,7 +36,7 @@ use serde::Deserialize;
 use std::sync::LazyLock;
 
 /// Bump when the reading changes: every stored timeline is computed again.
-pub const RULES_VERSION: &str = "intake-5";
+pub const RULES_VERSION: &str = "intake-6";
 
 /// The `raw_payload` keys [`Evidence::of`] reads, for a query that does not
 /// fetch whole payloads. `detail` is reduced to its `신청방법`.
@@ -910,6 +910,11 @@ fn said(raw: &serde_json::Value) -> Said {
         Regex::new(r"^[^0-9]*20[0-9]{2}(?:\s*[년.]\s*[0-9]{1,2}\s*[월.])?[^0-9]*(?:예정|목표)")
             .expect("static pattern")
     });
+    // A plan about something else: "2025년~계속(지원대상 확대 예정)".
+    static RUNNING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"계속|상시|연중|수시|(?:확대|마감|종료|소진).*(?:예정|목표)")
+            .expect("static pattern")
+    });
     static UNDECIDED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^\s*(?:미정|(?:정책\s*)?검토(?:\s*중)?)\s*$").expect("static pattern")
     });
@@ -919,6 +924,7 @@ fn said(raw: &serde_json::Value) -> Said {
     static SHORT_YEAR: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(^|[^0-9])(2[0-9]년)").expect("static pattern"));
     let year = |when: &str| SHORT_YEAR.replace_all(when, "${1}20$2").into_owned();
+    let planned = |text: &str| PLANNED.is_match(&year(text)) && !RUNNING.is_match(text);
     let field = |key: &str| raw.get(key).and_then(|value| value.as_str());
     let mut out = Said::default();
     let mut event = None;
@@ -927,7 +933,7 @@ fn said(raw: &serde_json::Value) -> Said {
         let when = when.as_str();
         out.standing |= stated_window::standing(when);
         out.elsewhere |= told || ELSEWHERE.is_match(when);
-        out.none |= NONE.is_match(when) || PLANNED.is_match(&year(when));
+        out.none |= NONE.is_match(when) || planned(when);
         let window = stated_window::read(&year(when));
         if window != StatedWindow::Unknown {
             out.windows.push(window);
@@ -957,7 +963,7 @@ fn said(raw: &serde_json::Value) -> Said {
         if INTAKE.is_match(period) {
             intake(period, false);
         } else {
-            out.none |= UNDECIDED.is_match(period) || PLANNED.is_match(&year(period));
+            out.none |= UNDECIDED.is_match(period) || planned(period);
             out.begins = stated_window::first_year(&year(period));
         }
     }
@@ -1476,6 +1482,11 @@ mod tests {
         ("bizPrdEtcCn", "상시(별도 모집 없음)"),
         ("bizPrdEtcCn", "연중 신청(별도 공고 없음)"),
         ("bizPrdEtcCn", "계속 예정"),
+        // Plans about something else than the start.
+        ("bizPrdEtcCn", "2025년~계속(지원대상 확대 예정)"),
+        ("bizPrdEtcCn", "2025년 시작, 지원대상 확대 예정"),
+        ("bizPrdEtcCn", "2026년 상시 모집(조기 마감 예정)"),
+        ("bizPrdEtcCn", "2026년 연중 신청(물량 소진 시 종료 예정)"),
         ("bizPrdEtcCn", "2025년~2029년(연장 예정)"),
         (
             "bizPrdEtcCn",
@@ -1602,7 +1613,7 @@ mod tests {
                 ));
             }
         }
-        assert_eq!((RULES_VERSION, print), ("intake-5", 10755249773183744675));
+        assert_eq!((RULES_VERSION, print), ("intake-6", 8940679353608470205));
     }
 
     #[test]

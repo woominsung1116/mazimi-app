@@ -6040,7 +6040,7 @@ async fn sync_side_documents(
 /// (no renormalization; `ingestion_stable_payload` leaves `detail` out, so
 /// AI pins stay valid). This is how stored rows are backfilled on the next
 /// sync. A record without a detail (the read stopped) keeps the stored one.
-async fn sync_side_detail(
+pub(crate) async fn sync_side_detail(
     pool: &PgPool,
     source_name: &str,
     payload: &serde_json::Value,
@@ -6050,6 +6050,25 @@ async fn sync_side_detail(
     let Some(detail) = payload.get(crate::sources::national_welfare::DETAIL_KEY) else {
         return Ok(());
     };
+    let changed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM programs \
+         WHERE source_type = $1 AND source_id = $2 AND jsonb_typeof(raw_payload) = 'object' \
+           AND raw_payload->'detail' IS DISTINCT FROM $3)",
+    )
+    .bind(source_name)
+    .bind(source_id)
+    .bind(detail)
+    .fetch_one(pool)
+    .await?;
+    if !changed {
+        return Ok(());
+    }
+    // Not while an intake refresh holds what it read: its write would undo
+    // the mark below.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtext('program_intakes'))")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         // The detail's text is evidence of the intake: read that again.
         "WITH changed AS ( \
@@ -6062,8 +6081,9 @@ async fn sync_side_detail(
     .bind(source_name)
     .bind(source_id)
     .bind(detail)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(())
 }
 
