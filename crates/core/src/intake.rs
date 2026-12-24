@@ -47,7 +47,7 @@ use serde::Deserialize;
 use std::sync::LazyLock;
 
 /// Bump when the reading changes: every stored timeline is computed again.
-pub const RULES_VERSION: &str = "intake-9";
+pub const RULES_VERSION: &str = "intake-10";
 
 /// The `raw_payload` keys [`Evidence::of`] reads, for a query that does not
 /// fetch whole payloads. `detail` is reduced to its `신청방법`.
@@ -366,7 +366,9 @@ impl Evidence {
     /// 온통청년 marks 구직급여 and 국민내일배움카드 closed, which never close.
     pub fn at(&self, now: DateTime<Utc>) -> Intake {
         let own = self.own_at(now);
-        let silent = !self.business && (own == Intake::UNKNOWN || own.is_badge_only());
+        // A row that says it is open and is doubted is not silent.
+        let said = self.said_at(now);
+        let silent = !self.business && (said == Intake::UNKNOWN || said.is_badge_only());
         if !silent || self.copies.is_empty() {
             return own;
         }
@@ -398,6 +400,16 @@ impl Evidence {
     }
 
     fn own_at(&self, now: DateTime<Utc>) -> Intake {
+        let intake = self.said_at(now);
+        if self.doubted(&intake, now) {
+            Intake::UNKNOWN
+        } else {
+            intake
+        }
+    }
+
+    /// What the row says, before anything weaker doubts it.
+    fn said_at(&self, now: DateTime<Utc>) -> Intake {
         let today = seoul_date(now);
         if self.closed {
             return Intake::new(Phase::Closed, Basis::ProviderBadge).dated(self.start, self.end);
@@ -418,13 +430,23 @@ impl Evidence {
         if self.business {
             return self.business_at(now, today);
         }
-        let intake = if self.start.is_some() || self.end.is_some() {
+        if self.start.is_some() || self.end.is_some() {
             self.stored_at(now, today)
         } else {
             self.stated_at(today)
-        };
-        if intake.phase != Phase::Open || self.dated_open(today) {
-            return intake;
+        }
+    }
+
+    /// Whether the rest of the row speaks against an open `intake` that no
+    /// date supports.
+    fn doubted(&self, intake: &Intake, now: DateTime<Utc>) -> bool {
+        let today = seoul_date(now);
+        if intake.phase != Phase::Open
+            || intake.basis == Some(Basis::ReviewedRound)
+            || self.business
+            || self.dated_open(today)
+        {
+            return false;
         }
         // The same months every year: the dates of the last round are over in
         // the next one and say nothing against it.
@@ -436,21 +458,19 @@ impl Evidence {
             .rounds
             .iter()
             .any(|round| !round.ended() && round.closes_at <= now);
-        if (dated_rounds && intake.rolling)
+        (dated_rounds && intake.rolling)
             || (self.mentioned_over(today) && !in_season)
             || self.title_until.is_some_and(|last| last < today)
-        {
-            return Intake::UNKNOWN;
-        }
-        intake
     }
 
-    /// A date the row states has not come yet: nothing weaker doubts it.
+    /// A period the row states for its intake runs, also one in months:
+    /// nothing weaker doubts it.
     fn dated_open(&self, today: NaiveDate) -> bool {
         (self.end.is_some() && !self.year_end)
             || [self.stated]
                 .iter()
                 .chain(&self.labelled)
+                .chain(&self.mentioned)
                 .chain(&self.said.windows)
                 .any(|window| {
                     matches!(window, StatedWindow::Dated { .. })
@@ -2005,7 +2025,22 @@ mod tests {
             }));
             add(&format!("{:?}", Evidence::of(&row).at(at(TODAY))));
         }
-        assert_eq!((RULES_VERSION, print), ("intake-9", 18290518488496956692));
+        let stated = "사업기간 : 2026. 1. ~ 11.\n신청기간 : 2027년 1월 ~ 2월";
+        for text in [stated, "접수기간 : 2026년 3월 ~ 4월"] {
+            let doubted = Evidence::of(&row(json!({
+                "source_type": "gov_benefits",
+                "raw_payload": {"신청기한": "상시신청", "지원내용": text},
+            })));
+            let copy = Evidence::of(&row(json!({
+                "application_start_at": "2026-02-28T15:00:00Z",
+                "application_end_at": "2026-04-30T14:59:59Z",
+            })));
+            let evidence = doubted.with_copies(vec![copy]);
+            for now in [TODAY, "2027-01-20T03:00:00Z"] {
+                add(&format!("{:?}", evidence.at(at(now))));
+            }
+        }
+        assert_eq!((RULES_VERSION, print), ("intake-10", 14103423287651347568));
     }
 
     #[test]
@@ -2104,6 +2139,45 @@ mod tests {
         }));
         assert_eq!(phase(&p, BEFORE), Phase::Upcoming);
         assert_eq!(phase(&p, NEW_YEAR), Phase::Open);
+    }
+
+    /// The next intake is stated in months, last year's programme is over.
+    #[test]
+    fn a_stated_intake_that_runs_is_not_doubted() {
+        let p = row(json!({
+            "source_type": "gov_benefits", "title": "2026년 창업 지원",
+            "raw_payload": {
+                "신청기한": "상시신청",
+                "지원내용": "사업기간 : 2026. 1. ~ 12.\n신청기간 : 2027년 1월 ~ 2월",
+            },
+        }));
+        assert_eq!(phase(&p, "2027-01-20T03:00:00Z"), Phase::Open);
+        assert_eq!(phase(&p, "2027-03-02T03:00:00Z"), Phase::Unknown);
+    }
+
+    /// A copy closes a row that says nothing, not one that says it is open
+    /// and is doubted for its programme's own period or title.
+    #[test]
+    fn a_copy_does_not_close_a_doubted_open_row() {
+        let copy = Evidence::of(&row(json!({
+            "application_start_at": "2026-02-28T15:00:00Z", "application_end_at": "2026-04-30T14:59:59Z",
+        })));
+        let with_copy = |fields: Value| Evidence::of(&row(fields)).with_copies(vec![copy.clone()]);
+        for raw in [
+            json!({"신청기한": "상시신청", "지원내용": "사업기간 : 2026. 1. ~ 11."}),
+            json!({"신청기한": "상시신청", "지원내용": "접수기간 : 2026년 3월 ~ 4월"}),
+        ] {
+            let p = with_copy(json!({"source_type": "gov_benefits", "raw_payload": raw}));
+            assert_eq!(p.at(at(TODAY)).phase, Phase::Unknown);
+        }
+        // As before: nothing said, or no more than the source's mark.
+        for fields in [
+            json!({}),
+            json!({"program_status": "always_open"}),
+            json!({"program_status": "always_open", "title": "2025년 사업"}),
+        ] {
+            assert_eq!(with_copy(fields).at(at(TODAY)).phase, Phase::Closed);
+        }
     }
 
     #[test]
