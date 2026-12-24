@@ -116,7 +116,7 @@ deploy.sh가 `CHANGE_ME` 플레이스홀더를 감지하면 자동으로 secrets
 cd /opt/mazimi
 chmod +x scripts/deploy.sh scripts/backup.sh
 
-./scripts/deploy.sh
+sudo ./scripts/deploy.sh   # root가 아니면 서버 타이머를 설치하지 못한다
 ```
 
 스크립트가 자동으로 수행하는 작업:
@@ -287,7 +287,7 @@ SKIP_PRE_RESTORE_BACKUP=true ./scripts/restore.sh backups/<적어 둔 파일>
    API와 worker는 장시간 실행되는 SQLx 서비스이므로 prepared statement를
    지원하지 않는 transaction pooler(`6543`)를 사용하지 않는다.
 
-4. `./scripts/deploy.sh` 실행. 스크립트는 로컬 PostgreSQL을 시작하지 않고
+4. `sudo ./scripts/deploy.sh` 실행. 스크립트는 로컬 PostgreSQL을 시작하지 않고
    `api-migrate`로 `infra/migrations`를 순서대로 적용한 뒤 API/worker를 기동한다.
 
 5. Supabase SQL Editor/Table Editor에서 운영 스키마를 직접 수정하지 않는다.
@@ -300,7 +300,7 @@ SKIP_PRE_RESTORE_BACKUP=true ./scripts/restore.sh backups/<적어 둔 파일>
 ```bash
 cd /opt/mazimi
 git pull origin main
-make deploy
+sudo make deploy
 ```
 
 `make deploy`는 `./scripts/deploy.sh`를 호출하여 이미지 재빌드 + 롤링 재시작을 수행한다.
@@ -313,8 +313,14 @@ make deploy
 이전 커밋의 `api-migrate`가 "previously applied but is missing in the resolved migrations"로 멈춘다.
 데이터베이스는 그대로 두고 이전 이미지로 컨테이너만 바꾼다.
 
-`deploy.sh`는 빌드 전에 실행 중인 api, worker, web 이미지에 `rollback-<UTC 시각>` 태그를 붙인다.
-새 버전이 켜지지 않거나 정상이 되지 않으면 그 이미지를 스스로 되돌리고 실패로 끝난다. 이미지만
+`deploy.sh`는 빌드 전에 api, worker, web마다 되돌릴 이미지를 정해 `rollback-<UTC 시각>` 태그를 붙인다.
+정상으로 도는 이미지를 쓰고, 정상이 아니면 마지막으로 배포에 성공한 이미지(`last-good`)를 쓴다.
+api나 web에 되돌릴 이미지가 없으면 빌드 전에 멈춘다. 그래도 배포해야 하면
+`sudo DEPLOY_WITHOUT_ROLLBACK=true ./scripts/deploy.sh`를 쓴다. Caddyfile이 잘못돼도 빌드 전에 멈춘다.
+
+새 이미지는 마이그레이션이 끝날 때까지 `candidate` 태그로만 있다. 그전에 실패하거나 중단하면 돌던 버전은
+그대로다. 그 뒤 새 버전이나 Caddy가 정상이 되지 않거나, Ctrl+C를 누르거나, 접속이 끊기면 이전 이미지를
+스스로 되돌리고 실패로 끝난다. 접속이 끊긴 뒤의 기록은 `backups/deploy-rollback.log`에 남는다. 이미지만
 되돌리고, 체크아웃한 코드, `compose.yml`, Caddyfile, 데이터베이스는 새 버전 그대로다.
 
 배포가 성공한 뒤에 되돌려야 하면 직접 한다.
@@ -327,10 +333,15 @@ docker image ls mazimi-api                # rollback- 태그를 고른다
 OLD=rollback-<UTC 시각>
 for s in api worker web; do
   docker tag "mazimi-$s:$OLD" "mazimi-$s:latest"
+  docker tag "mazimi-$s:$OLD" "mazimi-$s:last-good"
 done
 git checkout <이전 커밋>
 $C up -d --no-build --no-deps api worker web
 ```
+
+`ops-notify`가 없는 worker 이미지(이 프로그램이 처음 들어간 배포보다 앞선 버전)로 되돌리면 서버 알림의
+메일과 운영 이벤트가 나가지 않는다. `OPS_ALERT_WEBHOOK_URL`이 있으면 웹훅만, `OPS_HOST_HEARTBEAT_URL`이
+있으면 외부 감시만 남는다. 다시 새 버전을 배포할 때까지 `/api/ready`와 `docker compose ps`를 직접 본다.
 
 `_sqlx_migrations`의 행을 지우거나 추가된 컬럼을 지우지 않는다. 정규화 버전을 올린 배포를 되돌릴 때는
 이전 worker가 더 높은 버전의 행을 다시 정규화하지 않으므로, 해당 소스의 `source_snapshots.normalizer_version`을

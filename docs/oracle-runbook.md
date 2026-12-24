@@ -80,7 +80,7 @@ PRE_DEPLOY_BACKUP=true
 ```bash
 cd /opt/mazimi
 chmod +x scripts/*.sh
-./scripts/deploy.sh
+sudo ./scripts/deploy.sh
 docker compose ps
 curl -fsS "https://${DOMAIN}/api/health"
 ```
@@ -121,12 +121,20 @@ docker compose run --rm --no-deps worker enrich-benefit-candidates
 OPS_ALERT_WEBHOOK_URL=https://hooks.slack.com/...
 OPS_ALERT_WEBHOOK_FORMAT=slack
 OPS_ALERT_MIN_SEVERITY=warning
-OPS_ALERT_DASHBOARD_URL=https://mazimi.kr/admin/operations
+OPS_ALERT_DASHBOARD_URL=https://${DOMAIN}/admin/operations
 ```
 
-메일은 `OPS_ALERT_EMAIL_TO`, `SMTP_USERNAME`, `SMTP_PASSWORD`(앱 비밀번호)를 넣는다. 설정한 뒤
-worker를 다시 만들고 `sudo ./scripts/ops-notify.sh test`로 시험 메시지를 보낸다. 채널마다 성공과
-실패를 알려 주고, 채널이 하나도 없으면 실패로 끝난다.
+메일은 `OPS_ALERT_EMAIL_TO`, `SMTP_USERNAME`, `SMTP_PASSWORD`(앱 비밀번호)를 넣는다. 아래 표의
+외부 감시 주소까지 **모두 넣은 뒤** worker를 한 번 다시 만들고 시험 메시지를 보낸다. worker는
+시작할 때의 설정만 쓴다.
+
+```bash
+cd /opt/mazimi
+sudo docker compose --env-file .env.production -f compose.yml up -d --no-build --no-deps worker
+sudo ./scripts/ops-notify.sh test
+```
+
+시험은 채널마다 성공과 실패를 알려 주고, 채널이 하나도 없으면 실패로 끝난다.
 
 ### 서버가 멈춘 것을 아는 방법
 
@@ -153,7 +161,7 @@ worker를 다시 만들고 `sudo ./scripts/ops-notify.sh test`로 시험 메시�
 VM 내부 백업만으로는 VM 손실을 복구할 수 없다. `OFFSITE_BACKUP_TARGET`을 정하면 `backup.sh`가 DB
 백업과 `.env.production`을 age 공개키로 암호화해 서버 밖에 둔다. 체크섬 파일은 암호화하지 않는다.
 복사가 켜져 있는데 실패하면 스크립트가 3으로 끝나고 알림이 간다. 서버 안의 백업은 그대로 남고,
-배포는 경고만 하고 계속한다. 마지막 성공 시각은 매일 요약에 나오고, 30시간 넘게 성공이 없으면
+배포는 경고만 하고 계속한다. 업로드는 모두 합쳐 10분까지 기다린다. 마지막 성공 시각은 매일 요약에 나오고, 30시간 넘게 성공이 없으면
 운영 이벤트가 열린다.
 
 개인정보처리방침은 백업 장소로 오라클 오사카 리전만, 보관 기간으로 최대 8일을 적고 있다. 다른
@@ -163,26 +171,34 @@ VM 내부 백업만으로는 VM 손실을 복구할 수 없다. `OFFSITE_BACKUP_
    두 번째 사람에게 맡기고 서버에는 두지 않는다. 이 키가 없으면 서버 밖 백업을 열 수 없다.
 2. 서버에 `sudo apt-get install age`를 실행한다.
 3. Oracle Cloud 오사카 리전의 Object Storage에 비공개 버킷을 만든다.
-   - **7일이 지난 객체를 지우는 수명 주기 규칙을 반드시 만든다.** 서버는 이 저장소의 파일을
-     지울 수 없다. 규칙에는 저장소 서비스에 주는 정책 권한이 필요하다.
+   - **이름이 `wello_`로 시작하고 7일이 지난 객체를 지우는 수명 주기 규칙을 반드시 만든다.** 서버는
+     이 저장소의 파일을 지울 수 없다. 규칙에는 저장소 서비스에 주는 정책 권한이 필요하다.
+   - `settings/`는 이 규칙에 넣지 않는다. `.env.production`의 암호화 사본이 달마다 한 개씩 있고
+     회원 정보는 없다. 서버가 죽은 지 7일이 지나도 새 서버를 만들려면 이것이 필요하다.
    - 버킷에 객체 쓰기만 되는 사전 인증된 요청(PAR)을 만든다. 서버는 예전 백업을 읽거나 지울 수
      없다. PAR의 만료일을 적어 둔다. 그날부터 업로드가 실패한다.
    - 공식 문서: [수명 주기 규칙](https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/usinglifecyclepolicies.htm),
      [사전 인증된 요청](https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/usingpreauthenticatedrequests.htm)
 4. PAR 주소를 `OFFSITE_BACKUP_TARGET`에, 공개키(`age1...`)를 `OFFSITE_BACKUP_AGE_RECIPIENT`에 넣고
    `sudo ./scripts/backup.sh`를 한 번 실행해 0으로 끝나는지 본다.
+5. 저장소와 따로, `.env.production`을 같은 공개키로 암호화한 파일을 비밀번호 관리자에 넣는다. 지금 한 번,
+   그리고 설정을 바꿀 때마다 한다. 아래 명령은 운영자 컴퓨터에서 돌린다.
+   `ssh <서버> 'sudo cat /opt/mazimi/.env.production' | age -r age1... -o mazimi-settings.age`
+
+**서버가 죽으면 7일 안에 마지막 `wello_` 백업을 내려받는다.** 그 뒤에는 규칙이 마지막 백업까지 지운다.
+받은 회원 정보도 복구가 끝나면 지운다. 방침의 8일 약속은 이 사본에도 적용된다.
 
 되살릴 때는 `.age` 파일과 `.sha256` 파일을 받아 비밀키가 있는 곳에서 푼다.
 
 ```bash
 age -d -i mazimi-backup.key -o wello_YYYYMMDD_HHMMSS.sql.gz wello_YYYYMMDD_HHMMSS.sql.gz.age
-age -d -i mazimi-backup.key -o .env.production settings_YYYYMMDD_HHMMSS.env.age
+age -d -i mazimi-backup.key -o .env.production settings_YYYYMM.env.age
 ```
 
 ### 사고 때 복구
 
 실제 사고로 데이터를 되돌려야 할 때만 다음 명령을 쓴다. **`.env.production`에 적힌 운영 DB를
-백업 내용으로 덮어쓴다.**
+백업 내용으로 덮어쓴다.** 스크립트가 덮어쓸 DB의 주소와 이름을 먼저 보여 준다.
 
 ```bash
 make restore BACKUP=backups/wello_YYYYMMDD_HHMMSS.sql.gz
