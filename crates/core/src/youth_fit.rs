@@ -1389,16 +1389,76 @@ pub struct GateProfile {
     pub age: Option<i32>,
     /// The profile's household size; `None` = not answered.
     pub household_size: Option<i32>,
+    /// How many children the user has; `None` = not answered.
+    pub children_count: Option<i32>,
+}
+
+/// What a row itself says about ages, for the verdicts an age decides.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RowAges {
+    min: Option<i32>,
+    max: Option<i32>,
+    /// The title names the middle-aged ("중장년", "신중년").
+    middle_aged: bool,
+    /// The title names a birth, not a child who is there.
+    birth: bool,
+}
+
+impl RowAges {
+    pub fn new(min: Option<i32>, max: Option<i32>, title: &str) -> Self {
+        const BIRTH: [&str; 7] = ["출산", "출생", "임신", "임산부", "산모", "난임", "신생아"];
+        let title = squash(title);
+        Self {
+            min,
+            max,
+            middle_aged: contains_any(&title, &["중장년", "신중년", "장년층"]),
+            birth: contains_any(&title, &BIRTH),
+        }
+    }
+
+    /// Whether "no children" says that a row for children only is not theirs:
+    /// not of a birth, which may be on the way.
+    pub fn needs_a_child(self) -> bool {
+        !self.birth
+    }
+
+    /// The age from which a row for older people may be the user's: the one
+    /// it states, else where the group it names begins.
+    fn elder_from(self) -> i32 {
+        self.min
+            .filter(|min| i64::from(*min) >= MIDDLE_AGE)
+            .unwrap_or(if self.middle_aged {
+                MIDDLE_AGE as i32
+            } else {
+                SENIOR_AGE as i32
+            })
+    }
+
+    /// Whether the row states up to which age it is for, and `age` is in it.
+    fn is_the_child(self, age: i32) -> bool {
+        self.min.is_none_or(|min| age >= min) && self.max.is_some_and(|max| age <= max)
+    }
 }
 
 impl GateProfile {
-    /// Profiles record no children: age [`PARENT_AGE`]+ or a household of
-    /// [`PARENT_HOUSEHOLD`]+ stands in for "may be a parent".
+    /// Without an answer about children, age [`PARENT_AGE`]+ or a household
+    /// of [`PARENT_HOUSEHOLD`]+ stands in for "may be a parent".
     pub fn likely_parent(&self) -> bool {
         self.age.is_some_and(|age| age >= PARENT_AGE)
             || self
                 .household_size
                 .is_some_and(|size| size >= PARENT_HOUSEHOLD)
+    }
+
+    /// Whether a row for children only can be this user's: for a child they
+    /// have (or may have); without one, as the child it is for.
+    fn child_row(&self, ages: RowAges) -> bool {
+        match self.children_count {
+            None => self.likely_parent(),
+            Some(0) if ages.needs_a_child() => self.age.is_some_and(|age| ages.is_the_child(age)),
+            Some(0) => self.likely_parent(),
+            Some(_) => true,
+        }
     }
 }
 
@@ -1410,13 +1470,14 @@ pub const PARENT_HOUSEHOLD: i32 = 3;
 /// Whether a recommendation list leaves out a row with this stored verdict.
 /// A 소상공인-only row stays for a self-employed user, a disability or
 /// veteran row unless the user answered that flag "no", a child-only row for a
-/// user aged [`PARENT_AGE`] or more (young parents apply for their
-/// children), and a row whose target the user asked for (`requested`, see
+/// parent or a child of its age ([`GateProfile::child_row`]), a row for older
+/// people from the age it states ([`RowAges::elder_from`]), and a row whose target the user asked for (`requested`, see
 /// [`requested_targets`]) stays.
 pub fn recommendation_exclusion(
     verdict: Verdict,
     target: Option<Target>,
     profile: GateProfile,
+    ages: RowAges,
     requested: &[Target],
 ) -> Option<Exclusion> {
     if target.is_some_and(|t| requested.contains(&t)) {
@@ -1428,9 +1489,10 @@ pub fn recommendation_exclusion(
         Verdict::BusinessOnly => Some(Exclusion::NotIndividual),
         Verdict::OffTarget => match target {
             Some(Target::Organisation | Target::Business) => Some(Exclusion::NotIndividual),
+            Some(Target::Elder) if profile.age.is_some_and(|age| age >= ages.elder_from()) => None,
             _ => Some(Exclusion::TargetGroup),
         },
-        Verdict::ChildOnly if profile.likely_parent() => None,
+        Verdict::ChildOnly if profile.child_row(ages) => None,
         Verdict::ChildOnly => Some(Exclusion::TargetGroup),
         // An unanswered flag is unknown and never hides its tier.
         Verdict::DisabilityOnly if profile.has_disability != Some(false) => None,
@@ -1512,15 +1574,9 @@ pub fn requested_targets(question: &str) -> Vec<Target> {
         .collect()
 }
 
-/// Whether the catalogue leaves a row with this stored verdict out of the
-/// lists `viewer` browses. Off-target rows are never exempt, whatever their
-/// target.
-pub fn demoted(verdict: Verdict, viewer: GateProfile) -> bool {
-    verdict == Verdict::OffTarget || recommendation_exclusion(verdict, None, viewer, &[]).is_some()
-}
-
-/// SQL predicate: the programme `id_expr` has a stored verdict [`demoted`]
-/// for this viewer: the same exemptions as the recommendation gate
+/// SQL predicate: the programme `id_expr` has a stored verdict that demotes it
+/// for this viewer, whatever ages the row states (the API decides those per
+/// row): the same exemptions as the recommendation gate
 /// ([`recommendation_exclusion`] with no requested target), so a
 /// self-employed viewer keeps business rows, a likely parent child rows, a
 /// viewer who has not answered "no" to the disability or veteran flag those
@@ -1530,7 +1586,7 @@ pub fn demoted(verdict: Verdict, viewer: GateProfile) -> bool {
 pub fn demoted_sql(id_expr: &str, viewer: GateProfile) -> String {
     let shown: Vec<String> = Verdict::ALL
         .into_iter()
-        .filter(|v| !demoted(*v, viewer))
+        .filter(|v| recommendation_exclusion(*v, None, viewer, RowAges::default(), &[]).is_none())
         .map(|v| format!("'{}'", v.as_str()))
         .collect();
     format!(
@@ -1996,6 +2052,81 @@ mod tests {
         assert_eq!(pupils("○ 학생 및 교원", 120), Verdict::Fit);
     }
 
+    /// 73983a6d (기초연금), c404c892 (노인일자리), 4b317a2b (교육급여) and a
+    /// row that names old people without an age.
+    #[test]
+    fn age_and_children_decide_the_rows_for_the_old_and_for_children() {
+        let shown = |verdict, target, min, max, title, age, children_count| {
+            let profile = GateProfile {
+                age,
+                children_count,
+                ..GateProfile::default()
+            };
+            let ages = RowAges::new(min, max, title);
+            recommendation_exclusion(verdict, Some(target), profile, ages, &[]).is_none()
+        };
+        let elder = |min, title, age| {
+            shown(
+                Verdict::OffTarget,
+                Target::Elder,
+                min,
+                None,
+                title,
+                Some(age),
+                None,
+            )
+        };
+        assert!(elder(Some(65), "기초연금", 65) && !elder(Some(65), "기초연금", 64));
+        assert!(elder(Some(60), "노인일자리 및 사회활동 지원", 61));
+        assert!(elder(None, "저소득 노인 건강보험료 지원", 60));
+        assert!(!elder(None, "저소득 노인 건강보험료 지원", 45));
+        assert!(elder(None, "중장년 내일센터", 45) && !elder(None, "중장년 내일센터", 39));
+        assert!(!shown(
+            Verdict::OffTarget,
+            Target::Elder,
+            Some(65),
+            None,
+            "",
+            None,
+            None
+        ));
+        // Still nobody's: a farm, an organisation.
+        for target in [Target::FarmFishery, Target::Organisation] {
+            assert!(!shown(
+                Verdict::OffTarget,
+                target,
+                None,
+                None,
+                "",
+                Some(70),
+                None
+            ));
+        }
+        let child = |min, max, age, children| {
+            shown(
+                Verdict::ChildOnly,
+                Target::Child,
+                min,
+                max,
+                "",
+                Some(age),
+                children,
+            )
+        };
+        assert!(child(None, None, 22, Some(1)) && !child(None, None, 22, None));
+        assert!(child(None, None, 31, None) && !child(None, None, 31, Some(0)));
+        assert!(child(Some(6), Some(19), 16, Some(0)) && !child(Some(6), Some(12), 16, Some(0)));
+        // Nobody said they are the child: not without an answer, nor where
+        // the row states no age.
+        assert!(!child(Some(6), Some(19), 16, None) && !child(None, None, 16, Some(0)));
+        // 98ca2512, 0423f2dc: "no children" does not say none is on the way.
+        for title in ["출산장려금", "산모신생아 건강관리사 지원 확대"] {
+            let (birth, child) = (Verdict::ChildOnly, Target::Child);
+            assert!(shown(birth, child, None, None, title, Some(34), Some(0)));
+            assert!(!shown(birth, child, None, None, title, Some(20), None));
+        }
+    }
+
     #[test]
     fn recommendation_gate_keeps_self_employed_parents_disabled_and_requested() {
         use Exclusion::*;
@@ -2023,7 +2154,7 @@ mod tests {
             age: Some(22),
             ..GateProfile::default()
         };
-        let gate = |v, t, p, r: &[Target]| recommendation_exclusion(v, t, p, r);
+        let gate = |v, t, p, r: &[Target]| recommendation_exclusion(v, t, p, RowAges::default(), r);
         let org = Some(Target::Organisation);
         assert_eq!(gate(Verdict::Fit, None, young, &[]), None);
         assert_eq!(

@@ -112,7 +112,12 @@ pub struct Audience {
     /// The one age band the summary's first sentence names, for a row no
     /// source gives an age for. Read from prose, so it only ranks.
     pub stated_ages: Option<(i32, i32)>,
+    /// The lowest age the source gives.
+    pub min_age: Option<i32>,
 }
+
+/// Up to this age a person is young wherever a source says until when.
+const YOUNG: i32 = 39;
 
 impl Audience {
     /// Whether every reading of the user's age is outside `stated_ages`.
@@ -970,6 +975,7 @@ pub fn classify(t: &AudienceText) -> Audience {
             .summary
             .filter(|_| t.min_age.is_none() && t.max_age.is_none())
             .and_then(|text| stated_ages(first_line(text))),
+        min_age: t.min_age,
     }
 }
 
@@ -1083,12 +1089,11 @@ fn tier_group(tier: crate::youth_fit::Tier) -> Option<Group> {
     use crate::youth_fit::{Target, Verdict};
     let by_target = |target: Option<Target>| match target {
         Some(Target::FarmFishery) => Group::FarmFishery,
-        Some(Target::Elder) => Group::MiddleAged,
         Some(Target::Child) => Group::Child,
         Some(Target::Disability) => Group::Disability,
         Some(Target::Veteran) => Group::Veteran,
         Some(Target::Business) => Group::SelfEmployed,
-        Some(Target::Organisation | Target::Other) | None => Group::Unmodelled,
+        Some(Target::Elder | Target::Organisation | Target::Other) | None => Group::Unmodelled,
     };
     match tier.verdict {
         Verdict::Fit => None,
@@ -1249,8 +1254,14 @@ fn reserved_checks(
         parts.push(audience.open_groups.iter().map(|g| (*g, false)).collect());
     }
     if let Some(group) = tier.and_then(tier_group) {
-        let answered_flag = group_field(group).is_some();
-        parts.push(vec![(group, answered_flag)]);
+        // The age a row for older people states decides it, as the age check;
+        // without one the user's age says only that they may be meant.
+        let by_age = tier.is_some_and(|t| t.target == Some(crate::youth_fit::Target::Elder))
+            && audience.min_age.is_some_and(|min| min > YOUNG);
+        if !by_age {
+            let answered_flag = group_field(group).is_some();
+            parts.push(vec![(group, answered_flag)]);
+        }
     }
     group_checks(&parts, profile)
 }
@@ -1764,16 +1775,24 @@ mod tests {
                 );
             }
         }
-        // 40+ reads the age: a 45-year-old is inside; a 26-year-old stays
-        // unknown, never a stated mismatch (the tier is a hedged reading).
+        // Older people: the age the row states decides it, elsewhere (the age
+        // check). Without one nobody is known to be inside, at 45 or at 70,
+        // and nobody is a stated mismatch (the tier is a hedged reading).
         let elder = tier(Verdict::OffTarget, Some(Target::Elder));
-        let m = membership(&plain, elder, &young);
-        assert!(!m.hides());
-        assert_eq!(m.checks()[0].status, RuleVerdict::Unknown);
-        assert_eq!(
-            membership(&plain, elder, &older).checks()[0].status,
-            RuleVerdict::Pass
-        );
+        let old = AudienceProfile {
+            age: Some(70),
+            ..AudienceProfile::default()
+        };
+        for profile in [&young, &older, &old] {
+            let m = membership(&plain, elder, profile);
+            assert!(!m.hides());
+            assert_eq!(m.checks()[0].status, RuleVerdict::Unknown);
+            let stated = Audience {
+                min_age: Some(65),
+                ..plain.clone()
+            };
+            assert!(membership(&stated, elder, profile).checks().is_empty());
+        }
         // A self-employed user is inside a business-only row.
         let own = AudienceProfile {
             self_employed: true,

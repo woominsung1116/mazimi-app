@@ -1885,7 +1885,7 @@ mod tests {
                 year - 24,
             ),
             ("생활 지원", "off_target", Some("elder"), year - 24),
-            // An elder the card's own audience check passes.
+            // Old enough: listed, and still to check, as the row states no age.
             ("어르신 생활 지원", "off_target", Some("elder"), year - 62),
             ("직업병 환자 지원", "off_target", Some("other"), year - 24),
             ("생활 지원", "off_target", None, year - 24),
@@ -1911,11 +1911,14 @@ mod tests {
                 ReviewContext::none(now),
             );
             let case = format!("{title} {verdict} {target:?} {birth_year}");
-            assert_eq!(
-                Listing::of(&listed),
-                Listing::Hidden(ExclusionReason::TargetGroup),
-                "{case}: the list hides it"
-            );
+            let want = if birth_year == year - 62 {
+                Listing::Open {
+                    audience_open: true,
+                }
+            } else {
+                Listing::Hidden(ExclusionReason::TargetGroup)
+            };
+            assert_eq!(Listing::of(&listed), want, "{case}");
             let tier = mazimi_core::youth_fit::Tier::parse(verdict, target);
             let mut card =
                 assess_with_overrides(&p, None, Some(&profile), None, hard.as_ref(), &[], tier);

@@ -150,7 +150,7 @@ async fn insert(pool: &sqlx::PgPool, tag: &str, brand: Uuid, row: Row<'_>) -> Uu
     sqlx::query("INSERT INTO program_youth_fit(program_id,verdict,target,rule,classifier_version,input_hash,reviewed_verdict,reviewed_target,reviewed_by,reviewed_at) VALUES($1,$2,NULLIF($3,''),'S2','youth_fit_v1',repeat('a',64),$2,NULLIF($3,''),'test',now())")
         .bind(id)
         .bind(row.verdict)
-        .bind(match row.verdict { "disability_only" => "disability", "veteran_only" => "veteran", "child_only" => "child", _ => "" })
+        .bind(match row.verdict { "disability_only" => "disability", "veteran_only" => "veteran", "child_only" => "child", "off_target" => "elder", _ => "" })
         .execute(pool)
         .await
         .unwrap();
@@ -460,6 +460,91 @@ async fn an_answer_takes_the_rows_of_other_groups_out_of_every_list_and_count() 
         .unwrap();
     assert_eq!(first_reserved, 3, "{guest:?}");
 
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+/// 기초연금 (65 and over), a row for old people without an age, one for
+/// children: the person's age and their answer about children decide.
+#[tokio::test]
+async fn rows_for_the_old_and_for_children_follow_the_persons_age() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("ages{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    for (title, target, min, verdict) in [
+        ("기초연금", "만 65세 이상", Some(65), "off_target"),
+        (
+            "저소득 노인 건강보험료 지원",
+            "관내 노인",
+            None,
+            "off_target",
+        ),
+        ("아동수당", "8세 미만의 아동", None, "child_only"),
+    ] {
+        let row = Row {
+            title,
+            target,
+            ages: (min, None),
+            verdict,
+        };
+        rows.push(insert(&pool, &tag, brand, row).await);
+    }
+    let (pension, elder, child) = (rows[0], rows[1], rows[2]);
+    let (user, token, _) = create_test_user(&base).await;
+    for (age, children, want) in [
+        (16, None, vec![]),
+        (16, Some(0), vec![]),
+        (22, None, vec![]),
+        (22, Some(1), vec![child]),
+        (45, None, vec![child]),
+        (45, Some(0), vec![]),
+        (62, Some(0), vec![elder]),
+        (70, Some(0), vec![pension, elder]),
+    ] {
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, children_count = $3 WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - age)
+        .bind(children)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let body: Value = Client::new()
+            .get(format!("{base}/api/v1/programs?brand_id={brand}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let listed: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(listed, want, "age {age}, children {children:?}: {body}");
+        assert_eq!(body["total"], want.len());
+    }
     sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
         .bind(&tag)
         .execute(&pool)

@@ -1002,6 +1002,14 @@ impl RowFacts<'_> {
         self.youth_fit
             .and_then(|verdict| youth_fit::Tier::parse(verdict, self.youth_fit_target))
     }
+
+    fn ages(&self) -> youth_fit::RowAges {
+        youth_fit::RowAges::new(
+            self.audience.min_age,
+            self.audience.max_age,
+            self.audience.title,
+        )
+    }
 }
 
 /// The gates between the structural gate and the rule, in the list's
@@ -1049,7 +1057,7 @@ fn youth_fit_gate(
     };
     let target = facts.youth_fit_target.and_then(youth_fit::Target::parse);
     let gate = youth_fit_gate_profile(input, profile);
-    match youth_fit::recommendation_exclusion(verdict, target, gate, requested) {
+    match youth_fit::recommendation_exclusion(verdict, target, gate, facts.ages(), requested) {
         None => Ok(()),
         Some(youth_fit::Exclusion::NotIndividual) => Err(ExclusionReason::NotIndividual),
         Some(youth_fit::Exclusion::TargetGroup) => Err(ExclusionReason::TargetGroup),
@@ -1213,6 +1221,7 @@ pub(crate) fn youth_fit_gate_profile(
         veteran_family: input.veteran_family,
         age: profile.age,
         household_size: input.household_size,
+        children_count: input.children_count,
     }
 }
 
@@ -2175,11 +2184,13 @@ pub(super) fn outside_group(
 }
 
 /// Whether the stored verdict keeps a row out of the lists to browse
-/// ([`youth_fit::demoted`]).
+/// ([`youth_fit::recommendation_exclusion`]).
 pub(super) fn demoted(row: &CatalogueRow, gate: youth_fit::GateProfile) -> bool {
-    row.facts(None)
-        .youth_fit_verdict()
-        .is_some_and(|verdict| youth_fit::demoted(verdict, gate))
+    let facts = row.facts(None);
+    facts.tier().is_some_and(|tier| {
+        youth_fit::recommendation_exclusion(tier.verdict, tier.target, gate, facts.ages(), &[])
+            .is_some()
+    })
 }
 
 /// The conditions of one row, one entry per condition: each structural

@@ -127,6 +127,25 @@ impl Standing {
             .collect()
     }
 
+    /// The rows with a stored verdict against them that the list keeps for
+    /// this viewer: by what the row itself states, which the SQL predicate
+    /// over the verdicts ([`youth_fit::demoted_sql`]) does not read.
+    pub(crate) fn kept(&self) -> Vec<Uuid> {
+        let Some((snapshot, places)) = &self.rows else {
+            return Vec::new();
+        };
+        snapshot
+            .rows
+            .iter()
+            .zip(places.iter())
+            .filter(|(cached, place)| {
+                let verdict = cached.row.facts(None).tier().map(|tier| tier.verdict);
+                !place.hidden() && verdict.is_some_and(youth_fit::Verdict::demoted)
+            })
+            .map(|(cached, _)| cached.row.program.id)
+            .collect()
+    }
+
     /// The rows a list to browse leaves out.
     pub(crate) fn hidden(&self) -> Vec<Uuid> {
         self.rows(Place::hidden)
@@ -217,6 +236,7 @@ fn gate_profile(profile: &UserProfile) -> youth_fit::GateProfile {
             .birth_year
             .map(|year| mazimi_core::seoul_year(chrono::Utc::now()) - year),
         household_size: profile.household_size,
+        children_count: profile.children_count,
     }
 }
 

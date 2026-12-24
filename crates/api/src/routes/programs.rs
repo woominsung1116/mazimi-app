@@ -854,10 +854,10 @@ pub(crate) fn list_filter(
     // only for a viewer who answered that flag "no" (no client asks it, so
     // in practice nobody): the default list keeps those rows, after the fit
     // ones (review R-M5).
-    let demoted = youth_fit::demoted_sql("programs.id", gate);
+    let mut demoted = youth_fit::demoted_sql("programs.id", gate);
     // The rows the same viewer would lose by answering "no" to the flags
     // they left open: the tiers shown only because a flag is unanswered.
-    let open_tier = youth_fit::demoted_sql(
+    let mut open_tier = youth_fit::demoted_sql(
         "programs.id",
         youth_fit::GateProfile {
             has_disability: gate.has_disability.or(Some(false)),
@@ -1062,6 +1062,9 @@ pub(crate) fn list_filter(
         // The gate of every list to browse ([`crate::services::standing`]);
         // the stored verdict again for a row newer than the snapshot.
         let hidden = bind(Bind::Uuids(standing.hidden()));
+        let kept = bind(Bind::Uuids(standing.kept()));
+        demoted = format!("({demoted} AND NOT (programs.id = ANY(${kept})))");
+        open_tier = format!("({open_tier} AND NOT (programs.id = ANY(${kept})))");
         conditions.push(format!(
             "NOT {demoted} AND NOT (programs.id = ANY(${hidden}))"
         ));
@@ -1081,7 +1084,8 @@ pub(crate) fn list_filter(
     let order = match search.zip(order) {
         Some((search, named)) => {
             let outside = of(Place::Outside);
-            let demoted = format!("{demoted} OR {fails}");
+            let kept = among(Bind::Uuids(standing.kept()));
+            let demoted = format!("({demoted} AND NOT (programs.id = ANY(${kept}))) OR {fails}");
             let asked = among(Bind::Texts(vec![plain(&search.whole), plain(&search.text)]));
             ListOrder::Search(search_order(&Ranking {
                 asked,
