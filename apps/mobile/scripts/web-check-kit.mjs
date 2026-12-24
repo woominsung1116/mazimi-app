@@ -15,14 +15,14 @@ const { chromium } = require('../../../tools/design/node_modules/playwright');
 
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.woff2': 'font/woff2' };
 
-/** Serves EXPORT_DIR on 127.0.0.1; a route without an extension gets its .html page. */
+/** Serves EXPORT_DIR on 127.0.0.1 as infra/caddy/Caddyfile does: a route without an extension gets its .html page, one with an id the entry page. */
 export async function serveExport(dir) {
   const root = resolve(dir);
   const server = http.createServer(async (req, res) => {
     try {
       let file = resolve(root, '.' + decodeURIComponent(new URL(req.url, 'http://localhost').pathname));
       if (file !== root && !file.startsWith(root + sep)) { res.writeHead(403).end(); return; }
-      if (file === root) file = join(file, 'index.html');
+      if (file === root || /^\/(programs|application)\/[^/]+$/.test(new URL(req.url, 'http://localhost').pathname)) file = join(root, 'index.html');
       else if (!(await stat(file).catch(() => null))?.isFile()) file += '.html';
       res.setHeader('Content-Type', MIME[extname(file)] ?? 'application/octet-stream');
       res.end(await readFile(file));

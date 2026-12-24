@@ -211,7 +211,8 @@ async fn admin_create_and_update_store_the_chip() {
         .put(format!("{base}/api/v1/admin/programs/{id}"))
         .bearer_auth(&admin)
         .json(
-            &json!({"title": "토익 응시료 할인 (관리자 테스트)", "benefit_category": "education"}),
+            &json!({"title": "토익 응시료 할인 (관리자 테스트)", "benefit_category": "education",
+                "base": {"title": "Figma 학생 무료 (관리자 테스트)", "benefit_category": "software"}}),
         )
         .send()
         .await

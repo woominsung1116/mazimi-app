@@ -816,8 +816,42 @@ export interface AdminProgram {
   deadline_at: string | null;
   benefit_valid_until?: string | null;
   is_active: boolean;
+  /** When and why the programme was hidden: 'manual' is an operator's decision. */
+  retired_at: string | null;
+  retirement_reason: string | null;
+  corrections: ProgramCorrection[];
+  /** The last 50, newest first. */
+  changes: ProgramChange[];
   created_at: string;
   updated_at: string;
+}
+
+/** A value an operator corrected. It stays until an operator lifts it or the source says the same. */
+export interface ProgramCorrection {
+  field: string;
+  value: unknown;
+  /** What the source said when it was corrected. */
+  source_value: unknown;
+  /** What the source says since `source_changed_at`; that date is null while nothing changed. */
+  source_now: unknown;
+  source_changed_at: string | null;
+  /** The source's other values no longer fit it: the source's value applies until an operator decides. */
+  set_aside: boolean;
+  corrected_by: string | null;
+  corrected_at: string;
+  note: string | null;
+}
+
+export interface ProgramChange {
+  id: number;
+  changed_at: string;
+  /** null: the source, not a person. */
+  changed_by: string | null;
+  action: string;
+  field: string | null;
+  old_value: unknown;
+  new_value: unknown;
+  note: string | null;
 }
 
 export interface AdminStats {
@@ -1126,24 +1160,10 @@ export interface CreateProgramInput {
   is_active?: boolean;
 }
 
-export interface UpdateProgramInput {
-  program_type?: string;
-  title?: string;
-  summary?: string;
-  provider_name?: string;
-  official_url?: string;
-  benefit_amount_monthly?: number;
-  benefit_amount_semester?: number;
-  benefit_amount_once?: number;
-  min_age?: number;
-  max_age?: number;
-  regions?: string[];
-  deadline_at?: string;
-  benefit_valid_until?: string;
-  application_start_at?: string;
-  application_end_at?: string;
-  is_active?: boolean;
-}
+/** The changed fields only; null empties one. `base` holds the values those fields had on screen. */
+export type UpdateProgramInput = {
+  [field in keyof Omit<CreateProgramInput, "is_active">]?: CreateProgramInput[field] | null;
+} & { base: Record<string, unknown>; note?: string };
 
 /** Admin read-only view of AI agent runs: metadata only, no goals, messages or user ids. */
 export interface AssistantRunAudit {
@@ -1263,10 +1283,17 @@ export const adminApi = {
       body: JSON.stringify(input),
     }),
 
-  togglePublish: (id: string) =>
-    authRequest<{ id: string; is_active: boolean }>(
-      `/api/v1/admin/programs/${id}/publish`,
-      { method: "POST" }
+  /** `seenRetiredAt`: when the programme was hidden, as this screen shows it. */
+  setPublished: (id: string, isActive: boolean, seenRetiredAt: string | null) =>
+    authRequest<AdminProgram>(`/api/v1/admin/programs/${id}/publish`, {
+      method: "POST",
+      body: JSON.stringify({ is_active: isActive, seen_retired_at: seenRetiredAt }),
+    }),
+
+  settleCorrection: (id: string, field: string, action: "keep" | "use_source", sourceValue: unknown) =>
+    authRequest<AdminProgram>(
+      `/api/v1/admin/programs/${id}/corrections/${encodeURIComponent(field)}`,
+      { method: "POST", body: JSON.stringify({ action, source_value: sourceValue }) }
     ),
 
   reviewQueue: (status: ReviewQueueStatus | "all", page: number, signal: AbortSignal) =>

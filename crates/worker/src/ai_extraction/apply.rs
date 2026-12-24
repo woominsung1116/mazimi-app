@@ -676,6 +676,30 @@ pub async fn apply(
             }
         }
         let plan = plan_fact(&value, &state);
+        if auto.is_some() {
+            // "No value" is a correction too, so an empty column is not
+            // always a gap to fill.
+            let fields: Vec<&str> = plan
+                .changes
+                .iter()
+                .filter_map(|c| c.target.strip_prefix("programs."))
+                .collect();
+            let corrected: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM program_ai_field_overrides
+                                WHERE program_id = $1 AND field = ANY($2) AND origin <> 'ai')",
+            )
+            .bind(program_id)
+            .bind(&fields)
+            .fetch_one(&mut *conn)
+            .await?;
+            if corrected {
+                return Err(conflict(
+                    "human_decision_exists",
+                    "운영자가 직접 고친 항목입니다.",
+                    json!({"candidate_id": row.id}),
+                ));
+            }
+        }
         if !plan.blockers.is_empty() {
             return Err(conflict(
                 "manual_edit_required",
@@ -955,21 +979,45 @@ async fn write_override(
     // payload). A pin made against an older payload no longer applies at
     // all, so it is replaced; kept, the next sync would reset the value it
     // just filled while the candidate stays `approved`.
+    // A reviewer's approval replaces an operator's correction, unless it
+    // says the same: the correction outlives a change of the notice.
     let on_conflict = if replace {
         "DO UPDATE SET
+             origin = 'ai', operator_value = NULL, source_value = NULL, source_now = NULL,
+             source_changed_at = NULL, note = NULL,
              int_value = EXCLUDED.int_value, timestamp_value = EXCLUDED.timestamp_value,
              raw_payload_md5 = EXCLUDED.raw_payload_md5, candidate_id = EXCLUDED.candidate_id,
-             approved_by = EXCLUDED.approved_by, approved_at = now()"
+             approved_by = EXCLUDED.approved_by, approved_at = now()
+         WHERE program_ai_field_overrides.origin <> 'operator'
+            OR (program_ai_field_overrides.int_value, program_ai_field_overrides.timestamp_value)
+               IS DISTINCT FROM (EXCLUDED.int_value, EXCLUDED.timestamp_value)"
     } else {
         "DO UPDATE SET
              int_value = EXCLUDED.int_value, timestamp_value = EXCLUDED.timestamp_value,
              raw_payload_md5 = EXCLUDED.raw_payload_md5, candidate_id = EXCLUDED.candidate_id,
              approved_by = EXCLUDED.approved_by, approved_at = now()
-         WHERE NOT EXISTS (SELECT 1 FROM programs p WHERE p.id = EXCLUDED.program_id
+         WHERE program_ai_field_overrides.origin = 'ai'
+           AND NOT EXISTS (SELECT 1 FROM programs p WHERE p.id = EXCLUDED.program_id
                AND program_ai_field_overrides.raw_payload_md5 IN (
                    md5(ingestion_stable_payload(p.source_type, p.raw_payload)::text),
                    md5(p.raw_payload::text)))"
     };
+    sqlx::query(
+        "INSERT INTO program_admin_changes
+             (program_id, admin_id, action, field, old_value, new_value, note)
+         SELECT program_id, $3, 'edit', field, operator_value,
+                COALESCE(to_jsonb($4::int), to_jsonb($5::timestamptz)), 'AI 추출값 승인'
+           FROM program_ai_field_overrides
+          WHERE program_id = $1 AND field = $2 AND origin <> 'ai'
+            AND (int_value, timestamp_value) IS DISTINCT FROM ($4::int, $5::timestamptz)",
+    )
+    .bind(program_id)
+    .bind(field)
+    .bind(reviewer_id)
+    .bind(int_value)
+    .bind(timestamp_value)
+    .execute(&mut *conn)
+    .await?;
     sqlx::query(&format!(
         "INSERT INTO program_ai_field_overrides (
              program_id, field, int_value, timestamp_value, raw_payload_md5,

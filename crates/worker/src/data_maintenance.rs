@@ -37,6 +37,9 @@ pub async fn run(pool: &PgPool) -> Result<MaintenanceSummary> {
     if advanced > 0 {
         tracing::info!(advanced, "programmes moved to their next application round");
     }
+    review_ended_corrections(pool)
+        .await
+        .context("reviewing ended corrected windows failed")?;
     // Expiry asks the stored intakes, so read the new and changed rows first.
     // A failure is no reason to skip expiry: it keeps what is stored.
     crate::intake::refresh_scheduled(pool).await;
@@ -102,6 +105,7 @@ pub async fn advance_application_rounds<'e, E: sqlx::PgExecutor<'e>>(executor: E
                AND NOT (p.normalized_payload ? 'source_status') \
                AND NOT EXISTS (SELECT 1 FROM program_ai_field_overrides o \
                    WHERE o.program_id = p.id \
+                     AND o.origin <> 'set_aside' \
                      AND o.field IN ('application_start_at', 'application_end_at'))) \
          UPDATE programs p SET application_start_at = n.start_at, application_end_at = n.end_at, \
              program_status = CASE WHEN n.start_at > now() THEN 'upcoming' ELSE 'active' END, \
@@ -111,6 +115,37 @@ pub async fn advance_application_rounds<'e, E: sqlx::PgExecutor<'e>>(executor: E
     .execute(executor)
     .await?
     .rows_affected())
+}
+
+/// A corrected window is not moved to the notice's next round
+/// ([`advance_application_rounds`]): once it has ended, an operator is asked.
+async fn review_ended_corrections<'e, E: sqlx::PgExecutor<'e>>(executor: E) -> Result<()> {
+    sqlx::query(
+        "WITH due AS (
+             SELECT o.program_id, jsonb_object_agg(o.field, o.operator_value)
+                        || jsonb_build_object('application_rounds',
+                               p.normalized_payload->'application_rounds') AS value
+               FROM program_ai_field_overrides o JOIN programs p ON p.id = o.program_id
+              WHERE o.origin = 'operator'
+                AND o.field IN ('application_start_at', 'application_end_at')
+                AND correction_needs_review(p.id, 'corrected_window_ended')
+              GROUP BY o.program_id, p.normalized_payload->'application_rounds'
+         ), settled AS (
+             UPDATE program_data_quality_issues SET status = 'resolved', resolved_at = now()
+              WHERE issue_code = 'corrected_window_ended' AND status <> 'resolved'
+                AND NOT correction_needs_review(program_id, issue_code)
+         )
+         INSERT INTO program_data_quality_issues AS i (program_id, issue_code, original_value)
+         SELECT program_id, 'corrected_window_ended', value FROM due
+         ON CONFLICT (program_id, issue_code) DO UPDATE SET
+             original_value = EXCLUDED.original_value, status = 'open',
+             resolution_note = NULL, resolved_at = NULL, last_detected_at = now()
+          -- An ignored review stays ignored while the same window stands.
+          WHERE i.status = 'resolved' OR i.original_value <> EXCLUDED.original_value",
+    )
+    .execute(executor)
+    .await?;
+    Ok(())
 }
 
 pub async fn monitor_residence_scope(pool: &PgPool) -> Result<()> {
@@ -256,6 +291,89 @@ mod tests {
                 assert!(end < now, "row {i} untouched");
             }
         }
+        tx.rollback().await.unwrap();
+    }
+
+    /// A corrected window is not moved to the notice's next round; its end
+    /// asks an operator, once.
+    #[tokio::test]
+    async fn an_ended_corrected_window_with_a_later_round_opens_a_review() {
+        let database_url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect(&database_url)
+            .await
+            .expect("isolated test database required");
+        let mut tx = pool.begin().await.unwrap();
+        let mut ids = Vec::new();
+        for later in [true, false] {
+            let id: uuid::Uuid = sqlx::query_scalar(
+                "INSERT INTO programs (program_type, source_type, title, program_status, is_active,
+                                       application_end_at, normalized_payload)
+                 VALUES ('welfare', 'gov_benefits', '고친 기간', 'active', true,
+                         now() - interval '1 day', jsonb_build_object('application_rounds',
+                             jsonb_build_array(jsonb_build_object(
+                                 'start', now() - interval '9 days',
+                                 'end', now() - interval '5 days'),
+                             jsonb_build_object('start', now() + interval '20 days',
+                                 'end', now() + interval '40 days') ) - CASE WHEN $1 THEN 9 ELSE 1 END))
+                 RETURNING id",
+            )
+            .bind(later)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO program_ai_field_overrides
+                     (program_id, field, origin, operator_value, source_value)
+                 SELECT id, 'application_end_at', 'operator', to_jsonb(application_end_at),
+                        to_jsonb(now() - interval '5 days') FROM programs WHERE id = $1",
+            )
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        async fn statuses(
+            tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+            ids: &[uuid::Uuid],
+        ) -> Vec<(uuid::Uuid, String)> {
+            sqlx::query_as(
+                "SELECT program_id, status FROM program_data_quality_issues
+                  WHERE issue_code = 'corrected_window_ended' AND program_id = ANY($1)",
+            )
+            .bind(ids)
+            .fetch_all(&mut **tx)
+            .await
+            .unwrap()
+        }
+        advance_application_rounds(&mut *tx).await.unwrap();
+        review_ended_corrections(&mut *tx).await.unwrap();
+        assert_eq!(
+            statuses(&mut tx, &ids).await,
+            [(ids[0], "open".to_string())]
+        );
+        sqlx::query(
+            "UPDATE program_data_quality_issues SET status = 'ignored', resolution_note = '확인'
+              WHERE program_id = $1",
+        )
+        .bind(ids[0])
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        review_ended_corrections(&mut *tx).await.unwrap();
+        assert_eq!(statuses(&mut tx, &ids).await[0].1, "ignored");
+        // The correction lifted, the row moves to its next round by itself.
+        sqlx::query("DELETE FROM program_ai_field_overrides WHERE program_id = ANY($1)")
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(advance_application_rounds(&mut *tx).await.unwrap(), 1);
+        review_ended_corrections(&mut *tx).await.unwrap();
+        assert_eq!(statuses(&mut tx, &ids).await[0].1, "resolved");
         tx.rollback().await.unwrap();
     }
 

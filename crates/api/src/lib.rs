@@ -564,7 +564,11 @@ fn build_app_with_options(
         )
         .route(
             "/api/v1/admin/programs/{id}/publish",
-            post(routes::admin::toggle_publish),
+            post(routes::admin::set_published),
+        )
+        .route(
+            "/api/v1/admin/programs/{id}/corrections/{field}",
+            post(routes::admin::settle_correction),
         )
         .route(
             "/api/v1/admin/programs/{id}/brands",

@@ -77,7 +77,7 @@ auto.rs  agree + pending + 허용 유형 + 스위치·상한 ─▶ apply.rs (Ac
 | `program_ai_extraction_runs` | 실행별 상태와 카운터: `selected, cache_hits, calls, failures, cooldown_skips, breaker_skips, budget_skips, unchanged_skips, rejected_by_guard, invalid_facts, excluded_by_rules, candidates_written, superseded` |
 | `program_ai_extraction_cache` | `(program_id, source_hash, provider, model, prompt_version, schema_version)` 유일. `request_hash`, `source_text`, `rule_coverage`, `status succeeded|failed`, `response_json`, `error`, `failure_count`, `last_failed_at`, `latency_ms`, `source_type/source_id` |
 | `program_ai_extraction_candidates` | 사실 1건 = 1행. `(program_id, source_hash, prompt_version, model, fact_key)` 유일(멱등). `value`, `evidence`, `confidence`, `status pending|flagged|invalid|approved|rejected|superseded`, `validation`, `reviewer_id`, `reviewed_at`, `review_note`, `applied_changes` |
-| `program_ai_field_overrides` | 승인된 나이·기간 값. 수집 upsert가 매번 덮어쓰는 열이라, **같은 raw_payload(md5 일치)인 동안만** 승인 값을 유지한다. 한쪽 경계만 승인해도 쌍(min/max, 시작/끝)의 두 값을 함께 고정해 재정규화 값과 섞여 역전되지 않게 한다. 원문이 바뀌면 정규화 값으로 돌아가고 새 검토를 기다린다. 관리자가 해당 열을 직접 수정하면 같은 트랜잭션에서 override를 지운다 |
+| `program_ai_field_overrides` | 승인된 나이·기간 값. 수집 upsert가 매번 덮어쓰는 열이라, **같은 raw_payload(md5 일치)인 동안만** 승인 값을 유지한다. 한쪽 경계만 승인해도 쌍(min/max, 시작/끝)의 두 값을 함께 고정해 재정규화 값과 섞여 역전되지 않게 한다. 원문이 바뀌면 정규화 값으로 돌아가고 새 검토를 기다린다. 관리자가 직접 고친 값도 이 표에 남는다(`origin = 'operator'`, 모든 편집 열). 이 값은 원문이 바뀌어도 관리자가 풀거나 원문이 같은 값을 말할 때까지 유지된다. 단, 원문의 새 값과 순서가 뒤집히면(시작 > 끝, 최소 > 최대) 원문의 쌍을 쓰고 고친 값은 `origin = 'set_aside'`로 남아 관리자의 결정을 기다린다(`infra/migrations/20261225000010_operator_corrections.sql`) |
 | `program_documents` (+열) | `source`, `evidence`, `ai_candidate_id` |
 
 자동 검증(`20261012000001_ai_extraction_auto_verify.sql`)이 더한 것:
@@ -181,7 +181,7 @@ Ollama는 컨테이너 cpuset을 무시하고 **호스트** 코어 수만큼 스
 
 ## 11. 롤백
 
-`EXTRACTION_AI_ENABLED` 제거 → 워커 재시작. 후보 생성만 멈추고 공개 데이터는 그대로다. 잘못 승인된 사실은 관리자 화면·API로 해당 값을 직접 수정한다(나이·기간 수정 시 override 자동 삭제, 규칙은 새 버전). 잘못 **자동 반영**된 사실은 §14.6 되돌리기 절차를 쓴다. 테이블 제거 절차는 마이그레이션 머리말 참고(자동 실행 금지).
+`EXTRACTION_AI_ENABLED` 제거 → 워커 재시작. 후보 생성만 멈추고 공개 데이터는 그대로다. 잘못 승인된 사실은 관리자 화면·API로 해당 값을 직접 수정한다(고친 값이 승인된 AI 값을 대신한다, 규칙은 새 버전). 잘못 **자동 반영**된 사실은 §14.6 되돌리기 절차를 쓴다. 테이블 제거 절차는 마이그레이션 머리말 참고(자동 실행 금지).
 
 ## 12. 남은 결정
 

@@ -600,6 +600,9 @@ pub async fn review_data_quality_issue(
                             WHERE monitor.program_id = program.id
                               AND monitor.verification_state = 'current'
                         )
+                    WHEN 'corrected_field_changed' THEN correction_needs_review(program.id, issue.issue_code)
+                    WHEN 'corrected_window_ended' THEN correction_needs_review(program.id, issue.issue_code)
+                    WHEN 'corrected_row_merged' THEN correction_needs_review(program.id, issue.issue_code)
                     ELSE true
                 END AS still_invalid,
                 issue.status
