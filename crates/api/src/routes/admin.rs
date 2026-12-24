@@ -1103,11 +1103,25 @@ pub async fn settle_correction(
         merged[field.as_str()] = if keep { value.clone() } else { said.clone() };
         let merged: Program =
             serde_json::from_value(merged).map_err(crate::errors::internal_error)?;
-        validate_age_range(merged.min_age, merged.max_age)?;
-        validate_date_range(
-            merged.application_start_at.as_ref(),
-            merged.application_end_at.as_ref(),
-        )?;
+        validate_age_range(merged.min_age, merged.max_age)
+            .and_then(|()| {
+                validate_date_range(
+                    merged.application_start_at.as_ref(),
+                    merged.application_end_at.as_ref(),
+                )
+            })
+            .map_err(|refusal| match field.as_str() {
+                _ if keep => refusal,
+                // The row may stand on a later round than the source's record.
+                "application_start_at" | "application_end_at" => invalid(
+                    &field,
+                    "원본 값이 지금 신청 기간과 맞지 않아요. 날짜를 직접 고쳐 주세요.",
+                ),
+                _ => invalid(
+                    &field,
+                    "원본 값이 지금 나이 조건과 맞지 않아요. 나이를 직접 고쳐 주세요.",
+                ),
+            })?;
         if field == "title" {
             refuse_redeem_brand_title(&mut tx, id, &merged.title).await?;
         }

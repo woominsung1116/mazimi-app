@@ -274,6 +274,18 @@ mod tests {
                 .execute(&mut *tx).await.unwrap();
             ids.push(id);
         }
+        // A correction set aside is not in force and holds nothing back.
+        sqlx::query(
+            "INSERT INTO program_ai_field_overrides
+                 (program_id, field, origin, operator_value, source_value, source_now)
+             SELECT id, 'application_end_at', 'set_aside', to_jsonb(now()),
+                    to_jsonb(application_end_at), to_jsonb(application_end_at)
+               FROM programs WHERE id = $1",
+        )
+        .bind(ids[0])
+        .execute(&mut *tx)
+        .await
+        .unwrap();
         let advanced = advance_application_rounds(&mut *tx).await.unwrap();
         assert_eq!(advanced, 2);
         for (i, id) in ids.iter().enumerate() {
