@@ -8454,10 +8454,9 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
         .then_some("closed")
         // Held from every list, kept for review.
         .or(crate::gate::is_test_entry(p).then_some("review_required"));
-    let mut scope = crate::regions::government_scope(p);
+    let scope = crate::regions::government_scope(p);
     let mut conditions = crate::eligibility_codes::gov_conditions(p);
-    let mut gate = crate::gate::gov_groups(p, &mut conditions);
-    gate.extend(crate::gate::foundation_town(p, &mut scope));
+    let gate = crate::gate::gov_groups(p, &mut conditions);
     let source_rule_conditions = crate::eligibility_codes::gov_rule_conditions(&conditions);
     let documents = crate::sources::gov_benefits::detail_documents(p);
 

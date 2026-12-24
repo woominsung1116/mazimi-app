@@ -882,7 +882,7 @@ fn named_sidos(text: &str) -> BTreeSet<&'static str> {
 /// school's location, a graduation route). A name several sidos share (서구,
 /// 광주시) needs its sido in the text or in the operator's name, and an
 /// operator of another sido contradicts the text.
-pub(crate) fn stated_place(text: &str, operator: &str) -> Option<(Vec<String>, Vec<String>)> {
+fn stated_place(text: &str, operator: &str) -> Option<(Vec<String>, Vec<String>)> {
     use crate::district_codes::DISTRICTS;
     let patterns = residence_patterns();
     if !patterns.place_verb.is_match(text) || patterns.other_route.is_match(text) {
@@ -963,9 +963,7 @@ pub fn agency_code_region(code: &str) -> Option<Vec<String>> {
 ///
 /// No districts are kept: a town's foundation or sports centre also serves
 /// people from elsewhere, and naming a district would hide the row from
-/// them. [`crate::gate::foundation_town`] adds the district where the record
-/// itself asks for residence there; the others read as "시·군·구 확인 필요"
-/// for users of their sido.
+/// them. Such rows read as "시·군·구 확인 필요" for users of their sido.
 fn local_body_scope(provider: &str, code: &str) -> Scope {
     let by_name = local_body_region(provider);
     let by_code = agency_code_region(code);

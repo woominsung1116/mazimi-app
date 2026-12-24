@@ -395,10 +395,7 @@
       "서비스목적요약": "단양군민에게 소선암자연휴양림 숙박시설 할인(비수기)"
     },
     "expect": {
-      "region_districts": [
-        "43800"
-      ],
-      "check": "district_from_agency"
+      "region_districts": null
     }
   },
   {

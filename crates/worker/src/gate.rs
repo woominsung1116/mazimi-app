@@ -60,7 +60,6 @@ pub const REGION_AGAINST_OPERATOR: &str = "region_against_operator";
 pub const LOCAL_WITH_NATIONWIDE_LIST: &str = "local_with_nationwide_list";
 pub const NATIONWIDE_WITH_GAPS: &str = "nationwide_with_gaps";
 pub const DISTRICT_FROM_DEPARTMENT: &str = "district_from_department";
-pub const DISTRICT_FROM_AGENCY: &str = "district_from_agency";
 pub const CHILDS_AGE: &str = "childs_age";
 pub const AGE_OF_ONE_GROUP: &str = "age_of_one_group";
 pub const AGE_WITHOUT_TEXT: &str = "age_without_text";
@@ -208,30 +207,13 @@ fn names_missing_area(payload: &Value, missing: &[&str]) -> bool {
     .any(|text| text.contains("수도권") || names.iter().any(|name| text.contains(name)))
 }
 
-/// Words of residence in `town`: "강진군에 주소를 둔", "용산구 거주하는",
-/// "주소지가 고양시인".
-fn residence_in(town: &str) -> Regex {
-    Regex::new(&format!(
-        r"{town}(?:에서?)?\s?(?:[0-9]+\s?(?:년|개월)\s?이상\s?)?(?:계속\s?)?(?:거주|주민등록|주소지?를\s?둔)|(?:주소지?|거주지)가\s?{town}(?:인|민)"
-    ))
-    .expect("a town's name is plain text")
-}
-
-// Something beside the residence: a second route, a place of work or study,
-// another place, a preference, a residence that is still to come. It decides
-// nothing by itself: the district is then left to check.
-re!(
-    BESIDE_RESIDENCE,
-    r"및|또는|혹은|거나|우선|누구나|타\s?(?:구|시|군|지역|지자체)|다른|\s외|이외|전국|사업장|사업체|기업|업체|직장|재직|근무|근로|종사|소재|관내|추가|할인|예정|전입|이주|않|아닌|[자민인람생]\s*[,·/]|[(※]"
-);
-
 /// The place of a 복지로 지자체 record without a 시·군·구 field (`sggNm`).
 /// Its department names the town that runs it ("인천광역시 동구 보건소
 /// 건강증진과"), which says nothing about who may use it: a museum, a night
 /// clinic and a programme for families moving in serve people from elsewhere.
 /// So the record is no programme of the whole sido, and its district is left
-/// to check. The town is stored only where the title or the digest says that
-/// its residents are meant.
+/// to check. Residents named in the free text do not store the town either: a
+/// second route beside them has no closed form, and a miss refuses somebody.
 pub fn welfare_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
     // `Some([])`: read as a programme of the whole sido.
     if scope.districts.as_ref().is_none_or(|d| !d.is_empty()) {
@@ -247,83 +229,7 @@ pub fn welfare_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
         return Vec::new();
     }
     scope.districts = None;
-    let text = texts(payload, &["servNm", "servDgst"]).join("\n");
-    if residence_in(town).is_match(&text) && !BESIDE_RESIDENCE.is_match(&text) {
-        let mut named = payload.clone();
-        named["sggNm"] = town.into();
-        // A town the current table does not know (인천 동구, split in 2026)
-        // stays to check.
-        let place = crate::regions::local_welfare_scope(&named);
-        if place.districts.is_some() {
-            *scope = place;
-        }
-    }
     vec![Finding::applied(DISTRICT_FROM_DEPARTMENT, "", department)]
-}
-
-/// The town of a 보조금24 record of a local foundation or corporation, whose
-/// `소관기관코드` names the parent government exactly ("재단법인안성시민장학회",
-/// 경기도 안성시). Such bodies serve people from elsewhere too (a car park, a
-/// museum), so the town is a condition only where 지원대상 is one statement
-/// that begins with the residence there ("안성시에 주소지를 둔 … 재학생") and
-/// has nothing beside it ([`BESIDE_RESIDENCE`]). Anything else leaves the
-/// district to check:
-/// - a list ("안산시민", "장애인", …): each entry is a route of its own;
-/// - a second route or place ("용산구 거주자 및 재직자", "용산구에 주소를 둔
-///   사업장의 근로자", "거주자 우선, 타구 주민도 신청 가능");
-/// - the town named twice ("고양시 초,중,고 동아리 … 및 고양시 거주 청소년");
-/// - somebody else's residence ("부모의 주민등록이 …").
-pub fn foundation_town(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
-    static BOUND: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\([^()]*(?:이상|이하|미만)\)").expect("static pattern"));
-    static OF_ANOTHER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"부모|보호자|친권자|세대주|가족").expect("static pattern")
-    });
-    let local_body = matches!(
-        payload["소관기관유형"].as_str().map(str::trim),
-        Some("지방공기업" | "지방출자_출연기관")
-    );
-    if !local_body || scope.districts.is_some() {
-        return Vec::new();
-    }
-    let found = || {
-        let label = government(payload, "소관기관코드")?;
-        let (_, town) = label.split_once(' ')?;
-        let districts = crate::regions::provider_districts(label)?;
-        let who = payload["지원대상"].as_str()?.trim();
-        let statement = who.trim_start_matches(|c: char| !c.is_alphanumeric());
-        let listed = statement.lines().count() > 1
-            || statement.contains(['○', '●', '□', '■', '※', '•', '①'])
-            || statement.contains(" - ");
-        if listed || statement.matches(town).count() != 1 || OF_ANOTHER.is_match(statement) {
-            return None;
-        }
-        // "(2자녀 이상)" bounds the person, it names no other one.
-        let plain = BOUND.replace_all(statement, "");
-        let starts_there = residence_in(town).find(&plain).is_some_and(|m| {
-            matches!(plain[..m.start()].trim(), "" | "주민등록 상" | "주민등록상")
-        });
-        let criteria = payload["선정기준"].as_str().unwrap_or("").trim();
-        // "주소를 둔 학교의 학생": the residence is the school's.
-        if !starts_there
-            || BESIDE_RESIDENCE.is_match(&plain)
-            || plain.contains("의 ")
-            || !criteria.is_empty()
-        {
-            return None;
-        }
-        let stated = crate::regions::stated_place(statement, label)?;
-        (stated == (scope.regions.clone(), districts.clone())).then_some((
-            districts,
-            label,
-            statement.to_owned(),
-        ))
-    };
-    let Some((districts, label, statement)) = found() else {
-        return Vec::new();
-    };
-    scope.districts = Some(districts);
-    vec![Finding::applied(DISTRICT_FROM_AGENCY, label, statement)]
 }
 
 /// The institution shown for an 온통청년 record whose label is only an office
@@ -934,113 +840,17 @@ mod tests {
             ("박물관 체험 프로그램", "구리시 거주자는 10% 할인"),
             ("주차요금 감면", "구리시 거주자 및 재직자"),
             ("구리시 거주 예정자 지원", ""),
+            ("돌봄 지원", "구리시에 주소를 둔 가정에 지원"),
+            ("돌봄 지원", "구리시 거주 여부와 상관없이 지원"),
         ] {
             assert_eq!(place(title, digest, guri), (None, 1), "{title}");
         }
-        assert_eq!(
-            place(
-                "아이돌봄 본인부담금",
-                "구리시에 주소를 둔 가정에 지원해 구성원의 삶의 질을 높임",
-                guri
-            ),
-            (Some(vec!["41310".to_owned()]), 1)
-        );
         for department in ["경기도 여성가족국", "경기도", "구리시 보건소"] {
             assert_eq!(
                 place("지원", "", department),
                 (Some(vec![]), 0),
                 "{department}"
             );
-        }
-    }
-
-    /// Texts of current 보조금24 records.
-    #[test]
-    fn a_foundations_town_counts_where_the_record_asks_for_residence_there() {
-        let place = |code: &str, provider: &str, kind: &str, who: &str| {
-            let row = json!({
-                "소관기관유형": kind, "소관기관명": provider,
-                "소관기관코드": code, "지원대상": who,
-            });
-            let mut scope = crate::regions::government_scope(&row);
-            assert_eq!(scope.regions, ["gyeonggi"], "{who}");
-            let found = foundation_town(&row, &mut scope);
-            assert_eq!(scope.districts.is_some(), found.len() == 1, "{who}");
-            scope.districts
-        };
-        let code = |town: &str| {
-            crate::agency_codes::LOCAL_GOVERNMENTS
-                .iter()
-                .find(|(_, name)| name.ends_with(town))
-                .expect("listed")
-                .0
-        };
-        let scholars = "지방출자_출연기관";
-        assert_eq!(
-            place(
-                code("경기도 안성시"),
-                "재단법인안성시민장학회",
-                scholars,
-                "안성시에 주소지를 둔 초,중,고,대학교 재학생"
-            ),
-            Some(vec!["41550".to_owned()])
-        );
-        for who in [
-            "안성시 거주하는 다둥이 행복카드 소지자(2자녀 이상)",
-            "안성시에 주소를 둔 자",
-            "주민등록 상 주소지가 안성시민",
-        ] {
-            let stored = place(code("경기도 안성시"), "안성시장학회", scholars, who);
-            assert_eq!(stored, Some(vec!["41550".to_owned()]), "{who}");
-        }
-        for who in [
-            "안성시 거주자 및 재직자",
-            "안성시에 주소를 둔 사업장의 근로자",
-            "안성시에 거주하는 시민 또는 관내 학교 재학생",
-            "안성시 거주자 우선, 타시 주민도 신청 가능",
-            "경기도민 (안성시 거주자는 10% 추가 할인)",
-            "안성시에 거주하거나 직장이 있는 사람",
-            "안성시에 주소를 둔 학교의 학생",
-            "안성시 거주자, 인근 시군 주민",
-            "안성시 거주 예정자",
-            "안성시 거주자 (평택시민은 별도 문의)",
-        ] {
-            let stored = place(code("경기도 안성시"), "안성시장학회", scholars, who);
-            assert_eq!(stored, None, "{who}");
-        }
-        for (town, provider, kind, who) in [
-            (
-                "경기도 안양시",
-                "재단법인안양시인재육성재단",
-                scholars,
-                "○ 안양시 관내 초, 중, 고등학교 학생, 관내 거주 대학생",
-            ),
-            (
-                "경기도 고양시",
-                "고양문화재단",
-                scholars,
-                "고양시 초,중,고 동아리 활동 중인 청소년 및 고양시 거주 청소년",
-            ),
-            (
-                "경기도 하남시",
-                "하남도시공사",
-                "지방공기업",
-                "○ 사망일 현재 하남시에 주민등록을 두고 거주하다 사망한 사람\n○ 국민기초생활수급자",
-            ),
-            (
-                "경기도 화성시",
-                "화성시인재육성재단",
-                scholars,
-                "○ 본인 또는 부모, 친권자가 1년이상 화성시 거주 중인 고등학생 및 대학생",
-            ),
-            (
-                "경기도 구리시",
-                "재단법인구리시청소년재단",
-                scholars,
-                "경차, 저공해 차량",
-            ),
-        ] {
-            assert_eq!(place(code(town), provider, kind, who), None, "{who}");
         }
     }
 
