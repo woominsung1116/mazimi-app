@@ -103,3 +103,63 @@ async fn an_admin_reads_only_their_own_profile_by_id() {
     assert_eq!(read(member_token).await.unwrap().status(), 200);
     remove(&pool().await, &[member, admin], &[]).await;
 }
+
+#[tokio::test]
+async fn a_state_history_row_needs_a_change_and_stops_at_a_bound() {
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let program = program(&pool).await;
+    let path = format!("programs/{program}/state");
+    let rows = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM user_program_state_history WHERE user_id = $1 AND program_id = $2",
+        )
+        .bind(user)
+        .bind(program)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let same = json!({"state": "interested", "memo": "메모"});
+    for _ in 0..3 {
+        assert_eq!(post(&base, &token, &path, same.clone()).await.0, 200);
+    }
+    assert_eq!(rows().await, 1, "the same state and memo again");
+    for (body, expected) in [
+        (json!({"state": "interested", "memo": "다른 메모"}), 2),
+        (json!({"state": "interested"}), 3),
+        (json!({"state": "interested"}), 3),
+        (json!({"state": "applied"}), 4),
+        (json!({"state": "interested"}), 5),
+    ] {
+        assert_eq!(post(&base, &token, &path, body.clone()).await.0, 200);
+        assert_eq!(rows().await, expected, "{body}");
+    }
+
+    // At the bound: nothing is added, nothing is deleted, the state is saved.
+    sqlx::query(
+        "INSERT INTO user_program_state_history (user_id, program_id, state, memo, changed_at)
+         SELECT $1, $2, 'interested', n::text, now() - interval '1 day' FROM generate_series(1, 195) n",
+    )
+    .bind(user)
+    .bind(program)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, body) = post(&base, &token, &path, json!({"state": "applied"})).await;
+    assert_eq!((status, &body["state"]), (200, &json!("applied")));
+    assert_eq!(rows().await, 200);
+    remove(&pool, &[user], &[program]).await;
+}
+
+#[tokio::test]
+async fn a_state_for_an_unknown_program_is_not_found() {
+    let base = start_test_server().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let path = format!("programs/{}/state", Uuid::new_v4());
+    let (status, body) = post(&base, &token, &path, json!({"state": "interested"})).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"], "혜택을 찾을 수 없어요.");
+    remove(&pool().await, &[user], &[]).await;
+}
