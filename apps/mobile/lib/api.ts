@@ -650,6 +650,9 @@ export interface ApplicationDetail {
   region_label?: string | null;
   deadline?: string | null;
   stage_label?: string | null;
+  /** The intake's start and the programme's state, as on the detail page: a benefit not open yet shows its opening date. */
+  application_start_at?: string | null;
+  program_status?: string;
   required_documents?: string[];
 }
 

@@ -145,3 +145,14 @@ test("해당 없음 takes the school away and shows no school field (M3)", () =>
   const { enrollmentStatus, schoolName, schoolType } = useOnboardingStore.getState();
   assert.deepEqual([enrollmentStatus, schoolName, schoolType], ["not_student", "", ""]);
 });
+
+test("신청 이력 names the opening date of a benefit that is not open yet (M2)", () => {
+  const { deadlineLabel } = load("lib/deadline.ts");
+  const source = read("app/applications.tsx");
+  const shown = source.match(/deadlineLabel\((\{ effective_deadline: item\.deadline[^}]*\})\)/);
+  const label = (item, now) => deadlineLabel(new Function("item", `return ${shown[1]}`)(item), now);
+  const now = Date.parse("2026-12-24T03:00:00Z");
+  assert.equal(label({ deadline: "2027-01-31", application_start_at: "2026-12-31T15:00:00Z", program_status: "open" }, now), "2027.01.01 모집 예정");
+  assert.equal(label({ deadline: "2026-12-31", application_start_at: "2026-12-01T00:00:00Z", program_status: "open" }, now), "D-7");
+  assert.equal(label({ deadline: "2026-12-31" }, now), "D-7", "a server that does not send the start date");
+});

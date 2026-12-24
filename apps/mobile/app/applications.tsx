@@ -115,7 +115,7 @@ function ApplicationCard({ item, docs, done, editing, onOpen, onHide }: { item: 
         <CategoryIcon style={style} />
         <View style={{ flex: 1, gap: 2 }}>
           <View style={ui.cardTitleRow}><Text style={a.title} numberOfLines={2}>{item.program_title}</Text>{chip && <View style={[a.badge, { backgroundColor: style.tile }]}><Text style={[a.badgeText, { color: style.accent }]}>{chip}</Text></View>}</View>
-          <View style={a.meta}>{place ? <Text style={a.metaText} numberOfLines={1}>{place}</Text> : null}{item.deadline ? <Text style={a.metaText}>{deadlineLabel({ effective_deadline: item.deadline })}</Text> : null}</View>
+          <View style={a.meta}>{place ? <Text style={a.metaText} numberOfLines={1}>{place}</Text> : null}{item.deadline ? <Text style={a.metaText}>{deadlineLabel({ effective_deadline: item.deadline, application_start_at: item.application_start_at, program_status: item.program_status })}</Text> : null}</View>
         </View>
       </View>
     </View>
