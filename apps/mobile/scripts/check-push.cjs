@@ -179,34 +179,61 @@ test('the notice waits until no other pop-up is up, and only for the account it 
   }
 });
 
-test('the survey on 탐색 does not open over a pop-up that came up while the server was asked', async () => {
+test('the survey on 탐색 does not open over another pop-up, and is not lost once the server counted it as shown', async () => {
   reset(); const U = require('../lib/popups.ts'); U.popups.gapMs = 20;
-  let answer, opened = [], asked = 0;
-  const jsx = require.extensions['.tsx'];
+  let answer, asked = 0, focused = true, offered = { id: 's1', questions: [{}] };
+  // React's hooks for one component: state, refs, effects with their clean-up.
+  let slots = [], at = 0, queue = [], result, rendering = false, again = false;
+  const slot = make => slots[at++] ??= make();
+  const react = {
+    useState: first => { const own = slot(() => ({ value: first })); return [own.value, next => { if (own.value !== next) { own.value = next; render(); } }]; },
+    useRef: first => slot(() => ({ current: first })),
+    useEffect: (run, deps) => { const own = slot(() => ({})); if (!own.deps || deps.some((d, i) => !Object.is(d, own.deps[i]))) queue.push(() => { own.end?.(); own.deps = deps; own.end = run(); }); },
+  };
+  let hook;
+  function render() {
+    if (rendering) { again = true; return; }
+    rendering = true;
+    do { again = false; at = 0; result = hook('interest', true, true); for (const run of queue.splice(0)) run(); } while (again);
+    rendering = false;
+  }
+  const jsx = require.extensions['.tsx'], client = { setQueryData: (_key, data) => { offered = data.survey; } };
   require.extensions['.tsx'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText, filename);
   const fakes = {
-    react: { __esModule: true, default: {}, useEffect: run => { run(); }, useRef: current => ({ current }), useState: v => [v, next => { if (next) opened.push(next); }] },
-    'react/jsx-runtime': {}, 'react-native': { StyleSheet: { create: x => x }, Platform: platform }, '@react-navigation/native': { useIsFocused: () => true },
-    '@tanstack/react-query': { useQueryClient: () => ({}), useQuery: () => ({ isError: false, data: { survey: { id: 's1' } }, dataUpdatedAt: 0 }) },
+    react: { __esModule: true, default: {}, ...react },
+    'react/jsx-runtime': { jsx: (_type, props) => props, jsxs: (_type, props) => props }, 'react-native': { StyleSheet: { create: x => x }, Platform: platform }, '@react-navigation/native': { useIsFocused: () => focused },
+    '@tanstack/react-query': { useQueryClient: () => client, useQuery: () => ({ isError: false, data: { survey: offered }, dataUpdatedAt: 0 }) },
     'react-native-safe-area-context': {}, '@/constants/theme': { fig: { color: {}, text: {} } }, '@/constants/categoryStyle': { CATEGORY_STYLE: { education: {}, employment: {} } },
-    '@/lib/api': { api: { surveyAction: () => { asked++; return new Promise(r => { answer = r; }); } } }, '@/store/auth': { useAuthStore: Object.assign(pick => pick(auth), { getState: () => auth }) },
-    '@/lib/survey': { availableSurvey: s => s }, '@/lib/popups': U, './Text': {}, './Tappable': {}, './Modal': {}, './FigmaUI': { figmaAssets: {} },
+    // The server never offers a survey again that it counted as shown (routes/surveys.rs).
+    '@/lib/api': { api: { surveyAction: () => { asked++; return new Promise(r => { answer = () => { offered = null; r(); }; }); } } }, '@/store/auth': { useAuthStore: Object.assign(pick => pick(auth), { getState: () => auth }) },
+    '@/lib/survey': { availableSurvey: s => s ?? null }, '@/lib/popups': U, './Text': {}, './Tappable': {}, './Modal': {}, './FigmaUI': { figmaAssets: {} },
     '../assets/categories/policy.png': 0,
   };
-  const before = { ...shims }; Object.assign(shims, fakes);
-  const setTimer = global.setTimeout;
+  const before = { ...shims }, setTimer = global.setTimeout;
+  Object.assign(shims, fakes);
+  global.setTimeout = (run, ms) => ms === 900 ? setTimer(run, 40) : ms > 1000 ? 0 : setTimer(run, ms); // the quiet interval; not the end-of-day recheck
+  const visit = on => { focused = on; render(); }, shown = () => result.dialog?.session.survey.id ?? null;
   try {
-    const { useQuickSurvey } = require('../components/QuickSurvey.tsx');
-    global.setTimeout = (run, ms) => ms === 900 ? setTimer(run, 60) : 0; // the quiet interval; not the end-of-day recheck
-    useQuickSurvey('interest', true, true);
-    global.setTimeout = setTimer;
-    await later(100);
+    hook = require('../components/QuickSurvey.tsx').useQuickSurvey;
+    render(); await later(80);
     assert.equal(asked, 1);
     const close = U.popupOpened(); // the push notice, while the server is slow
     answer(); await later(60);
-    assert.deepEqual(opened, []);
-    close(); await later(60);
-    assert.deepEqual(opened.map(s => s.survey.id), ['s1']);
+    assert.equal(shown(), null);
+    visit(false); close(); await later(60);
+    assert.equal(shown(), null, 'not on another screen');
+    visit(true); await later(80);
+    assert.equal(shown(), 's1', 'back on 탐색');
+    result.dialog.close(); await later(80);
+    assert.equal(shown(), null, 'closed for good');
+    assert.equal(asked, 1);
+    // Away and back while the server is asked.
+    slots = []; offered = { id: 's2', questions: [{}] };
+    render(); await later(80);
+    visit(false); visit(true); await later(80);
+    answer(); await later(60);
+    assert.equal(shown(), 's2');
+    assert.equal(asked, 2);
   } finally {
     global.setTimeout = setTimer; require.extensions['.tsx'] = jsx;
     for (const k of Object.keys(shims)) delete shims[k]; Object.assign(shims, before);
@@ -293,6 +320,19 @@ test('a release that removed nothing is not done: asked again, but the screen is
   assert.equal(secure.has('mazimi_push_owners'), false);
 });
 
+test('an older server without the release route is asked once a day', async () => {
+  const { N, P } = reset(); os.status = 'granted';
+  await P.checkPushAtStart('user-a');
+  auth.user = null;
+  server.release = () => { throw new ApiRequestError('no route', 404); };
+  const now = Date.now, releases = () => calls.filter(c => c === 'release').length;
+  await N.releasePushWhenSignedOut(); await N.releasePushWhenSignedOut();
+  assert.equal(releases(), 1);
+  Date.now = () => now() + 86_400_000;
+  try { await N.releasePushWhenSignedOut(); } finally { Date.now = now; }
+  assert.equal(releases(), 2);
+});
+
 test('a release the server could not answer is repeated at the next return, not a day later', async () => {
   const { N, P } = reset(); os.status = 'granted';
   await P.checkPushAtStart('user-a');
@@ -312,13 +352,16 @@ test('a takeover ends the other account here: nothing of it is released later', 
   const { N, P } = reset(); os.status = 'granted';
   await P.checkPushAtStart('user-a');
   auth.user = { id: 'user-b' };
+  const list = () => JSON.parse(secure.get('mazimi_push_owners')).map(o => [o.token, o.userId]);
+  // This phone's earlier token, still registered to user-a.
+  secure.set('mazimi_push_owners', JSON.stringify([...JSON.parse(secure.get('mazimi_push_owners')), { token: 'earlier', userId: 'user-a', at: Date.now() }]));
   const release = server.release; server.release = () => { throw new Error('timeout'); };
   assert.equal(await N.pushReach(false), 'ready');
-  server.release = release;
-  assert.deepEqual(JSON.parse(secure.get('mazimi_push_owners')).map(o => o.userId), ['user-b']);
-  const before = calls.filter(c => c === 'release').length;
+  assert.deepEqual(list(), [['earlier', 'user-a'], [os.token, 'user-b']]);
+  const released = [];
+  server.release = a => { released.push(a.token); return release.call(server, a); };
   await N.pushReach(false);
-  assert.equal(calls.filter(c => c === 'release').length, before);
+  assert.deepEqual(released, ['earlier']);
 });
 
 test('an ordinary sign-out leaves nothing to release', async () => {
