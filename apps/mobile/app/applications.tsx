@@ -4,6 +4,7 @@ import { useRouter } from "expo-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { LinearGradient } from "expo-linear-gradient";
+import MetaLine from "@/components/MetaLine";
 import Text from "@/components/Text";
 import Tappable from "@/components/Tappable";
 import { CategoryIcon, Dropdown, EmptyState, FigmaIcon, ScreenHeader, ui } from "@/components/FigmaUI";
@@ -115,7 +116,7 @@ function ApplicationCard({ item, docs, done, editing, onOpen, onHide }: { item: 
         <CategoryIcon style={style} />
         <View style={{ flex: 1, gap: 2 }}>
           <View style={ui.cardTitleRow}><Text style={a.title} numberOfLines={2}>{item.program_title}</Text>{chip && <View style={[a.badge, { backgroundColor: style.tile }]}><Text style={[a.badgeText, { color: style.accent }]}>{chip}</Text></View>}</View>
-          <View style={a.meta}>{place ? <Text style={a.metaText} numberOfLines={1}>{place}</Text> : null}{item.deadline ? <Text style={a.metaText}>{deadlineLabel({ effective_deadline: item.deadline, application_start_at: item.application_start_at, program_status: item.program_status })}</Text> : null}</View>
+          <MetaLine provider={place} date={item.deadline ? deadlineLabel({ effective_deadline: item.deadline, application_start_at: item.application_start_at, program_status: item.program_status }) : null} gap={6} style={a.metaText} />
         </View>
       </View>
     </View>
@@ -144,7 +145,7 @@ const a = StyleSheet.create({
   title: { flex: 1, ...fig.text.bold15Loose, color: fig.color.title },
   badge: { borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, alignSelf: "flex-start" },
   badgeText: { ...fig.text.bold11 },
-  meta: { flexDirection: "row", alignItems: "center", gap: 6 }, metaText: { flexShrink: 1, ...fig.text.body12, color: fig.color.gray66 },
+  metaText: { ...fig.text.body12, color: fig.color.gray66 },
   footer: { flexDirection: "row", alignItems: "center", minHeight: 44 },
   cell: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 4, paddingVertical: 4, paddingHorizontal: 12 },
   cellLabel: { ...fig.text.bold12Tight, color: fig.color.title },

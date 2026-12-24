@@ -156,3 +156,49 @@ test("신청 이력 names the opening date of a benefit that is not open yet (M2
   assert.equal(label({ deadline: "2026-12-31", application_start_at: "2026-12-01T00:00:00Z", program_status: "open" }, now), "D-7");
   assert.equal(label({ deadline: "2026-12-31" }, now), "D-7", "a server that does not send the start date");
 });
+
+const jsx = (type, props) => ({ type, props: props ?? {} });
+const runtime = { jsx, jsxs: jsx, Fragment: "Fragment" };
+/** Like load, for a component file. */
+function loadScreen(file, mocks) {
+  const module = { exports: {} };
+  const source = ts.transpileModule(read(file), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText;
+  new Function("require", "module", "exports", source)(name => { if (name === "react/jsx-runtime") return runtime; if (name in mocks) return mocks[name]; throw new Error(`Unmocked dependency ${name}`); }, module, module.exports);
+  return module.exports;
+}
+
+test("a long provider name never cuts the date of a benefit (M2)", () => {
+  const MetaLine = loadScreen("components/MetaLine.tsx", { react: {}, "react-native": { View: "View" }, "./Text": { __esModule: true, default: "Text" } }).default;
+  const style = node => Object.assign({}, ...[node.props.style].flat(Infinity).filter(Boolean));
+  const row = MetaLine({ provider: "부산광역시 청년산학국 청년정책과", date: "2027.03.01 모집 예정", separator: "・", style: { fontSize: 12 } });
+  const texts = [row.props.children].flat(Infinity).flatMap(c => c?.type === "Fragment" ? c.props.children : [c]).filter(c => c?.type === "Text");
+  const provider = texts.find(t => t.props.children === "부산광역시 청년산학국 청년정책과"), date = texts.find(t => t.props.children === "2027.03.01 모집 예정");
+  assert.equal(style(row).flexDirection, "row");
+  assert.deepEqual([style(provider).flexShrink, provider.props.numberOfLines], [1, 1], "the name gives way");
+  assert.equal(style(date).flexShrink, 0, "the date stays whole");
+  // Every one-line place that joins a name and a date uses it.
+  for (const file of ["components/FigmaUI.tsx", "components/Discovery.tsx", "app/applications.tsx"]) {
+    assert.match(read(file), /<MetaLine /, file);
+    assert.doesNotMatch(read(file), /numberOfLines=\{1\}>[^\n]*deadlineLabel\(/, file);
+  }
+});
+
+test("preparation and assistant of a closed benefit say so and offer no retry (M2)", () => {
+  const show = (query) => {
+    const { notOpenYet, deadlineLabel, deadlineTone } = load("lib/deadline.ts");
+    const ApiRequestError = class extends Error { constructor(status) { super(); this.status = status; } };
+    const screen = loadScreen("components/UnavailableProgram.tsx", {
+      react: {}, "expo-router": { useRouter: () => ({}) }, "@tanstack/react-query": { useQuery: () => query(ApiRequestError) },
+      "@/components/FigmaUI": { EmptyState: "EmptyState" }, "@/lib/api": { api: {}, ApiRequestError, displayTitle: p => p.title },
+      "@/lib/deadline": { notOpenYet, deadlineLabel, deadlineTone }, "@/lib/errorCopy": { NOT_FOUND_PROGRAM: "없어요" },
+    }).default({ programId: "p", children: "retry" });
+    return screen.type === "EmptyState" ? [screen.props.title, screen.props.action] : screen.props.children;
+  };
+  const detail = data => show(() => ({ data: { title: "혜택", ...data } }));
+  assert.deepEqual(detail({ program_status: "closed", application_end_at: "2099-01-01T00:00:00Z" }), ["마감", "혜택 상세 보기"]);
+  assert.deepEqual(detail({ program_status: "active", application_end_at: "2020-01-01T00:00:00Z" }), ["마감", "혜택 상세 보기"]);
+  assert.deepEqual(detail({ program_status: "upcoming" }), ["모집 예정", "혜택 상세 보기"]);
+  assert.deepEqual(show(E => ({ error: new E(404) })), ["없어요", "다른 혜택 보기"]);
+  assert.equal(detail({ program_status: "active" }), "retry", "open: the failed request may be tried again");
+  assert.equal(show(E => ({ error: new E(503) })), "retry");
+});
