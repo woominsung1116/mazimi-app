@@ -857,3 +857,34 @@ async fn a_members_search_and_lists_follow_their_conditions() {
     assert_eq!(all["total"], 4, "{all}");
     assert_eq!(open["total"], 3, "{open}");
 }
+
+/// "마감 빠른 순" for a 75-year-old: a benefit for their age, which has no
+/// date, stands before one for everybody that closes this week. A guest has
+/// no conditions, so there the date decides.
+#[tokio::test]
+async fn a_row_that_fits_the_member_stands_before_a_dated_general_one() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let (own, general) = ("노인 무릎인공관절 수술 지원", "생활 안정 지원");
+    let c = Catalogue::new(&[
+        ("manual", own, "보건복지부", &[], &[]),
+        ("manual", general, "보건복지부", &[], &[]),
+    ])
+    .await;
+    c.set(own, "min_age = 60").await;
+    c.set(general, "deadline_at = now() + interval '3 days'")
+        .await;
+    let (user, token, _) = create_test_user(&c.base).await;
+    sqlx::query("UPDATE user_profiles SET birth_year = $2 WHERE user_id = $1")
+        .bind(user)
+        .bind(chrono::Datelike::year(&chrono::Utc::now()) - 75)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let sort = [("sort", "deadline")];
+    let member = titles(&c.page(&sort, Some(token.as_str())).await);
+    let guest = titles(&c.page(&sort, None).await);
+    c.clean().await;
+
+    assert_eq!(member, [own, general]);
+    assert_eq!(guest, [general, own]);
+}

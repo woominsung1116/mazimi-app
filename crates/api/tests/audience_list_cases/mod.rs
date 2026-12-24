@@ -76,6 +76,7 @@ const ROUTES: &[(&str, Lists)] = &[
     ("/api/v1/assistant/agent/proactive", Lists::No),
     ("/api/v1/profile", Lists::No),
     ("/api/v1/profile/{user_id}", Lists::No),
+    ("/api/v1/profile-options", Lists::No),
     ("/api/v1/brands/{id}/favorite", Lists::No),
     ("/api/v1/surveys/{surface}", Lists::No),
     ("/api/v1/alerts/notification-preferences", Lists::No),

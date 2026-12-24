@@ -321,8 +321,9 @@ pub(crate) struct Placed {
     /// this viewer: by what the row itself states, which the SQL predicate
     /// over the verdicts ([`youth_fit::demoted_sql`]) does not read.
     pub kept: Vec<Uuid>,
-    /// The rows at [`Place::ForMost`], the most worth to anyone first.
-    pub for_most: Vec<Uuid>,
+    /// The rows at [`Place::ForMost`], the most worth to anyone first, and
+    /// whether each is a loan.
+    pub for_most: Vec<(Uuid, bool)>,
     /// How many questions about themselves the viewer answered.
     pub answers: usize,
 }
@@ -366,7 +367,7 @@ impl Placed {
             for_most: Vec::new(),
             answers: 0,
         };
-        let mut for_most: Vec<(f64, Uuid)> = Vec::new();
+        let mut for_most: Vec<(f64, Uuid, bool)> = Vec::new();
         for (cached, place) in snapshot.rows.iter().zip(places) {
             let id = cached.row.program.id;
             if place != Place::General {
@@ -381,11 +382,14 @@ impl Placed {
                     field: None,
                     ..RowValue::of(&cached.row)
                 };
-                for_most.push((ranking_score(0.0, &value), id));
+                for_most.push((ranking_score(0.0, &value), id, value.kind == Kind::Loan));
             }
         }
         for_most.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        placed.for_most = for_most.into_iter().map(|(_, id)| id).collect();
+        placed.for_most = for_most
+            .into_iter()
+            .map(|(_, id, loan)| (id, loan))
+            .collect();
         placed
     }
 
@@ -647,6 +651,9 @@ fn evaluate_snapshot(
                 || undeclared(item)
                 || applicant == Some(ReviewEffect::Demote)
                 || cached.audience.outside_stated_ages(&audience_profile)
+                || cached.audience.leaves_unasked(&audience_profile)
+                // The administration's own work: nothing to apply for.
+                || RowValue::of(row).kind == Kind::Administration
             {
                 item.place = item.place.max(Place::Open);
             }
@@ -4444,8 +4451,18 @@ mod tests {
             gate(&general, &older(1970), RecommendScope::Youth),
             Ok((false, 0))
         );
+        // A title alone is one thing to check; with the source's own tag for
+        // the young it says for whom the row is.
         assert_eq!(
             gate(&youth, &older(1955), RecommendScope::Youth),
+            Ok((true, 1))
+        );
+        let tagged = AudienceText {
+            life_stages: Some("청년"),
+            ..youth
+        };
+        assert_eq!(
+            gate(&tagged, &older(1955), RecommendScope::Youth),
             Err(ExclusionReason::TargetGroup)
         );
     }

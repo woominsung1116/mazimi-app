@@ -132,11 +132,18 @@ impl Standing {
     }
 
     /// The rows for nearly everybody and how closely they are mixed in, for a
-    /// member who has any ([`Mix`]).
-    pub(crate) fn mix(&self) -> Option<Mix> {
+    /// member who has any ([`Mix`]). A loan is lifted only where the viewer
+    /// looks for one (`loans`).
+    pub(crate) fn mix(&self, loans: bool) -> Option<Mix> {
         let placed = self.placed.as_ref()?;
-        (!placed.for_most.is_empty() && std::env::var("LIST_MIX").as_deref() != Ok("off"))
-            .then(|| Mix::of(placed.for_most.clone(), placed.answers))
+        let rows: Vec<Uuid> = placed
+            .for_most
+            .iter()
+            .filter(|(_, loan)| loans || !loan)
+            .map(|(id, _)| *id)
+            .collect();
+        (!rows.is_empty() && std::env::var("LIST_MIX").as_deref() != Ok("off"))
+            .then(|| Mix::of(rows, placed.answers))
     }
 
     /// The rows a list to browse leaves out.

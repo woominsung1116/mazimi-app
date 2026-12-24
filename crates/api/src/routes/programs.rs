@@ -588,6 +588,9 @@ enum ListOrder {
         /// ones the viewer fails; under a region filter the
         /// [`UNRESOLVED_REGION_SQL`] rows last.
         late: String,
+        /// The rows whose own conditions the viewer meets before the rest.
+        /// Empty for a guest, else ends in a comma.
+        fits: String,
         /// The viewer's [`Place`] of a row, for the finer order: conditions
         /// they meet before the rest. Empty for a guest, else ends in a comma.
         place: String,
@@ -600,16 +603,18 @@ impl ListOrder {
     /// still sends `sort`).
     ///
     /// Browsing, the viewer's place comes first and the chosen sort orders
-    /// the rows of one place. "마감 빠른 순" stays an order of deadlines:
-    /// there the place decides among the rows closing in the same week.
+    /// the rows of one place. "마감 빠른 순" stays an order of deadlines
+    /// among the rows that fit the viewer's own conditions, which come first
+    /// with or without a date, and among the others; there the place decides
+    /// among the rows closing in the same week.
     fn sql(&self, sort: Option<&str>) -> String {
-        let (late, place) = match self {
+        let (late, fits, place) = match self {
             Self::Search(sql) => return sql.clone(),
-            Self::Browse { late, place } => (late, place),
+            Self::Browse { late, fits, place } => (late, fits, place),
         };
         match sort {
             Some("deadline") => format!(
-                "{late}, {UPCOMING_SQL} ASC, {}, {place}{}",
+                "{late}, {fits}{UPCOMING_SQL} ASC, {}, {place}{}",
                 &*DEADLINE_WEEK, &*DEADLINE_ORDER
             ),
             Some("benefit_desc") => format!("{late}, {place}{UPCOMING_SQL} ASC, {}", &*BENEFIT_ORDER),
@@ -1135,22 +1140,25 @@ pub(crate) fn list_filter(
                 (true, Some(_)) => format!("{late}, {UNRESOLVED_REGION_SQL} ASC"),
                 (true, None) => format!("{UNRESOLVED_REGION_SQL} ASC, {late}"),
             };
-            let place = match standing.viewer {
+            let (fits, place) = match standing.viewer {
                 Some(_) => {
                     let (several, one) = (of(Place::MeetsSeveral), of(Place::Meets));
                     let broadly =
                         among(Bind::Uuids(standing.rows(|row| {
                             matches!(row, Place::ForMost | Place::MeetsBroadly)
                         })));
-                    format!(
-                        "(CASE WHEN {several} THEN 0 WHEN {one} THEN 1 \
-                          WHEN programs.id = ANY(${broadly}) THEN 2 ELSE 3 END) ASC, "
+                    (
+                        format!("({several} OR {one}) DESC, "),
+                        format!(
+                            "(CASE WHEN {several} THEN 0 WHEN {one} THEN 1 \
+                              WHEN programs.id = ANY(${broadly}) THEN 2 ELSE 3 END) ASC, "
+                        ),
                     )
                 }
                 // Nobody asked a guest anything.
-                None => String::new(),
+                None => Default::default(),
             };
-            ListOrder::Browse { late, place }
+            ListOrder::Browse { late, fits, place }
         }
     };
     // Which copy of a programme is listed after the member's own: an open
@@ -1163,7 +1171,7 @@ pub(crate) fn list_filter(
     );
     // "마감 임박" lists what closes soon, by its date alone.
     let mix = standing
-        .mix()
+        .mix(field == Some("finance"))
         .filter(|_| !behind.is_empty() && params.closing_within.is_none())
         .map(|Mix { rows, first, every }| {
             order_binds.push(Bind::Uuids(rows));

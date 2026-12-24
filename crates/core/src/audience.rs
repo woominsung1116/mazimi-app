@@ -123,6 +123,9 @@ pub struct Audience {
     /// Whether somebody without a child may use a row stored as one for
     /// children only.
     pub childless: crate::youth_fit::Childless,
+    /// The title names people by a circumstance no profile field asks about
+    /// ([`CIRCUMSTANCES`]).
+    pub circumstance: bool,
     /// What the row says its applicant is doing now.
     pub states: crate::applicant_state::States,
     /// The lowest age the source states, which an age group is read by.
@@ -166,6 +169,13 @@ impl Audience {
         profile.military_status.is_some_and(|status| {
             !self.service.is_empty() && !self.service.iter().any(|s| s.admits(status))
         })
+    }
+
+    /// Whether the title names people by something the profile does not say of
+    /// this user: a stage of service they were not asked about, or a
+    /// circumstance nobody is asked about. No such row is met by age alone.
+    pub fn leaves_unasked(&self, profile: &AudienceProfile) -> bool {
+        self.circumstance || !self.service.is_empty() && profile.military_status.is_none()
     }
 
     /// Whether the user is outside every group of the row, which its source
@@ -351,6 +361,21 @@ pub(crate) const VETERAN_TERMS: &[&str] = &[
 /// Groups a programme can be reserved for that no profile field answers:
 /// listed for everyone, never passed ([`Group::Unmodelled`]).
 const UNMODELLED_TERMS: &[&str] = &["제대군인"];
+
+/// Circumstances the youth and welfare laws name a group by, which no profile
+/// field asks about: read from titles only, and only to rank.
+const CIRCUMSTANCES: &[&str] = &[
+    "자립준비",
+    "보호종료",
+    "가족돌봄",
+    "고립",
+    "은둔",
+    "경계선지능",
+    "가정밖",
+    "학교밖",
+    "출소",
+    "노숙",
+];
 
 /// People a programme names as harmed: no profile field answers it
 /// ([`Group::Unmodelled`]). Read from the programmes' own titles and target
@@ -1411,6 +1436,7 @@ pub fn classify(t: &AudienceText) -> Audience {
         names_others,
         others_apply,
         family: family_uses(&title, [&summary, &lines]),
+        circumstance: contains_any(&title, CIRCUMSTANCES),
         states: crate::applicant_state::States::read(t.title, whole_target),
         childless: crate::youth_fit::Childless::read(
             t.title,
@@ -3817,6 +3843,33 @@ mod tests {
         };
         assert!(persona_match(&renter, "benefit", "청년월세 지원"));
         assert!(!persona_match(&Persona::default(), "scholarship", "장학금"));
+    }
+
+    /// a01a72e2, fada6436, and a row that names nobody the profile leaves
+    /// open: an unasked condition is one to check until it is answered.
+    #[test]
+    fn a_condition_nobody_answered_is_left_to_check() {
+        let read = |title, target| {
+            classify(&AudienceText {
+                title,
+                target: Some(target),
+                ..Default::default()
+            })
+        };
+        let nobody = AudienceProfile::default();
+        let served = AudienceProfile {
+            military_status: Some("serving"),
+            ..Default::default()
+        };
+        let soldiers = read(
+            "전역예정군인 재취업 지원",
+            "○ 전역예정장병\n○ 전역예정장병 누구나 지원 가능",
+        );
+        assert!(soldiers.leaves_unasked(&nobody));
+        assert!(!soldiers.leaves_unasked(&served));
+        let slow = read("경계선지능청년지원", "선정된 지자체/운영기관 통해 신청");
+        assert!(slow.leaves_unasked(&served));
+        assert!(!read("청년월세 지원사업", "만 19~34세 청년").leaves_unasked(&nobody));
     }
 
     /// Titles and target texts of production rows.
