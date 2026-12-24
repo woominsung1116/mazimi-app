@@ -1,6 +1,8 @@
 {
     # Caddy's own error line (an unreachable upstream: 502) holds the whole
     # request. Keep the path; drop the query, the visitor's address and headers.
+    # This is the default log: it covers every site of this Caddy, also other
+    # projects' sites on the same host.
     log {
         format filter {
             wrap json
