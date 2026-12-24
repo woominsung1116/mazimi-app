@@ -234,6 +234,97 @@ fn asks_applicant(line: &str) -> bool {
     })
 }
 
+/// The line says the paper is left out only with the applicant's consent
+/// ("동의할 경우 제출생략가능한 서류", "동의한 경우 등본 제출 불필요"): without
+/// it, the applicant submits. "사전 동의 필요" says no such thing.
+fn waived_with_consent(line: &str) -> bool {
+    let line = compact(line);
+    line.split_once("동의").is_some_and(|(_, after)| {
+        ["생략", "제출불필요", "제출하지않"]
+            .iter()
+            .any(|w| after.contains(w))
+    })
+}
+
+/// An official-check line as the papers it names: "공무원 확인 서류: 등본,
+/// 초본", or such a title with unread lines under it, gives one item for
+/// each, under that title. Every other item comes back as it is.
+pub fn official_papers(item: DocumentItem) -> Vec<DocumentItem> {
+    if item.role != Role::OfficialCheck || group_role(&item.name) != Role::OfficialCheck {
+        return vec![item];
+    }
+    let (label, content) = item
+        .name
+        .split_once([':', '：'])
+        .unwrap_or((&item.name, ""));
+    let below = item
+        .description
+        .iter()
+        .flat_map(|d| d.lines())
+        .skip(usize::from(item.group.is_some()));
+    let papers: Vec<String> = comma_parts(content)
+        .into_iter()
+        .chain(below.map(str::to_owned))
+        .map(|part| part.trim().to_owned())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if papers.is_empty() {
+        return vec![item];
+    }
+    let label = label.trim();
+    let title = match &item.group {
+        Some(group) => format!("{group}: {label}"),
+        None => label.to_owned(),
+    };
+    papers
+        .into_iter()
+        .map(|name| DocumentItem {
+            role: if asks_applicant(&name) || waived_with_consent(&name) {
+                Role::Conditional
+            } else {
+                Role::OfficialCheck
+            },
+            description: Some(title.clone()),
+            is_required: None,
+            group: Some(title.clone()),
+            name,
+        })
+        .collect()
+}
+
+/// Whether `text` names the `paper` as one to hand in: "주민등록등본" in
+/// "구비서류 : 신청서, 등본" or "통장사본 함께 제출". Lines on what officials
+/// look up or on what is not needed do not count.
+pub fn names_paper(text: &str, paper: &str) -> bool {
+    let parts = |line: &str| -> Vec<String> {
+        compact(line)
+            .replace("또는", ",")
+            .split([',', '/', ':', '：', '·', 'ㆍ', '(', ')'])
+            .map(str::to_owned)
+            .collect()
+    };
+    let (paper, _) = unbracketed(paper);
+    let wanted: Vec<String> = parts(&paper)
+        .into_iter()
+        .map(|p| {
+            p.trim_end_matches('등')
+                .trim_end_matches('부')
+                .trim_end_matches(|c: char| c.is_ascii_digit() || c == '각')
+                .to_owned()
+        })
+        .filter(|p| p.chars().count() >= 2 && names_document(p))
+        .collect();
+    text.lines()
+        .filter(|line| group_role(line) != Role::OfficialCheck)
+        .filter(|line| !["불필요", "생략"].iter().any(|no| line.contains(no)))
+        .flat_map(parts)
+        .any(|part| {
+            wanted
+                .iter()
+                .any(|w| part.contains(w.as_str()) || (part == "등본" && w.ends_with("등본")))
+        })
+}
+
 /// The role of one item, from its own words and its group title. The
 /// notice's own "(필수)" or "(선택)" says more than a condition in the line.
 fn role(name: &str, group: Option<Role>) -> Role {
@@ -412,21 +503,11 @@ pub fn in_application(text: &str) -> Option<DocumentList> {
     if names_form(text) && !names_form(value) {
         return None;
     }
-    let mut parts = vec![String::new()];
-    let mut depth = 0i32;
-    for c in value.chars() {
-        depth += i32::from(c == '(') - i32::from(c == ')');
-        if c == ',' && depth == 0 {
-            parts.push(String::new());
-        } else {
-            parts.last_mut().expect("one part").push(c);
-        }
-    }
-    if depth != 0 {
+    if value.matches('(').count() != value.matches(')').count() {
         return None;
     }
     let mut items: Vec<DocumentItem> = Vec::new();
-    for part in parts {
+    for part in comma_parts(value) {
         let part = clean(&part);
         let name = part.strip_suffix(" 등").unwrap_or(&part).trim().to_owned();
         if !names_document(&name) {
@@ -447,6 +528,21 @@ pub fn in_application(text: &str) -> Option<DocumentList> {
         items,
         notes: vec![line.clone()],
     })
+}
+
+/// `text` split at the commas outside brackets.
+fn comma_parts(text: &str) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let mut depth = 0i32;
+    for c in text.chars() {
+        depth += i32::from(c == '(') - i32::from(c == ')');
+        if c == ',' && depth <= 0 {
+            parts.push(String::new());
+        } else {
+            parts.last_mut().expect("one part").push(c);
+        }
+    }
+    parts
 }
 
 /// A short noun phrase ending in a kind of paper, without its trailing
@@ -759,7 +855,10 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             if let (true, Some(flag), false) = (inline, required(&cleaned), items.is_empty()) {
                 marked.push((items.len() - 1, flag));
             }
-            if let (Some(item), true) = (current, asks_applicant(&cleaned)) {
+            if waived_with_consent(&cleaned) {
+                // Said of every paper under the title.
+                asked.extend((0..items.len()).filter(|i| items[*i].2 == under));
+            } else if let (Some(item), true) = (current, asks_applicant(&cleaned)) {
                 asked.push(item);
             }
             list.notes.push(cleaned);
@@ -811,7 +910,11 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
         .enumerate()
         .map(|(index, (name, _, title))| {
             let role = role(name, title.as_deref().map(group_role));
-            if role == Role::OfficialCheck && (asks_applicant(name) || asked.contains(&index)) {
+            let submitted = asks_applicant(name) || waived_with_consent(name);
+            // An unread title with papers of its own is judged by them
+            // ([`official_papers`]).
+            let title_line = group_role(name) == Role::OfficialCheck;
+            if role == Role::OfficialCheck && !title_line && (submitted || asked.contains(&index)) {
                 Role::Conditional
             } else {
                 role
@@ -1240,7 +1343,8 @@ mod tests {
                 Role::Conditional,
                 Role::OfficialCheck,
                 Role::OfficialCheck,
-                Role::OfficialCheck
+                // Waived only with consent.
+                Role::Conditional
             ]
         );
     }

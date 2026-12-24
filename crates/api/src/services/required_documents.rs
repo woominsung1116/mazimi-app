@@ -28,8 +28,8 @@ pub struct RequiredDocument {
     pub document_name: String,
     pub description: Option<String>,
     /// `Some(false)`: the notice marks it optional ("(선택)"); `None`: not
-    /// stated (counted as required). Also `Some(false)` for a paper only
-    /// some applicants submit ([`Role::Conditional`]).
+    /// stated. A paper only some applicants submit says so by its `role`:
+    /// installed apps leave `Some(false)` out of the papers to prepare.
     pub is_required: Option<bool>,
     pub sort_order: Option<i32>,
     /// `curated` (a reviewed `program_documents` row) or `official_text`
@@ -43,14 +43,15 @@ pub struct RequiredDocument {
 }
 
 impl RequiredDocument {
+    /// Every applicant submits it.
     pub fn required(&self) -> bool {
-        self.is_required != Some(false)
+        self.to_prepare() && self.role != Role::Conditional
     }
 
     /// A paper this applicant may have to hand in: every one but those the
     /// notice marks optional. A conditional paper's name says for whom.
     pub fn to_prepare(&self) -> bool {
-        self.required() || self.role == Role::Conditional
+        self.is_required != Some(false)
     }
 }
 
@@ -65,7 +66,7 @@ pub struct RequiredDocuments {
     pub statements: Vec<String>,
     /// No items, and the notice states that nothing is to be submitted.
     pub none_required: bool,
-    /// The notice's own documents text; `None` when blank or no more than
+    /// The notice's own documents text, as written; `None` when blank or no more than
     /// an unconfirmed "해당없음".
     pub text: Option<String>,
 }
@@ -84,8 +85,7 @@ fn application_code_only(program: &Program, application: &str) -> bool {
 }
 
 /// A line that is no paper to submit, with the lines written under it: they
-/// name the papers when the item is a title the splitter did not read as one,
-/// or say what is needed after all.
+/// say what is needed after all.
 fn with_lines(item: &documents::DocumentItem) -> String {
     let lines: Vec<&str> = item
         .description
@@ -95,8 +95,6 @@ fn with_lines(item: &documents::DocumentItem) -> String {
         .collect();
     if lines.is_empty() {
         item.name.clone()
-    } else if item.group.is_none() && item.role == Role::OfficialCheck {
-        format!("{}: {}", item.name, lines.join(", "))
     } else {
         format!("{} ({})", item.name, lines.join(", "))
     }
@@ -135,7 +133,30 @@ fn official(program: &Program, application: Option<&str>) -> RequiredDocuments {
             .items
             .iter()
             .all(|i| matches!(i.role, Role::NotNeeded | Role::OfficialCheck));
-    for (index, item) in list.items.into_iter().enumerate() {
+    let submitted: String = list
+        .items
+        .iter()
+        .filter(|i| matches!(i.role, Role::Applicant | Role::Conditional))
+        .map(|i| format!("{}\n{}\n", i.name, i.description.as_deref().unwrap_or("")))
+        .collect();
+    let entries = list
+        .items
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, item)| {
+            documents::official_papers(item)
+                .into_iter()
+                .map(move |item| (index, item))
+        });
+    for (index, mut item) in entries {
+        // Officials can look it up, and the application text still asks for
+        // it (online and on a visit, or without consent).
+        if item.role == Role::OfficialCheck
+            && documents::names_paper(application, &item.name)
+            && !documents::names_paper(&submitted, &item.name)
+        {
+            item.role = Role::Conditional;
+        }
         let qualifier = item.qualifier().map(str::to_owned);
         match item.role {
             // A bare "해당없음" says what it is about only with its title.
@@ -159,11 +180,7 @@ fn official(program: &Program, application: Option<&str>) -> RequiredDocuments {
                     id: uuid::Builder::from_sha1_bytes(bytes).into_uuid(),
                     document_name: item.name,
                     description: item.description,
-                    is_required: if item.role == Role::Conditional {
-                        Some(false)
-                    } else {
-                        item.is_required
-                    },
+                    is_required: item.is_required,
                     sort_order: Some(items.len() as i32 + 1),
                     source,
                     role: item.role,
@@ -200,9 +217,12 @@ fn official(program: &Program, application: Option<&str>) -> RequiredDocuments {
         items,
         notes,
         statements,
-        text: field
-            .filter(|_| !unfilled || none_required)
-            .map(str::to_owned),
+        // As the source wrote it, spaces and all: the checklist's revision
+        // hashes it, and a trimmed copy would reset saved progress.
+        text: program
+            .submission_documents
+            .clone()
+            .filter(|_| field.is_some() && (!unfilled || none_required)),
     }
 }
 
@@ -446,6 +466,63 @@ mod tests {
         );
     }
 
+    /// Papers under an official-check title that the row asks for elsewhere,
+    /// or waives only with consent, stay to prepare: f1562b4d, faa7dc26,
+    /// a36ee66a, 5b3778ac.
+    #[test]
+    fn an_official_check_the_row_asks_for_elsewhere_stays_to_prepare() {
+        let conditional = |field: &str, detail: &str| -> Vec<String> {
+            stated(field, "방문신청", detail)
+                .items
+                .into_iter()
+                .filter(|i| i.role == Role::Conditional && i.to_prepare() && !i.required())
+                .map(|i| i.document_name)
+                .collect()
+        };
+        assert_eq!(
+            conditional(
+                "1.신청인 제출서류\n- 신청서\n- 진료영수증\n\n2. 공무원 확인가능 서류\n- 통장사본",
+                "○ 방문 신청\n - 진단서 제출시 진료비 계산서 영수증 및 통장사본 함께 제출"
+            ),
+            ["통장사본"]
+        );
+        assert_eq!(
+            conditional(
+                "○ 신청인 제출 서류\n- 공통: 신분증\n- 분만비: 출생증명서\n○ 공무원 확인가능 서류(신청인 미제출 서류)\n- 주민등록등본\n※ 행정정보공동이용 사전 동의 필요",
+                "○ 방문 신청\n - 구비서류\n · 공통 : 신분증, 혼인관계증명서(상세), 등본\n · 분만비 : 출생증명서"
+            ),
+            ["주민등록등본"]
+        );
+        assert_eq!(
+            conditional(
+                "○ 신청인 제출서류: 진료비영수증, 통장사본\n\n○ 공무원 확인가능 서류(신청인 미제출 서류)\n - 주민등록 등본(행정정보공동이용 동의자)",
+                "○ 방문 신청\n - 구비서류 : 신청서, 주민등록등본, 통장사본,"
+            ),
+            ["주민등록 등본(행정정보공동이용 동의자)"]
+        );
+        assert_eq!(
+            conditional(
+                "* 신청인제출서류\n -진료비 영수증\n* 공무원 확인 가능 서류(신청인 미제출 서류)\n -주민등록등본 1부\n -보호자 통장사본\n※ 행정정보의 공동이용을 통한 확인에 동의 할 경우 제출생략가능한 서류",
+                "보건소 방문신청"
+            ),
+            ["주민등록등본 1부", "보호자 통장사본"]
+        );
+        // 648b7c4b: nothing else in the row asks the applicant for them.
+        assert!(conditional(
+            "○ 신청인 제출서류\n - 신분증\n - 장애인증명서\n○ 공무원 확인가능 서류\n - 시술의뢰서\n - 진료기록부\n※ 사전 동의 필요",
+            "○ 방문 신청\n - 보건소 : 방문신청 또는 전화"
+        )
+        .is_empty());
+        // Said not to be needed, or already the applicant's: no second entry.
+        let field =
+            "○ 신청인 제출서류: 신청서, 통장사본\n○ 공무원 확인 서류: 통장사본, 주민등록등본";
+        assert!(conditional(
+            field,
+            "구비서류 : 신청서, 통장사본\n주민등록등본 제출 불필요"
+        )
+        .is_empty());
+    }
+
     /// One JSON line per row of a catalogue export, for a before/after
     /// comparison: `DOCUMENTS_EXPORT` (rows as `to_jsonb(programs)`) and
     /// `DOCUMENTS_OUT`.
@@ -473,7 +550,7 @@ mod tests {
                 "listed": listed.iter().map(|i| &i.name).collect::<Vec<_>>(),
                 "states_none": documents::states_none(field),
                 "items": now.items, "statements": now.statements, "notes": now.notes,
-                "none": now.none_required,
+                "none": now.none_required, "text": now.text,
                 "procedure": procedure.text_lines().iter().map(|(t, _)| t).collect::<Vec<_>>(),
                 "steps": procedure.steps,
             });

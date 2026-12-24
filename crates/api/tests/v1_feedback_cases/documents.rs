@@ -204,7 +204,9 @@ async fn gov24_documents_list_none_required_and_unknown() {
         [
             ("신분증", "applicant", true),
             ("신청서", "applicant", true),
-            ("재학증명서(해당자)", "conditional", false)
+            // Not marked optional, as before roles: installed apps count it in
+            // the reminder of papers still to prepare.
+            ("재학증명서(해당자)", "conditional", true)
         ]
     );
     assert_eq!(read["required_documents"][0]["source"], "application_text");

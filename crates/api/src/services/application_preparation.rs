@@ -241,7 +241,7 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
         )
     })?;
     // The one source of required documents (the detail page's list); an
-    // item marked (선택) or only some applicants submit is not a task.
+    // item marked (선택) is not a task.
     let documents = super::required_documents::load(&mut *connection, &p)
         .await
         .map_err(crate::errors::internal_error)?;
