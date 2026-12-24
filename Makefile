@@ -12,8 +12,7 @@ dev-logs:
 
 # Production
 prod: prod-up
-prod-up:
-	docker compose --env-file .env.production -f compose.yml up --build -d
+prod-up: deploy
 prod-down:
 	docker compose --env-file .env.production -f compose.yml down
 prod-logs:

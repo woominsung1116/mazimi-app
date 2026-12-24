@@ -260,6 +260,7 @@ on_exit() {
     for service in "${APP_SERVICES[@]}"; do
         docker image rm "mazimi-$service:candidate" >/dev/null 2>&1
     done
+    [[ "${NETWORKS_KEPT:-false}" != true ]] || rm -f "$NETWORKS_FILE"
     rm -f "$DEPLOY_MARK"
     exit "$status"
 }
@@ -300,9 +301,16 @@ service_networks() {
     done
 }
 NETWORKS=$(service_networks) || die "The networks of the running services could not be read"
+# On disk from the switch until every network is back: a deploy that is killed
+# or cut off by a reboot leaves the list to the next one.
+NETWORKS_FILE="$REPO_ROOT/backups/.service-networks"
+[[ ! -f "$NETWORKS_FILE" ]] || NETWORKS=$(printf '%s\n' "$NETWORKS" | sort -u - "$NETWORKS_FILE")
+NETWORKS_KEPT=false
 keep_networks() {
     local service network id present
+    NETWORKS_KEPT=false
     present=$(service_networks) || { warn "The networks of the services could not be checked"; return 0; }
+    NETWORKS_KEPT=true
     while read -r service network; do
         [[ -n "$network" ]] && ! grep -qxF "$service $network" <<<"$present" || continue
         # The project's own networks are the compose files' business: one that is
@@ -312,7 +320,8 @@ keep_networks() {
             if docker network connect "$network" "$id"; then
                 log "${service} joined the network ${network} again. If it is meant to go: docker network disconnect ${network} ${id}"
             else
-                warn "${service} could not join the network ${network}; what is reached over it may not answer"
+                NETWORKS_KEPT=false
+                warn "${service} could not join the network ${network}; what is reached over it may not answer. The next deploy tries again. If it is meant to go, delete its line in ${NETWORKS_FILE}"
             fi
         done
     done <<<"$NETWORKS"
@@ -473,6 +482,7 @@ put_back() {
     local service back="" sick=""
     if [[ "$PREVIOUS" != *" api "* || "$PREVIOUS" != *" web "* ]]; then
         echo -e "${RED}[error]${NC} $1. There is no previous version to put back" >&2
+        keep_networks
         return
     fi
     warn "$1. Putting the previous version back (${ROLLBACK_TAG})"
@@ -499,6 +509,7 @@ put_back() {
     fi
 }
 
+printf '%s\n' "$NETWORKS" >"$NETWORKS_FILE"
 touch "$DEPLOY_MARK"
 SWITCHED=true
 for service in "${APP_SERVICES[@]}"; do

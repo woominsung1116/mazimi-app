@@ -210,6 +210,29 @@ class Deploy(HostScripts):
         self.assertEqual(done.returncode, 0, 'their network does not fail our deploy')
         self.assertIn('could not join the network board', done.stdout)
 
+    def test_the_network_list_outlives_a_deploy_that_was_killed(self):
+        listed = self.root / 'backups' / '.service-networks'
+        joined = ['docker network connect board id-caddy']
+        done = self.deploy(BY_HAND='caddy:board', SICK='web', SIGNAL='KILL')
+        self.assertEqual(done.returncode, -9)
+        self.assertIn('caddy board', listed.read_text())
+        # The proxy is new by now and no longer on it; only the list knows.
+        self.assertUntouched(self.deploy(BUILD_FAILS='1'))
+        self.assertTrue(listed.exists())
+        self.assertEqual(self.deploy(CONNECT_FAILS='1').returncode, 0)
+        self.assertTrue(listed.exists(), 'not back yet')
+        self.assertEqual(self.deploy().returncode, 0)
+        self.assertEqual(self.called('network connect'), joined)
+        self.assertFalse(listed.exists())
+
+    def test_networks_come_back_without_a_previous_version_too(self):
+        done = self.deploy(BY_HAND='caddy:board', FIRST='api worker web', SICK='web', SIGNAL='TERM')
+        self.assertIn('no previous version', done.stderr)
+        self.assertEqual(len(self.called('network connect')), 2, 'after the start and on the way out')
+
+    def test_no_make_target_starts_a_version_past_the_deploy_script(self):
+        self.assertNotIn('--build', (REPO / 'Makefile').read_text().split('prod-up:')[1])
+
     def test_a_proxy_file_edited_on_the_host_stops_pull_and_deploy(self):
         """With real git: neither may overwrite sites somebody added by hand."""
         def git(where, *args):
