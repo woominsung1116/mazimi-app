@@ -170,24 +170,14 @@ if [[ "$DATABASE_URL" == *".pooler.supabase.com:6543/"* ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# 3b. Host disk: install the daily cleanup timer, clean, refuse a low-disk build
+# 3b. Host timers; host disk: clean, refuse a low-disk build
 # -----------------------------------------------------------------------------
+log "Installing the host timers (backup, watchdog, cleanup, forms, application watch)..."
+bash "$REPO_ROOT/scripts/install-timers.sh" || warn "Host timers were NOT installed: without them there is no daily backup and no watchdog"
+
 # A host build adds roughly 3 GB; a full disk took the API down once. The
 # cleanup only removes old rollback tags and stale build cache (never volumes
 # or images in use). DEPLOY_MIN_FREE_GB (default 20) is the floor.
-if [[ $EUID -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /etc/systemd/system ]]; then
-    for unit in mazimi-host-cleanup.service mazimi-host-cleanup.timer; do
-        # Units name the default checkout /opt/mazimi; point them at this one.
-        sed "s#/opt/mazimi#$REPO_ROOT#g" "$REPO_ROOT/scripts/systemd/$unit" > "/etc/systemd/system/$unit"
-        chmod 0644 "/etc/systemd/system/$unit"
-    done
-    systemctl daemon-reload
-    systemctl enable --now mazimi-host-cleanup.timer >/dev/null
-    ok "Host cleanup timer installed and enabled"
-else
-    warn "Not root or no systemd: host cleanup timer not installed"
-fi
-
 log "Cleaning old rollback image tags and stale build cache..."
 bash "$REPO_ROOT/scripts/host-cleanup.sh" --apply || warn "Host cleanup reported an error; continuing to the disk check"
 MIN_FREE_GB="${DEPLOY_MIN_FREE_GB:-20}"
@@ -201,6 +191,21 @@ ok "$((FREE_KB / 1048576)) GB free (minimum ${MIN_FREE_GB} GB)"
 # -----------------------------------------------------------------------------
 # 4. Pull/build Docker images
 # -----------------------------------------------------------------------------
+# Keep the images that run now under a tag; put_back returns to them. They work
+# on the migrated database: /ready asks only for the migrations an image knows.
+APP_SERVICES=(api worker web)
+ROLLBACK_TAG="rollback-$(date -u +%Y%m%d%H%M%S)"
+for service in "${APP_SERVICES[@]}"; do
+    running=$($COMPOSE ps -q "$service" 2>/dev/null) || running=""
+    image=""
+    [[ -z "$running" ]] || image=$(docker inspect --format '{{.Image}}' "$running") || image=""
+    if [[ -z "$image" ]] || ! docker tag "$image" "mazimi-$service:$ROLLBACK_TAG"; then
+        warn "${service} is not running or its image could not be tagged; a failed deploy will have no way back"
+        ROLLBACK_TAG=""
+        break
+    fi
+done
+
 log "Building Docker images (this may take a few minutes on first run)..."
 $COMPOSE build --parallel
 
@@ -219,6 +224,7 @@ if [[ "$DATABASE_MODE" == "local" ]]; then
     until $COMPOSE exec -T db pg_isready -U wello -q; do
         WAIT=$((WAIT + 2))
         if [[ $WAIT -ge $MAX_WAIT ]]; then
+            $COMPOSE logs --tail=20 db || true
             die "Database did not become healthy within ${MAX_WAIT}s. Check logs: $COMPOSE logs db"
         fi
         sleep 2
@@ -272,8 +278,13 @@ if [[ "${PRE_DEPLOY_BACKUP:-true}" == "true" ]]; then
         log "No pending migrations and a backup from the last ${MAX_AGE_HOURS}h exists; skipping the pre-deploy backup"
     else
         log "Creating a pre-deploy database backup (pending migrations: ${PENDING_MIGRATIONS:-unknown})..."
-        "$REPO_ROOT/scripts/backup.sh"
-        ok "Pre-migration backup complete"
+        BACKUP_STATUS=0
+        "$REPO_ROOT/scripts/backup.sh" || BACKUP_STATUS=$?
+        case "$BACKUP_STATUS" in
+            0) ok "Pre-migration backup complete" ;;
+            3) warn "Pre-migration backup complete on this host; its off-host copy FAILED (see above)" ;;
+            *) die "The pre-migration backup failed" ;;
+        esac
     fi
 else
     warn "PRE_DEPLOY_BACKUP=false — skipping the pre-migration backup"
@@ -303,9 +314,9 @@ SERVICES=(api worker web caddy)
 if [[ "$DATABASE_MODE" == "local" ]]; then
     SERVICES=(db "${SERVICES[@]}")
 fi
-$COMPOSE up -d "${SERVICES[@]}"
-
-ok "All services started"
+rm -f "$REPO_ROOT/backups/.restore-in-progress"
+STARTED=true
+$COMPOSE up -d "${SERVICES[@]}" || STARTED=false
 
 # -----------------------------------------------------------------------------
 # 7. Health check
@@ -339,12 +350,28 @@ _wait_healthy() {
     ok "${service} is healthy"
 }
 
-for service in api worker web; do
+# Ends the deploy, with the previous images running again when there are any.
+put_back() {
+    [[ -n "$ROLLBACK_TAG" ]] || die "$1. There is no previous version to put back"
+    warn "$1. Putting the previous version back (${ROLLBACK_TAG})"
+    for service in "${APP_SERVICES[@]}"; do
+        docker tag "mazimi-$service:$ROLLBACK_TAG" "mazimi-$service:latest" || die "$1. mazimi-$service:$ROLLBACK_TAG could not be put back"
+    done
+    $COMPOSE up -d --no-build --no-deps "${APP_SERVICES[@]}" caddy || die "$1. The previous version did not start"
+    for service in "${APP_SERVICES[@]}"; do
+        _wait_healthy "$service" 120 || die "$1. The previous version is back, but its ${service} is not healthy either"
+    done
+    die "$1. The previous version runs again. The database keeps the new migrations, so do not deploy an older commit: fix and deploy forward"
+}
+
+for service in "${APP_SERVICES[@]}"; do
     if ! _wait_healthy "$service" 120; then
         $COMPOSE logs --tail=100 "$service" || true
-        die "Deployment aborted because ${service} is not healthy"
+        put_back "Deployment aborted because ${service} is not healthy"
     fi
 done
+[[ "$STARTED" == true ]] || put_back "Deployment aborted because docker compose could not start every service"
+ok "All services started"
 
 # Caddy exposes 80/443; check HTTP redirect
 if curl -sf --max-time 5 "http://${DOMAIN}/" -o /dev/null -w "%{http_code}" 2>/dev/null | grep -qE "^(200|301|302)$"; then
