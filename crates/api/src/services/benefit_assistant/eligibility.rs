@@ -193,6 +193,23 @@ impl Assessment {
                     bundle: false,
                 });
             }
+            // Listed on a check only the review names.
+            Some(Listing::Open { .. })
+                if self
+                    .checks
+                    .iter()
+                    .all(|c| c.status == RuleVerdict::Pass || c.kind == Kind::ApplicantClass) =>
+            {
+                self.checks.push(Check {
+                    kind: Kind::Notice,
+                    label: "공고 조건",
+                    status: RuleVerdict::Unknown,
+                    detail: "추가 자격 조건 확인이 필요해요".into(),
+                    evidence: Vec::new(),
+                    cites: None,
+                    bundle: false,
+                });
+            }
             _ => {}
         }
         self.listed = listed;
@@ -365,12 +382,13 @@ pub fn assess_with_overrides(
         military_status: profile.and_then(|p| p.military_status.as_deref()),
         school_region: school.and_then(|s| s.region.as_deref()),
     };
-    for check in structural::structural_checks(program, program_university_id, &facts)
-        .into_iter()
+    let code_checks = structural::structural_checks(program, program_university_id, &facts);
+    for check in code_checks
+        .iter()
         .filter(|c| {
             !overrides
                 .iter()
-                .any(|o| o.structural_kind() == Some(c.kind))
+                .any(|o| o.structural_kind() == Some(c.kind) && !o.idle(&code_checks))
         })
         // A region the row is only shown by is no condition: neither met
         // nor unmet is cited for it.
@@ -490,6 +508,26 @@ pub fn assess_with_overrides(
         mazimi_core::seoul_date(chrono::Utc::now()),
     );
     for o in overrides {
+        let note = condition_review::CHECK_KINDS
+            .iter()
+            .find(|(k, _)| *k == o.check_kind)
+            .map_or("추가 자격 조건 확인이 필요해요", |(_, label)| label);
+        // The plain age check above stands; only a condition of another
+        // kind is left of the override.
+        if o.idle(&code_checks) {
+            if o.leaves_check(&code_checks) {
+                checks.push(Check {
+                    kind: Kind::Notice,
+                    label: "공고 조건",
+                    status: RuleVerdict::Unknown,
+                    detail: note.to_owned(),
+                    evidence: Vec::new(),
+                    cites: None,
+                    bundle: false,
+                });
+            }
+            continue;
+        }
         let status = match &o.replacement {
             Some(replacement) => {
                 let evaluation = condition_review::overrides::evaluate_replacement(
@@ -524,10 +562,6 @@ pub fn assess_with_overrides(
         if let Some(kind) = kind {
             overridden.push((kind, status, exception));
         }
-        let note = condition_review::CHECK_KINDS
-            .iter()
-            .find(|(k, _)| *k == o.check_kind)
-            .map_or("추가 자격 조건 확인이 필요해요", |(_, label)| label);
         let intro =
             "공고 원문이 등록된 코드 조건보다 넓은 대상을 포함해, 넓힌 조건으로 비교했어요.";
         checks.push(Check {
@@ -1160,8 +1194,9 @@ mod tests {
     }
 
     /// Code overrides of a current review the property feeds: none; widen
-    /// age, region and job and drop enrollment; drop age and widen job.
-    fn override_sets() -> [Option<Value>; 3] {
+    /// age, region and job and drop enrollment; drop age and widen job; widen
+    /// age for service.
+    fn override_sets() -> [Option<Value>; 4] {
         let other = |o: Value| {
             let mut o = o;
             o["check_kind"] = json!("other");
@@ -1184,6 +1219,12 @@ mod tests {
                     "replacement": {"field": "employment_status", "op": "in",
                                     "value": ["preparing", "student", "unemployed", "employed"]}})),
             ])),
+            // 03163bd8: service raises the upper age alone.
+            Some(
+                json!([{"target": "S-age", "action": "widen", "evidence": "x",
+                "check_kind": "military_service",
+                "replacement": {"field": "age", "op": "between", "value": [0, 40]}}]),
+            ),
         ]
     }
 
@@ -2030,6 +2071,112 @@ mod tests {
                     assert_eq!(assumed.eligibility_status, "unknown", "{title}");
                 }
             }
+        }
+    }
+
+    /// 청년도전지원사업 (03163bd8), 18–34 and up to 39 for service: a wider
+    /// band concerns only people outside the plain one. A note on another
+    /// condition (2d1dbcbc, business_detail) stays open for everybody.
+    #[test]
+    fn a_widened_age_leaves_the_plain_band_decided() {
+        use crate::services::condition_reviews::ReviewFacts;
+        use crate::services::recommendations::{self, GateColumns, Listing, ReviewContext};
+        use mazimi_core::condition_review::ServeReview;
+        let hard = rule(Some(
+            json!({"field": "region_code", "op": "eq", "value": "busan"}),
+        ));
+        let now = chrono::Utc::now();
+        let year = mazimi_core::seoul_year(now);
+        let p = program("policy", Some(vec!["busan"]), None, (Some(18), Some(34)));
+        // (check kind, age, the card's age check, the verdict); with +, the
+        // review names one more open check.
+        for (kind, age, age_check, verdict) in [
+            ("military_service", 25, RuleVerdict::Pass, RuleVerdict::Pass),
+            (
+                "military_service+",
+                25,
+                RuleVerdict::Pass,
+                RuleVerdict::Unknown,
+            ),
+            (
+                "military_service",
+                37,
+                RuleVerdict::Unknown,
+                RuleVerdict::Unknown,
+            ),
+            ("military_service", 45, RuleVerdict::Fail, RuleVerdict::Fail),
+            (
+                "business_detail",
+                25,
+                RuleVerdict::Pass,
+                RuleVerdict::Unknown,
+            ),
+        ] {
+            let more = kind.ends_with('+');
+            let kind = kind.trim_end_matches('+');
+            let facts = ReviewFacts {
+                review: Some(
+                    ServeReview::from_columns(
+                        if more { "incomplete" } else { "complete" },
+                        None,
+                        &json!({"kind": "rolling", "evidence": "x"}),
+                        if more {
+                            vec!["business_detail".into()]
+                        } else {
+                            Vec::new()
+                        },
+                        Some(now),
+                        true,
+                    )
+                    .with_code_overrides(Some(&json!([{"target": "S-age",
+                        "action": "widen", "check_kind": kind, "evidence": "x",
+                        "replacement": {"field": "age", "op": "between", "value": [18, 39]}}]))),
+                ),
+                applicant: Some(mazimi_core::applicant_review::ApplicantClass::Individual),
+            };
+            let applied: Vec<&CodeOverride> = facts
+                .review
+                .as_ref()
+                .unwrap()
+                .code_overrides
+                .iter()
+                .collect();
+            assert_eq!(applied.len(), 1);
+            let profile = saved(&input(year - age, "busan", None, None));
+            let listing = Listing::of(&recommendations::decide(
+                &p,
+                None,
+                &list_input(&profile),
+                None,
+                hard.as_ref(),
+                &GateColumns::default().facts(&p, None),
+                ReviewContext {
+                    facts: Some(&facts),
+                    now,
+                    section_enabled: false,
+                },
+            ));
+            let mut card = assess_with_overrides(
+                &p,
+                None,
+                Some(&profile),
+                None,
+                hard.as_ref(),
+                &applied,
+                None,
+            );
+            card.apply_list_decision(Some(listing));
+            let case = format!("{kind} {age} {listing:?}");
+            let ages: Vec<_> = card.checks.iter().filter(|c| c.kind == Kind::Age).collect();
+            assert_eq!(ages.len(), 1, "{case}");
+            assert_eq!(ages[0].status, age_check, "{case}");
+            assert_eq!(card.status, verdict, "{case}");
+            assert!(card.checks.iter().any(|c| c.status == verdict), "{case}");
+            assert_eq!(
+                listing == Listing::Pass,
+                verdict == RuleVerdict::Pass,
+                "{case}"
+            );
         }
     }
 
