@@ -44,6 +44,8 @@ async fn apply(pool: &PgPool, run_id: Uuid, chunk: &[&RawRecord]) -> Result<Vec<
                 "sid": record.source_id,
                 "digest": record_hash(GOV, body),
                 "kind": normalized.program_type,
+                "regions": normalized.regions,
+                "note": normalized.scope_note,
                 "body": body,
                 "documents": detail_documents(body)
             }))
@@ -55,13 +57,14 @@ async fn apply(pool: &PgPool, run_id: Uuid, chunk: &[&RawRecord]) -> Result<Vec<
     // The hash excludes detail and counters. Compare the full snapshot
     // except its counter too. Missing detail must retain a previous detail.
     // Compare the programme as well to preserve the side-data backfill.
-    // The only v10/v11 -> v12 changes are classification. If BOTH persisted
-    // representations agree with v12, advance the two version stamps together.
+    // v10/v11 -> v12 changed only classification and v12 -> v13 only the
+    // regions of unknown-scope rows. If the persisted representations agree
+    // with v13 on both, advance the two version stamps together.
     // Anything else, including a later version bump, takes the full path.
     let ids = sqlx::query_scalar(
         "WITH incoming AS (
             SELECT * FROM jsonb_to_recordset($1::jsonb)
-            AS i(sid text, digest text, body jsonb, documents text, kind text)
+            AS i(sid text, digest text, body jsonb, documents text, kind text, regions text[], note text)
          ), eligible AS MATERIALIZED (
             SELECT s.id AS snapshot_id, p.id AS pid, s.normalizer_version AS version, i.body
               FROM incoming i JOIN programs p
@@ -70,7 +73,9 @@ async fn apply(pool: &PgPool, run_id: Uuid, chunk: &[&RawRecord]) -> Result<Vec<
              WHERE s.content_hash = i.digest AND p.is_active
                AND s.normalizer_version = p.normalizer_version
                AND (s.normalizer_version = $2 OR (
-                     $2 = 12 AND s.normalizer_version IN (10, 11)
+                     $2 = 13 AND s.normalizer_version IN (10, 11, 12)
+                     AND p.regions = i.regions
+                     AND p.normalized_payload->>'scope_note' IS NOT DISTINCT FROM i.note
                      AND p.raw_payload - '조회수' = i.body - '조회수'
                      AND p.program_type = i.kind AND p.benefit_category = i.kind
                      AND p.normalized_payload->>'program_type' = i.kind
