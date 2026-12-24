@@ -332,6 +332,24 @@ pub(crate) fn corrected() {
     STATE.wanted.notify_one();
 }
 
+/// Whether answers about the catalogue may be kept: not in the tests that
+/// check it in every request.
+pub(crate) fn keeps_answers() -> bool {
+    !CacheConfig::current().check_interval.is_zero()
+}
+
+/// The next moment after `now` at which a programme opens or closes; `None`
+/// before the first snapshot.
+pub(crate) fn next_change(now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    let (snapshot, checked) = current()?;
+    want_check(checked);
+    Some(
+        snapshot
+            .next_boundary(now)
+            .unwrap_or(DateTime::<Utc>::MAX_UTC),
+    )
+}
+
 /// What the background task knew at its last full check.
 struct Checked {
     writes: i64,
@@ -732,7 +750,7 @@ impl<T: Weight> ResultCache<T> {
         );
     }
 
-    fn put_bounded(
+    pub(crate) fn put_bounded(
         &self,
         key: ResultKey,
         request: String,

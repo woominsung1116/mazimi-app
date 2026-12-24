@@ -1172,6 +1172,7 @@ async fn admin_correction_middleware(req: axum::extract::Request, next: Next) ->
     let read_only = req.method().is_safe();
     let response = next.run(req).await;
     if !read_only && response.status().is_success() {
+        services::public_cache::clear();
         services::recommendation_cache::corrected();
     }
     response

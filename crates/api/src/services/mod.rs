@@ -21,6 +21,7 @@ pub mod form_templates;
 pub mod grounded_qa;
 pub(crate) mod profile_validation;
 pub(crate) mod program_content;
+pub(crate) mod public_cache;
 pub(crate) mod recommendation_cache;
 pub mod recommendations;
 pub mod relevance;

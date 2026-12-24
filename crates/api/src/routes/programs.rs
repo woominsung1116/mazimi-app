@@ -1,6 +1,8 @@
 use axum::{
+    body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     Json,
 };
 use mazimi_core::categories::{self, Categories, CategoryRow};
@@ -18,7 +20,8 @@ use crate::services::standing::{Asked, Mix, Standing};
 
 // ── Query parameters ────────────────────────────────────────────────────────
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
+/// Every field is part of a guest's cache key by its `Debug` form.
 pub struct ProgramQuery {
     /// Search text ([`crate::services::catalogue_search`]): every
     /// whitespace-separated term must occur in the title, provider or
@@ -450,6 +453,32 @@ pub(crate) fn viewer_headers(viewer: Option<Uuid>) -> HeaderMap {
     headers
 }
 
+/// The response `load` computes. A guest's is the same for every guest with
+/// the same `request` and may be up to a minute old
+/// ([`crate::services::public_cache`]); a signed-in viewer's is always
+/// computed for them.
+async fn viewer_response<T: Serialize>(
+    viewer: Option<Uuid>,
+    request: String,
+    load: impl std::future::Future<Output = Result<T, (StatusCode, Json<Value>)>>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let body = async {
+        let answer = load.await?;
+        serde_json::to_vec(&answer)
+            .map(Bytes::from)
+            .map_err(crate::errors::internal_error)
+    };
+    let body = match viewer {
+        Some(_) => body.await?,
+        None => crate::services::public_cache::serve(request, body).await?,
+    };
+    let json = [(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    )];
+    Ok((viewer_headers(viewer), json, body).into_response())
+}
+
 // ── GET /api/v1/programs/corporate-categories ────────────────────────────────
 
 #[derive(Debug, Serialize)]
@@ -478,17 +507,33 @@ pub async fn corporate_category_counts(
     State(secret): State<crate::JwtSecret>,
     headers: HeaderMap,
     Query(params): Query<ProgramQuery>,
-) -> Result<(HeaderMap, Json<CorporateCategoryCounts>), (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let viewer = crate::auth::bearer_user(&headers, &secret.0);
+    let request = format!("corporate-categories {params:?}");
+    viewer_response(
+        viewer,
+        request,
+        category_counts(&pool, &secret, &headers, &params),
+    )
+    .await
+}
+
+async fn category_counts(
+    pool: &PgPool,
+    secret: &crate::JwtSecret,
+    headers: &HeaderMap,
+    params: &ProgramQuery,
+) -> Result<CorporateCategoryCounts, (StatusCode, Json<Value>)> {
     let search = catalogue_search::read(
-        &pool,
+        pool,
         params.q.as_deref(),
         params.region.as_deref(),
         params.district.as_deref(),
     )
     .await
     .map_err(db_error)?;
-    let standing = viewer_standing(&pool, &secret, &headers, &params, search.as_ref()).await;
-    let filter = list_filter(&params, search.as_ref(), &standing, false)?;
+    let standing = viewer_standing(pool, secret, headers, params, search.as_ref()).await;
+    let filter = list_filter(params, search.as_ref(), &standing, false)?;
     // The stored chip (mazimi_core::corporate_categories::refresh). A row not
     // filled yet (NULL) has no chip but is in 전체, as in the list.
     let sql = format!(
@@ -500,7 +545,7 @@ pub async fn corporate_category_counts(
     );
     let q = sqlx::query_as::<_, (Option<String>, i64)>(&sql).persistent(false);
     let mut rows = bind_all!(q, filter.binds)
-        .fetch_all(&pool)
+        .fetch_all(pool)
         .await
         .map_err(db_error)?;
     let total = rows.iter().map(|(_, n)| n).sum();
@@ -517,10 +562,7 @@ pub async fn corporate_category_counts(
             })
         })
         .collect();
-    Ok((
-        viewer_headers(standing.viewer),
-        Json(CorporateCategoryCounts { items, total }),
-    ))
+    Ok(CorporateCategoryCounts { items, total })
 }
 
 /// One positional bind of [`ListFilter`].
@@ -1404,23 +1446,40 @@ pub async fn list_programs(
     State(pool): State<PgPool>,
     State(secret): State<crate::JwtSecret>,
     headers: HeaderMap,
-    Query(mut params): Query<ProgramQuery>,
-) -> Result<(HeaderMap, Json<ProgramListResponse>), (StatusCode, Json<Value>)> {
+    Query(params): Query<ProgramQuery>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let viewer = crate::auth::bearer_user(&headers, &secret.0);
+    let request = format!("programs {params:?}");
+    viewer_response(
+        viewer,
+        request,
+        program_list(&pool, &secret, &headers, &params),
+    )
+    .await
+}
+
+async fn program_list(
+    pool: &PgPool,
+    secret: &crate::JwtSecret,
+    headers: &HeaderMap,
+    params: &ProgramQuery,
+) -> Result<ProgramListResponse, (StatusCode, Json<Value>)> {
     let page = params.page.unwrap_or(1).clamp(1, 1_000_000);
     let per_page = params.per_page.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * per_page;
     let mut search = catalogue_search::read(
-        &pool,
+        pool,
         params.q.as_deref(),
         params.region.as_deref(),
         params.district.as_deref(),
     )
     .await
     .map_err(db_error)?;
-    let standing = viewer_standing(&pool, &secret, &headers, &params, search.as_ref()).await;
+    let standing = viewer_standing(pool, secret, headers, params, search.as_ref()).await;
     let viewer = standing.viewer;
     // The home screen of the installed apps asks for what closes soon in the
     // saved region and leaves the saved district out.
+    let mut params = params.clone();
     if params.closing_within.is_some() && params.district.is_none() {
         params.district = standing
             .home
@@ -1428,21 +1487,19 @@ pub async fn list_programs(
             .filter(|(region, _)| params.region.as_deref() == Some(region))
             .map(|(_, district)| district.clone());
     }
-    let list = |search: Option<Search>| {
-        let (pool, params, standing) = (&pool, &params, &standing);
-        async move {
-            let filter = list_filter(params, search.as_ref(), standing, true)?;
-            list_page(
-                pool,
-                params.sort.as_deref(),
-                &filter,
-                viewer,
-                per_page,
-                offset,
-            )
-            .await
-            .map_err(db_error)
-        }
+    let (params, standing) = (&params, &standing);
+    let list = |search: Option<Search>| async move {
+        let filter = list_filter(params, search.as_ref(), standing, true)?;
+        list_page(
+            pool,
+            params.sort.as_deref(),
+            &filter,
+            viewer,
+            per_page,
+            offset,
+        )
+        .await
+        .map_err(db_error)
     };
     let (mut rows, mut total) = list(search.clone()).await?;
     // Nothing found: the programmes whose support text has the words, then
@@ -1456,7 +1513,7 @@ pub async fn list_programs(
             (rows, total) = list(Some(wide)).await?;
         }
         if total == 0 {
-            let nearest = catalogue_search::corrected(&pool, &first)
+            let nearest = catalogue_search::corrected(pool, &first)
                 .await
                 .map_err(db_error)?;
             if let Some(nearest) = nearest {
@@ -1484,17 +1541,13 @@ pub async fn list_programs(
 
     let has_next = offset + per_page < total;
 
-    // The list depends on the viewer's token: never share it between users.
-    Ok((
-        viewer_headers(viewer),
-        Json(ProgramListResponse {
-            items,
-            total,
-            page,
-            per_page,
-            has_next,
-        }),
-    ))
+    Ok(ProgramListResponse {
+        items,
+        total,
+        page,
+        per_page,
+        has_next,
+    })
 }
 
 // ── GET /api/v1/programs/{id} ────────────────────────────────────────────────
