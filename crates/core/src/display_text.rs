@@ -179,7 +179,11 @@ pub(crate) fn pieces(line: &str) -> Vec<&str> {
     for (i, c) in line.char_indices() {
         let before = line[start..i].trim_end();
         // "(※ 참고)": a symbol right after an opening bracket is quoted.
+        // "①,②,③" names items, it does not start them.
+        let listed = is_circled_number(c)
+            && (before.ends_with(',') || line[i + c.len_utf8()..].starts_with(','));
         if i > start
+            && !listed
             && (INLINE.contains(&c) || is_circled_number(c))
             && !before.trim().is_empty()
             && !before.ends_with(['(', '[', '<'])
@@ -221,12 +225,8 @@ pub fn normalize(text: Option<&str>) -> DisplayText {
     normalize_traced(text).0
 }
 
-/// [`normalize`] and every piece of text it removed (for the lossless
-/// test).
-fn normalize_traced(text: Option<&str>) -> (DisplayText, Vec<String>) {
-    let Some(text) = text else {
-        return (DisplayText::default(), Vec::new());
-    };
+/// Rules 1 and 2: the items of `text`, and whether any has a list symbol.
+fn items(text: &str) -> (bool, Vec<String>) {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     // (piece, continues a line: indented or after an inline split)
     let raw: Vec<(&str, bool)> = text
@@ -255,6 +255,99 @@ fn normalize_traced(text: Option<&str>) -> (DisplayText, Vec<String>) {
             _ => items.push(piece.to_owned()),
         }
     }
+    (marked, items)
+}
+
+/// One item of [`outline`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutlineItem {
+    /// The source's own number ("①", "1.", "(2)"); empty for a symbol.
+    pub number: String,
+    pub text: String,
+    /// A line under the item before it, by its list symbol.
+    pub sub: bool,
+    /// A remark on the item before it ("※ …", "* …", "단, …").
+    pub note: bool,
+}
+
+/// The items of [`normalize`] with their place in the list: an item whose
+/// symbol differs from the first item's is under the one before it.
+pub fn outline(text: &str) -> Vec<OutlineItem> {
+    // Dots some notices use as list symbols at the start of a line.
+    let text = text
+        .replace('◉', "○")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .lines()
+        .map(|line| match line.trim_start().strip_prefix(['․', 'ㆍ']) {
+            Some(rest) => format!("· {rest}"),
+            None => line.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (marked, lines) = items(&text);
+    // A line that ends in a comma goes on in the next one.
+    let mut items: Vec<String> = Vec::new();
+    for line in lines {
+        match items.last_mut() {
+            Some(last) if last.trim_end().ends_with(',') && !starts_with_marker(&line) => {
+                last.push(' ');
+                last.push_str(&line);
+            }
+            _ => items.push(line),
+        }
+    }
+    let mut top = None;
+    let mut out = Vec::new();
+    for item in &items {
+        let (text, removed) = clean_traced(item);
+        if text.is_empty() {
+            continue;
+        }
+        let removed = removed.trim();
+        let symbol = removed.chars().next().map(|c| match c {
+            c if is_circled_number(c) => '①',
+            c if c.is_ascii_digit() => '1',
+            c if HANGUL_ENUM.contains(&c) => '가',
+            c => c,
+        });
+        let top = *top.get_or_insert(symbol);
+        let remark = ["단,", "(단,", "다만"].iter().any(|w| text.starts_with(w));
+        // "(34세 이하)" alone on a line is about the line before it.
+        let aside =
+            symbol.is_none() && text.starts_with('(') && text.find(')') == Some(text.len() - 1);
+        let sub = !out.is_empty() && (remark || aside || (symbol.is_some() && symbol != top));
+        let note = sub && (remark || matches!(symbol, Some('※' | '*')));
+        let number = removed
+            .chars()
+            .any(|c| c.is_alphanumeric() || is_circled_number(c))
+            .then(|| removed.trim_start_matches(LEADING).trim().to_owned());
+        out.push(OutlineItem {
+            number: number.unwrap_or_default(),
+            text,
+            sub,
+            note,
+        });
+    }
+    match out.as_slice() {
+        [only] if !marked => sentences(&only.text)
+            .into_iter()
+            .map(|text| OutlineItem {
+                text,
+                ..only.clone()
+            })
+            .collect(),
+        _ => out,
+    }
+}
+
+/// [`normalize`] and every piece of text it removed (for the lossless
+/// test).
+fn normalize_traced(text: Option<&str>) -> (DisplayText, Vec<String>) {
+    let Some(text) = text else {
+        return (DisplayText::default(), Vec::new());
+    };
+    let (marked, items) = items(text);
     let mut removed = Vec::new();
     let mut lines: Vec<String> = items
         .iter()
@@ -457,6 +550,32 @@ mod tests {
         assert_eq!(
             lines("○ 월 20만원 지원(※ 예산 소진 시 종료)"),
             ["월 20만원 지원(※ 예산 소진 시 종료)"]
+        );
+    }
+
+    #[test]
+    fn numbers_named_in_a_row_start_no_item() {
+        assert_eq!(
+            normalize(Some("<지원대상> ①,②,③ 전부\n① 시에 거주\n② 육아휴직")).lines,
+            ["<지원대상> ①,②,③ 전부", "시에 거주", "육아휴직"]
+        );
+    }
+
+    #[test]
+    fn an_outline_keeps_numbers_and_depth() {
+        let rows = outline("1. 신청인 요건\n - 18세 이상\n ※ 서류 필요\n2. 사업장 요건");
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|r| (r.number.as_str(), r.text.as_str(), r.sub, r.note))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("1.", "신청인 요건", false, false),
+                ("", "18세 이상", true, false),
+                ("", "서류 필요", true, true),
+                ("2.", "사업장 요건", false, false),
+            ]
         );
     }
 

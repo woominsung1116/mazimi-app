@@ -347,7 +347,8 @@ pub(crate) async fn load_program_detail(
         .map(str::to_owned);
     let (detail_summary, benefit_conditions) =
         crate::services::program_content::details(&program, benefit_conditions.as_deref());
-    let conditions_text = mazimi_core::display_text::normalize(benefit_conditions.as_deref());
+    let condition_lines =
+        crate::services::program_content::condition_lines(&program, benefit_conditions.as_deref());
     crate::services::program_content::apply_guide(&mut program);
     let categories = sqlx::query_as::<_, CategoryRow>(&format!(
         "SELECT {} FROM programs WHERE programs.id = $1",
@@ -378,8 +379,9 @@ pub(crate) async fn load_program_detail(
         effective_deadline: program.effective_deadline(),
         deadline_date: program.deadline_date(),
         summary: SummaryDisplay::of(detail_summary.as_deref()),
-        benefit_conditions_display: conditions_text.display,
-        benefit_conditions_lines: conditions_text.lines,
+        benefit_conditions_display: (!condition_lines.is_empty())
+            .then(|| condition_lines.join("\n")),
+        benefit_conditions_lines: condition_lines,
         benefit_conditions,
         application_policy,
         program,

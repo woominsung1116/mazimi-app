@@ -76,7 +76,9 @@ function pieces(line: string): string[] {
   let start = 0;
   chars.forEach((c, i) => {
     const before = chars.slice(start, i).join("").trimEnd();
-    if (i > start && (INLINE.has(c) || isCircledNumber(c)) && before.trim() !== "" && !/[([<]$/.test(before)) {
+    // "①,②,③" names items, it does not start them.
+    const listed = isCircledNumber(c) && (before.endsWith(",") || chars[i + 1] === ",");
+    if (i > start && !listed && (INLINE.has(c) || isCircledNumber(c)) && before.trim() !== "" && !/[([<]$/.test(before)) {
       out.push(chars.slice(start, i).join(""));
       start = i;
     }

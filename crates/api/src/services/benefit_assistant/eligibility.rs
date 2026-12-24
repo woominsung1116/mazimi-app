@@ -291,9 +291,10 @@ impl Assessment {
         self.summary = summary(status);
         self.checks.sort_by_key(|c| match c.status {
             RuleVerdict::Fail => 0,
-            RuleVerdict::Unknown if c.bundle => 2,
+            // Last: the app draws the notice's own lines under it.
+            RuleVerdict::Unknown if c.bundle => 3,
             RuleVerdict::Unknown => 1,
-            RuleVerdict::Pass => 3,
+            RuleVerdict::Pass => 2,
         });
     }
 
