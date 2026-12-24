@@ -92,6 +92,19 @@ fn main() {
                     );
                 }
             }
+            if lines.is_none() {
+                let sorted: Vec<_> = notice_rules::sort(&pieces)
+                    .iter()
+                    .enumerate()
+                    .map(|(at, p)| notice_format::Sorted {
+                        n: at + 1,
+                        slot: p.slot,
+                    })
+                    .collect();
+                if let Some(at) = notice_rules::doubted(&pieces, &sorted) {
+                    println!("in doubt: {:?} {}", sorted[at].slot, pieces[at].text);
+                }
+            }
             println!(
                 "{}\n",
                 lines.map_or("(rule-based form of today)".into(), |l| l.join("\n"))

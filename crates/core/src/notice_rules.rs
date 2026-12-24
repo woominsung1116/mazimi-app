@@ -5,7 +5,9 @@
 //! evidence keeps to the field's own slot or claims nothing
 //! ([`Slot::Other`]); it is never guessed into a requirement or an exclusion.
 use crate::{
-    notice_format::{self, above, headings, main_clause, Slot, Sorted},
+    notice_format::{
+        self, above, headings, main_clause, names_excluded, unbracketed, words, Slot, Sorted,
+    },
     notice_pieces::Piece,
 };
 use regex::Regex;
@@ -43,7 +45,7 @@ re!(NAME_TARGET, r"대상자?$|자격$|자격 ?요건$");
 // How a statement ends.
 re!(
     EXCLUDED,
-    r"(?x)(불가(능)?(합니다|함)?|(신청|참여|지원|수혜|수급|지급|대출|가입|이용|선정)(은|이|을|를)?\ ?(제한(됩니다|됨|함)?|하지\ ?(않습니다|않음|아니함))|대상에?서?\ ?제외|제외(됩니다|됨|함|한다|합니다)?|제외\ ?대상자?(임|입니다|이다)?|수\ ?없(음|습니다|다)|제외(하여|해)야\ ?(함|한다|합니다)|금지)$"
+    r"(?x)(불가(능)?(합니다|함)?|(신청|참여|지원|수혜|수급|지급|대출|가입|이용|선정)(은|이|을|를)?\ ?(제한(됩니다|됨|함)?|하지\ ?(않습니다|않음|아니함))|대상에?서?\ ?제외|제외(됩니다|됨|함|한다|합니다)?|제외\ ?대상자?(임|입니다|이다)?|제외될\ 수\ 있(음|습니다|다)|(지원|신청|참여)?\ ?대상(이|은)?\ ?아(님|닙니다|니다)|(지원|신청|참여)\ ?대상에\ 해당하지\ ?않(음|습니다|는다)|해당(되|하)지\ ?않(음|습니다|는다)|수\ ?없(음|습니다|다)|제외(하여|해)야\ ?(함|한다|합니다)|금지)$"
 );
 re!(
     EXCLUDED_NAME,
@@ -73,7 +75,7 @@ re!(
 );
 re!(
     SERVES,
-    r"(대상으로|학생을|청년을|사람을|자를|가구를|기업을|창업자를|인을|명을).{0,12}(합니다|지원|제공)|(에게|가정에|가구에) .{0,24}(지급|지원|제공)(합니다|함)?$"
+    r"대상으로 ?(하는 )?(사업 ?)?(추진|진행|운영|실시|시행|지원|제공|모집|선정|함|합니다|한다)|(대상으로|학생을|청년을|사람을|자를|가구를|기업을|창업자를|인을|명을).{0,12}(합니다|지원|제공)|(에게|가정에|가구에) .{0,24}(지급|지원|제공)(합니다|함)?$"
 );
 re!(
     REQUIRED,
@@ -100,7 +102,47 @@ re!(
     r"제외|불가|제한|금지|않|아니|없|못|취소|중단|환수|불인정"
 );
 re!(LIMITS, r"(에|만) ?(한함|한정|한해)(함|합니다)?$");
-re!(NAMES_ORDER, r"선정|선발|우선|순위");
+// A line that points at the lines after it.
+re!(
+    POINTS,
+    r"아래(의|에|와| )|다음(의|에|과| )|(^| )각 ?(호|목)|(^| )하기(의| )"
+);
+re!(NOT_POINTING, r"다음 ?(연도|해|년|달|날|학기|월|주)");
+re!(
+    EXCLUDED_LABEL,
+    r"(?x)^(?:(지원|신청|참여|참가|이용|선정|선발|가입|대출|보증|사업|자격|수혜|수급|입주|대상|융자|지급|모집)\s?)*
+      (제외|불가|제한|결격|배제)\s?(대상자?|자격?|사유|기준|요건|조건|업종|항목|기업|업체|가구|경우|사항|범위|시설|주택|사업|및|또는|불가|제외|제한|등|[·,/ㆍ∙]|\s)*$
+      | 대상에서\ (제외|배제)되는\ (자|분|사람|경우|대상자?|기업|업체|가구|농가)$"
+);
+// "아래 업종을 제외한 기업": the list may be of either.
+re!(
+    ALL_BUT,
+    r"제외(한|하고|된) |(이외|외)(의|에) |해당(하|되)지 ?(아니|않)"
+);
+// "제외 선박 - …": the first word says it, whatever the sentence ends with.
+re!(STARTS_OUT, r"^\W*(지원|신청|참여|선정)? ?(제외|불가)[ -]");
+re!(
+    ENDS_WITHIN,
+    r"제외((합니다|됩니다|함|됨|한다|된다)[.\s]|\.)|제한(됩니다|됨|된다)$|자격 ?제한$|(지원|지급)(되|하)지 ?않|대상(이|은)? ?아(님|닙니다)"
+);
+re!(BOTH_WAYS, r"(가능|수 ?있)[가-힣]{0,4}(,|며|나|지만|되) ?");
+// "적용 제외자란?" explains a word of the notice.
+re!(ASKS, r"(이란|란|나요|인가요|까)\?");
+// Next to an exclusion, those who had it already are more of the excluded.
+re!(HELPED, r"수혜자?( 등)?$");
+re!(
+    RECKONED,
+    r"(조사|산정|합산|심사|산출|계산|적용|기간)(에서|은|는|시)? ?제외"
+);
+re!(HANDED_IN, r"(제출|첨부|지참)(함|하여야 함|해야 함)?$");
+re!(BARE_RANK, r"^[(\[<]?[1-9] ?순위[)\]>]?\s*:?$");
+// Where a reader is sent, whatever it stands under.
+re!(REFERS, r"(확인|참고|참조|문의) ?(하|해|바|요|필|부|$|\.)");
+// Said of the excluded this would be odd; said of applicants it is usual.
+re!(
+    MEETS,
+    r"(이하|이내|충족|만족|갖춘|가능|거주하는|인정하는)( ?(자|사람|가구|기업|청년))?$"
+);
 re!(STARTS_LIST, r"^(다음|아래)");
 re!(GLOSSED, r"[가-힣]\*");
 re!(
@@ -136,8 +178,61 @@ fn name_of(text: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// Whether a line takes somebody out and leaves it to the lines after it to
+/// say whom.
+fn opens_exclusions(text: &str) -> bool {
+    let bare = unbracketed(text);
+    if EXCLUDED_LABEL.is_match(&bare) {
+        return true;
+    }
+    // "다음의 경우 제외: 외국인, …" names them itself.
+    let points = POINTS
+        .find(&bare)
+        .filter(|_| !NOT_POINTING.is_match(&bare))
+        .is_some_and(|found| !bare[found.end()..].contains(": "));
+    points && !ALL_BUT.is_match(&bare) && (names_excluded(&bare) || EXCLUDED.is_match(&bare))
+}
+
+fn lists_all_but(text: &str) -> bool {
+    let bare = unbracketed(text);
+    ALL_BUT.is_match(&bare) && POINTS.is_match(&bare) && !NOT_POINTING.is_match(&bare)
+}
+
+/// Whether a bracket stays open or closes one that was never opened. The mark
+/// of a list, "2)", is none.
+fn cut_inside_brackets(text: &str) -> bool {
+    let mut open = 0usize;
+    let mut word = 0usize;
+    for c in text.chars() {
+        match c {
+            '(' => open += 1,
+            ')' if open > 0 => open -= 1,
+            ')' if word > 3 => return true,
+            _ => {}
+        }
+        word = if c.is_alphanumeric() { word + 1 } else { 0 };
+    }
+    open > 0
+}
+
+/// "현역, 보충역 *직업군인 제외", "아파트 가능/ 무허가 건물 제외": what stands
+/// before the exclusion is not excluded.
+fn says_first_who(text: &str) -> bool {
+    let text = text.replace(".*", " *");
+    let mut parts = text
+        .split('/')
+        .flat_map(|part| part.split(" *"))
+        .flat_map(|part| part.split(':'))
+        .filter(|part| part.chars().filter(|c| c.is_alphanumeric()).count() > 1);
+    parts.next().is_some_and(|first| !DENIES.is_match(first)) && parts.next().is_some()
+}
+
 /// What a heading says about the pieces under it.
 fn heading_slot(text: &str) -> Option<Slot> {
+    if opens_exclusions(text) {
+        return Some(Slot::Excluded);
+    }
+    let text = unbracketed(text);
     let text = LEAD_IN.replace(text.trim_end_matches(['.', ':', ' ']), "");
     let text = text
         .trim()
@@ -178,7 +273,7 @@ fn own_slot(text: &str) -> Option<Slot> {
         // "(타 수당 대상자의 경우, 지원 불가)"
         main = main_clause(notice_format::title(body));
     }
-    let by_name = name.and_then(named_slot);
+    let by_name = name.map(words).as_deref().and_then(named_slot);
     if by_name.is_some_and(|slot| slot != Slot::Target) && !RANK.is_match(text) {
         return by_name;
     }
@@ -227,6 +322,9 @@ fn is_heading(pieces: &[Piece], at: usize) -> bool {
     };
     let text = piece.text.trim();
     let deeper = next.depth > piece.depth;
+    if BARE_RANK.is_match(text) || (opens_exclusions(text) && name_of(text).0.is_none()) {
+        return true;
+    }
     let (_, body) = name_of(text);
     if LEAD_IN.is_match(text.trim_end_matches(['.', ' ']))
         || text.ends_with(':')
@@ -259,26 +357,33 @@ re!(
     r"(대상자?|자격|요건|조건|기준|사유|내용|방법|절차|한도|서류|우선순위|순위)$"
 );
 
-/// The slot of the list of ranks `at` is in, if it is in one. Ranks prefer
-/// somebody only where the notice says who may apply at all and calls the
-/// ranks an order of selection; else together they are who may apply.
+/// The rank whose list `at` is in, or the rank it is.
+fn rank_of(pieces: &[Piece], over: &[Vec<usize>], at: usize) -> Option<usize> {
+    let is_rank = |at: &usize| RANK.is_match(&pieces[*at].text);
+    std::iter::successors(Some(at), |at| above(pieces, *at))
+        .find(is_rank)
+        .or_else(|| over[at].iter().copied().rev().find(is_rank))
+}
+
+/// The slot of a list of ranks. Ranks order the applicants where the
+/// conditions, not only the title, name whom the notice or the programme is
+/// for; else they are who may apply.
 fn rank_slot(pieces: &[Piece], over: &[Vec<usize>], placed: &[Placed], at: usize) -> Option<Slot> {
-    let mut rank = at;
-    while !RANK.is_match(&pieces[rank].text) {
-        rank = above(pieces, rank)?;
-    }
-    let ordered = over[rank]
-        .iter()
-        .any(|heading| NAMES_ORDER.is_match(&pieces[*heading].text));
-    let anybody = placed[..rank]
-        .iter()
-        .zip(pieces)
-        .any(|(place, piece)| place.slot == Slot::Target && !RANK.is_match(&piece.text));
-    Some(if ordered && anybody {
-        Slot::Preferred
-    } else {
-        Slot::Target
-    })
+    let rank = rank_of(pieces, over, at)?;
+    let named = (0..pieces.len())
+        .filter(|k| rank_of(pieces, over, *k).is_none())
+        .any(|k| {
+            let text = &pieces[k].text;
+            match placed[k].slot {
+                Slot::Heading => {
+                    let (name, body) = name_of(text);
+                    name.is_some() && k < rank && PERSON.is_match(&main_clause(body))
+                }
+                slot if k < rank => slot == Slot::Target,
+                _ => names_target(text),
+            }
+        });
+    Some(if named { Slot::Preferred } else { Slot::Target })
 }
 
 /// The slot of every piece.
@@ -294,6 +399,10 @@ pub fn sort(pieces: &[Piece]) -> Vec<Placed> {
         })
         .collect();
     let over = headings(pieces, &|at| placed[at].slot == Slot::Heading);
+    let excluding: Vec<bool> = pieces
+        .iter()
+        .map(|piece| heading_slot(&piece.text) == Some(Slot::Excluded))
+        .collect();
     for at in 0..pieces.len() {
         if placed[at].slot == Slot::Heading {
             continue;
@@ -306,6 +415,16 @@ pub fn sort(pieces: &[Piece]) -> Vec<Placed> {
             .iter()
             .rev()
             .find_map(|heading| Some((*heading, heading_slot(&pieces[*heading].text)?)));
+        // "1) 소득 요건" within a list of the excluded says what excludes them.
+        let said = said.map(|(heading, slot)| {
+            let outer = over[at].iter().find(|heading| excluding[**heading]);
+            match outer {
+                Some(outer) if matches!(slot, Slot::Required | Slot::Other) => {
+                    (*outer, Slot::Excluded)
+                }
+                _ => (heading, slot),
+            }
+        });
         let up = above(pieces, at)
             .filter(|up| !(*up..at).any(|k| placed[k].slot == Slot::Heading))
             // A remark at the edge is about the piece before it.
@@ -411,12 +530,223 @@ pub fn sort(pieces: &[Piece]) -> Vec<Placed> {
                 || (field == Some(Slot::Excluded) && slot == field),
         };
     }
+    // "아래 요건을 모두 충족하는 자": who, and what they must meet, are one list.
+    let heading: Vec<bool> = placed.iter().map(|p| p.slot == Slot::Heading).collect();
+    for at in 0..pieces.len() {
+        let list = announced(pieces, &over, &|k| heading[k], at);
+        if list.iter().any(|k| placed[*k].slot == Slot::Target) {
+            for k in list {
+                if placed[k].slot == Slot::Required {
+                    placed[k].slot = Slot::Target;
+                }
+            }
+        }
+    }
     placed
 }
 
-/// [`sort`] as a sorting that passed the same checks as a model's.
+/// The lines, without the titles among them, of the list that line `at`
+/// announces: "아래의 …", "다음 각 호 …", or a title that asks for all or any.
+fn announced(
+    pieces: &[Piece],
+    over: &[Vec<usize>],
+    heading: &dyn Fn(usize) -> bool,
+    at: usize,
+) -> Vec<usize> {
+    let bare = unbracketed(&pieces[at].text);
+    let announces = (heading(at) && notice_format::says_how_many(&pieces[at].text))
+        || (POINTS.is_match(&bare) && !NOT_POINTING.is_match(&bare));
+    (at + 1..pieces.len())
+        .take_while(|k| announces && pieces[*k].field == pieces[at].field)
+        .filter(|k| match heading(at) {
+            true => over[*k].contains(&at),
+            false => above(pieces, *k) == Some(at),
+        })
+        .filter(|k| !heading(*k))
+        .collect()
+}
+
+/// Whether nobody could read a piece the other way round. What a piece says is
+/// compared with what the lines it is under say, apart from how it was sorted:
+/// where the two disagree, or where a list of the excluded has no clear end,
+/// the notice is better left in its own order.
+/// Returns the first piece in doubt.
+pub fn doubted(pieces: &[Piece], sorted: &[Sorted]) -> Option<usize> {
+    let heading = |at: usize| sorted[at].slot == Slot::Heading;
+    let over = headings(pieces, &heading);
+    let excluding = |at: usize| heading_slot(&pieces[at].text) == Some(Slot::Excluded);
+    let agrees = |at: usize| {
+        let text = &pieces[at].text;
+        if heading(at) {
+            let under = (at + 1..pieces.len()).filter(|k| over[*k].contains(&at) && !heading(*k));
+            let unclear = lists_all_but(text)
+                || cut_inside_brackets(text)
+                || (ASKS.is_match(text) && names_excluded(text));
+            return !(unclear || notice_format::parted(text, under.map(|k| sorted[k].slot)));
+        }
+        let main = main_clause(text);
+        let own = own_slot(text);
+        let parent = above(pieces, at).filter(|up| !(*up..at).any(heading));
+        let under = over[at].iter().any(|heading| excluding(*heading))
+            || parent.is_some_and(|up| sorted[up].slot == Slot::Excluded);
+        let field = field_slot(pieces[at].field) == Some(Slot::Excluded);
+        let takes_out = own == Some(Slot::Excluded) || name_of(text).0.is_some_and(names_excluded);
+        let lets_in = ADMITTED.is_match(&main) || SERVES.is_match(&main);
+        let clean = unbracketed(text);
+        let goes_on = pieces
+            .get(at + 1)
+            .is_some_and(|next| next.field == pieces[at].field);
+        if cut_inside_brackets(text)
+            || (goes_on && lists_all_but(text))
+            || (ASKS.is_match(text) && names_excluded(text))
+        {
+            return false;
+        }
+        // What follows an excluding line that points on, or is a remark to
+        // one, is about the excluded.
+        let before = at.checked_sub(1).filter(|before| {
+            pieces[*before].field == pieces[at].field && sorted[*before].slot == Slot::Excluded
+        });
+        let already_helped = !heading(at)
+            && matches!(sorted[at].slot, Slot::Target | Slot::Required)
+            && before.is_some()
+            && HELPED.is_match(&main);
+        if already_helped {
+            return false;
+        }
+        let under = under
+            || before.is_some_and(|before| {
+                let bare = unbracketed(&pieces[before].text);
+                (pieces[at].note && !lets_in)
+                    || (POINTS.is_match(&bare) && !NOT_POINTING.is_match(&bare))
+            });
+        match sorted[at].slot {
+            Slot::Target | Slot::Required => {
+                let refuses = under
+                    || takes_out
+                    || STARTS_OUT.is_match(&clean)
+                    || ENDS_WITHIN.is_match(&main)
+                    || EXCLUDED.is_match(&main)
+                    // "A이나 B 받은 경우 불가": "or", or "but"?
+                    || (clean.contains("이나 ") && EXCLUDED.is_match(&clean));
+                !refuses && (!field || lets_in || names_target(text))
+            }
+            Slot::Excluded => {
+                let named = name_of(text).0.map(unbracketed);
+                let of_people = named.is_none_or(|name| {
+                    !names_excluded(&name)
+                        || EXCLUDED_LABEL.is_match(&name)
+                        || EXCLUDED_NAME.is_match(&name)
+                });
+                // "관내 청년, 공무원 제외": is the first one in or out?
+                let remark = pieces[at].note && parent.is_some();
+                let two = !remark
+                    && main.split_once(", ").is_some_and(|(first, _)| {
+                        PERSON.is_match(first) || REQUIRED.is_match(first)
+                    })
+                    || BOTH_WAYS.is_match(&clean)
+                    || says_first_who(&clean);
+                let own_words = takes_out || remark;
+                // Left out of a sum or a survey, not of the benefit.
+                let reckoned = !under && !field && RECKONED.is_match(&main);
+                let papers = HANDED_IN.is_match(&main) && !DENIES.is_match(&main);
+                (((under || field) && !lets_in) || (own_words && !two))
+                    && of_people
+                    && !papers
+                    && !reckoned
+            }
+            Slot::Preferred => !under,
+            // The list of the excluded stays whole; only what sends the
+            // reader on or explains a word ("* …") may leave it.
+            Slot::Other if under => {
+                REFERS.is_match(&main)
+                    || (pieces[at].note
+                        && parent
+                            .or(before)
+                            .is_some_and(|up| GLOSSED.is_match(&pieces[up].text)))
+            }
+            Slot::Other => !field || lets_in || DENIES.is_match(&words(text)),
+            Slot::Heading => true,
+        }
+    };
+    // What leaves the list a line announces must say itself that it excludes.
+    let whole = |at: usize| {
+        let mut list = announced(pieces, &over, &heading, at)
+            .into_iter()
+            .filter(|k| !pieces[*k].note)
+            .map(|k| (sorted[k].slot, own_slot(&pieces[k].text)))
+            .filter(|(slot, own)| *slot != Slot::Excluded || *own != Some(Slot::Excluded))
+            .map(|(slot, _)| slot);
+        let first = list.next();
+        list.all(|slot| Some(slot) == first)
+    };
+    (0..pieces.len()).find(|at| {
+        !agrees(*at)
+            || !whole(*at)
+            || (heading(*at) && excluding(*at) && !ends_clearly(pieces, sorted, &over, *at))
+    })
+}
+
+/// Whether it is plain which lines the excluding line `at` is over.
+fn ends_clearly(pieces: &[Piece], sorted: &[Sorted], over: &[Vec<usize>], at: usize) -> bool {
+    let depth = pieces[at].depth;
+    let Some(first) = pieces.get(at + 1).filter(|_| over[at + 1].contains(&at)) else {
+        return true;
+    };
+    let held = |k: usize| over[k].contains(&at);
+    let flat = first.depth <= depth;
+    // In a list no deeper than its title, anything that reads like whom the
+    // notice is for, or like another title, may be past its end.
+    if flat
+        && (at + 1..pieces.len()).filter(|k| held(*k)).any(|k| {
+            let main = main_clause(&pieces[k].text);
+            let label = main.chars().count() <= 12 && !PERSON.is_match(&main);
+            sorted[k].slot != Slot::Heading
+                && (MEETS.is_match(&main) || (label && named_slot(&main).is_some()))
+        })
+    {
+        return false;
+    }
+    // "선발기준" within the list is about the applicants, wherever it is set.
+    if (at + 1..pieces.len()).filter(|k| held(*k)).any(|k| {
+        sorted[k].slot == Slot::Heading
+            && heading_slot(&pieces[k].text).is_some_and(|slot| slot != Slot::Excluded)
+    }) {
+        return false;
+    }
+    let mut interrupted = false;
+    for k in at + 1..pieces.len() {
+        if pieces[k].field != pieces[at].field {
+            break;
+        }
+        if held(k) {
+            continue;
+        }
+        if sorted[k].slot == Slot::Heading {
+            // Its list began with titles of its own: is this one more of them?
+            let titles = sorted[at + 1].slot == Slot::Heading && flat;
+            let clear = matches!(
+                heading_slot(&pieces[k].text),
+                Some(Slot::Target | Slot::Excluded | Slot::Preferred | Slot::Other)
+            );
+            return !titles || clear || pieces[k].depth < depth;
+        }
+        // "○ … ○ - … - …": the list goes on after a line that broke in.
+        if interrupted
+            && pieces[k].depth == first.depth
+            && pieces[k].depth > pieces[k - 1].depth + 1
+        {
+            return false;
+        }
+        interrupted = true;
+    }
+    true
+}
+
+/// [`sort`] as a sorting that passed the same checks as a model's and that
+/// nobody could misread; else the notice keeps the form it had.
 pub fn sorting(pieces: &[Piece]) -> Option<Vec<Sorted>> {
-    let sorted = sort(pieces)
+    let sorted: Vec<Sorted> = sort(pieces)
         .into_iter()
         .enumerate()
         .map(|(at, placed)| Sorted {
@@ -424,5 +754,10 @@ pub fn sorting(pieces: &[Piece]) -> Option<Vec<Sorted>> {
             slot: placed.slot,
         })
         .collect();
-    notice_format::check(pieces, sorted).ok()
+    let checked = notice_format::check(pieces, sorted.clone()).ok()?;
+    let moved = checked
+        .iter()
+        .zip(&sorted)
+        .any(|(is, was)| is.slot != was.slot && is.slot != Slot::Heading);
+    (!moved && doubted(pieces, &checked).is_none()).then_some(checked)
 }

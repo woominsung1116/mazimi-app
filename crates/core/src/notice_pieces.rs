@@ -313,7 +313,13 @@ fn split_field(field: &'static str, text: &str, seen: &mut HashSet<String>, out:
             open.push((symbol, *indent));
             open.len() - 1
         };
-        for (at, sentence) in sentences(&text).into_iter().enumerate() {
+        let parts: Vec<&str> = if field == TERMS {
+            text.split(" · ").collect()
+        } else {
+            vec![&text]
+        };
+        let sentences = parts.into_iter().flat_map(sentences);
+        for (at, sentence) in sentences.enumerate() {
             let sentence = sentence.trim();
             let key = letters(sentence);
             if sentence.is_empty()
@@ -353,6 +359,9 @@ pub fn split(p: &Program) -> Vec<Piece> {
     split_fields(fields(&p.source_type, &p.program_type, conditions, raw).into_iter())
 }
 
+/// The field of a text whose terms are separated by " · ".
+const TERMS: &str = "이용 조건";
+
 /// The condition texts of a collected record, each under its source's name.
 pub fn fields<'a>(
     source_type: &str,
@@ -367,6 +376,8 @@ pub fn fields<'a>(
     };
     let mut texts: Vec<(&'static str, Option<&str>)> = vec![("조건", conditions)];
     match source_type {
+        // Editors string separate terms together with " · ".
+        "corporate_official" => texts = vec![(TERMS, conditions)],
         "gov_benefits" => texts.extend([
             ("지원 대상", field(&["지원대상"])),
             ("선정 기준", field(&["선정기준"])),

@@ -51,8 +51,10 @@ fn rows(entries: &[String]) -> Vec<(String, usize, String)> {
     rows
 }
 
-/// One line differs on purpose from what was approved: in the third notice the
-/// sentence after "⁎" lets somebody back in, so it is a ※ remark of its own.
+/// Three notices differ on purpose from what was approved: in the third the
+/// sentence after "⁎" lets somebody back in, so it is a ※ remark of its own; a
+/// heading that says all conditions must be met is kept; and terms of payment
+/// are not whom a benefit is for.
 #[test]
 fn the_approved_examples_come_out_as_approved() {
     let mut wrong = Vec::new();
@@ -64,7 +66,7 @@ fn the_approved_examples_come_out_as_approved() {
             notice["conditions"].as_str(),
             Some(&notice["raw"]),
         );
-        let shown = show(&cut(&raw)).unwrap();
+        let shown = show(&cut(&raw)).unwrap_or_default();
         let target: Vec<String> = serde_json::from_value(notice["target"].clone()).unwrap();
         let (is, want) = (rows(&shown), rows(&target));
         if is != want {
@@ -169,25 +171,30 @@ fn a_list_under_a_sentence_that_excludes_is_excluded() {
     );
 }
 
+/// The source's field of exclusions often says again who may apply.
 #[test]
-fn a_field_of_exclusions_does_not_exclude_whom_it_admits() {
+fn a_field_of_exclusions_that_admits_is_not_sorted_against_its_name() {
+    let both = |text| {
+        show(&split_fields(
+            [("추가 자격", "관내 청년"), ("참여 제한", text)].into_iter(),
+        ))
+        .map(|lines| lines.join("\n"))
+    };
     for text in [
         "제천시에 거주하는 19세 이상 45세 이하 청년",
         "대학교 재학생 및 휴학생",
-        "재학생도 참여 가능",
     ] {
-        let lines = split_fields([("추가 자격", "관내 청년"), ("참여 제한", text)].into_iter());
-        let lines = show(&lines).unwrap().join("\n");
+        assert_eq!(both(text), None);
+    }
+    for (text, slot) in [
+        ("재학생도 참여 가능", "공고의 추가 조건"),
+        ("휴학생", "제외 대상"),
+    ] {
         assert_eq!(
-            lines,
-            format!("지원 대상: 관내 청년\n공고의 추가 조건: {text}")
+            both(text),
+            Some(format!("지원 대상: 관내 청년\n{slot}: {text}"))
         );
     }
-    let lines = split_fields([("추가 자격", "관내 청년"), ("참여 제한", "휴학생")].into_iter());
-    assert_eq!(
-        show(&lines).unwrap().join("\n"),
-        "지원 대상: 관내 청년\n제외 대상: 휴학생"
-    );
 }
 
 #[test]
@@ -217,11 +224,13 @@ fn ranks_prefer_only_where_the_notice_says_so() {
 
 #[test]
 fn a_sentence_inherits_no_exclusion_its_words_do_not_state() {
-    let text = "(제외 대상)\n- 외국국적자\n- 자세한 요건은 누리집에서 확인 바랍니다\n- 전입한 사람에게 지원";
+    let text = "(제외 대상)\n- 외국국적자\n- 자세한 요건은 누리집에서 확인 바랍니다";
     assert_eq!(
         shown("지원 대상", &format!("관내 청년\n{text}")),
-        "지원 대상: 관내 청년\n제외 대상: 외국국적자\n공고의 추가 조건\n· 자세한 요건은 누리집에서 확인 바랍니다\n· 전입한 사람에게 지원"
+        "지원 대상: 관내 청년\n제외 대상: 외국국적자\n공고의 추가 조건: 자세한 요건은 누리집에서 확인 바랍니다"
     );
+    let mixed = format!("관내 청년\n{text}\n- 전입한 사람에게 지원");
+    assert_eq!(sorted("지원 대상", &mixed), None);
     for text in [
         "제외대상자 「의료급여법」에 따라 의료급여를 받는 자",
         "실제 거주하지 아니하는 경우에는 제외 대상임",
@@ -232,5 +241,234 @@ fn a_sentence_inherits_no_exclusion_its_words_do_not_state() {
             shown("지원 대상", &format!("관내 청년\n{text}")).contains("제외 대상: "),
             "{text}"
         );
+    }
+}
+
+/// Sorted lines of a notice of one field, `None` where it keeps its old form.
+fn sorted(field: &'static str, text: &str) -> Option<String> {
+    show(&cut(&[(field, text)])).map(|lines| lines.join("\n"))
+}
+
+/// A line that introduces a list and the list go together, or the notice is
+/// not sorted at all.
+#[test]
+fn a_list_of_the_excluded_stays_under_the_line_that_opens_it() {
+    for (text, lines) in [
+        (
+            "○ 관내 청년\n○ 단, 아래에 해당하는 자는 제외\n- 체납 사실이 있는 사람\n- 외국인",
+            "지원 대상: 관내 청년\n제외 대상\n· 단, 아래에 해당하는 자는 제외\n  - 체납 사실이 있는 사람\n  - 외국인",
+        ),
+        (
+            "만 18세 이상 실업자\n다음에 해당하는 경우에는 참여할 수 없습니다.\n대학 재학생\n근무 태도가 불량한 자",
+            "지원 대상: 만 18세 이상 실업자\n제외 대상\n· 다음에 해당하는 경우에는 참여할 수 없습니다.\n  - 대학 재학생\n  - 근무 태도가 불량한 자",
+        ),
+    ] {
+        assert_eq!(sorted("지원 대상", text).as_deref(), Some(lines));
+    }
+    for text in [
+        // Where the list ends is not said.
+        "○ 관내 채무자\n○ 아래에 해당하는 경우, 지원이 제한됩니다.\n○ 재산을 숨긴 채무자\n○ 연체일수에 따라 지원이 이뤄집니다.\n○ 연체기간 90일 이상",
+        // The list may be of those left out or of those let in.
+        "아래 업종을 제외한 관내 기업\n- 미용 진료비 대행업\n- 유흥업",
+        // Titles that say no slot of their own stand among the items.
+        "지원대상\n관내 피해자\n제외대상·항목\n미용 진료비\n이미 지원받은 비용\n유의사항\n피해 사실을 확인한 후 결정함",
+    ] {
+        let lines = sorted("지원 대상", text).unwrap_or_default();
+        for excluded in ["재산을 숨긴", "미용 진료비"] {
+            let (eligible, _) = lines.split_once("제외 대상").unwrap_or((&lines, ""));
+            assert!(!eligible.contains(excluded), "{lines}");
+        }
+    }
+}
+
+/// "제외 대상", its list, a line that breaks in, and the list again.
+#[test]
+fn a_list_that_goes_on_after_a_line_that_broke_in_is_not_sorted() {
+    let piece = |(depth, text): (u8, &str)| Piece {
+        field: "지원 대상",
+        number: String::new(),
+        text: text.into(),
+        depth,
+        note: false,
+    };
+    let mut pieces: Vec<Piece> = [
+        (0, "관내 장애인"),
+        (0, "제외 대상"),
+        (2, "외국인"),
+        (0, "공동생활가정, 단기거주시설"),
+        (2, "주간이용시설 이용자"),
+    ]
+    .map(piece)
+    .to_vec();
+    assert_eq!(show(&pieces), None);
+    pieces.truncate(3);
+    assert!(show(&pieces).is_some());
+}
+
+#[test]
+fn whom_a_notice_is_for_is_never_shown_as_excluded() {
+    for (field, text) in [
+        (
+            "지원 대상",
+            "구직급여 수급자, 다만 재산이 6억원을 초과하는 분은 제외함",
+        ),
+        (
+            "지원 대상",
+            "버섯재배 농가를 대상으로 추진하며 미참여 농가는 제외됩니다.",
+        ),
+        (
+            "지원 대상",
+            "기초생활수급자 중 장애인 (단, 65세 이상은 제외됨)",
+        ),
+        ("참여 제한", "특성화고등학교 재학생을 대상으로 사업추진"),
+        (
+            "지원 대상",
+            "신청요건: 법적절차(보증금지급명령, 손해배상)를 이행한 자",
+        ),
+        (
+            "지원 대상",
+            "조건을 모두 충족하는 근로자(외국인 제외)\n- 18세 이상인 자\n- 3개월 이상 근무한 자",
+        ),
+        ("추가 자격", "대출금지급방식\n- 임대인계좌에 입금함을 원칙"),
+    ] {
+        let lines = sorted(field, text).unwrap_or_default();
+        assert!(!lines.contains("제외 대상"), "{lines}");
+    }
+    // What the notice takes back is no admission.
+    assert_eq!(
+        sorted(
+            "지원 대상",
+            "관내 주민\n외국인은 제외, 다만 영주권자는 신청 가능"
+        )
+        .as_deref(),
+        Some("지원 대상: 관내 주민\n제외 대상: 외국인은 제외, 다만 영주권자는 신청 가능")
+    );
+}
+
+#[test]
+fn endings_that_take_somebody_out_are_no_requirement() {
+    for text in [
+        "전입 후 세대주 변경은 해당되지 않음",
+        "다른 사업에서 지원받은 경우 지원이 제외될 수 있습니다.",
+        "세대 합가는 지원대상 아님",
+    ] {
+        assert_eq!(
+            sorted("지원 대상", &format!("관내 주민\n{text}")),
+            Some(format!("지원 대상: 관내 주민\n제외 대상: {text}"))
+        );
+    }
+}
+
+/// Ranks order the applicants once the text names whom a programme is for.
+#[test]
+fn ranks_are_a_preference_unless_they_alone_say_who_may_apply() {
+    let programmes = "○ 행복주택\n- 입주대상: 무주택 세대구성원\n- 1순위: 관내 거주자\n- 2순위: 인근 거주자\n○ 매입임대\n- 입주대상: 무주택 청년\n- 1순위: 수급자\n- 2순위: 차상위계층";
+    let lines = sorted("지원 대상", programmes).unwrap();
+    let (_, preferred) = lines.split_once("우선 선발·가산점").unwrap();
+    assert_eq!(preferred.matches("순위").count(), 4, "{lines}");
+    let only = sorted("지원 대상", "1순위: 수급자\n2순위: 차상위계층").unwrap();
+    assert!(only.starts_with("지원 대상\n"), "{only}");
+}
+
+#[test]
+fn a_heading_that_says_all_or_any_is_kept() {
+    for heading in [
+        "다음 조건을 모두 만족하는 사람",
+        "아래 요건 중 어느 하나에 해당하는 자",
+    ] {
+        let text = format!("{heading}\n- 관내에 주소를 둔 자\n- 재산 2억원 이하");
+        let lines = sorted("추가 자격", &text).unwrap();
+        assert!(lines.contains(heading), "{lines}");
+    }
+}
+
+#[test]
+fn terms_of_payment_are_not_whom_a_benefit_is_for() {
+    let raw = fields(
+        "corporate_official",
+        "benefit",
+        Some("대학에 소속된 학생, 교직원 · 연간 결제 · 세금이 추가될 수 있음"),
+        None,
+    );
+    assert_eq!(
+        show(&cut(&raw)).unwrap(),
+        [
+            "지원 대상: 대학에 소속된 학생, 교직원",
+            "공고의 추가 조건\n· 연간 결제\n· 세금이 추가될 수 있음"
+        ]
+    );
+}
+
+/// Notices that say something both ways, or whose structure was lost, keep
+/// the order they were written in.
+#[test]
+fn what_could_be_read_either_way_is_not_sorted() {
+    for text in [
+        // A title among the excluded that is about the applicants.
+        "관내 고등학생\n○ 제외대상\n - 원격대학\n  · 공무원\n   * 선발기준\n  · 우등장학생은 성적이 20% 이내인 학생",
+        // Who is not excluded, over a list of who is.
+        "아래 제외대상에 해당하지 아니하는 자\n- 직장 가입자\n- 사업자",
+        // Another law's exclusion is the very group this notice is for.
+        "보험을 적용받지 못하는 근로자\n보험법 적용 제외자란?\n- 월 60시간 미만인 근로자",
+        "24시간 보육 아동\n야간 보육료는 주간에 이용하지 않는 아동이 이용하는 경우에만 지원을 받을 수 있으며 취학아동은 지원이 불가합니다.",
+        "관내 어선\n제외 선박-원양어선, 여객선 등 어선이 아닌 선박",
+        "관내 기업\n다음 업종에는 융자 지원을 제외합니다.- 유흥 업종, 불건전 업종",
+        // Who may, and then who may not.
+        "입영하는 청년\n- 현역(兵), 보충역(공중보건의 등) *직업 군인 제외",
+        "이사하는 청년\n- 아파트, 고시원, 오피스텔 가능/ 불법 건축물 제외",
+        "명절격려금 : 차상위장애인연금 대상자 / 기초수급자 제외",
+        "저시력 학생\n- 타 지원사업 중복지원 불가\n- 교육복지사업으로 안경지원 수혜자 등",
+        "운영하려는 사업주를 대상으로 합니다.* 단 재활시설은 제외",
+        // Refused by the last words, whatever stands before them.
+        "입소를 원하는 노인\n유의 사항\n- 감염성 질환자는 입소가 제한됩니다.",
+        "관내 근로자\n유의 사항\n- 자영업자는 연장급여가 지원되지 않음",
+        "상이자\n- 하이브리드자동차는 지원대상이 아님을 유의",
+        "관내 청년\n유의 사항\n- 고교·대학 재학생은 신청자격 제한",
+        "신혼부부\n유의 사항\n- 이전에 축하금이나 장려금을 받은 경우 재지원 불가",
+        // Out of the survey, not of the benefit.
+        "유공자\n- 단, 의료급여수급권자는 생활수준조사 제외",
+        // Papers to hand in exclude nobody.
+        "무주택 청년\n제외대상 : 주택 소유자\n- 임대차계약서와 함께 증빙내역 제출",
+        // A sentence cut in two inside its brackets.
+        "장애인 (단, 독거노인은 제외됨\n- 생일축하 사업과 중복)",
+    ] {
+        let lines = sorted("지원 대상", text);
+        assert_eq!(lines, None, "{text}");
+    }
+    let text = "관내 가게\n※ 가맹사업자*, 법인사업자는 제외";
+    assert!(sorted("지원 대상", text).unwrap().contains("제외 대상: "));
+    let text = "관내 학생\n* 단, 외국 학교에 재학한 자는 제외";
+    assert!(sorted("지원 대상", text).unwrap().contains("제외 대상: "));
+}
+
+/// "모두 충족" over half of the list is another condition than the notice's.
+#[test]
+fn an_announced_list_is_not_divided() {
+    let divided = "○ 아래 요건을 모두 충족하는 자\n - 관내 거주 청년\n - 소득이 중위소득 150% 이하일 것\n - 월 10만원 지급";
+    assert_eq!(sorted("지원 대상", divided), None);
+    let one = "○ 아래 요건을 모두 충족하는 자\n - 관내 거주 청년\n - 재산 2억원 이하일 것\n - 공무원은 제외";
+    let lines = sorted("지원 대상", one).unwrap();
+    assert!(lines.contains("제외 대상: 공무원은 제외"), "{lines}");
+    assert!(!lines.contains("필수 조건"), "{lines}");
+    let whole = "○ 아래 중 어느 하나에 해당하는 자\n - 관내 거주 청년\n - 한부모가족";
+    assert!(sorted("지원 대상", whole).unwrap().contains("어느 하나"));
+}
+
+/// "면제한다" holds the letters of 제한, and exempts.
+#[test]
+fn whom_a_fee_is_waived_for_is_not_excluded() {
+    let text = "다음 각 호의 어느 하나에 해당하는 경우에는 관람료의 전액을 면제한다.\n- 6세 미만의 영유아\n- 등록된 국가유공자";
+    let lines = sorted("지원 대상", text).unwrap();
+    assert!(!lines.contains("제외 대상"), "{lines}");
+}
+
+/// "대상에서 제외되는 자" is a title, and those under it may not apply.
+#[test]
+fn a_title_in_the_words_of_a_sentence_still_excludes_its_list() {
+    let text = "은퇴 전문인력\n- 건강 상태가 양호한 사람\n- 접수 및 선발 대상에서 제외되는 자\n  · 범죄경력자(미수 포함)\n  · 유해업소 종사자";
+    if let Some(lines) = sorted("지원 대상", text) {
+        let excluded = lines.split("제외 대상\n").nth(1).unwrap_or_default();
+        assert!(excluded.contains("범죄경력자"), "{lines}");
+        assert!(excluded.contains("유해업소"), "{lines}");
     }
 }

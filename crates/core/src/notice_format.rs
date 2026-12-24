@@ -147,11 +147,11 @@ re!(
 // says that the piece excludes or prefers anybody.
 re!(
     MAY_EXCLUDE,
-    r"제외|불가|제한|금지|중복|배제|취소|아닌|않|없|못|미해당|결격"
+    r"제외|불가|제한|금지|중복|배제|취소|아닌|아님|아닙|않|없|못|미해당|결격"
 );
 re!(MAY_PREFER, r"우선|우대|가점|가산|순위|배점|순서|먼저");
 // What a heading says about the pieces under it.
-re!(NAMES_EXCLUDED, r"제외|불가|제한|배제");
+re!(NAMES_EXCLUDED, r"제외|불가|제한|배제|금지|결격|수 ?없");
 // "연령 제한: 만 40세 이상" names a requirement.
 re!(
     NO_LIMIT,
@@ -164,19 +164,83 @@ re!(
     PLAIN,
     r"^[\W\d]*(?:(?:기본|세부|지원|신청|선정|선발|이용|사업|참여|입주|대상자?|자격|요건|조건|기준|제외자?|제한|사유|불가|중복수혜|중복|우선|우대|가점|다음과?|아래의?|같습니다|중|하나에|해당하는|경우|요건을|모두|충족|만족하는|사람|및|은|는|의|을|를|에|각|호|[\s:.,()<>〔〕\[\]·\d]+)\s*)+$"
 );
+// What such a heading must not lose: whether all or any one is asked for.
+re!(HOW_MANY, r"모두|어느|하나|각각");
+// An exception or a contrast after the main statement.
+re!(TURNS, r"[\s,.(]+(단,|다만[\s,])");
+re!(CONTRASTS, r"(하며|이며|으며|으나|지만|하되|되며|이나),? ");
+re!(DENIED, r"제외|불가|제한|금지|배제|않|아니|없|못");
 re!(TAG, r"^\(([^()]{1,16})\)\s*");
 re!(NAME, r"^([^:()]{2,16}?) ?: ?\S");
 
-/// The main statement without brackets and closing marks.
+// "전액을 면제한다", "결제한 금액": a verb in 제하다, not a limit.
+re!(EXEMPTS, r"(면|공|결|해|삭|억|통|규|복|배|구|강)제한");
+
+/// The words of a text, without those that only seem to be there because two
+/// others meet: 보증금|지급 holds no 금지.
+pub(crate) fn words(text: &str) -> String {
+    [
+        ("금지급", "금 지급"),
+        ("불가피", "부득이"),
+        ("평가점", "평가 점"),
+        ("국가산", "국가 산"),
+        ("추가산", "추가 산"),
+        ("공제외", "공제 외"),
+        ("무제한", "한도 없음"),
+    ]
+    .iter()
+    .fold(
+        EXEMPTS.replace_all(text, "${1}제 한").into_owned(),
+        |text, (joined, apart)| text.replace(joined, apart),
+    )
+}
+
+/// A text without what stands in brackets, unless that is all of it.
+pub(crate) fn unbracketed(text: &str) -> String {
+    let inside = title(text);
+    let once = PARENTHESES.replace_all(inside, "");
+    let bare = PARENTHESES.replace_all(&once, "");
+    let bare = bare.trim_end_matches(['.', '*', ' ', ':']).trim_start();
+    words(if bare.is_empty() { inside } else { bare })
+}
+
+/// The main statement without brackets, closing marks and what a notice adds
+/// as an exception: "농가를 대상으로 하며 미참여 농가는 제외" says whom it is for.
 pub(crate) fn main_clause(text: &str) -> String {
-    PARENTHESES
-        .replace_all(text, "")
-        .trim_end_matches(['.', '*', ' '])
+    let once = PARENTHESES.replace_all(text, "");
+    let text = words(&PARENTHESES.replace_all(&once, ""));
+    let turn = TURNS.find(&text).filter(|turn| {
+        let before = &text[..turn.start()];
+        before.chars().filter(|c| c.is_alphanumeric()).count() > 1
+    });
+    let contrast = || {
+        CONTRASTS.find(&text).filter(|contrast| {
+            !DENIED.is_match(&text[..contrast.start()]) && DENIED.is_match(&text[contrast.end()..])
+        })
+    };
+    let end = match turn.or_else(contrast) {
+        Some(found) => found.start(),
+        None => text.len(),
+    };
+    text[..end]
+        .trim_end_matches(['.', '*', ' ', ','])
         .to_owned()
 }
 
-fn names_excluded(heading: &str) -> bool {
-    NAMES_EXCLUDED.is_match(heading) && !NO_LIMIT.is_match(heading)
+/// A heading's remark in brackets does not decide what the heading says.
+pub(crate) fn names_excluded(heading: &str) -> bool {
+    let heading = unbracketed(heading);
+    NAMES_EXCLUDED.is_match(&heading) && !NO_LIMIT.is_match(&heading)
+}
+
+/// A heading that adds nothing to the label of the group it is in.
+fn silent(heading: &str) -> bool {
+    PLAIN.is_match(heading) && !says_how_many(heading)
+}
+
+/// Whether a heading asks for all, or for any one, of what it is over.
+pub(crate) fn says_how_many(heading: &str) -> bool {
+    HOW_MANY.is_match(heading)
 }
 
 /// Lets somebody in again: alone under the exclusions it would say the
@@ -265,14 +329,14 @@ pub fn check(pieces: &[Piece], sorting: Vec<Sorted>) -> Result<Vec<Sorted>, Reje
             let main = main_clause(&pieces[*at].text);
             // The piece with everything the notice puts it under.
             let context = || {
-                let mut text = format!("{} {}", pieces[*at].field, pieces[*at].text);
+                let mut text = format!("{} {}", pieces[*at].field, words(&pieces[*at].text));
                 let mut next = above(pieces, *at);
                 while let Some(at) = next {
-                    text.push_str(&pieces[at].text);
+                    text.push_str(&words(&pieces[at].text));
                     next = above(pieces, at);
                 }
                 for heading in &over[*at] {
-                    text.push_str(&pieces[*heading].text);
+                    text.push_str(&words(&pieces[*heading].text));
                 }
                 text
             };
@@ -343,16 +407,26 @@ pub(crate) fn title(text: &str) -> &str {
 }
 
 /// A heading goes along only into a group it says nothing false about.
-fn fits(heading: &str, slot: Slot) -> bool {
+pub(crate) fn fits(heading: &str, slot: Slot) -> bool {
     if names_excluded(heading) {
         slot == Slot::Excluded
     } else if NAMES_PREFERRED.is_match(heading) {
-        slot == Slot::Preferred
+        matches!(slot, Slot::Preferred | Slot::Other)
     } else if NAMES_REQUIRED.is_match(heading) {
-        matches!(slot, Slot::Target | Slot::Required)
+        matches!(slot, Slot::Target | Slot::Required | Slot::Other)
     } else {
         true
     }
+}
+
+/// Whether a heading would be shown with none of the pieces it is over.
+pub(crate) fn parted(heading: &str, under: impl Iterator<Item = Slot>) -> bool {
+    let mut under = under.peekable();
+    let text = title(heading);
+    under.peek().is_some()
+        && !silent(heading)
+        && !text.contains(':')
+        && !under.any(|slot| fits(text, slot))
 }
 
 /// "대상자", "지원기준": a title that adds nothing to a group's label.
@@ -393,7 +467,7 @@ struct Row {
 pub fn render(pieces: &[Piece], sorted: &[Sorted]) -> Vec<String> {
     let over = headings(pieces, &|at| sorted[at].slot == Slot::Heading);
     let slot = |at: usize| sorted[at].slot;
-    let named = |at: usize| !PLAIN.is_match(&pieces[at].text);
+    let named = |at: usize| !silent(&pieces[at].text);
     // Requirements under several headings of the notice stay under them, in
     // one group with whom they are for.
     let holding: HashSet<usize> = (0..pieces.len())
@@ -559,7 +633,7 @@ pub fn verify(pieces: &[Piece], sorted: &[Sorted], lines: &[String]) -> Result<(
             Some(at) => {
                 rows.swap_remove(at);
             }
-            None if heading && PLAIN.is_match(&piece.text) => {}
+            None if heading && silent(&piece.text) => {}
             None => return Err("a statement is missing"),
         }
     }
