@@ -263,27 +263,27 @@ async fn settle(
 /// Corrects the alerts of messages a provider took and then refused in its
 /// receipts, once no device of the message got it or may still get it: back to
 /// `pending` for the next hourly run of the same day when a retry can help,
-/// else to what became of it.
-pub async fn correct_refused(pool: &PgPool, messages: &[Uuid]) -> Result<u64> {
-    if messages.is_empty() {
-        return Ok(0);
-    }
+/// else to what became of it. Reads the stored receipts, so whatever an
+/// earlier check left undone is done now; a ticket waits at most 48 hours for
+/// its receipt, which bounds the days looked at.
+pub async fn correct_refused(pool: &PgPool) -> Result<u64> {
     Ok(sqlx::query(
         "UPDATE alert_deliveries d \
             SET push_state=CASE \
-                    WHEN o.retry AND d.push_attempts < $3 THEN 'pending' \
+                    WHEN o.retry AND d.push_attempts < $2 THEN 'pending' \
                     WHEN o.gone THEN 'no_channel' ELSE 'failed' END, \
                 push_updated_at=now() \
            FROM (SELECT message_id, \
-                        bool_or(error_detail = ANY($2)) IS TRUE AS retry, \
+                        bool_or(error_detail = ANY($1)) IS TRUE AS retry, \
                         bool_and(status='device_not_registered') AS gone \
-                   FROM expo_push_tickets WHERE message_id = ANY($1) \
+                   FROM expo_push_tickets \
+                  WHERE message_id IN (SELECT push_message_id FROM alert_deliveries \
+                                        WHERE push_state='sent' AND alert_date >= current_date - 3) \
                   GROUP BY message_id \
                  HAVING NOT bool_or(status IN ('ok','pending') \
                                     OR error_detail IS NOT DISTINCT FROM 'ReceiptUnavailable')) o \
           WHERE d.push_message_id=o.message_id AND d.push_state='sent'",
     )
-    .bind(messages)
     .bind(crate::notifications::expo_push::RETRYABLE_ERRORS.as_slice())
     .bind(MAX_PUSH_ATTEMPTS)
     .execute(pool)
@@ -1010,12 +1010,13 @@ mod tests {
             .execute(&fx.pool)
             .await
             .unwrap();
-        assert_eq!(correct_refused(&fx.pool, &[message]).await.unwrap(), 1);
+        correct_refused(&fx.pool).await.unwrap();
         assert_eq!(fx.states().await, [("pending".to_string(), 1)]);
         assert_eq!(fx.run(&notifier, 1).await.sent, 1);
         assert_eq!(fx.states().await, [("sent".to_string(), 2)]);
         // The first message's receipts say nothing about the second.
-        assert_eq!(correct_refused(&fx.pool, &[message]).await.unwrap(), 0);
+        correct_refused(&fx.pool).await.unwrap();
+        assert_eq!(fx.states().await, [("sent".to_string(), 2)]);
         fx.finish().await;
     }
 
