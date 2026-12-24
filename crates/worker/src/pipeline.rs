@@ -58,7 +58,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // with an unknown 시·군·구 code is an unknown scope, not its whole
         // sido (audit M8). A stated age reference day is stored as
         // age_basis and a birth-date range becomes a birth_year rule (R-M1).
-        "youth_center" => 10,
+        // v11: a district registrar listing the whole country is shown in
+        // its own district instead of an unknown scope.
+        "youth_center" => 11,
         // v3 preserves application guidance already present in official APIs.
         // v5 reads explicit dated windows out of the 신청기한 text.
         // v6 maps supportConditions (ages, target groups, applicant types),
@@ -94,7 +96,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // mention of scholarships in the audience is not a scholarship.
         // v12 recognizes an explicit scholarship or tuition award even if
         // the audience field says only who can apply.
-        "gov_benefits" => 12,
+        // v13: a national body's row for a kind of area that names no place
+        // is nationwide with the area left to check, not unknown scope.
+        "gov_benefits" => 13,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
         // into the source rule and types a 상품구분 학자금대출 row as a
@@ -107,7 +111,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // whose source stripped the separators.
         // v9 distinguishes direct loans under the broader 학자금 code
         // from grants and assistance with an existing loan.
-        "scholarship" => 9,
+        // v10: a residence text that puts the household in exactly one place
+        // is shown there.
+        "scholarship" => 10,
         "local_scraper" => 2,
         // v4 (fss_financial) reads "만19세~만34세" (만 repeated after the
         // separator) as 19–34 instead of no age bound.

@@ -1680,6 +1680,8 @@ pub(crate) fn evaluate_assumed(
             })),
             // Reserved for a group the profile cannot confirm.
             (None, CheckKind::Audience) => Some(condition_review::labels::TARGET.to_owned()),
+            // A national row for one kind of area: nothing to ask, a check left.
+            (None, CheckKind::Region) => Some(explain_missing("region_code")),
             (None, _) => None,
         })
         .chain(income_missing)

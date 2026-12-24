@@ -772,8 +772,10 @@ pub(crate) fn list_filter(
     }
     if let Some(v) = region {
         let p = bind(Bind::Static(v));
+        // A row whose region the source leaves open is nobody's mismatch: it
+        // stays in the list, after the region's own ([`UNRESOLVED_REGION_SQL`]).
         conditions.push(format!(
-            "(regions IS NULL OR cardinality(regions) = 0 OR ${p} = ANY(regions))"
+            "(regions IS NULL OR cardinality(regions) = 0 OR ${p} = ANY(regions) OR {UNRESOLVED_REGION_SQL})"
         ));
         // The viewer's 시·군·구: a row of this sido limited to other
         // districts is not theirs (the structural district check fails).
@@ -854,6 +856,10 @@ pub(crate) fn list_filter(
         open_tier,
     })
 }
+
+/// A row whose region the source names no answer for (`['unknown']`,
+/// `mazimi_worker::regions`).
+const UNRESOLVED_REGION_SQL: &str = "COALESCE('unknown' = ANY(regions), false)";
 
 /// Look up a single percentile by its unique programme ID after filtering.
 /// A plain left join can make PostgreSQL scan the whole reach table for each
@@ -947,6 +953,12 @@ pub async fn list_programs(
         format!("({demoted}) ASC, ")
     } else {
         format!("({open_tier}) ASC, ")
+    };
+    // Under a region filter the rows with no known region come last.
+    let demoted_last = if params.region.is_some() {
+        format!("({UNRESOLVED_REGION_SQL}) ASC, {demoted_last}")
+    } else {
+        demoted_last
     };
     let category_columns = categories::columns_sql("programs");
     let list_columns = &*LIST_COLUMNS;

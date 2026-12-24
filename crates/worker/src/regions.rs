@@ -73,8 +73,21 @@ impl Scope {
 }
 
 /// The registrar is one 시·군·구 but the record lists (nearly) every district
-/// in the country: the two fields contradict each other, so neither is used.
-pub const NOTE_REGISTRAR_SCOPE_CONFLICT: &str = "registrar_scope_conflict";
+/// in the country. The registrar runs the programme in its own district, so
+/// that district is where the row is shown; the nationwide list means no
+/// residence condition may be claimed from it (an exposure scope, see
+/// [`mazimi_core::structural::EXPOSURE_SCOPE_NOTES`]).
+pub const NOTE_REGISTRAR_DISTRICT: &str = mazimi_core::structural::NOTE_REGISTRAR_DISTRICT;
+/// The source text ties the row to exactly one place ([`stated_place`]).
+/// Who of a household must live there is not read, so this too is only
+/// where the row is shown.
+pub const NOTE_STATED_PLACE: &str = mazimi_core::structural::NOTE_STATED_PLACE;
+/// A national body's programme whose text limits it to a kind of area
+/// (농어촌, 인구감소지역) or to whatever the local office decides (관할
+/// 시·군·구), naming no place: the whole country, with the area left to
+/// check. Never a confirmed nationwide eligibility.
+pub const NOTE_NATIONAL_AREA_CONDITION: &str =
+    mazimi_core::structural::NOTE_NATIONAL_AREA_CONDITION;
 /// "참여 지자체에 주민등록": open nationwide where a municipality participates.
 pub const NOTE_PARTICIPATING_MUNICIPALITIES: &str = "participating_municipalities";
 /// A local foundation or public corporation resolved by the province or
@@ -136,11 +149,16 @@ pub fn youth_scope(payload: &Value) -> Scope {
     if nationwide {
         // A single 시·군·구 cannot run a programme for the whole country.
         let registrar = payload["rgtrInstCdNm"].as_str().unwrap_or("");
-        if provider_districts(registrar).is_some() {
+        if let Some(districts) = provider_districts(registrar) {
+            let regions: BTreeSet<String> = districts
+                .iter()
+                .filter_map(|code| district_region(code))
+                .map(String::from)
+                .collect();
             return Scope {
-                regions: unknown(),
-                districts: None,
-                note: Some(NOTE_REGISTRAR_SCOPE_CONFLICT),
+                regions: regions.into_iter().collect(),
+                districts: Some(districts),
+                note: Some(NOTE_REGISTRAR_DISTRICT),
             };
         }
         return Scope::regions(regions);
@@ -693,11 +711,10 @@ pub fn government_scope(payload: &Value) -> Scope {
             // venue open to everyone.
             let silent = texts.iter().all(|t| t.trim().is_empty());
             let title = payload["서비스명"].as_str().unwrap_or("");
-            if silent
-                || texts.iter().any(|t| has_local_scope_hint(t))
-                || has_vicinity_wording(title)
-            {
+            if silent {
                 Scope::regions(unknown())
+            } else if texts.iter().any(|t| has_local_scope_hint(t)) || has_vicinity_wording(title) {
+                national_local_scope(title, &texts[..2], texts[2])
             } else {
                 Scope {
                     regions: vec![],
@@ -720,7 +737,8 @@ pub fn government_scope(payload: &Value) -> Scope {
                 .iter()
                 .any(|t| has_place_residence_condition(t) || has_vicinity_wording(t))
             {
-                Scope::regions(unknown())
+                let title = payload["서비스명"].as_str().unwrap_or("");
+                national_local_scope(title, &texts, "")
             } else {
                 Scope {
                     regions: vec![],
@@ -732,6 +750,150 @@ pub fn government_scope(payload: &Value) -> Scope {
         // Some public agencies are regional. Explicit province jurisdiction
         // remains local; absent evidence is not enough to claim nationwide.
         _ => Scope::regions(province_label(provider, None)),
+    }
+}
+
+/// Scope of a national body's row whose text has local wording. `who` is
+/// the eligibility text, `what` the support text, of which only the lines
+/// about residents or a location of theirs are read: a venue's address says
+/// nothing of who may come.
+/// - the title and the text name one and the same sido: that sido, its
+///   districts not collected;
+/// - a place, or an unnamed site the row is bound to (발전소 주변지역):
+///   unknown;
+/// - otherwise the wording names only a kind of area or the applicant's own
+///   local office: nationwide with the area left to check.
+fn national_local_scope(title: &str, who: &[&str], what: &str) -> Scope {
+    let patterns = residence_patterns();
+    let mut text = who.join("\n");
+    for line in what.lines().filter(|l| patterns.resident.is_match(l)) {
+        text.push('\n');
+        text.push_str(line);
+    }
+    // A title opens a word with the short name ("경남동행론"); the text's own
+    // sido must agree, so a homonym settles nothing.
+    let titled: BTreeSet<&str> = SIDO_PREFIXES
+        .iter()
+        .filter(|(short, _)| {
+            title
+                .split(|c: char| !('가'..='힣').contains(&c))
+                .any(|word| word.starts_with(short))
+        })
+        .map(|(_, region)| *region)
+        .collect();
+    if titled.len() == 1 && titled == named_sidos(&text) {
+        return Scope {
+            regions: titled.into_iter().map(String::from).collect(),
+            districts: None,
+            note: Some(NOTE_STATED_PLACE),
+        };
+    }
+    let text = patterns.capital_area.replace_all(&text, " ");
+    let text = patterns.neutral.replace_all(&text, " ");
+    let text = patterns.contest.replace_all(&text, " ");
+    if patterns.site.is_match(title) || patterns.site.is_match(&text) || names_a_place(&text) {
+        return Scope::regions(unknown());
+    }
+    Scope {
+        regions: vec![],
+        districts: None,
+        note: Some(NOTE_NATIONAL_AREA_CONDITION),
+    }
+}
+
+/// The sidos a text names, by a full label ("경상남도", "대구시") or a short
+/// one that ends its word ("경남", "대구·경북"). "광주시" is a 시 of 경기도 as
+/// well and names none.
+fn named_sidos(text: &str) -> BTreeSet<&'static str> {
+    let mut found = BTreeSet::new();
+    for word in text.split(|c: char| !('가'..='힣').contains(&c)) {
+        for label in SIDO_LABELS {
+            if word.starts_with(label) {
+                found.extend(mazimi_core::canonical_region_code(label));
+            }
+        }
+        for (short, region) in SIDO_PREFIXES {
+            let Some(rest) = word.strip_prefix(short) else {
+                continue;
+            };
+            let city = *short != "광주"
+                && mazimi_core::canonical_region_code(&format!("{short}시")).is_some();
+            if rest.is_empty() || (city && rest.starts_with('시')) {
+                found.insert(*region);
+            }
+        }
+    }
+    found
+}
+
+/// The one place a residence text puts its household in, with that place's
+/// districts (empty = the whole sido). `None` unless the text has a
+/// residence word, names exactly one 시·군·구 (or, with none, one sido), and
+/// says nothing that could let others in (another area, an exclusion, a
+/// school's location, a graduation route). A name several sidos share (서구,
+/// 광주시) needs its sido in the text or in the operator's name, and an
+/// operator of another sido contradicts the text.
+fn stated_place(text: &str, operator: &str) -> Option<(Vec<String>, Vec<String>)> {
+    use crate::district_codes::DISTRICTS;
+    let patterns = residence_patterns();
+    if !patterns.place_verb.is_match(text) || patterns.other_route.is_match(text) {
+        return None;
+    }
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !('가'..='힣').contains(&c))
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect()
+    };
+    let named = words(text);
+    let mut names = BTreeSet::new();
+    for (_, _, name) in DISTRICTS {
+        for (i, part) in name.split(' ').enumerate() {
+            if !part.is_empty() && named.iter().any(|w| w.starts_with(part)) {
+                // A 구 of a 시 is a part of that 시: not one whole district.
+                if i > 0 && !DISTRICTS.iter().any(|(_, _, n)| *n == part) {
+                    return None;
+                }
+                names.insert(part);
+            }
+        }
+    }
+    // "부산시" and "세종시" are sidos; only 시·군·구 names are districts.
+    let mut sidos = named_sidos(text);
+    if named.iter().any(|w| w.starts_with("전남광주")) {
+        sidos.extend(["gwangju", "jeonnam"]);
+    }
+    let by_operator = local_body_region(operator);
+    let agrees = |region: &str| {
+        by_operator
+            .as_ref()
+            .is_none_or(|regions| regions.iter().any(|r| r == region))
+    };
+    let mut names = names.into_iter();
+    match (names.next(), names.next()) {
+        (None, _) => {
+            let region = sidos.pop_first()?;
+            (sidos.is_empty() && agrees(region)).then(|| (vec![region.to_string()], Vec::new()))
+        }
+        // 광주광역시 is called 광주시 too: the name alone is not 경기도's.
+        (Some("광주시"), None) if sidos.is_empty() && by_operator.is_none() => None,
+        (Some(name), None) => {
+            let candidates: Vec<&str> = DISTRICTS
+                .iter()
+                .filter(|(_, _, n)| *n == name)
+                .map(|(code, ..)| *code)
+                .filter(|code| {
+                    district_region(code)
+                        .is_some_and(|r| (sidos.is_empty() || sidos.contains(r)) && agrees(r))
+                })
+                .collect();
+            let [code] = candidates[..] else {
+                return None;
+            };
+            let region = district_region(code)?;
+            Some((vec![region.to_string()], with_aliases(with_children(code))))
+        }
+        _ => None,
     }
 }
 
@@ -794,6 +956,20 @@ struct ResidencePatterns {
     /// the vicinity test (보조금24, 2026-10-16): 건강보험 "지역가입자",
     /// "농어촌특별세", "농어촌학자금융자", "농어촌도로", "농어촌 일손 돕기".
     neutral: regex::Regex,
+    /// "수도권(서울, 경기, 인천)", or the three alone: a limit that differs by
+    /// area, not a place.
+    capital_area: regex::Regex,
+    /// 경기 as in a contest or the economy (경기단체, 경기침체), not 경기도.
+    contest: regex::Regex,
+    /// A support line about residents, not about a venue.
+    resident: regex::Regex,
+    /// The part of `vicinity` that binds a row to particular sites, whose
+    /// names the text need not give (발전소 주변지역, 공급지역).
+    site: regex::Regex,
+    /// Words that put a household in a place, for [`stated_place`].
+    place_verb: regex::Regex,
+    /// Wording under which people outside the named place may be let in.
+    other_route: regex::Regex,
 }
 
 fn residence_patterns() -> &'static ResidencePatterns {
@@ -818,6 +994,26 @@ fn residence_patterns() -> &'static ResidencePatterns {
                 r"|지역에\s*(?:주민등록|거주|주소)",
             )),
             residence: compile(r"거주|소재|주민등록|전입"),
+            capital_area: compile(concat!(
+                r"수도권\s*\([^)]*\)",
+                r"|(?:서울|인천|경기)(?:\s*[,·ㆍ]\s*(?:서울|인천|경기)){2}",
+            )),
+            contest: compile(r"경기\s*(?:단체|연맹|침체|장|력|인|종목|실적)"),
+            resident: compile(r"거주|주소|주민|소재"),
+            site: compile(concat!(
+                r"(?:주변|인근|부근)\s*(?:영향)?\s*(?:지역|마을|주민|어촌계|[가-힣]*학교)|반경\s*[0-9]|일원|연고지",
+                r"|(?:지사|본사|사업소|발전소)\s*소재지|(?:공급|폐광)\s*지역|[영호]남권|충청권",
+                r"|일대(?:[^가-힣]|의|에)|경과지|하류|소음\s*(?:피해|대책|영향|지역)|원전\s*(?:인접|주변|지역)",
+                // Designated zones of one river basin or dam.
+                r"|상수원|수변구역|댐\s*(?:주변|건설)",
+                // Places listed by their stems: "정선/태백/영월지역".
+                r"|[가-힣]{2,}(?:/[가-힣]{2,})+\s*지역",
+            )),
+            place_verb: compile(r"거주|주소|주민등록"),
+            other_route: compile(concat!(
+                r"외\s*(?:의\s*)?지역|이외|미거주|않|불가|무관|제한\s*없|출신|제외",
+                r"|(?:타|다른)\s*(?:지역|시|군|도)|소재|졸업|등록기준지|본적|거주하거나|주민등록자",
+            )),
             neutral: compile(r"지역\s*가입자|농어촌\s*(?:특별세|학자금|도로|일손|일자리)"),
             vicinity: compile(concat!(
                 // "반경 5km", not "일반경영"; "학교 인근", not "외국인근로자":
@@ -903,16 +1099,14 @@ pub fn scholarship(payload: &Value) -> Vec<String> {
 /// Residence scope of a 학자금지원정보 row from `지역거주여부 상세내용`, the
 /// row's own residence condition: 제한없음 is nationwide; a bare sido label
 /// ("경기도") is that whole sido (collected and sido-wide, an empty district
-/// list); any other text stays unknown.
+/// list); a text that puts the household in exactly one place is shown there
+/// ([`stated_place`]); any other text stays unknown.
 ///
-/// Free text is not read for a place (review B2, verify V-H1 rounds 1-2):
-/// resolving a place only hides the row from everyone outside it, so it
-/// needs the precision of a hide, and no reading of the free text reached
-/// it. A deny-list of residents and a list of negation and route words were
-/// each defeated by ordinary phrasings ("…에 주소를 둔 보호자의 자녀",
-/// "영천시 외 지역", "… 및 …"), and the strict whole-clause template kept
-/// none of the four applicant-only positives. The text itself is retained
-/// for the detail page.
+/// Whose residence counts (본인, 보호자, 세대주) is not read: earlier readers
+/// that took a place for the applicant's own condition were each defeated
+/// by ordinary phrasings. The place therefore only decides where the row is
+/// shown ([`NOTE_STATED_PLACE`]) and is never stated as a condition met or
+/// failed. The text itself is retained for the detail page.
 pub fn scholarship_scope(payload: &Value) -> Scope {
     let residence = payload["지역거주여부 상세내용"]
         .as_str()
@@ -930,6 +1124,14 @@ pub fn scholarship_scope(payload: &Value) -> Scope {
             regions: vec![code.to_string()],
             districts: Some(Vec::new()),
             note: None,
+        };
+    }
+    let operator = payload["운영기관명"].as_str().unwrap_or("");
+    if let Some((regions, districts)) = stated_place(residence, operator) {
+        return Scope {
+            regions,
+            districts: Some(districts),
+            note: Some(NOTE_STATED_PLACE),
         };
     }
     Scope::regions(unknown())
@@ -1166,91 +1368,76 @@ mod tests {
         assert_eq!(province_label("서울대학교", None), [UNKNOWN]);
     }
 
-    /// Audit M2: a 지역거주여부 text that names one place where the
-    /// applicant (or a parent) must live is that place (real rows,
-    /// tests/fixtures/condrules/programmes*.jsonl); several places, an
-    /// ambiguous name or no place stay unknown.
-    /// Verify V-H1 round 2 (fallback): only a bare sido label resolves. The
-    /// four free-text positives of the earlier readers stay unknown too:
-    /// before 3 resolved, after 0 (and the fixture corpus has no bare label).
+    /// A 지역거주여부 text: a bare sido is the applicant's residence; a text
+    /// that puts the household in one place is only shown there
+    /// ([`NOTE_STATED_PLACE`]); anything else stays unknown.
     #[test]
-    fn only_a_bare_sido_label_resolves_a_scholarship_residence() {
-        let scope = |text: &str| scholarship_scope(&json!({"지역거주여부 상세내용": text}));
+    fn a_scholarship_residence_text_resolves_to_its_one_place() {
+        let scope = |operator: &str, text: &str| {
+            scholarship_scope(&json!({"지역거주여부 상세내용": text, "운영기관명": operator}))
+        };
         for (text, region) in [
             ("경기도", "gyeonggi"),
             ("부산광역시", "busan"),
             ("서울", "seoul"),
         ] {
-            assert_eq!(scope(text).regions, [region], "{text}");
-            assert_eq!(scope(text).note, None, "{text}");
+            assert_eq!(scope("", text).regions, [region], "{text}");
+            assert_eq!(scope("", text).note, None, "{text}");
         }
-        for text in [
-            "○ 장학생 선발계획 공고일 현재 1년 이상 영천시에 주소를 두고 있는 자",
+        assert!(scope("", "해당없음").regions.is_empty());
+        assert!(scope("", "지역 제한 없음").regions.is_empty());
+        // Production rows: whose residence counts differs, the place does not.
+        for (operator, text, region, district) in [
+            ("영천시장학회", "○ 장학생 선발계획 공고일 현재 1년 이상 영천시에 주소를 두고 있는 자(본인 또는 보호자)", "gyeongbuk", Some("47230")),
+            ("춘향장학재단", "○ 수상 기준일 본인 또는 보호자가 남원시에 3년 이상 주민등록상 주소지를 두고 있는 대학교 학생", "jeonbuk", Some("52190")),
+            ("경상북도 영주시청", "○ 농업경영을 목적으로 가족이 영주시 농촌지역에 함께 이주하여 주민등록을 전입하고 실제 거주하면서 농업에 종사하는 자", "gyeongbuk", Some("47210")),
+            // The operator says which 중구.
+            ("부산중구장학회", "○ 신청일 현재 학부모 또는 학생이 중구에 3년 이상 주소가 되어 있으며 사실상 계속 거주하고 있는자", "busan", Some("26110")),
+            ("전라남도", "○ 공고일 기준으로 본인의 주민등록상 주소지가 전라남도이며 실제로 거주하고 있는 자", "jeonnam", None),
+        ] {
+            let got = scope(operator, text);
+            assert_eq!(got.regions, [region], "{text}");
+            assert_eq!(got.note, Some(NOTE_STATED_PLACE), "{text}");
+            let districts = got.districts.expect("collected");
+            match district {
+                Some(code) => assert!(districts.iter().any(|d| d == code), "{districts:?}"),
+                None => assert!(districts.is_empty(), "{districts:?}"),
+            }
+        }
+    }
+
+    /// Wording that may let in people from elsewhere, several places, a name
+    /// several sidos share, or an operator of another sido: unknown.
+    #[test]
+    fn a_scholarship_text_open_to_other_places_stays_unknown() {
+        let scope = |operator: &str, text: &str| {
+            scholarship_scope(&json!({"지역거주여부 상세내용": text, "운영기관명": operator}))
+                .regions
+        };
+        let resolved: Vec<&str> = [
             "○ 20251101 이후 다른 지역에서 음성군으로 전입한 관내 대학교 재학생",
-            "○ 경기도에 주민등록상 2025.04.01 이전부터 현재까지 경기도 계속 거주)도민 (신청자본인) 중 한국장학재단 학자금 대출로 인해 한국신용정보원에 신용도판단정보가 등록된 사람",
-            "신청자 본인이 영천시에 1년 이상 주소를 둔 자",
             "○ 도내 대학 소속 학부생",
             "부산광역시 또는 대구광역시 거주",
             "부산광역시 미거주자",
             "",
-        ] {
-            assert_eq!(scope(text).regions, [UNKNOWN], "{text}");
-        }
-        assert!(scope("해당없음").regions.is_empty());
-        assert!(scope("지역 제한 없음").regions.is_empty());
-    }
-
-    /// Review B2: a residence resolves only when the applicant alone is the
-    /// resident and the place is where the residence verb puts them. A
-    /// guardian's residence, a school's location or a text saying residence
-    /// does not matter states no applicant residence.
-    #[test]
-    fn another_residents_place_or_a_school_location_stays_unknown() {
-        let scope = |text: &str| scholarship_scope(&json!({"지역거주여부 상세내용": text}));
-        for text in [
-            "○ 장학생 선발계획 공고일 현재 1년 이상 영천시에 주소를 두고 있는 자(본인 또는 보호자)",
-            "○ 추천일 기준 본인 또는 부모(보호자)가 주민등록상 3년(36개월)이상 아산시에 계속 거주하는 자※ 자세한 사항은 첨부파일 또는 홈페이지 참고",
-            "○ 수상 기준일 본인 또는 보호자가 남원시에 3년 이상 주민등록상 주소지를 두고 있는 대학교 학생",
-            "○ 보호자가 신청일 기준으로 6개월 이상 원주시 관내에 주민등록을 두고 계속 거주하는 만 24세 이하의 둘째아 이상 자녀",
-            "○ 사업 신청일 기준 주민등록상 충청북도에 1년 이상 계속해서 거주하고 있는 본인 또는 직계존속 중 한국장학재단 학자금대출 장기연체로 인하여 신용 유의정보가 등록된 자 중 만 39세 이하인 자",
             "서울특별시 소재 대학 재학생 (거주지 제한 없음)",
             "부산광역시 소재 고등학교 졸업자로서 주소지와 무관",
-        ] {
-            assert_eq!(scope(text).regions, [UNKNOWN], "{text}");
-        }
-    }
-
-    /// Verify V-H1: a residence resolves only when its clause names no
-    /// subject but the applicant, and the text states no negation and no
-    /// other route. Each of these stays unknown.
-    #[test]
-    fn a_residence_of_anyone_but_the_applicant_alone_stays_unknown() {
-        let scope = |text: &str| scholarship_scope(&json!({"지역거주여부 상세내용": text}));
-        let resolved: Vec<&str> = [
-            "세대주가 영천시에 1년 이상 주민등록을 둔 가정의 자녀",
-            "부 또는 모가 아산시에 계속 거주하는 자",
-            "가족 전원이 원주시에 주민등록",
-            "친권자가 영천시에 주소를 둔 자",
-            "법정대리인이 남원시에 거주하는 자",
             "영천시 소재 고등학교 졸업자 또는 영천시에 주소를 둔 자",
             "영천시 출신으로 타 지역 거주자 포함",
             "영천시에 주소를 두지 않은 자",
-            // Verify round 2.
-            "영천시에 주소를 둔 보호자의 자녀",
-            "영천시에 거주하는 부모를 둔 학생",
-            "영천시에 주민등록된 학부모의 자녀",
-            "세대주와 함께 영천시에 주민등록이 되어 있는 자녀",
             "영천시 외 지역에 거주하는 자",
             "영천시 이외 지역 주민등록자",
             "영천시 거주자는 신청 불가",
-            "영천시에 주소를 둔 자 및 영천시 소재 학교 재학생",
             "영천시에 거주하거나 영천시 소재 고교를 졸업한 자",
-            "영천시에 주소를 둔 자나 그 자녀",
+            "영천시 또는 경산시에 주소를 둔 자",
+            "공고일 현재 동구에 1년이상 주소를 두고 있는 주민과 그 자녀",
+            "공고일 현재 광주시에 거주하는 자",
         ]
         .into_iter()
-        .filter(|text| scope(text).regions != [UNKNOWN])
+        .filter(|text| scope("", text) != [UNKNOWN])
         .collect();
         assert!(resolved.is_empty(), "resolved: {resolved:?}");
+        assert_eq!(scope("부산광역시청", "영천시에 주소를 둔 자"), [UNKNOWN]);
     }
 
     /// Audit M8 and review B6: one unknown 시·군·구 code must neither widen
@@ -1286,28 +1473,73 @@ mod tests {
         assert!(known.districts.is_some());
     }
 
-    /// Audit M9: a ministry programme limited to an area named by its kind
-    /// (인구감소지역, 농어촌) is not nationwide; a word that merely contains a
-    /// vicinity term (외국인근로자) is not an area.
+    /// A national body's row for a kind of area that names no place is open
+    /// across the country with the area left to check
+    /// ([`NOTE_NATIONAL_AREA_CONDITION`]); one bound to a site or a named
+    /// place stays unknown. A word that merely contains a vicinity term
+    /// (외국인근로자) is no area at all.
     #[test]
-    fn a_ministry_area_condition_without_a_place_name_is_unknown() {
-        let ministry = |target: &str| {
-            government(
-                &json!({"소관기관유형": "중앙행정기관", "소관기관명": "행정안전부", "지원대상": target}),
-            )
+    fn a_national_area_condition_is_the_whole_country_left_to_check() {
+        let scope = |kind: &str, title: &str, target: &str| {
+            government_scope(&json!({"소관기관유형": kind, "소관기관명": "행정안전부",
+                "서비스명": title, "지원대상": target}))
         };
-        assert_eq!(ministry("인구감소지역 거주 청년"), [UNKNOWN]);
-        assert_eq!(ministry("농어촌 거주 청년"), [UNKNOWN]);
-        assert!(ministry("○ 외국인근로자").is_empty());
-        assert!(ministry("만 19세 이상 34세 이하 청년").is_empty());
-        let public = |target: &str| {
-            government(
-                &json!({"소관기관유형": "공공기관", "소관기관명": "근로복지공단", "지원대상": target}),
-            )
-        };
-        assert!(public("○ 외국인근로자").is_empty());
-        assert_eq!(public("댐주변지역 주민"), [UNKNOWN]);
-        assert_eq!(public("발전소 인근 주민"), [UNKNOWN]);
+        for (kind, title, target) in [
+            ("중앙행정기관", "", "인구감소지역 거주 청년"),
+            ("중앙행정기관", "농어촌 출신 대학(원)생 학자금 융자 지원 (무이자)", "○ 농어촌지역에 주민등록 주소를 두고 6개월(180일) 이상 거주하거나 농어업에 종사하고 있는 학부모(보호자)의 자녀(대학생 및 대학원생)"),
+            ("중앙행정기관", "내집마련 디딤돌 대출", "무주택자로서 전용면적 85㎡ 이하(단, 수도권 제외, 읍·면 지역은 100㎡ 이하) 주택을 구입하는 경우"),
+            ("중앙행정기관", "북한이탈주민 지방 거주 장려금 지급", "○ 북한이탈주민 중 보호대상자로서, 서울, 인천, 경기 등 수도권을 제외한 지방에서 최소 2년 이상 거주한 자"),
+            ("공공기관", "지자체 학자금대출 이자지원", "각 지자체별 지원 기준에 맞는 대학생 혹은 대학원생"),
+            ("공공기관", "특화창업패키지", "비수도권 소재 업력 10년 미만의 신산업분야 스타트업"),
+            ("공공기관", "체육인 복지 지원(생활지원금)", "체육회 혹은 경기단체의 추천을 받은 경우"),
+        ] {
+            let got = scope(kind, title, target);
+            assert!(got.regions.is_empty(), "{target}");
+            assert_eq!(got.note, Some(NOTE_NATIONAL_AREA_CONDITION), "{target}");
+        }
+        for (kind, title, target) in [
+            (
+                "중앙행정기관",
+                "공항소음대책",
+                "소음대책 지역으로 지정·고시된 지역의 주민",
+            ),
+            (
+                "중앙행정기관",
+                "금강수계 주민지원",
+                "○ 상수원관리지역에 토지, 건축물 등의 재산상 불이익을 받는 주민",
+            ),
+            (
+                "중앙행정기관",
+                "한국형 상병수당 시범사업",
+                "(2단계 시범사업 대상지역) 경기 안양시, 대구 달서구 거주 취업자",
+            ),
+            (
+                "공공기관",
+                "멘토링 장학금",
+                "정선/태백/영월/삼척/문경/보령/화순지역 소재 고교 졸업",
+            ),
+            ("공공기관", "", "댐주변지역 주민"),
+            ("공공기관", "", "발전소 인근 주민"),
+        ] {
+            assert_eq!(scope(kind, title, target).regions, [UNKNOWN], "{target}");
+        }
+        for kind in ["중앙행정기관", "공공기관"] {
+            let got = scope(kind, "", "○ 외국인근로자");
+            assert!(got.regions.is_empty());
+            assert_ne!(got.note, Some(NOTE_NATIONAL_AREA_CONDITION));
+        }
+        // The title and the text name the same sido.
+        let loan = scope(
+            "공공기관",
+            "경남동행론",
+            "1. 현재 경상남도 거주 중이면서 거주기간이 3개월 이상인 분",
+        );
+        assert_eq!(loan.regions, ["gyeongnam"]);
+        assert_eq!(loan.note, Some(NOTE_STATED_PLACE));
+        assert_eq!(
+            scope("공공기관", "", "현재 경상남도 거주 중인 분").regions,
+            [UNKNOWN]
+        );
     }
 
     /// Follow-up (review L5): ingestion reads a retired code with one whole
@@ -1444,14 +1676,22 @@ mod tests {
         );
         assert!(scope.regions.is_empty());
         assert_eq!(scope.note, Some(NOTE_PARTICIPATING_MUNICIPALITIES));
-        for restricted in [
-            "용인시에 거주하는 학생",
+        for area in [
             "관내 거주 청년",
             "비수도권 소재 중소기업 재직자",
-            "부산 거주 대학생",
             "해당 지역 주민",
-            "상수원관리지역 지정 전부터 해당 시ㆍ군ㆍ구의 주민등록이 되어 있는 주민",
             "농어촌지역에 주민등록 주소를 두고 6개월 이상 거주",
+        ] {
+            assert_eq!(
+                government_scope(&json!({"소관기관유형":"중앙행정기관","지원대상":area})).note,
+                Some(NOTE_NATIONAL_AREA_CONDITION),
+                "{area}"
+            );
+        }
+        for restricted in [
+            "용인시에 거주하는 학생",
+            "부산 거주 대학생",
+            "상수원관리지역 지정 전부터 해당 시ㆍ군ㆍ구의 주민등록이 되어 있는 주민",
         ] {
             assert_eq!(
                 government(&json!({"소관기관유형":"중앙행정기관","지원대상":restricted})),
@@ -1532,8 +1772,6 @@ mod tests {
             ("(주)강원랜드", "고한/사북/남면지역 거주 아카데미 소속 청소년"),
             ("한국수자원공사", "댐주변지역 및 K-water 지사 소재지의 중·고등학생"),
             ("한국지역난방공사", "한국지역난방공사 공급지역에 거주하는 개별 세대 중"),
-            ("한국장학재단", "각 지자체별 지원 기준에 맞는 대학생 혹은 대학원생"),
-            ("창업진흥원", "비수도권 소재 업력 10년 미만의 신산업분야 스타트업"),
             ("한국도로공사", "○ 대구·경북지역 대학 창업동아리"),
         ] {
             assert_eq!(gov(provider, target).regions, [UNKNOWN], "{provider}: {target}");
@@ -1552,16 +1790,29 @@ mod tests {
         .is_empty());
     }
 
-    /// Review follow-up: wording a later 보조금24 row could use.
+    /// Review follow-up: wording a later 보조금24 row could use. None of it
+    /// is confirmed nationwide: a site or a named region is unknown, a kind
+    /// of area is the country with the area left to check.
     #[test]
-    fn public_institution_review_cases_stay_unknown() {
-        let gov = |title: &str, target: &str| {
+    fn public_institution_review_cases_are_never_confirmed_nationwide() {
+        let scope = |title: &str, target: &str| {
             government_scope(
                 &json!({"소관기관유형":"공공기관","소관기관명":"한국전력공사",
                 "서비스명":title,"지원대상":target}),
             )
-            .regions
         };
+        let gov = |title: &str, target: &str| scope(title, target).regions;
+        for target in [
+            "호남권 대학 재학생",
+            "충청권 소재 중소기업",
+            "발전소 일대 주민",
+            "송전선로 경과지 마을",
+            "댐 하류 주민",
+            "공항 소음 피해 가구",
+            "원전 인접 마을 학생",
+        ] {
+            assert_eq!(gov("장학금 지원", target), [UNKNOWN], "{target}");
+        }
         for target in [
             "지역인재 채용 대상자",
             "혁신도시 이전공공기관 소재 지역 청년",
@@ -1569,19 +1820,13 @@ mod tests {
             "사업장이 있는 지역 주민",
             "도서·벽지 학교 학생",
             "농어촌 학교 재학생",
-            "호남권 대학 재학생",
-            "충청권 소재 중소기업",
             "지방 소재 대학 재학생",
             "지방대 졸업예정자",
-            "발전소 일대 주민",
-            "송전선로 경과지 마을",
-            "댐 하류 주민",
-            "공항 소음 피해 가구",
-            "원전 인접 마을 학생",
             "해당 시도 주민",
             "관할 시·군·구 거주 청년",
         ] {
-            assert_eq!(gov("장학금 지원", target), [UNKNOWN], "{target}");
+            let note = scope("장학금 지원", target).note;
+            assert_eq!(note, Some(NOTE_NATIONAL_AREA_CONDITION), "{target}");
         }
         // Vicinity in the service name alone; no text at all.
         assert_eq!(gov("발전소 주변지역 장학금 지원", "중·고등학생"), [UNKNOWN]);
@@ -1763,8 +2008,13 @@ mod tests {
         let all = every.join(",");
         let district_registrar =
             youth_scope(&json!({"zipCd": all, "rgtrInstCdNm": "충청남도 서산시"}));
-        assert_eq!(district_registrar.regions, [UNKNOWN]);
-        assert_eq!(district_registrar.note, Some(NOTE_REGISTRAR_SCOPE_CONFLICT));
+        assert_eq!(district_registrar.regions, ["chungnam"]);
+        assert_eq!(district_registrar.districts, Some(vec!["44210".into()]));
+        assert_eq!(district_registrar.note, Some(NOTE_REGISTRAR_DISTRICT));
+        // 광주 북구 under the merged province's name is 광주, not 전남.
+        let merged_registrar =
+            youth_scope(&json!({"zipCd": all, "rgtrInstCdNm": "전남광주통합특별시 북구"}));
+        assert_eq!(merged_registrar.regions, ["gwangju"]);
         let ministry = youth_scope(&json!({"zipCd": all, "rgtrInstCdNm": "국토교통부 국토도시실"}));
         assert_eq!(ministry.regions.len(), 17);
         assert_eq!(ministry.districts, None);

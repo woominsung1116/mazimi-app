@@ -10,7 +10,9 @@
 //!   reference day when the date of birth is known, else the bare birth year,
 //!   whose boundary cohort is `Unknown`, not `Fail`. A birthday inside the
 //!   window is `Unknown` too.
-//! - Region: no regions = nationwide (no check). `["unknown"]` = the source
+//! - Region: no regions = nationwide (no check), except a national row
+//!   limited to a kind of area ([`NOTE_NATIONAL_AREA_CONDITION`]), which is
+//!   `Unknown` and listed. `["unknown"]` = the source
 //!   scope is unresolved → `Unknown` with `unresolved_scope`. Otherwise the
 //!   saved region (canonicalised) must be listed.
 //! - Exposure only ([`region_is_exposure`]): the `regions` of some rows say
@@ -80,20 +82,40 @@ pub const NOTE_HOUSING_SUPPLY_LOCATION: &str = "housing_supply_location";
 /// benefit is used, with no residence requirement.
 pub const NOTE_USAGE_AREA_NOT_RESIDENCE: &str = "usage_area_not_residence";
 
-/// The scope notes under which `regions` are not a residence condition.
-pub const EXPOSURE_SCOPE_NOTES: [&str; 2] =
-    [NOTE_HOUSING_SUPPLY_LOCATION, NOTE_USAGE_AREA_NOT_RESIDENCE];
+/// `normalized_payload.scope_note` of a row whose `regions` are its
+/// registrar's own district, because the record lists the whole country.
+pub const NOTE_REGISTRAR_DISTRICT: &str = "registrar_district";
 
-/// Whether the programme's `regions` (and districts) say where the benefit
-/// is used or supplied rather than where the applicant must live
-/// ([`EXPOSURE_SCOPE_NOTES`]).
-pub fn region_is_exposure(program: &Program) -> bool {
+/// `normalized_payload.scope_note` of a row whose `regions` are the one
+/// place its text names, without saying whose residence counts.
+pub const NOTE_STATED_PLACE: &str = "stated_place";
+
+/// `normalized_payload.scope_note` of a national body's row limited to a
+/// kind of area (농어촌, 인구감소지역) that names no place. Its `regions` are
+/// empty, but the area is still to check: see [`structural_checks_at`].
+pub const NOTE_NATIONAL_AREA_CONDITION: &str = "national_area_condition";
+
+/// The scope notes under which `regions` are not a residence condition.
+pub const EXPOSURE_SCOPE_NOTES: [&str; 4] = [
+    NOTE_HOUSING_SUPPLY_LOCATION,
+    NOTE_USAGE_AREA_NOT_RESIDENCE,
+    NOTE_REGISTRAR_DISTRICT,
+    NOTE_STATED_PLACE,
+];
+
+fn scope_note(program: &Program) -> Option<&str> {
     program
         .normalized_payload
         .as_ref()
         .and_then(|payload| payload.get("scope_note"))
         .and_then(Value::as_str)
-        .is_some_and(|note| EXPOSURE_SCOPE_NOTES.contains(&note))
+}
+
+/// Whether the programme's `regions` (and districts) say where the benefit
+/// is used or supplied rather than where the applicant must live
+/// ([`EXPOSURE_SCOPE_NOTES`]).
+pub fn region_is_exposure(program: &Program) -> bool {
+    scope_note(program).is_some_and(|note| EXPOSURE_SCOPE_NOTES.contains(&note))
 }
 
 /// The profile facts structural checks read. `university_id` is the catalogue
@@ -620,6 +642,10 @@ pub fn structural_checks_at(
             }
         }
         checks.push(c);
+    } else if scope_note(program) == Some(NOTE_NATIONAL_AREA_CONDITION) {
+        // Open across the country to one kind of area: listed, never
+        // confirmed, and no answer of the profile settles it.
+        checks.push(check(CheckKind::Region, RuleVerdict::Unknown));
     }
     if program.program_type == "campus_benefit" {
         let mut c = check(CheckKind::School, RuleVerdict::Unknown);
@@ -1044,6 +1070,28 @@ mod tests {
         // Every sido listed is nationwide.
         p.regions = Some(vec!["busan".into(); SIDO_COUNT]);
         assert_eq!(district(&p, "busan", Some("26410")), None);
+    }
+
+    /// A national row limited to a kind of area is listed for everyone and
+    /// confirmed for no one; a plain nationwide row has no region check.
+    #[test]
+    fn a_national_area_condition_is_listed_and_never_confirmed() {
+        let profile = StructuralProfile {
+            region_code: Some("busan"),
+            ..Default::default()
+        };
+        let mut p = test_program("policy");
+        p.regions = Some(vec![]);
+        assert!(structural_checks(&p, None, &profile).is_empty());
+        p.normalized_payload = Some(json!({ "scope_note": NOTE_NATIONAL_AREA_CONDITION }));
+        let checks = structural_checks(&p, None, &profile);
+        assert_eq!(
+            statuses(&checks),
+            [(CheckKind::Region, RuleVerdict::Unknown)]
+        );
+        assert_eq!(checks[0].missing_field, None);
+        assert!(listable(&checks));
+        assert_eq!(combined(&checks), RuleVerdict::Unknown);
     }
 
     /// A row whose regions say where the benefit is used or supplied: the

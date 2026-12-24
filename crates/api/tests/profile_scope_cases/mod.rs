@@ -66,7 +66,7 @@ async fn fixture_program(pool: &sqlx::PgPool, title: &str, regions: Option<Vec<&
 }
 
 #[tokio::test]
-async fn region_replay_busan_excludes_yongin_and_unknown_but_keeps_nationwide_and_pagination() {
+async fn region_replay_busan_excludes_yongin_and_lists_unknown_last_with_pagination() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
     let base = start_test_server().await;
     let pool = PgPoolOptions::new()
@@ -83,7 +83,7 @@ async fn region_replay_busan_excludes_yongin_and_unknown_but_keeps_nationwide_an
     let legacy = fixture_program(&pool, &format!("{term} 전국 기존자료"), None).await;
     let fixture_ids = vec![busan, yongin, nationwide, unknown, legacy];
     let mut seen = Vec::new();
-    for page in 1..=3 {
+    for page in 1..=4 {
         let response = client
             .get(format!("{base}/api/v1/programs"))
             .query(&[
@@ -97,12 +97,14 @@ async fn region_replay_busan_excludes_yongin_and_unknown_but_keeps_nationwide_an
             .unwrap();
         assert_eq!(response.status(), 200);
         let body: Value = response.json().await.unwrap();
-        assert_eq!(body["total"], 3);
-        assert_eq!(body["has_next"], page < 3);
+        assert_eq!(body["total"], 4);
+        assert_eq!(body["has_next"], page < 4);
         let items = body["items"].as_array().unwrap();
         assert_eq!(items.len(), 1);
         seen.push(Uuid::parse_str(items[0]["id"].as_str().unwrap()).unwrap());
     }
+    // The row with an unresolved region is listed, after the region's own.
+    assert_eq!(seen.pop(), Some(unknown));
     seen.sort();
     let mut expected = vec![busan, nationwide, legacy];
     expected.sort();
