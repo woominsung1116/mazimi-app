@@ -123,6 +123,8 @@ pub struct Audience {
     /// Whether somebody without a child may use a row stored as one for
     /// children only.
     pub childless: crate::youth_fit::Childless,
+    /// What the row says its applicant is doing now.
+    pub states: crate::applicant_state::States,
     /// The lowest age the source states, which an age group is read by.
     pub min_age: Option<i32>,
     /// The title names the group the row is for ("노인 목욕비"), and not as one
@@ -1409,6 +1411,7 @@ pub fn classify(t: &AudienceText) -> Audience {
         names_others,
         others_apply,
         family: family_uses(&title, [&summary, &lines]),
+        states: crate::applicant_state::States::read(t.title, whole_target),
         childless: crate::youth_fit::Childless::read(
             t.title,
             t.summary.unwrap_or(""),

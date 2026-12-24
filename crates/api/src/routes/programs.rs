@@ -1098,7 +1098,7 @@ pub(crate) fn list_filter(
         format!("programs.id = ANY(${p})")
     };
     let fails = of(Place::Fails);
-    let through_family = of(Place::ThroughFamily);
+    let another_way = of(Place::AnotherWay);
     let mut behind = String::new();
     let order = match search.zip(order) {
         Some((search, named)) => {
@@ -1120,7 +1120,7 @@ pub(crate) fn list_filter(
         }
         None => {
             let late = format!(
-                "(CASE WHEN {fails} THEN 3 WHEN {through_family} THEN 2 \
+                "(CASE WHEN {fails} THEN 3 WHEN {another_way} THEN 2 \
                   WHEN {} OR {open_tier} THEN 1 ELSE 0 END)",
                 of(Place::Open)
             );

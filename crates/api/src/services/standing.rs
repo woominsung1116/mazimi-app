@@ -216,7 +216,7 @@ async fn placed(
             .audience
             .through_family(cached.row.facts(None).tier(), &answers)
         {
-            Place::ThroughFamily
+            Place::AnotherWay
         } else if reserved(cached, &answers) {
             Place::Open
         } else {

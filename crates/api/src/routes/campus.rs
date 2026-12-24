@@ -177,7 +177,7 @@ pub async fn programs(
     .bind(&enrollment)
     .bind(standing.hidden())
     .bind(standing.rows(|place| place == Place::Fails))
-    .bind(standing.rows(|place| matches!(place, Place::Open | Place::ThroughFamily)))
+    .bind(standing.rows(|place| matches!(place, Place::Open | Place::AnotherWay)))
     .bind((page - 1) * 100)
     .fetch_all(&pool)
     .await

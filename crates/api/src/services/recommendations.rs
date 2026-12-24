@@ -651,6 +651,10 @@ fn evaluate_snapshot(
                 item.place = item.place.max(Place::Open);
             }
         }
+        let state = cached.audience.states.verdict(
+            input.enrollment_status.as_deref(),
+            input.employment_status.as_deref(),
+        );
         let place = place_of(
             &decision,
             &row.program,
@@ -661,6 +665,7 @@ fn evaluate_snapshot(
                 .map(|holder| audience_profile.holdings.verdict(&holder))
                 == Some(RuleVerdict::Fail)
                 || audience::too_old_for_youth(&cached.audience, &audience_profile),
+            state == Some(RuleVerdict::Fail),
         );
         // A row for children only leaves nothing to ask of a user who
         // answered that they have one.
@@ -671,12 +676,13 @@ fn evaluate_snapshot(
         places.push(match place {
             _ if for_their_child => Place::General,
             place
-                if place < Place::ThroughFamily
-                    && cached
-                        .audience
-                        .through_family(row.facts(None).tier(), &audience_profile) =>
+                if place < Place::AnotherWay
+                    && (state.is_some()
+                        || cached
+                            .audience
+                            .through_family(row.facts(None).tier(), &audience_profile)) =>
             {
-                Place::ThroughFamily
+                Place::AnotherWay
             }
             Place::ForMost if !(open && row.is_for_most(input, &audience_profile)) => {
                 Place::MeetsBroadly
@@ -2314,12 +2320,15 @@ const AGE_GROUP_YEARS: i32 = 40;
 /// The [`Place`] of one catalogue row: `outside` and `demoted` as the lists
 /// to browse read them, then its decision. `fails`: the user answered against
 /// what they must hold, or is too old for a row that names only the young.
+/// `contradicted`: their answer contradicts the only state (a student, in a
+/// job, without one) that the text names.
 fn place_of(
     decision: &Result<(f64, RecommendationItem), ExclusionReason>,
     prog: &Program,
     outside: bool,
     demoted: Option<Place>,
     fails: bool,
+    contradicted: bool,
 ) -> Place {
     let failed =
         matches!(decision, Err(reason) if hidden_status(*reason) == ConditionStatus::Failed);
@@ -2327,6 +2336,7 @@ fn place_of(
         _ if outside => Place::Outside,
         (_, Some(_)) if failed => Place::DemotedFails,
         (_, Some(place)) => place,
+        _ if contradicted => Place::Fails,
         (Ok((_, item)), None) => item.place,
         // A band that ends in childhood is the child's, not the applicant's.
         (Err(ExclusionReason::Age), None) if prog.max_age.is_some_and(|max| max < ADULT_AGE) => {
