@@ -1134,9 +1134,15 @@ pub fn has_vicinity_wording(text: &str) -> bool {
 
 /// A sido name (full or short) or a 시·군·구 name standing as its own word:
 /// the character before it is not Hangul, so "원가구" is not "가구" and
-/// "도중구간" is not 중구.
+/// "도중구간" is not 중구. A place in the name of a cited law ("'경북·경남·울산
+/// 초대형산불 피해구제 … 특별법' 제19조") is the law's, not a residence.
 fn names_a_place(text: &str) -> bool {
     use crate::district_codes::DISTRICTS;
+    static LAW: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"['‘「｢][^'‘’「」｢｣\n]{2,80}(?:법|법률)\s*['’」｣]")
+            .expect("static pattern")
+    });
+    let text = &LAW.replace_all(text, " ");
     let standalone = |name: &str| {
         text.match_indices(name).any(|(at, _)| {
             text[..at]
@@ -1223,6 +1229,8 @@ mod tests {
             "연 소득 합산 50백만원 이하인 자 (단, 신혼 가구, 2자녀 이상 가구, 혁신도시 이전 공공기관종사자 또는 타 지역으로\r\n\r\n  이주하는 재개발 구역 내 세입자인 경우 60백만원 이하인 자)",
             "○ 임차보증금 2억 원(단, 수도권(서울, 경기, 인천)은 3억 원) 이하의 주택",
             "- (수도권) 신입 연봉 2,700만 원 이상\r\n   - (비수도권) 신입 연봉 2,600만 원 이상(고졸은 2,500만원)",
+            // 긴급복지 생계지원: the place is in the name of a law.
+            "거주지를 이전하는 경우\n④ '경북·경남·울산 초대형산불 피해구제 및 지원 등을 위한 특별법' 제19조를 받는 경우",
         ] {
             let scope = row(text);
             assert_eq!((scope.regions, scope.note), (vec![], None), "{text}");

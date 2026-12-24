@@ -550,6 +550,36 @@ pub fn seniors_are_one_of_several(texts: &[&str]) -> Option<String> {
     None
 }
 
+re!(UNDER, r"(?:만\s?)?(\d\d)\s?세\s?(?:미만|이하)");
+// "65세 미만은 제외", "65세 미만 연령에서 접종했다면".
+re!(NOT_ADMITTED, r"제외|불가|했다면|않");
+
+/// The words that let in people below a senior's coded bound: "65세 이상 노인
+/// 및 노인성 질병을 가진 65세 미만의 국민", "만 60세 미만인 자도 입소가능".
+/// About the applicant and the same age, not an exclusion.
+pub fn younger_admitted(texts: &[&str], min: i32) -> Option<String> {
+    texts.iter().find_map(|text| {
+        UNDER
+            .captures_iter(text)
+            .filter(|c| c[1].parse() == Ok(min))
+            .filter_map(|c| c.get(0))
+            .find(|m| {
+                let next = after(text, m.end(), 40);
+                !NOT_ADMITTED.is_match(next)
+                    && !OTHER_PERSON.is_match(before(text, m.start(), 8))
+                    && !OTHER_PERSON.is_match(after(text, m.end(), 6))
+            })
+            .map(|m| {
+                quote(&format!(
+                    "{}{}{}",
+                    before(text, m.start(), 20),
+                    m.as_str(),
+                    after(text, m.end(), 20)
+                ))
+            })
+    })
+}
+
 re!(
     NO_AGE_LIMIT,
     r"(?:연령|나이)\s?(?:제한\s?(?:이\s?)?없|(?:에\s?)?(?:무관|관계\s?없|상관\s?없)|\s?:\s?(?:무관|제한\s?없))"

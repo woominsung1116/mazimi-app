@@ -416,8 +416,8 @@ re!(
 const UNSAID_FROM: i32 = 40;
 
 /// The coded band `coded` held against texts that name people outside it:
-/// seniors as one group of several on a band that starts at 60 or later, or
-/// a group with no age limit. The band is one group's, so it refuses nobody
+/// seniors as one group of several on a band that starts at 60 or later,
+/// people below such a bound, or a group with no age limit. The band is one group's, so it refuses nobody
 /// and is not served as the limit. Runs after the text's own ages are read.
 ///
 /// An older people's code the text has no word of is only reviewed: on
@@ -435,7 +435,13 @@ pub fn ages(
         && !FOR_SENIORS.is_match(&title))
     .then(|| crate::eligibility_text::seniors_are_one_of_several(texts))
     .flatten();
-    let Some(quote) = seniors.or_else(|| crate::eligibility_text::group_without_age_limit(texts))
+    let younger = || {
+        let min = coded.min.filter(|min| *min >= SENIOR_FROM)?;
+        crate::eligibility_text::younger_admitted(texts, min)
+    };
+    let Some(quote) = seniors
+        .or_else(|| crate::eligibility_text::group_without_age_limit(texts))
+        .or_else(younger)
     else {
         if coded.min.is_some_and(|min| min >= UNSAID_FROM)
             && !AGE_WORD.is_match(&norm.title)
@@ -744,6 +750,26 @@ mod tests {
             let age = norm.eligibility_text.unwrap().age.unwrap();
             assert!(age.other_routes && age.stated[0].min == Some(65), "{target}");
             assert_eq!(norm.gate[0].check, AGE_OF_ONE_GROUP);
+        }
+    }
+
+    /// 재가급여, 케어센터, 치매검진; the last ones let nobody younger in.
+    #[test]
+    fn a_senior_bound_the_text_opens_below_refuses_nobody() {
+        for (target, min) in [
+            ("○ 65세 이상 노인 및 노인성 질병을 가진 65세 미만의 국민으로서 장기 요양 등급을 받은 수급자", 65),
+            ("만 60세 이상의 자\n※ 운영위원회의 결정이 있는 경우 만 60세 미만인 자도 입소가능", 60),
+        ] {
+            let norm = aged("재가급여", target, min);
+            assert_eq!(norm.min_age, None, "{target}");
+            assert!(norm.eligibility_text.unwrap().age.unwrap().other_routes);
+        }
+        for target in [
+            "65세 이상 노인 (65세 미만은 제외)",
+            "65세 이상 유공자의 유족\n60세 미만의 직계존속",
+            "65세 이상\n※ 65세 미만 연령에서 접종했다면 의사와 상의",
+        ] {
+            assert_eq!(aged("재가급여", target, 65).min_age, Some(65), "{target}");
         }
     }
 
