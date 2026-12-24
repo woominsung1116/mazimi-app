@@ -61,7 +61,7 @@ fn read_i64(name: &str, default: i64, min: i64, max: i64) -> Result<i64> {
 pub struct SourceOutput {
     /// Every programme row of the source, closed or not.
     pub total: i64,
-    /// Rows the public catalogue serves (`current_programs`).
+    /// Rows the public catalogue serves (`catalogue_programs`: a round that ended is no lost row).
     pub current: i64,
     pub previous_current: Option<i64>,
     pub max_application_end_at: Option<DateTime<Utc>>,
@@ -129,7 +129,7 @@ pub async fn check(
     .fetch_one(pool)
     .await?;
     let current: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM current_programs WHERE source_type = $1")
+        sqlx::query_scalar("SELECT count(*) FROM catalogue_programs WHERE source_type = $1")
             .bind(source)
             .fetch_one(pool)
             .await?;

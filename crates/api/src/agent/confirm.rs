@@ -328,30 +328,18 @@ pub async fn inspect(
                     .ok_or_else(unavailable)?
             };
             if *enabled {
-                let dated: bool = sqlx::query_scalar(
-                    "SELECT LEAST(deadline_at, application_end_at, benefit_valid_until) IS NOT NULL
-                     FROM programs WHERE id=$1",
-                )
-                .bind(program)
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(db_error)?;
-                if !dated {
-                    return Err(tool_error(
-                        "no_deadline",
-                        "마감일 정보가 없어 마감 알림을 켤 수 없어요.",
-                    ));
+                let deadline = crate::routes::alerts::deadline(&mut *connection, program)
+                    .await
+                    .map_err(db_error)?;
+                if let Some(reason) = crate::routes::alerts::no_alert_reason(deadline) {
+                    return Err(tool_error("no_deadline", reason));
                 }
             }
-            let current: bool = sqlx::query_scalar::<_, bool>(
-                "SELECT enabled FROM alert_subscriptions WHERE user_id=$1 AND program_id=$2",
-            )
-            .bind(user)
-            .bind(program)
-            .fetch_optional(&mut *connection)
-            .await
-            .map_err(db_error)?
-            .unwrap_or(false);
+            // The stored state: a kept subscription can be switched off.
+            let current = crate::routes::alerts::subscription(connection, user, program)
+                .await
+                .map_err(db_error)?
+                .subscribed;
             let label = |on: bool| if on { "알림 켜짐" } else { "알림 꺼짐" };
             Ok(Inspection {
                 args: args.clone(),
@@ -802,7 +790,7 @@ async fn apply(
             // itself admits only a published programme (review M9).
             sqlx::query(
                 "INSERT INTO user_bookmarks (user_id, program_id) \
-                 SELECT $1, id FROM current_programs WHERE id = $2 \
+                 SELECT $1, id FROM catalogue_programs WHERE id = $2 \
                  ON CONFLICT (user_id, program_id) DO NOTHING",
             )
             .bind(user)

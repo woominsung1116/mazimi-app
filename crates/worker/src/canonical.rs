@@ -108,13 +108,11 @@ pub fn preferred(a: &CanonicalFacts, b: &CanonicalFacts) -> Ordering {
 /// [`CanonicalFacts`] of a stored row; `None` when there is no such row.
 pub async fn load_facts(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<CanonicalFacts>> {
     type Row = (String, bool, bool, bool, Option<DateTime<Utc>>);
-    let row: Option<Row> = sqlx::query_as(
+    let row: Option<Row> = sqlx::query_as(&format!(
         "SELECT p.source_type,
                 COALESCE((p.is_active OR p.retirement_reason = 'duplicate')
                   AND p.program_status NOT IN ('closed', 'review_required')
-                  AND (LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) IS NULL
-                       OR LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) > now()),
-                  false),
+                  AND {unexpired}, false),
                 EXISTS (SELECT 1 FROM eligibility_rules r WHERE r.program_id = p.id),
                 EXISTS (SELECT 1 FROM program_apply_link_scans s
                          WHERE s.program_id = p.id AND s.outcome = 'verified')
@@ -123,7 +121,8 @@ pub async fn load_facts(conn: &mut PgConnection, id: Uuid) -> sqlx::Result<Optio
                                 AND l.selected_id IS NOT NULL),
                 p.source_verified_at
          FROM programs p WHERE p.id = $1",
-    )
+        unexpired = mazimi_core::intake::unexpired_sql("p", "now()")
+    ))
     .bind(id)
     .fetch_optional(&mut *conn)
     .await?;

@@ -90,8 +90,7 @@ fn not_found() -> ResponseError {
 /// Same visibility as GET /programs/{id}.
 async fn visible_program(pool: &PgPool, id: Uuid) -> Result<Program, ResponseError> {
     sqlx::query_as::<_, Program>(&format!(
-        "SELECT {PROGRAM_COLUMNS} \
-         FROM current_programs WHERE id = $1 AND is_active = true AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())"
+        "SELECT {PROGRAM_COLUMNS}, intake FROM catalogue_programs WHERE id = $1"
     ))
     .bind(id)
     .fetch_optional(pool)

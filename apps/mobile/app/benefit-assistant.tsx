@@ -143,7 +143,7 @@ function Guidance({ userId, programId }: { userId: string; programId: string }) 
       <Pressable accessibilityRole="button" disabled={!question.trim() || busy} onPress={() => submit(question)} style={[ui.primaryButton, (!question.trim() || busy) && { opacity: 0.5 }]}><Text style={ui.primaryButtonText}>{busy ? '공고에서 찾는 중…' : '질문하기'}</Text></Pressable>
     </View>
     <View style={s.card}><Text style={s.heading}>혜택 알림 {data.alert_enabled ? '켜짐' : '꺼짐'}</Text>
-      <Pressable accessibilityRole="button" disabled={alerts.isPending || query.isFetching} onPress={() => { setMessage(''); alerts.mutate(!data.alert_enabled); }} style={ui.outlineButton}><Text style={ui.outlineButtonText}>{alerts.isPending ? '저장 중…' : data.alert_enabled ? '이 혜택 알림 끄기' : '이 혜택 알림 켜기'}</Text></Pressable>
+      <Pressable accessibilityRole="button" disabled={alerts.isPending || query.isFetching} onPress={() => { setMessage(''); alerts.mutate(!(data.alert_subscribed ?? data.alert_enabled)); }} style={ui.outlineButton}><Text style={ui.outlineButtonText}>{alerts.isPending ? '저장 중…' : (data.alert_subscribed ?? data.alert_enabled) ? '이 혜택 알림 끄기' : '이 혜택 알림 켜기'}</Text></Pressable>
       <Pressable accessibilityRole="button" onPress={() => router.push('/profile')} style={s.consent}><LinkLabel style={s.link}>전체 알림 설정 확인</LinkLabel></Pressable>
     </View>
     {/* No source note or collection time: the official link only */}

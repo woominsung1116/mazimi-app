@@ -7,8 +7,9 @@
 //! row for one province is it: a 경상남도 copy of 청년문화예술패스 says nothing
 //! to anyone else. Without one it is
 //! - `ended`: the scheme itself is over (`ended` in the list says why);
-//! - `closed_for_now`: the last nationwide round we stored ended within
-//!   [`ROUND_WITHIN_DAYS`], so the next one is still to be announced;
+//! - `closed_for_now`: its published row says the intake is over
+//!   ([`mazimi_core::intake`]), or the last nationwide round we stored ended
+//!   within [`ROUND_WITHIN_DAYS`]: the next one is still to be announced;
 //! - `missing`: anything else, with whether a row exists but is held back.
 //!
 //! Only `missing` opens the operational event [`FINGERPRINT`], which names
@@ -75,6 +76,8 @@ struct Row {
     title: String,
     program_status: String,
     ends_at: Option<DateTime<Utc>>,
+    /// The shared intake phase; `None` when the row is not published.
+    phase: Option<String>,
     visible: bool,
 }
 
@@ -88,13 +91,16 @@ fn squash(title: &str) -> String {
 }
 
 /// Whether the benefit's rows, none of them visible, say its last round is
-/// over: each one ended, the last within [`ROUND_WITHIN_DAYS`]. A row held
-/// back while it has not ended is a loss, whatever the others say. The one
-/// place that reads intake state from stored dates.
+/// over: a published one by its intake phase, any other by its stored end,
+/// the last within [`ROUND_WITHIN_DAYS`]. A row held back while it has not
+/// ended is a loss, whatever the others say.
 fn closed_for_now(rows: &[&Row], now: DateTime<Utc>) -> bool {
+    let published = |r: &&Row| r.phase.as_deref() == Some("closed");
     let last_end = rows.iter().filter_map(|r| r.ends_at).max();
-    rows.iter().all(|r| r.ends_at.is_some_and(|end| end <= now))
-        && last_end.is_some_and(|end| now - end <= chrono::Duration::days(ROUND_WITHIN_DAYS))
+    rows.iter()
+        .all(|r| published(r) || r.ends_at.is_some_and(|end| end <= now))
+        && (rows.iter().any(published)
+            || last_end.is_some_and(|end| now - end <= chrono::Duration::days(ROUND_WITHIN_DAYS)))
 }
 
 fn judge(benefit: &Benefit, rows: &[Row], now: DateTime<Utc>) -> Finding {
@@ -132,9 +138,12 @@ pub async fn measure(pool: &PgPool) -> Result<Vec<Finding>> {
         "SELECT CASE WHEN p.source_type = 'manual' OR p.source_id IS NULL THEN p.id::text \
                      ELSE p.source_type || ':' || p.source_id END AS identity, \
                 p.title, p.program_status, \
-                LEAST(p.deadline_at, p.application_end_at, p.benefit_valid_until) AS ends_at, \
-                p.id IN (SELECT id FROM current_programs) AS visible \
-         FROM programs p \
+                CASE WHEN c.id IS NULL \
+                     THEN LEAST(p.deadline_at, p.application_end_at, p.benefit_valid_until) \
+                     ELSE LEAST(c.deadline_at, c.application_end_at, c.benefit_valid_until) \
+                END AS ends_at, \
+                c.intake_phase AS phase, COALESCE(c.intake_phase <> 'closed', false) AS visible \
+         FROM programs p LEFT JOIN catalogue_programs c ON c.id = p.id \
          WHERE p.program_type NOT IN ('corporate_benefit', 'campus_benefit') \
            AND p.retirement_reason IS DISTINCT FROM 'duplicate' \
            AND (cardinality(p.regions) = 0 OR cardinality(p.regions) >= $1) \
@@ -200,6 +209,7 @@ mod tests {
             title: squash(title),
             program_status: "active".into(),
             ends_at: ended_days_ago.map(|days| Utc::now() - Duration::days(days)),
+            phase: visible.then(|| "open".into()),
             visible,
         }
     }
@@ -239,6 +249,11 @@ mod tests {
         assert_eq!(pass(&[ended(177)]), State::ClosedForNow);
         assert_eq!(pass(&[ended(549)]), State::Missing);
         assert_eq!(pass(&[]), State::Missing);
+        // Still published, and its text says the intake is over: no end.
+        let mut told = row(PASS, "청년문화예술패스", None, false);
+        assert_eq!(pass(&[told.clone()]), State::Missing);
+        told.phase = Some("closed".into());
+        assert_eq!(pass(&[told]), State::ClosedForNow);
         // One copy ended, the other is held back without an end.
         let held = row(
             "gov_benefits:137100000239",

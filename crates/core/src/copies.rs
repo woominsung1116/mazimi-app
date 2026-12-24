@@ -116,7 +116,7 @@ pub async fn refresh(connection: &mut sqlx::PgConnection) -> sqlx::Result<u64> {
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, source_type, source_id, title, provider_name, regions, region_districts,
                 university_id
-         FROM current_programs",
+         FROM catalogue_programs",
     )
     .fetch_all(&mut *connection)
     .await?;

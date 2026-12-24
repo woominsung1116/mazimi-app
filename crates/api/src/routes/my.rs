@@ -14,7 +14,7 @@ struct SavedProgram {
     #[serde(flatten)]
     #[sqlx(flatten)]
     program: Program,
-    /// Still in the public catalogue (`current_programs`): exactly the rows
+    /// Still in the public catalogue (`catalogue_programs`): exactly the rows
     /// the detail page serves, so an unavailable row never links to a 404.
     available: bool,
     /// Why the row is no longer offered at all, when its source is withheld
@@ -40,7 +40,7 @@ pub async fn get_saved(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let mut programs = sqlx::query_as::<_, SavedProgram>(
         r#"
-        SELECT p.*, EXISTS (SELECT 1 FROM current_programs c WHERE c.id = p.id) AS available,
+        SELECT p.*, EXISTS (SELECT 1 FROM catalogue_programs c WHERE c.id = p.id) AS available,
                (SELECT w.reason FROM withheld_program_sources w WHERE w.source_type = p.source_type) AS withheld_reason
         FROM programs p
         INNER JOIN user_bookmarks ub ON ub.program_id = p.id
@@ -52,10 +52,12 @@ pub async fn get_saved(
     .fetch_all(&pool)
     .await
     .map_err(crate::errors::internal_error)?;
+    let now = Utc::now();
     let items: Vec<Value> = programs
         .iter_mut()
         .map(|saved| {
             let Some(reason) = saved.withheld_reason.as_deref() else {
+                saved.program.apply_intake(now);
                 saved.effective_deadline = saved.program.effective_deadline();
                 return json!(saved);
             };

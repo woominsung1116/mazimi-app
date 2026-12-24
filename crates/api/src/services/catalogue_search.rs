@@ -304,7 +304,7 @@ pub(crate) async fn corrected(pool: &PgPool, search: &Search) -> sqlx::Result<Op
         .collect();
     // OFFSET 0 keeps the text of a row computed once for all the words.
     let known = format!(
-        "SELECT ARRAY[{}] FROM (SELECT {} AS text FROM current_programs programs OFFSET 0) row",
+        "SELECT ARRAY[{}] FROM (SELECT {} AS text FROM catalogue_programs programs OFFSET 0) row",
         columns.join(", "),
         searched_sql("programs.")
     );
@@ -325,7 +325,7 @@ pub(crate) async fn corrected(pool: &PgPool, search: &Search) -> sqlx::Result<Op
     let (head, tail) = slip.split_at(slip.len() / 2);
     let half = |part: &[char]| format!("%{}%", part.iter().collect::<String>());
     let titles: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT title FROM current_programs
+        "SELECT DISTINCT title FROM catalogue_programs
          WHERE replace(title, ' ', '') ILIKE $1 OR replace(title, ' ', '') ILIKE $2",
     )
     .bind(half(head))

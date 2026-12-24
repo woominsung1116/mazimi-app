@@ -1531,7 +1531,7 @@ async fn profile_patch_is_whitelisted_hash_bound_and_owned_by_the_jwt_user() {
 /// The assistant's open flag and the application policy read the same
 /// availability as the list: a reviewed round that closed (청년미래적금's,
 /// until 2027) takes the official-page button away, and an intake the source
-/// announces for after it gives it back.
+/// opened after it gives it back.
 #[tokio::test]
 async fn a_later_source_intake_reopens_the_assistants_application_button() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
@@ -1557,7 +1557,7 @@ async fn a_later_source_intake_reopens_the_assistants_application_button() {
              application_method='온라인신청', raw_payload=$2 WHERE id=$1",
     )
     .bind(id)
-    .bind(json!({"신청기한": "2029.1.11.~3.31."}))
+    .bind(json!({"신청기한": "2026.12.20.~2029.3.31."}))
     .execute(&pool)
     .await
     .unwrap();

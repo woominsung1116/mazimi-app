@@ -484,3 +484,215 @@ async fn the_nationwide_copy_stands_for_one_whose_area_is_left_to_check() {
     c.clean().await;
     assert!(wrong.is_empty(), "{wrong:?}");
 }
+
+/// A closed row is found by a search only: last, after the rows whose region
+/// is open and however well it matches; a closed copy never stands for an
+/// open one. No list, chip or order without a search has it.
+#[tokio::test]
+async fn a_closed_row_is_last_in_a_search_and_in_no_other_list() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let c = Catalogue::new(&[
+        ("manual", "청년도약계좌", "금융위원회", &[], &[]),
+        (
+            "manual",
+            "청년도약계좌 연계 상담",
+            "부산광역시",
+            &["busan"],
+            &[],
+        ),
+        (
+            "manual",
+            "청년도약계좌 안내",
+            "서민금융진흥원",
+            &["unknown"],
+            &[],
+        ),
+    ])
+    .await;
+    let row = |source| {
+        (
+            source,
+            "청년문화예술패스",
+            "문화체육관광부",
+            &[][..],
+            &[][..],
+        )
+    };
+    let open_copy = c.add(&row("gov_benefits")).await;
+    let closed_copy = c.add(&row("national_welfare")).await;
+    let closed: Uuid = sqlx::query_scalar(
+        "SELECT id FROM programs WHERE title = '청년도약계좌' AND program_type = $1",
+    )
+    .bind(&c.kind)
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE programs SET summary = '모집기간: 2025.5.4. ~ 2025.5.20.' WHERE id = ANY($1)",
+    )
+    .bind([closed, closed_copy])
+    .execute(&c.pool)
+    .await
+    .unwrap();
+    let mut connection = c.pool.acquire().await.unwrap();
+    mazimi_core::copies::refresh(&mut connection).await.unwrap();
+    drop(connection);
+    mazimi_worker::intake::refresh(&c.pool, chrono::Utc::now())
+        .await
+        .unwrap();
+    // The dated round of a copy may close a silent one: here it said nothing.
+    sqlx::query("DELETE FROM program_intakes WHERE program_id = $1")
+        .bind(open_copy)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let mut listed = vec![];
+    for query in [
+        &[][..],
+        &[("region", "busan")],
+        &[("status", "open")],
+        &[("status", "upcoming")],
+        &[("closing_within", "31")],
+        &[("sort", "deadline")],
+        &[("sort", "benefit_desc")],
+        &[("q", "청년도약계좌"), ("status", "open")],
+    ] {
+        listed.push((query, c.page(query, None).await));
+    }
+    let mut found = vec![];
+    for query in [
+        &[("q", "청년도약계좌")][..],
+        &[("q", "청년도약계좌"), ("region", "busan")],
+        &[("q", "청년도약계좌"), ("sort", "deadline")],
+    ] {
+        found.push(c.page(query, None).await);
+    }
+    let copies = c.page(&[("q", "청년문화예술패스")], None).await;
+    c.clean().await;
+    for (query, body) in &listed {
+        let ids = ids(body);
+        assert!(
+            !ids.contains(&closed) && !ids.contains(&closed_copy),
+            "{query:?} {body}"
+        );
+        assert_eq!(body["total"], ids.len(), "{query:?}");
+    }
+    assert!(ids(&listed[0].1).contains(&open_copy));
+    for body in &found {
+        assert_eq!(body["total"], 3, "{body}");
+        assert_eq!(ids(body)[2], closed, "{body}");
+        assert_eq!(body["items"][2]["program_status"], "closed");
+    }
+    assert_eq!(found[1]["items"][1]["regions"], json!(["unknown"]));
+    assert_eq!(ids(&copies), [open_copy]);
+    assert_eq!(copies["total"], 1);
+}
+
+/// 국가장학금 has no date of its own; its reviewed round (until 2027-01-07)
+/// is the one date of every surface, also after that round.
+#[tokio::test]
+async fn a_reviewed_round_is_one_date_on_every_surface() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let c = Catalogue::new(&[]).await;
+    let now = chrono::Utc::now();
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO programs (title, source_type, source_id, program_type, program_status,
+                               is_active, provider_name, regions, application_method, updated_at)
+         VALUES ('국가장학금(Ⅰ, Ⅱ유형)', 'national_welfare', 'national_welfare_WLF00003197', $1,
+                 'active', true, '한국장학재단', '{}', '온라인신청', now()) RETURNING id",
+    )
+    .bind(&c.kind)
+    .fetch_one(&c.pool)
+    .await
+    .unwrap();
+    mazimi_worker::intake::refresh(&c.pool, now).await.unwrap();
+    let (user, token, _) = create_test_user(&c.base).await;
+    sqlx::query("INSERT INTO user_bookmarks(user_id, program_id) VALUES($1, $2)")
+        .bind(user)
+        .bind(id)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let get = |path: String| {
+        let request = Client::new()
+            .get(format!("{}/api/v1/{path}", c.base))
+            .bearer_auth(&token);
+        async move {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            response.json::<Value>().await.unwrap()
+        }
+    };
+    let row: mazimi_core::models::Program = sqlx::query_as("SELECT * FROM programs WHERE id = $1")
+        .bind(id)
+        .fetch_one(&c.pool)
+        .await
+        .unwrap();
+    let round = row.intake_at(now);
+    let found = c.page(&[("q", "국가장학금")], None).await;
+    let list = c.page(&[], None).await;
+    let detail = get(format!("programs/{id}")).await;
+    let saved = get("my/saved".into()).await;
+    let assistant = get(format!("programs/{id}/assistant")).await;
+    let dashboard = get("dashboard".into()).await;
+    let bell = Client::new()
+        .post(format!("{}/api/v1/alerts/preferences", c.base))
+        .bearer_auth(&token)
+        .json(&json!({"program_id": id, "enabled": true}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    let preview: Value = Client::new()
+        .post(format!(
+            "{}/api/v1/recommend/preview?scope=all&limit=500",
+            c.base
+        ))
+        .json(&json!({"birth_year": 2005, "region_code": "busan", "enrollment_status": "enrolled"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    c.clean().await;
+    if now
+        < "2027-01-07T09:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap()
+    {
+        let day = round.closes_at.map(mazimi_core::seoul_date);
+        assert_eq!(day.unwrap().to_string(), "2027-01-07");
+    }
+    let day = json!(round.closes_at.map(mazimi_core::seoul_date));
+    let moment = json!(round.closes_at);
+    assert_eq!(found["items"][0]["deadline_date"], day, "{found}");
+    assert_eq!(found["items"][0]["effective_deadline"], moment, "{found}");
+    assert_eq!(detail["deadline_date"], day, "{detail}");
+    assert_eq!(detail["effective_deadline"], moment, "{detail}");
+    assert_eq!(saved["items"][0]["effective_deadline"], moment, "{saved}");
+    assert_eq!(assistant["deadline_at"], moment, "{assistant}");
+    let can_alert = mazimi_core::intake::alert_can_fire(round.closes_at, now);
+    assert_eq!(bell, if can_alert { 200 } else { 409 });
+    let card = preview["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["program_id"] == id.to_string());
+    let soon = &dashboard["upcoming_deadlines"][0]["application_end_at"];
+    match round.phase {
+        mazimi_core::intake::Phase::Closed => {
+            assert!(card.is_none() && soon.is_null() && ids(&list).is_empty());
+        }
+        _ => {
+            assert_eq!(list["items"][0]["deadline_date"], day, "{list}");
+            assert_eq!(card.unwrap()["deadline"], day, "{card:?}");
+            assert_eq!(soon, &moment, "{dashboard}");
+        }
+    }
+}

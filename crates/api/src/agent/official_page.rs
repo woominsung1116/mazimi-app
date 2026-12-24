@@ -236,9 +236,6 @@ struct ProgramRow {
     apply: Option<String>,
     ref1: Option<String>,
     ref2: Option<String>,
-    application_start_at: Option<DateTime<Utc>>,
-    application_end_at: Option<DateTime<Utc>>,
-    deadline_at: Option<DateTime<Utc>>,
     updated_at: DateTime<Utc>,
 }
 
@@ -253,8 +250,7 @@ fn db_error(error: sqlx::Error) -> ToolError {
 async fn snapshot(pool: &PgPool, program: Uuid) -> Result<Snapshot, ToolError> {
     let row: ProgramRow = sqlx::query_as(
         "SELECT title, official_url, raw_payload->>'aplyUrlAddr' AS apply,
-                raw_payload->>'refUrlAddr1' AS ref1, raw_payload->>'refUrlAddr2' AS ref2,
-                application_start_at, application_end_at, deadline_at, updated_at
+                raw_payload->>'refUrlAddr1' AS ref1, raw_payload->>'refUrlAddr2' AS ref2, updated_at
          FROM programs WHERE id=$1",
     )
     .bind(program)
@@ -269,17 +265,24 @@ async fn snapshot(pool: &PgPool, program: Uuid) -> Result<Snapshot, ToolError> {
     })?;
     // Review M5: the same publication rule as the public programme page
     // (this round's review, unexpired, unchanged file, approved host).
-    let resources = async {
+    let (resources, start, end) = async {
         let p: Option<mazimi_core::models::Program> =
             sqlx::query_as("SELECT * FROM programs WHERE id=$1")
                 .bind(program)
                 .fetch_optional(pool)
                 .await?;
-        let Some(p) = p else {
-            return Ok(crate::services::application_resources::Resources::default());
+        let Some(mut p) = p else {
+            return Ok(Default::default());
         };
+        // The dates the programme page shows.
+        p.apply_intake(Utc::now());
         let mut connection = pool.acquire().await?;
-        crate::services::application_resources::load(&mut connection, &p).await
+        let resources = crate::services::application_resources::load(&mut connection, &p).await?;
+        Ok((
+            resources,
+            p.application_start_at,
+            p.application_end_at.or(p.deadline_at),
+        ))
     }
     .await
     .map_err(db_error)?;
@@ -311,8 +314,8 @@ async fn snapshot(pool: &PgPool, program: Uuid) -> Result<Snapshot, ToolError> {
         title: row.title,
         official_url,
         urls,
-        start: row.application_start_at.map(kst_date),
-        end: row.application_end_at.or(row.deadline_at).map(kst_date),
+        start: start.map(kst_date),
+        end: end.map(kst_date),
         attachments,
         captured_at: row.updated_at,
     })

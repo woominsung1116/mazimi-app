@@ -41,6 +41,10 @@ pub enum StatedWindow {
         after: After,
         /// The intake is a school term's ("2026-2학기 신청기간").
         term: bool,
+        /// `start` and `end` are stated days, not the first and last of a
+        /// month, half-year or year: only a stated day is shown as a date.
+        start_day: bool,
+        end_day: bool,
     },
     /// Said to be over, by the source's badge or a reviewed notice: from
     /// `from` to the day before `until`, or until told otherwise.
@@ -277,6 +281,11 @@ struct Interval {
 }
 
 impl Interval {
+    /// The day it ends on is written out ("~ 5.20.", not "~ 5월").
+    fn ends_on_a_day(&self) -> bool {
+        self.to.unwrap_or(self.from).days.is_some()
+    }
+
     fn start(&self) -> Option<NaiveDate> {
         if self.until {
             return NaiveDate::from_ymd_opt(self.from.year?, 1, 1);
@@ -671,7 +680,7 @@ pattern!(
       (?:현재)?(?:
           (?:신규|추가|사업|대상자?|참여|가입|신청|접수|모집)*
             (?:마감|(?:신청|접수|모집|가입)(?:종료|완료|중단))
-        | 신규(?:사업|대상자?|참여|가입|신청|접수|모집)*(?:불가|미모집|미지원)
+        | 신규(?:사업|대상자?|참여|가입|신청|접수|모집)*(?:불가|미모집|미지원|계획없음)
       )$"
 );
 // Beside it, an intake that is always on: what the badge closed.
@@ -814,7 +823,20 @@ fn dated(text: &str, found: &Scan, year: i32) -> StatedWindow {
         year,
         after,
         term: text.contains("학기"),
+        start_day: intervals
+            .iter()
+            .filter(|i| i.start() == starts().min())
+            .any(|i| i.from.days.is_some() && !i.until),
+        end_day: intervals
+            .iter()
+            .any(|i| end.is_some() && i.end().ok() == end && i.ends_on_a_day()),
     }
+}
+
+/// Whether `text` says applications are taken at any time ("상시신청",
+/// "연중"), and names no period.
+pub fn always(text: &str) -> bool {
+    has(text, ALWAYS) && read(text) == StatedWindow::Open
 }
 
 /// What `text` states. See the module documentation.

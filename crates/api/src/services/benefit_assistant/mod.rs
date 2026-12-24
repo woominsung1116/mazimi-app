@@ -34,6 +34,9 @@ pub struct Guidance {
     pub preparation: Plan,
     pub remaining_task_ids: Vec<String>,
     pub alert_enabled: bool,
+    /// Stored as on, also while no alert can go out (then `alert_enabled` is
+    /// false): it can still be switched off.
+    pub alert_subscribed: bool,
     pub deadline_at: Option<DateTime<Utc>>,
     pub source: Source,
     pub sections: Vec<Section>,
@@ -221,15 +224,9 @@ pub(super) async fn guidance_on(
         })
     });
     let plan = application_preparation::load_on(connection, user, id).await?;
-    let alert_enabled = sqlx::query_scalar::<_, bool>(
-        "SELECT enabled FROM alert_subscriptions WHERE user_id=$1 AND program_id=$2",
-    )
-    .bind(user)
-    .bind(id)
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(crate::errors::internal_error)?
-    .unwrap_or(false);
+    let alert = crate::routes::alerts::subscription(connection, user, id)
+        .await
+        .map_err(crate::errors::internal_error)?;
     let remaining_task_ids = plan
         .tasks
         .iter()
@@ -251,7 +248,7 @@ pub(super) async fn guidance_on(
                 &program,
                 &plan,
                 &assessment,
-                alert_enabled,
+                alert,
                 deadline,
                 &evidence,
             )
@@ -262,7 +259,7 @@ pub(super) async fn guidance_on(
     Ok(Guidance { version:1, program_id:id, title:program.title,
         amounts: Amounts { monthly:program.benefit_amount_monthly.filter(|_| paid), semester:program.benefit_amount_semester.filter(|_| paid), once:program.benefit_amount_once.filter(|_| paid) }, mode, ai_available,
         notice:"답변은 현재 저장된 프로필을 기준으로 해요. 질문에 적은 조건으로 프로필·알림·신청 상태를 변경하지 않아요.",
-        eligibility:assessment, preparation:plan, remaining_task_ids, alert_enabled, deadline_at:deadline, source, sections, answer })
+        eligibility:assessment, preparation:plan, remaining_task_ids, alert_enabled:alert.on(), alert_subscribed:alert.subscribed, deadline_at:deadline, source, sections, answer })
 }
 
 /// A question for the grounded answer, with the previous answer's topic for
@@ -284,7 +281,7 @@ fn section(
     p: &Program,
     plan: &Plan,
     assessment: &eligibility::Assessment,
-    alert: bool,
+    alert: crate::routes::alerts::Subscription,
     deadline: Option<DateTime<Utc>>,
     evidence: &[CheckEvidence],
 ) -> Section {
@@ -308,7 +305,8 @@ fn section(
                 format!("체크리스트에서 아직 확인하지 않은 항목이 {}개예요. 다음 항목은 ‘{}’이에요. {}", remaining.len(),next.title,next.detail)
             } else { "체크리스트를 모두 확인했어요. 공식 절차와 접수 결과를 확인해 주세요.".into() }, "user_preparation")
         },
-        Topic::Alerts => ("혜택 알림", if alert { "이 혜택의 알림 구독이 켜져 있어요.".into() }
+        Topic::Alerts => ("혜택 알림", if let Some(reason) = alert.blocked { reason.into() }
+            else if alert.subscribed { "이 혜택의 알림 구독이 켜져 있어요.".into() }
             else { "이 혜택의 알림 구독이 꺼져 있어요. 아래 ‘이 혜택 알림 켜기’를 직접 눌러 설정할 수 있어요.".into() }, "app_settings"),
         Topic::Unsupported => ("확인 가능한 범위", "현재는 이 혜택의 요약·저장된 프로필과 조건 비교·준비 서류·마감·신청 절차·알림을 안내해요.".into(), "app_policy"),
     };

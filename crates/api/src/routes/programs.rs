@@ -498,7 +498,7 @@ pub async fn corporate_category_counts(
     // filled yet (NULL) has no chip but is in 전체, as in the list.
     let sql = format!(
         "SELECT programs.browse_category AS code, {ROWS_SQL} AS n \
-         FROM current_programs programs {COPIES_JOIN} {where_clause} AND {tab} \
+         FROM catalogue_programs programs {COPIES_JOIN} {where_clause} AND {tab} \
          GROUP BY 1",
         where_clause = filter.where_clause,
         tab = categories::corporate_tab_sql("programs"),
@@ -559,7 +559,7 @@ macro_rules! bind_all {
 pub(crate) use bind_all;
 
 /// The validated filters of a catalogue list as one `WHERE` clause over
-/// `current_programs programs` and its binds. `$1` holds the search patterns when
+/// `catalogue_programs programs` and its binds. `$1` holds the search patterns when
 /// there is a search ([`search_order`] reads it).
 pub(crate) struct ListFilter {
     pub(crate) where_clause: String,
@@ -682,12 +682,10 @@ pub(crate) fn search_sql(param: &str, alias: &str) -> String {
 }
 
 /// The open state of the row `programs`, the one place the lists read it
-/// for their order: 0 open or not known, 1 not begun or out of season, 2
-/// ([`CLOSED`]) proven over. Until the view gives the shared intake phase
-/// (`mazimi_core::intake`), only the source's own status is known and no row
-/// is 2. With it: `CASE programs.intake_phase WHEN 'closed' THEN 2
-/// WHEN 'upcoming' THEN 1 WHEN 'off_season' THEN 1 ELSE 0 END`.
-const OPEN_STATE_SQL: &str = "(CASE programs.program_status WHEN 'upcoming' THEN 1 ELSE 0 END)";
+/// for their order: the shared intake phase ([`mazimi_core::intake`]) as 0
+/// open or not known, 1 not begun or out of season, 2 ([`CLOSED`]) over.
+const OPEN_STATE_SQL: &str = "(CASE programs.intake_phase WHEN 'closed' THEN 2 \
+     WHEN 'upcoming' THEN 1 WHEN 'off_season' THEN 1 ELSE 0 END)";
 
 /// [`OPEN_STATE_SQL`] of a row that is listed after every other.
 const CLOSED: i32 = 2;
@@ -754,6 +752,9 @@ fn search_order(ranking: &Ranking) -> String {
         usefulness = &*USEFULNESS_SCORE,
     )
 }
+
+/// Rows of `catalogue_programs` whose shown deadline is not over.
+const UNEXPIRED_SQL: &str = "(LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())";
 
 /// `status` values the catalogue filters on.
 const STATUSES: [&str; 3] = ["active", "upcoming", "open"];
@@ -867,15 +868,13 @@ pub(crate) fn list_filter(
     //
     // Without a `status` filter the catalogue lists exactly the programs the
     // assistant, compare and preparation endpoints accept, so nothing shown
-    // here answers 404 there. `status=upcoming|closed` asks a different
-    // question and keeps the looser visibility predicate below.
-    let mut conditions: Vec<String> = if status.is_none() {
-        vec![mazimi_core::currently_available_sql("", "now()")]
-    } else {
-        vec![
-            "is_active = true".to_string(),
-            "(LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())".to_string(),
-        ]
+    // here answers 404 there. `status=upcoming` asks a different question.
+    // A search also finds a benefit that is closed or not open yet, last
+    // and with that status: its detail page answers too.
+    let mut conditions: Vec<String> = match (status, &search) {
+        (Some(_), _) => vec![UNEXPIRED_SQL.to_string()],
+        (None, None) => vec![mazimi_core::currently_available_sql("", "now()")],
+        (None, Some(_)) => vec![format!("(intake_phase = 'closed' OR {UNEXPIRED_SQL})")],
     };
     // A school's own offer is listed only by its school's 대학 tab
     // (routes::campus), never to every viewer.
@@ -1009,12 +1008,13 @@ pub(crate) fn list_filter(
         }
     }
     // status → program_status. `active` and `open` are rows open now: their
-    // start has come, as on the default list (audit L2).
+    // start has come, as on the default list (audit L2), and it is not the
+    // off-season of a yearly intake.
     if let Some(v) = status {
         let p = bind(Bind::Static(v));
         conditions.push(format!("(program_status = ${p} OR (${p} = 'open' AND program_status IN ('always_open', 'active')))"));
         if v != "upcoming" {
-            conditions.push("(application_start_at IS NULL OR application_start_at <= now()) AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())".into());
+            conditions.push("(application_start_at IS NULL OR application_start_at <= now()) AND intake_phase <> 'off_season'".into());
         }
     }
     if let Some(days) = params.closing_within {
@@ -1225,7 +1225,7 @@ async fn list_page(
             SELECT programs.id AS page_id, copy.programme, \
                    ROW({OPEN_STATE_SQL} = {CLOSED}, NOT {own}, {copy_rank}) AS copy_rank, \
                    row_number() OVER (ORDER BY {order}) AS page_order \
-              FROM current_programs programs {COPIES_JOIN} {where_clause} \
+              FROM catalogue_programs programs {COPIES_JOIN} {where_clause} \
          ), page AS MATERIALIZED ( \
             SELECT page_id, page_order, count(*) OVER () AS total_rows FROM matched \
              WHERE programme IS NULL OR NOT EXISTS ( \
@@ -1234,7 +1234,7 @@ async fn list_page(
              ORDER BY page_order LIMIT ${limit_param} OFFSET ${offset_param} \
          ) \
          SELECT {list_columns}, {YOUTH_FIT_SQL} AS youth_fit, {category_columns}, page.total_rows \
-           FROM page JOIN current_programs programs ON programs.id = page.page_id \
+           FROM page JOIN catalogue_programs programs ON programs.id = page.page_id \
           ORDER BY page.page_order"
     );
     let q = bind_all!(sqlx::query_as::<_, ListRow>(&items_sql), filter.binds);
@@ -1253,7 +1253,7 @@ async fn list_page(
         // A page past the end has no row to read the total from.
         None => {
             let sql = format!(
-                "SELECT {ROWS_SQL} FROM current_programs programs {COPIES_JOIN} {where_clause}"
+                "SELECT {ROWS_SQL} FROM catalogue_programs programs {COPIES_JOIN} {where_clause}"
             );
             bind_all!(sqlx::query_scalar::<_, i64>(&sql), filter.binds)
                 .fetch_one(pool)
@@ -1369,8 +1369,7 @@ pub async fn get_program(
         let pool = pool.clone();
         async move {
             sqlx::query_as::<_, Program>(&format!(
-                "SELECT {PROGRAM_COLUMNS} \
-                 FROM current_programs WHERE id = $1 AND is_active = true AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())"
+                "SELECT {PROGRAM_COLUMNS}, intake FROM catalogue_programs WHERE id = $1"
             ))
             .bind(id)
             .fetch_optional(&pool)

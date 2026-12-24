@@ -112,11 +112,12 @@ pub fn digest(bytes: &[u8]) -> String {
 /// rewritten guidance text must not invalidate every approval at the next
 /// sync. Content drift is observed separately through the worker hashes.
 pub fn fingerprint(p: &Program) -> String {
+    let dates = p.source_dates();
     digest(
         serde_json::json!({
             "v":2,"source":p.source_type,"source_id":p.source_id,"provider":p.provider_name,
-            "start":p.application_start_at,"end":p.application_end_at,
-            "deadline":p.deadline_at,"benefit_valid_until":p.benefit_valid_until
+            "start":dates.start,"end":dates.end,
+            "deadline":dates.deadline,"benefit_valid_until":dates.valid_until
         })
         .to_string()
         .as_bytes(),
@@ -371,6 +372,7 @@ mod tests {
             eligibility_condition: None,
             holder_requirement: None,
             age_basis: None,
+            intake: None,
         }
     }
 

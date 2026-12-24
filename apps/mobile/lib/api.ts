@@ -966,7 +966,7 @@ export const api = {
       body: JSON.stringify({ program_id: programId, enabled }),
     }),
 
-  getAlertPreference: (programId: string): Promise<{ program_id: string; enabled: boolean }> =>
+  getAlertPreference: (programId: string): Promise<{ program_id: string; enabled: boolean; subscribed?: boolean }> =>
     boundedRead(signal => request(`/api/v1/alerts/preferences/${encodeURIComponent(programId)}`, { signal })),
 
   markAlertsRead: (): Promise<{ updated: number }> =>

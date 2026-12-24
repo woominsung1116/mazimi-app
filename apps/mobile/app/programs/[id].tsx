@@ -31,7 +31,7 @@ import { fieldLabelOf } from '@/constants/fields';
 import { categoryStyleOf } from '@/constants/categoryStyle';
 import { fig } from '@/constants/theme';
 import { alertSheetMessage, GUEST_ALERT_REASON, GUEST_CONDITIONS_REASON, GUEST_DOCUMENT_REASON, GUEST_SAVE_REASON, officialLinks, documentTextLines } from '@/lib/displayCopy';
-import { NOT_FOUND_PROGRAM, errorCopy } from '@/lib/errorCopy';
+import { NOT_FOUND_PROGRAM, apiErrorText, errorCopy } from '@/lib/errorCopy';
 import { ALREADY_UNSAVED_TOAST, savedAfterToggle, setBookmarkToIntent } from '@/lib/bookmarkSync';
 import { REGION_UNKNOWN_LABEL, applicationMethodText, programRegionsLabel } from '@/constants/displayLabels';
 import { bottomGap } from '@/lib/bottomGap';
@@ -94,6 +94,8 @@ export default function ProgramDetail() {
   const alertKey = ['alert-preference', user?.id, id];
   const alertPreference = useQuery({ queryKey: alertKey, queryFn: () => api.getAlertPreference(id), enabled: !!user && !!id });
   const alertOn = alertPreference.data?.enabled ?? false;
+  // Kept while no alert can go out (shown as off): a tap switches it off.
+  const alertKept = alertPreference.data?.subscribed ?? alertOn;
   // F6.4: a toast says what changed and offers 실행 취소 (the undo is the opposite toggle).
   const alerts = useMutation({ mutationFn: (enabled: boolean) => api.upsertAlertPreference(id, enabled), onSuccess: (_, enabled) => {
     client.setQueryData(alertKey, { program_id: id, enabled });
@@ -102,7 +104,7 @@ export default function ProgramDetail() {
     toast.show({ text: enabled ? '마감 알림을 켰어요' : '마감 알림을 껐어요', undo });
     // Push permission off: same toast, same undo, plus why no push will come.
     if (enabled) void enablePush().then(granted => { if (!granted) toast.show({ text: '마감 알림을 켰어요 · 기기 알림 권한이 꺼져 있어 푸시는 오지 않아요', undo }); });
-  }, onError: (e: Error) => toast.show({ text: `알림 설정을 바꾸지 못했어요. ${errorCopy(e)}` }) });
+  }, onError: (e: Error) => toast.show({ text: `알림 설정을 바꾸지 못했어요. ${apiErrorText(e)}` }) });
   // 34065:11030 / 11091 row marks: the member's per-condition checks (shared with 내 조건·남은 준비 확인) and this device's vault.
   const guidance = useQuery({ queryKey: ['benefit-assistant', user?.id, id], queryFn: ({ signal }) => api.getBenefitGuidance(id, signal), enabled: !!user && !!id, retry: false });
   const vault = useVaultDocuments();
@@ -276,7 +278,7 @@ export default function ProgramDetail() {
       <Tappable accessibilityRole="button" onPress={() => setSummaryOpen(true)} style={[ui.primaryButton, styles.cta]}>
         <Text style={ui.primaryButtonText}>혜택 요약 보기</Text>
       </Tappable>
-    </View> : <View style={[styles.bottom, { paddingBottom: barBottom }]}><Tappable accessibilityRole="switch" accessibilityLabel="마감 알림" accessibilityState={{ checked: alertOn }} disabled={!!user && alertPreference.isLoading} loading={alerts.isPending || member.waiting === 'alert'} onPress={() => member.run('alert', () => login.prompt(GUEST_ALERT_REASON), !alertOn)} style={styles.bell}><FigmaIcon name="bell" size={20} color={alertOn ? C.primary : C.deepGray} /><Text numberOfLines={1} style={[styles.bellText, alertOn && { color: C.primary }]}>{alertOn ? '알림 켜짐' : '마감 알림'}</Text></Tappable><Tappable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${id}`)} style={[ui.primaryButton, styles.cta]} feedback="opacity"><Text style={ui.primaryButtonText}>{p.application_policy?.workflow.no_application_required ? "혜택 이용 조건 확인" : "신청 준비하기"}</Text></Tappable></View>}
+    </View> : <View style={[styles.bottom, { paddingBottom: barBottom }]}><Tappable accessibilityRole="switch" accessibilityLabel="마감 알림" accessibilityState={{ checked: alertOn }} disabled={!!user && alertPreference.isLoading} loading={alerts.isPending || member.waiting === 'alert'} onPress={() => member.run('alert', () => login.prompt(GUEST_ALERT_REASON), !alertKept)} style={styles.bell}><FigmaIcon name="bell" size={20} color={alertOn ? C.primary : C.deepGray} /><Text numberOfLines={1} style={[styles.bellText, alertOn && { color: C.primary }]}>{alertOn ? '알림 켜짐' : '마감 알림'}</Text></Tappable><Tappable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${id}`)} style={[ui.primaryButton, styles.cta]} feedback="opacity"><Text style={ui.primaryButtonText}>{p.application_policy?.workflow.no_application_required ? "혜택 이용 조건 확인" : "신청 준비하기"}</Text></Tappable></View>}
     <BenefitSummarySheet program={p} visible={summaryOpen} onClose={() => setSummaryOpen(false)} conditions={conditions} applicationText={applicationText} links={links} onOfficial={url => { setSummaryOpen(false); return official(url); }} />
     {login.dialog}
     {confirm.dialog}

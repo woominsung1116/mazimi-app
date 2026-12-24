@@ -85,6 +85,7 @@ pub mod external_info;
 pub mod form_templates;
 pub mod holder;
 pub mod income;
+pub mod intake;
 pub mod intake_rounds;
 pub mod models;
 pub mod notice_dates;

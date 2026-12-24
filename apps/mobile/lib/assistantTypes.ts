@@ -12,7 +12,7 @@ export interface BenefitGuidance {
     missing_fields: string[]; profile_version: number | null;
   };
   preparation: ApplicationPreparation; remaining_task_ids: string[];
-  alert_enabled: boolean; deadline_at: string | null;
+  alert_enabled: boolean; alert_subscribed?: boolean; deadline_at: string | null;
   source: { official_url: string | null; last_synced_at: string | null; program_updated_at: string; checked_at: string; note: string };
   /** `evidence` and `source_checked_at` (공고 원문 확인일) only on sections that restate the notice. */
   sections: { topic: AssistantTopic; title: string; body: string; basis: string; evidence?: Evidence[]; source_checked_at?: string }[];

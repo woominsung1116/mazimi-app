@@ -308,6 +308,8 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
     // identity only (entry id/url/access, template bytes, destination url),
     // taken from `identity_at`, so verification expiry, re-approval of the
     // same entry and label/explanation wording do not reset a checklist.
+    // The source's own dates: what the intake makes of them is no change.
+    let dates = p.source_dates();
     let revision = format!(
         "{:x}",
         Sha256::digest(
@@ -318,10 +320,11 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
                 "workflow": stable.workflow,
                 "destination": stable.destination.as_ref().map(|d| &d.url),
                 "notice": stable.notice_destination.as_ref().map(|d| &d.url),
-                "deadline": p.deadline_at,
-                "valid_until": p.benefit_valid_until,
-                "start": p.application_start_at,
-                "end": p.application_end_at,
+                "deadline": dates.deadline,
+                "valid_until": dates.valid_until,
+                "start": dates.start,
+                "end": mazimi_core::scholarship::for_program(&p)
+                    .map_or(dates.end, |round| round.limit(dates.end)),
                 "tasks": tasks,
             }))
             .unwrap()
@@ -379,7 +382,9 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
         form_route: form_route(&policy, page_guidance, selected_channel.as_deref(), false),
         browser_step: browser_step(id, &revision, &policy, page_guidance),
         page_guidance,
-        schedule_note: super::program_content::schedule_note(&p),
+        // The screen prints this note and not the policy's reason.
+        schedule_note: super::program_content::schedule_note(&p)
+            .or_else(|| (!policy.can_prepare).then_some(policy.reason)),
         revision,
         title: p.title.clone(),
         policy,

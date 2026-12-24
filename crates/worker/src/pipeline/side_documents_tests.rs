@@ -460,3 +460,121 @@ async fn a_v12_row_that_differs_only_in_age_takes_the_full_path() {
     assert_eq!(row, (normalizer_version("gov_benefits"), Some(30), true));
     fx.cleanup().await;
 }
+
+/// v13 closes no row for "신청불필요". Rows of v12 that differ in nothing but
+/// the status all take the full path; one opens again, the other stays closed.
+#[tokio::test]
+async fn v12_rows_that_differ_only_in_status_take_the_full_path() {
+    for (deadline, still_closed) in [("신청불필요", false), ("신규신청불가", true)] {
+        let mut fx = Fixture::new().await;
+        let mut body = list_row(&fx.source_id, "출산 축하 용품 지원");
+        body["신청기한"] = json!(deadline);
+        fx.fetch(body.clone()).await;
+        sqlx::query(
+            "UPDATE source_snapshots SET normalizer_version=12
+             WHERE source_name='gov_benefits' AND source_id=$1",
+        )
+        .bind(&fx.source_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        // As v12 stored both.
+        sqlx::query(
+            "UPDATE programs SET normalizer_version=12, program_status='closed',
+                 normalized_payload=normalized_payload||'{\"source_status\":\"closed\"}'
+             WHERE source_type='gov_benefits' AND source_id=$1",
+        )
+        .bind(&fx.source_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        let run = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind)
+             VALUES($1,'gov_benefits','running',now(),'ingestion')",
+        )
+        .bind(run)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        fx.runs.push(run);
+        let record = RawRecord {
+            source_id: fx.source_id.clone(),
+            payload: body.clone(),
+            content_hash: String::new(),
+        };
+        let done = unchanged_government::refresh(&fx.pool, run, &[&record]).await;
+        assert!(done.is_empty(), "{deadline}");
+        assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
+        let row: (i32, String) = sqlx::query_as(
+            "SELECT normalizer_version, program_status FROM programs
+             WHERE source_type='gov_benefits' AND source_id=$1",
+        )
+        .bind(&fx.source_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        fx.cleanup().await;
+        let status = if still_closed { "closed" } else { "active" };
+        assert_eq!(
+            row,
+            (normalizer_version("gov_benefits"), status.to_owned()),
+            "{deadline}"
+        );
+    }
+}
+
+/// 3c9de758 (4대궁 무료 관람, 2026-12-24): coded 24 to 65 for "24 or under, 65
+/// or over", in no region a normaliser knew. With both read again it is
+/// listed for every age between and every region, as something to check.
+#[tokio::test]
+async fn a_row_hidden_by_an_unknown_region_is_shown_once_it_is_resolved() {
+    use mazimi_core::structural::{self, StructuralProfile};
+    let mut fx = Fixture::new().await;
+    let mut body = list_row(&fx.source_id, "4대궁, 종묘 및 조선왕릉 무료 관람");
+    for (key, value) in [
+        ("소관기관명", json!("국가유산청")),
+        ("소관기관유형", json!("중앙행정기관")),
+        ("선정기준", json!("지원대상과 동일")),
+        ("지원내용", json!("○ 무료 관람")),
+        (
+            "지원대상",
+            json!(
+                "○ 만24세 이하 및 만 65세 이상 내국인(단, 외국인은 만18세이하 및 만65세 이상)\r\n\r\n\
+                 ○ 한복을 착용한 자\r\n\r\n\
+                 ○ 궁능유적본부가 직접 관리하는 국가유산 소재지 기초자치단체 주민"
+            ),
+        ),
+        ("supportConditions", json!({"JA0110": 24, "JA0111": 65})),
+    ] {
+        body[key] = value;
+    }
+    fx.fetch(body).await;
+    let mut row: mazimi_core::models::Program = sqlx::query_as(
+        "SELECT * FROM current_programs WHERE source_type='gov_benefits' AND source_id=$1",
+    )
+    .bind(&fx.source_id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    fx.cleanup().await;
+    let seen = |row: &mazimi_core::models::Program| {
+        [("busan", 1981), ("seoul", 2004), ("jeju", 1950)].map(|(region, year)| {
+            let checks = structural::structural_checks(
+                row,
+                None,
+                &StructuralProfile {
+                    region_code: Some(region),
+                    birth_year: Some(year),
+                    ..Default::default()
+                },
+            );
+            (structural::listable(&checks), structural::combined(&checks))
+        })
+    };
+    use mazimi_core::rule_engine::RuleVerdict::Unknown;
+    assert_eq!(seen(&row), [(true, Unknown); 3], "{:?}", row.regions);
+    // As it was stored before: the region alone hides it.
+    row.regions = Some(vec!["unknown".into()]);
+    assert_eq!(seen(&row).map(|(listed, _)| listed), [false; 3]);
+}

@@ -272,6 +272,12 @@ pub struct Program {
     #[sqlx(default)]
     #[serde(skip)]
     pub age_basis: Option<String>,
+    /// The stored intake timeline (`current_programs.intake`,
+    /// [`crate::intake`]). `None` = not computed yet or not selected: the
+    /// row's own evidence is read then ([`Self::intake_at`]).
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub intake: Option<sqlx::types::Json<crate::intake::StoredTimeline>>,
 }
 
 /// The day a notice counts 만 나이 on, as the worker stores it in

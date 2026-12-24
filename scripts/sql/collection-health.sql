@@ -79,8 +79,10 @@ WITH availability AS (
            CASE
              WHEN p.retirement_reason = 'duplicate' THEN 'duplicate'
              WHEN p.program_status = 'closed'
-               OR LEAST(p.benefit_valid_until, p.application_end_at, p.deadline_at) <= now() THEN 'closed'
-             WHEN p.id NOT IN (SELECT id FROM current_programs) THEN 'held'
+               OR (LEAST(p.benefit_valid_until, p.application_end_at, p.deadline_at) <= now()
+                   AND p.id NOT IN (SELECT id FROM current_programs)) THEN 'closed'
+             WHEN p.id NOT IN (SELECT id FROM catalogue_programs) THEN 'held'
+             WHEN p.id NOT IN (SELECT id FROM current_programs) THEN 'closed'
              WHEN p.application_start_at > now() OR p.program_status = 'upcoming' THEN 'future'
              WHEN p.program_type = 'campus_benefit' THEN 'school'
              WHEN p.program_status NOT IN ('active','always_open','open') THEN 'other'

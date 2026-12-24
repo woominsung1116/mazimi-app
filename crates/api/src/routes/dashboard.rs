@@ -34,15 +34,14 @@ pub async fn get_dashboard(
     .map_err(db_err)?;
 
     // Top 5 upcoming deadlines from bookmarked programs. The deadline is the
-    // earliest of the three date columns (`Program::effective_deadline`):
-    // collected programs never fill `deadline_at`.
+    // earliest of the view's three date columns (`Program::effective_deadline`),
+    // which hold the intake's end (mazimi_core::intake).
     let upcoming_deadlines = sqlx::query_as::<_, Program>(
         r#"
-        SELECT pr.* FROM programs pr
-        INNER JOIN current_programs p ON p.id = pr.id
+        SELECT p.* FROM current_programs p
         INNER JOIN user_bookmarks ub ON ub.program_id = p.id
         WHERE ub.user_id = $1
-          AND LEAST(p.deadline_at, p.application_end_at, p.benefit_valid_until) IS NOT NULL
+          AND LEAST(p.deadline_at, p.application_end_at, p.benefit_valid_until) > now()
         ORDER BY LEAST(p.deadline_at, p.application_end_at, p.benefit_valid_until) ASC
         LIMIT 5
         "#,
@@ -62,6 +61,7 @@ pub async fn get_dashboard(
         INNER JOIN user_bookmarks ub ON ub.program_id = p.id
         WHERE ub.user_id = $1
           AND p.program_type <> 'corporate_benefit'
+          AND p.intake_phase <> 'closed'
         "#,
     )
     .bind(user_id)
