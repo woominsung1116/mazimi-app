@@ -28,8 +28,8 @@
 //! 온통청년's period field ends on 31 December also where it only repeats the
 //! project's year: 부산's row says "20260801 ~ 20261231", the intake ran for a
 //! week in August. Such an end ([`Evidence::year_end`]) needs the row's own
-//! text beside it, or a project that ends on another day; else the row is
-//! open without a date until then.
+//! text beside it, a project that ends on another day, or a period too short
+//! to be a project's year; else the row is open without a date until then.
 //!
 //! The worker stores [`Evidence::timeline`] in `program_intakes`, and the view
 //! `current_programs` picks the entry of `now()`: an opening or closing takes
@@ -319,8 +319,10 @@ impl Evidence {
             })
         });
         let year_end = p.source_type == "youth_center"
-            && days.is_some_and(|(_, last)| {
+            && days.is_some_and(|(first, last)| {
                 (last.month(), last.day()) == (12, 31)
+                    && (last - first).num_days() >= SHORT_PERIOD_DAYS
+                    && !raw.is_some_and(|raw| repeats(raw, first, last))
                     && raw
                         .and_then(stated_business_period)
                         .is_none_or(|(_, end)| end == last)
@@ -424,6 +426,10 @@ impl Evidence {
         if intake.phase != Phase::Open || self.dated_open(today) {
             return intake;
         }
+        // The same months every year: the dates of the last round are over in
+        // the next one and say nothing against it.
+        let in_season = matches!(self.stated, StatedWindow::Season(_))
+            && self.stated.on(today) == WindowState::Open;
         // A reviewer read dated rounds: 상시, as a mark or as the whole period,
         // was not true of them and is no evidence that the next one is open.
         let dated_rounds = self
@@ -431,7 +437,7 @@ impl Evidence {
             .iter()
             .any(|round| !round.ended() && round.closes_at <= now);
         if (dated_rounds && intake.rolling)
-            || self.mentioned_over(today)
+            || (self.mentioned_over(today) && !in_season)
             || self.title_until.is_some_and(|last| last < today)
         {
             return Intake::UNKNOWN;
@@ -910,6 +916,43 @@ fn title_until(title: &str) -> Option<NaiveDate> {
     last
 }
 
+/// A stored period of at most this many days, both ends counted, is an intake:
+/// no project's year is as short.
+const SHORT_PERIOD_DAYS: i64 = 62;
+
+/// The text gives both days of the stored period, as "1/9~12/31. 상시접수"
+/// does, and not as the programme's own period. `bizPrdEtcCn` is that period.
+fn repeats(raw: &serde_json::Value, first: NaiveDate, last: NaiveDate) -> bool {
+    static RANGE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?x)(?P<own>(?:사업|지원|운영|사용|이용|보장|보험)\s*기\s*간[^0-9]{0,8})?
+              (?:(?P<y1>[0-9]{2,4})\s*[./년-]\s*)?(?P<m1>[0-9]{1,2})\s*[./월-]\s*(?P<d1>[0-9]{1,2})
+              [\s.일]*(?:\([^()]{0,4}\))?\s*[~∼～〜–—-]\s*['’‘`]?
+              (?:(?P<y2>[0-9]{2,4})\s*[./년-]\s*)?(?P<m2>[0-9]{1,2})\s*[./월-]\s*(?P<d2>[0-9]{1,2})",
+        )
+        .expect("static pattern")
+    });
+    ["plcyAplyMthdCn", "plcySprtCn", "plcyExplnCn", "etcMttrCn"]
+        .into_iter()
+        .filter_map(|key| raw.get(key)?.as_str())
+        .flat_map(|text| RANGE.captures_iter(text))
+        .any(|range| {
+            let number = |name: &str| {
+                range
+                    .name(name)
+                    .and_then(|n| n.as_str().parse::<u32>().ok())
+            };
+            let is = |[year, month, day]: [&str; 3], date: NaiveDate| {
+                number(month) == Some(date.month())
+                    && number(day) == Some(date.day())
+                    && number(year).is_none_or(|year| year % 100 == date.year() as u32 % 100)
+            };
+            range.name("own").is_none()
+                && is(["y1", "m1", "d1"], first)
+                && is(["y2", "m2", "d2"], last)
+        })
+}
+
 /// The end of the business period of a row the source calls 상시: weak
 /// evidence, which takes the 상시 away and never closes the row.
 fn business_end(raw: &serde_json::Value) -> Option<NaiveDate> {
@@ -1241,7 +1284,7 @@ mod tests {
     }
 
     #[test]
-    fn a_part_year_business_period_to_december_is_no_deadline_but_another_end_is() {
+    fn a_december_end_beside_the_project_year_is_no_deadline() {
         let p = |biz: &str, end: &str| {
             row(json!({
                 "application_start_at": "2026-02-28T15:00:00Z", "application_end_at": end,
@@ -1252,8 +1295,7 @@ mod tests {
             phase(&p("20260301", "2026-12-31T14:59:59Z"), AFTER),
             Phase::Unknown
         );
-        // 서귀포 응시료, 익산 주택구입: another start, and the notices say
-        // "예산 소진 시까지".
+        // 서귀포 응시료, 익산 주택구입: another start than the project's.
         let own = p("20260101", "2026-12-31T14:59:59Z");
         assert_eq!(Evidence::of(&own).at(at(TODAY)).closes_at, None);
         assert_eq!(phase(&own, BEFORE), Phase::Open);
@@ -1307,6 +1349,12 @@ mod tests {
                 "youth_center",
                 json!({"bizPrdBgngYmd": "20260202", "bizPrdEndYmd": "20270202"}),
             ),
+            // 제주 대출이자: the label follows the days.
+            (
+                "youth_center",
+                json!({"bizPrdBgngYmd": "20260101", "bizPrdEndYmd": "20261231",
+                    "plcyAplyMthdCn": "※ 연월세 이자지원(8/1~12/31. 상시접수)\n※ 전세자금(1차 종료/ 2차 5~6월 예정)"}),
+            ),
             // Read from the source's own sentence.
             (
                 "gov_benefits",
@@ -1323,6 +1371,105 @@ mod tests {
                 (Phase::Open, p.application_end_at)
             );
         }
+    }
+
+    /// The two days say nothing as the project's period, in another year or
+    /// from another start.
+    #[test]
+    fn a_year_end_repeated_for_something_else_is_no_deadline() {
+        for raw in [
+            json!({"plcySprtCn": "○ 사업기간 : 2026. 8. 1. ~ 12. 31."}),
+            json!({"plcySprtCn": "○ 지원 기간(2026.8.1.~2026.12.31.)"}),
+            json!({"bizPrdEtcCn": "2026.8.1. ~ 2026.12.31."}),
+            json!({"plcyAplyMthdCn": "(2025. 8. 1. ~ 12. 31. 접수분 지급 완료)"}),
+            json!({"plcyAplyMthdCn": "(9/1~12/31. 방문)"}),
+        ] {
+            let p = row(json!({
+                "raw_payload": raw,
+                "application_start_at": "2026-07-31T15:00:00Z", "application_end_at": "2026-12-31T14:59:59Z",
+            }));
+            assert_eq!(Evidence::of(&p).at(at(TODAY)).closes_at, None, "{raw}");
+        }
+    }
+
+    /// 서귀포 스타트업베이 takes applications in December for the next year: a
+    /// period of two months at most is no project's year.
+    #[test]
+    fn a_short_period_to_the_year_end_keeps_its_date() {
+        for year in [2026, 2027] {
+            let p = |start: &str| {
+                row(json!({
+                    "application_start_at": format!("{year}-{start}T15:00:00Z"),
+                    "application_end_at": format!("{year}-12-31T14:59:59Z"),
+                    "raw_payload": {"bizPrdBgngYmd": format!("{year}0101"), "bizPrdEndYmd": format!("{year}1231")},
+                }))
+            };
+            let closes = |start: &str| {
+                let p = p(start);
+                let intake = Evidence::of(&p).at(at(&format!("{year}-12-24T03:00:00Z")));
+                assert_eq!(intake.phase, Phase::Open);
+                intake
+                    .closes_at
+                    .map(|end| end == p.application_end_at.unwrap())
+            };
+            assert_eq!(closes("11-30"), Some(true));
+            assert_eq!(closes("10-30"), Some(true)); // 31 October: 62 days
+            assert_eq!(closes("10-29"), None);
+        }
+    }
+
+    /// 부산's page: applications from 18 August 10:00 to 24 August 18:00.
+    #[test]
+    fn the_moving_cost_round_of_busan_is_over() {
+        for (source, id, end) in [
+            (
+                "youth_center",
+                "20260513005400213198",
+                json!("2026-12-31T14:59:59Z"),
+            ),
+            ("local_welfare", "local_welfare_WLF00006513", Value::Null),
+        ] {
+            let p = row(json!({
+                "source_type": source, "source_id": id,
+                "application_start_at": end.as_str().map(|_| "2026-07-31T15:00:00Z"), "application_end_at": end,
+            }));
+            assert_eq!(phase(&p, "2026-08-24T08:59:00Z"), Phase::Open);
+            assert_eq!(phase(&p, "2026-08-24T09:00:00Z"), Phase::Closed);
+            assert_eq!(phase(&p, TODAY), Phase::Closed);
+            assert_ne!(phase(&p, AFTER), Phase::Open);
+        }
+    }
+
+    /// 영월 양봉, 동래 교복: the period field names the months of every year,
+    /// the text the days of last year's round.
+    #[test]
+    fn last_years_round_does_not_doubt_a_season_that_runs() {
+        let p = |title: &str, months: &str, text: &str| {
+            row(json!({
+                "source_type": "gov_benefits", "title": title,
+                "raw_payload": {"신청기한": months, "지원내용": text},
+            }))
+        };
+        let bees = p(
+            "양봉산업 육성",
+            "1월 중",
+            "4. 신청기간: 2026. 1. ~ 2.(매년 연초 추진계획 공고)",
+        );
+        assert_eq!(phase(&bees, TODAY), Phase::OffSeason);
+        assert_eq!(phase(&bees, AFTER), Phase::Open);
+        assert_eq!(phase(&bees, "2027-02-01T03:00:00Z"), Phase::OffSeason);
+        let uniform = p(
+            "교복구입비",
+            "매년 3~11월",
+            "□ 신청기간: 2026. 3. 3.(화) ~ 11. 30.(월)",
+        );
+        assert_eq!(phase(&uniform, "2027-03-02T03:00:00Z"), Phase::Open);
+        // A year in the title is that year's programme.
+        let titled = p("2026년 교복구입비", "매년 3~11월", "");
+        assert_eq!(phase(&titled, "2027-03-02T03:00:00Z"), Phase::Unknown);
+        // Any time is no season.
+        let always = p("이사비", "상시신청", "사업기간: 2026. 1. ~ 12.");
+        assert_eq!(phase(&always, AFTER), Phase::Unknown);
     }
 
     /// 대전 결혼장려금, 한방난임: the text says applications end that day.
@@ -1839,6 +1986,7 @@ mod tests {
         for biz in [
             json!({}),
             json!({"bizPrdBgngYmd": "20260202", "bizPrdEndYmd": "20270202"}),
+            json!({"plcyAplyMthdCn": "(8/1~12/31. 상시접수)"}),
         ] {
             let row = row(json!({
                 "application_start_at": "2026-07-31T15:00:00Z",
@@ -1846,7 +1994,7 @@ mod tests {
             }));
             add(&format!("{:?}", Evidence::of(&row).at(at(TODAY))));
         }
-        assert_eq!((RULES_VERSION, print), ("intake-9", 9289307417414429200));
+        assert_eq!((RULES_VERSION, print), ("intake-9", 18290518488496956692));
     }
 
     #[test]
