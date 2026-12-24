@@ -83,7 +83,7 @@ fn mark(piece: &str) -> Option<Mark> {
 }
 
 /// The HTML entities collected notices carry ("&lsquo;청년도전지원사업&rsquo;").
-fn decode_entities(text: &str) -> String {
+pub(crate) fn decode_entities(text: &str) -> String {
     const ENTITIES: &[(&str, &str)] = &[
         ("&lsquo;", "‘"),
         ("&rsquo;", "’"),

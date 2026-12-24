@@ -2572,7 +2572,7 @@ mod tests {
         // A short one is the row itself, in the very words of the detail
         // page's line; the model's row keeps the plain label.
         assert_eq!(
-            row(&card, "필수 자격: 직전 학기 평균 B학점 이상"),
+            row(&card, "필수 조건: 직전 학기 평균 B학점 이상"),
             is("unknown", "공고에서 직접 확인해 주세요")
         );
         assert!(card.checks.iter().any(|c| c.label == STATED));

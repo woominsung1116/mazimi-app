@@ -7,7 +7,7 @@ use mazimi_core::{
     intake::{self, stated_period, Evidence, Intake, Phase},
     intake_rounds,
     models::Program,
-    scholarship, seoul_date,
+    notice_format, notice_pieces, notice_rules, scholarship, seoul_date,
     stated_window::{self, After, StatedWindow},
 };
 use std::sync::LazyLock;
@@ -241,9 +241,24 @@ pub fn details(p: &Program, conditions: Option<&str>) -> (Option<String>, Option
     (join(info), join(criteria))
 }
 
-/// The items of the condition list [`details`] returns. A youth-centre item
-/// is a list of its own under one label, so it keeps its line breaks.
+/// The conditions of a notice as people read them: every notice in the one
+/// format of docs/mazimi-notice-format.md, its statements sorted by the
+/// notice's own words. A notice the rules cannot sort keeps [`source_lines`].
 pub fn condition_lines(p: &Program, conditions: Option<&str>) -> Vec<String> {
+    let lines = source_lines(p, conditions);
+    if lines.is_empty() {
+        return lines;
+    }
+    let pieces = notice_pieces::split(p);
+    notice_rules::sorting(&pieces)
+        .and_then(|sorted| notice_format::lines(&pieces, &sorted))
+        .unwrap_or(lines)
+}
+
+/// The items of the condition list [`details`] returns, in the order of the
+/// source. A youth-centre item is a list of its own under one label, so it
+/// keeps its line breaks.
+fn source_lines(p: &Program, conditions: Option<&str>) -> Vec<String> {
     if p.source_type == "youth_center" {
         return stated_conditions::of(p).entries();
     }
@@ -258,12 +273,15 @@ pub(crate) fn stated_lines(p: &Program) -> Vec<String> {
 }
 
 /// Whether the notice writes out conditions nobody compared with a profile:
-/// any line [`details`] shows as one, a bonus aside.
+/// any line [`details`] has as one, a bonus aside. How the notice is sorted
+/// for reading never adds or removes a check.
 pub(crate) fn states_conditions(p: &Program) -> bool {
     if p.source_type == "youth_center" {
         return stated_conditions::of(p).requires();
     }
-    !stated_lines(p).is_empty()
+    let coded = p.normalized_payload.as_ref();
+    let conditions = coded.and_then(|v| v["conditions"].as_str());
+    !source_lines(p, details(p, conditions).1.as_deref()).is_empty()
 }
 
 /// The source notice for display, never a reviewed intake or an
@@ -361,6 +379,36 @@ mod tests {
         assert!(!can_recommend(&p, Utc::now()));
         p.application_end_at = Some(Utc::now() + chrono::Duration::days(3));
         assert!(can_recommend(&p, Utc::now()));
+    }
+
+    /// Every notice in one format; what cannot be sorted stays as it was, and
+    /// whether there is something to check is read from the source either way.
+    #[test]
+    fn conditions_read_in_one_format_and_decide_nothing() {
+        let notice = |target: &str| -> Program {
+            serde_json::from_value(serde_json::json!({
+                "id":uuid::Uuid::new_v4(),"program_type":"benefit","source_type":"gov_benefits",
+                "title":"예시 지원","program_status":"active","is_active":true,
+                "created_at":Utc::now(),"updated_at":Utc::now(),
+                "raw_payload":{"지원대상":target}
+            }))
+            .unwrap()
+        };
+        let p = notice("○ 관내 청년\n - 저소득층 우선 선발\n - 재참여자는 신청 불가");
+        assert_eq!(
+            stated_lines(&p),
+            [
+                "지원 대상: 관내 청년",
+                "제외 대상: 재참여자는 신청 불가",
+                "우선 선발·가산점: 저소득층 우선 선발"
+            ]
+        );
+        assert!(states_conditions(&p));
+        let p = notice("사업별 지원대상 상이");
+        assert_eq!(stated_lines(&p), ["지원 대상 · 사업별 지원대상 상이"]);
+        assert!(states_conditions(&p));
+        let p = notice("");
+        assert!(stated_lines(&p).is_empty() && !states_conditions(&p));
     }
 
     fn undated(source: &str, id: &str, period: Option<&str>) -> Program {
