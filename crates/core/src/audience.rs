@@ -1120,7 +1120,21 @@ pub fn membership(
     }
     if let Some(group) = tier.and_then(tier_group) {
         let answered_flag = group_field(group).is_some();
-        parts.push(vec![(group, answered_flag)]);
+        // The tier has one group per row. A "no" to it rules nobody out who is,
+        // or may be, in another group the same list of the text names, as far
+        // as an answer tells: children or farmers are never known. An age
+        // beside veterans is one more condition ("65세 이상 참전유공자").
+        let named = [&audience.groups, &audience.open_groups]
+            .into_iter()
+            .filter(|list| answered_flag && list.contains(&group))
+            .flatten()
+            .filter(|g| match g {
+                Group::Senior | Group::MiddleAged => group != Group::Veteran,
+                Group::SelfEmployed => profile.self_employed,
+                _ => group_field(**g).is_some(),
+            });
+        let groups = std::iter::once(&group).chain(named);
+        parts.push(groups.map(|g| (*g, answered_flag)).collect());
     }
     let mut checks = group_checks(&parts, profile);
     // The holder requirement is one more condition that must admit
@@ -1588,6 +1602,81 @@ mod tests {
         assert!(membership(&plain, tier(Verdict::Fit, None), &young)
             .checks()
             .is_empty());
+    }
+
+    /// Production rows: the classifier has one group per row ("disability
+    /// only"), the notice may name more (5ca25fa3, 6e82b67b). A "no" to the
+    /// one rules out only who is in none of the others.
+    #[test]
+    fn a_tier_rules_nobody_out_whom_the_same_list_names() {
+        use crate::youth_fit::{Target, Verdict};
+        let tier = |verdict, target| {
+            let target = Some(target);
+            Some(crate::youth_fit::Tier { verdict, target })
+        };
+        let disability = tier(Verdict::DisabilityOnly, Target::Disability);
+        let ticket = classify(&gov(
+            "공연티켓할인(장애인,국가유공자)",
+            "○ 장애인복지카드\r\n\r\n○ 국가유공자증 소지자",
+            "개인",
+        ));
+        let lessons = classify(&gov(
+            "국민체육센터 배드민턴 강습요금 감면",
+            "동해시 불우 청소년, 국민 기초 생활수급자, 보훈대상자, 장애인, 어린이, 경로우대자, 군인",
+            "개인",
+        ));
+        let first = |audience: &Audience, tier, profile: &AudienceProfile| {
+            let read = membership(audience, tier, profile);
+            (read.checks()[0].status, read.checks()[0].missing_field)
+        };
+        let veteran = |veteran_family| AudienceProfile {
+            veteran_family,
+            ..NOBODY
+        };
+        for audience in [&ticket, &lessons] {
+            for (answer, expected) in [
+                (Some(true), (RuleVerdict::Pass, None)),
+                (None, (RuleVerdict::Unknown, Some("veteran_family"))),
+                (Some(false), (RuleVerdict::Fail, None)),
+            ] {
+                assert_eq!(first(audience, disability, &veteran(answer)), expected);
+            }
+        }
+        let senior = AudienceProfile {
+            age: Some(68),
+            ..NOBODY
+        };
+        assert_eq!(
+            first(&lessons, disability, &senior),
+            (RuleVerdict::Pass, None)
+        );
+        assert!(membership(&ticket, disability, &senior).hides());
+        // dde203d1: the age is asked of the veterans, not instead.
+        let pension = classify(&gov("참전명예수당", "○ 만 65세 이상 참전유공자", "개인"));
+        assert!(pension.groups.contains(&Group::Senior), "{pension:?}");
+        let veterans_only = tier(Verdict::VeteranOnly, Target::Veteran);
+        assert!(membership(&pension, veterans_only, &senior).hides());
+        // 4769724c: no answer tells who is a child, so the "no" stands.
+        let care = classify(&gov(
+            "장애인 활동지원(시비추가사업)",
+            "○ 장애인활동지원 대상자 중 점수 300점(아동260점) 이상인 중증장애인",
+            "개인",
+        ));
+        assert_eq!(care.groups, [Group::Disability, Group::Child]);
+        assert!(membership(&care, disability, &NOBODY).hides());
+        // 3ff3bc7d: a children's row does not pass an adult for a disability.
+        let implant = classify(&gov("청각장애아동 인공달팽이관 수술비 지원", "", "개인"));
+        let disabled = AudienceProfile {
+            has_disability: Some(true),
+            ..NOBODY
+        };
+        assert_eq!(
+            first(&implant, tier(Verdict::ChildOnly, Target::Child), &disabled).0,
+            RuleVerdict::Unknown
+        );
+        // Beside a list without its group the tier is a condition of its own.
+        let veterans = classify(&gov("국가유공자 지원", "○ 국가유공자", "개인"));
+        assert!(membership(&veterans, disability, &veteran(Some(true))).hides());
     }
 
     /// Review C2: an issuer offer (sponsor brand with a holder key) is
