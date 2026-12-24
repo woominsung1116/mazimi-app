@@ -1200,6 +1200,10 @@ pub(crate) fn audience_profile(input: &ProfileInput, today: chrono::NaiveDate) -
         veteran_family: input.veteran_family,
         multicultural_family: input.is_multicultural_family,
         self_employed: input.employment_status.as_deref() == Some("self_employed"),
+        military_status: mazimi_core::models::MILITARY_STATUSES
+            .iter()
+            .copied()
+            .find(|status| input.military_status.as_deref() == Some(*status)),
         holdings: input.holdings(),
     }
 }

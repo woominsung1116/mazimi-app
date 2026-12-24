@@ -2033,6 +2033,59 @@ mod tests {
         }
     }
 
+    /// A programme for soldiers alone (production row 9080f97f): the list and
+    /// the card read the same service answer, and no answer decides nothing.
+    #[test]
+    fn the_service_answer_decides_the_list_and_the_card_alike() {
+        use crate::services::recommendations::{self, GateColumns, Listing, ReviewContext};
+        let hard = rule(Some(
+            json!({"field": "region_code", "op": "eq", "value": "busan"}),
+        ));
+        let now = chrono::Utc::now();
+        let mut p = program("policy", Some(vec!["busan"]), None, (None, None));
+        p.title = "군인 금연 지원".into();
+        p.source_type = "gov_benefits".into();
+        p.raw_payload = Some(json!({"사용자구분": "개인", "지원대상": "○ 군인"}));
+        let gate = GateColumns {
+            audience_target: Some("○ 군인".into()),
+            applicant_kinds: Some("개인".into()),
+            ..GateColumns::default()
+        };
+        for (status, hidden) in [
+            (None, false),
+            (Some("none"), true),
+            (Some("planned"), false),
+            (Some("serving"), false),
+            (Some("discharged"), true),
+        ] {
+            let mut profile = saved(&input(2000, "busan", None, None));
+            profile.military_status = status.map(str::to_owned);
+            let listing = Listing::of(&recommendations::decide(
+                &p,
+                None,
+                &list_input(&profile),
+                None,
+                hard.as_ref(),
+                &gate.facts(&p, None),
+                ReviewContext::none(now),
+            ));
+            let mut card =
+                assess_with_overrides(&p, None, Some(&profile), None, hard.as_ref(), &[], None);
+            card.apply_list_decision(Some(listing));
+            let failed = card
+                .checks
+                .iter()
+                .any(|c| c.label == "지원 대상" && c.status == RuleVerdict::Fail);
+            assert_eq!(
+                listing == Listing::Hidden(ExclusionReason::TargetGroup),
+                hidden,
+                "{status:?}"
+            );
+            assert_eq!(failed, hidden, "{status:?}");
+            assert_eq!(card.status == RuleVerdict::Fail, hidden, "{status:?}");
+        }
+    }
+
     /// Audit M4: one question can ask several conditions; each is answered
     /// and the verdict is the worst of them. "대학생" is a target word, not
     /// an enrollment status.
