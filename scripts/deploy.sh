@@ -264,6 +264,11 @@ on_exit() {
 trap on_exit EXIT
 trap 'exit 130' INT TERM HUP PIPE
 
+# Before the build: the proxy would refuse this file only at its next start.
+log "Checking the proxy configuration..."
+$COMPOSE run --rm -T --no-deps caddy caddy validate --config /etc/caddy/Caddyfile \
+    || die "infra/caddy/Caddyfile is not valid. Nothing was changed"
+
 log "Building Docker images (this may take a few minutes on first run)..."
 $CANDIDATE build --parallel
 
@@ -398,6 +403,20 @@ _wait_healthy() {
     ok "${service} is healthy"
 }
 
+# The proxy answers on this host (a redirect to https is an answer).
+_wait_proxy() {
+    local waited=0
+    until curl -sf --max-time 5 -o /dev/null --resolve "${DOMAIN}:80:127.0.0.1" "http://${DOMAIN}/"; do
+        waited=$((waited + 3))
+        if [[ $waited -ge 60 ]]; then
+            warn "The proxy (caddy) does not answer. Run: $COMPOSE logs caddy"
+            return 1
+        fi
+        sleep 3
+    done
+    ok "The proxy answers"
+}
+
 # put_back <reason>: the previous images run again. A service without one
 # keeps the new version, which fits the migrated database. The previous images
 # fit it too: /ready asks only for the migrations an image knows.
@@ -422,6 +441,7 @@ put_back() {
     for service in $back; do
         _wait_healthy "$service" 120 || sick+=" $service"
     done
+    _wait_proxy || sick+=" caddy"
     if [[ -n "$sick" ]]; then
         echo -e "${RED}[error]${NC} $1. The previous version was put back but is not healthy either:$sick" >&2
     else
@@ -445,6 +465,10 @@ for service in "${APP_SERVICES[@]}"; do
     fi
 done
 [[ "$STARTED" == true ]] || die "Deployment aborted because docker compose could not start every service"
+_wait_proxy || die "Deployment aborted because the proxy does not answer"
+# A changed Caddyfile does not recreate the container.
+$COMPOSE exec -T caddy caddy reload --config /etc/caddy/Caddyfile || die "Deployment aborted because the proxy refused infra/caddy/Caddyfile"
+_wait_proxy || die "Deployment aborted because the proxy does not answer with the new infra/caddy/Caddyfile"
 SWITCHED=false
 for service in "${APP_SERVICES[@]}"; do
     docker tag "mazimi-$service:latest" "mazimi-$service:last-good" || warn "${service} could not be tagged as the last good version"

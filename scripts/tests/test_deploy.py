@@ -152,6 +152,18 @@ class Deploy(HostScripts):
         self.deploy()
         self.assertFalse(mark.exists())
 
+    def test_a_bad_proxy_file_stops_before_the_build(self):
+        self.assertUntouched(self.deploy(CADDYFILE_BAD='1'))
+        self.assertFalse(self.called(' build '))
+
+    def test_the_proxy_loads_its_file_and_is_checked(self):
+        self.assertEqual(self.deploy().returncode, 0)
+        order = self.calls.read_text()
+        self.assertLess(order.index(' up -d'), order.index('caddy reload'))
+        for name, env in {'down': {'PROXY_DOWN': '1'}, 'refused': {'RELOAD_FAILS': '1'}}.items():
+            with self.subTest(name):
+                self.assertPutBack(self.deploy(**env))
+
 
 class Timers(HostScripts):
     def setUp(self):

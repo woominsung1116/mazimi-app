@@ -469,7 +469,9 @@ services:
       - DOMAIN=${DOMAIN}
       - APP_DOMAIN=${APP_DOMAIN}
     volumes:
-      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # The folder, not the file: git replaces a changed file, and a mounted
+      # file would stay the old one until the container is recreated.
+      - ./infra/caddy:/etc/caddy:ro
       - ./releases/mobile:/srv/mobile:ro
       - caddy_data:/data
       - caddy_config:/config
