@@ -162,11 +162,12 @@ test('the notice waits until no other pop-up is up, and only for the account it 
   assert.equal(resumed, 0);
   closeNotice(); await later(60);
   assert.equal(resumed, 1);
-  U.whenNoPopup(() => resumed++)(); await later(60);
+  const closeOther = U.popupOpened(), giveUp = U.whenNoPopup(() => resumed++);
+  giveUp(); closeOther(); await later(60);
   assert.equal(resumed, 1, 'given up');
   // Two that ask at the same moment do not both open.
   const order = [];
-  U.whenNoPopup(() => order.push('a')); U.whenNoPopup(() => order.push('b')); await later(5);
+  U.whenNoPopup(() => order.push('a')); U.whenNoPopup(() => order.push('b'));
   assert.deepEqual(order, ['a']); await later(60);
   assert.deepEqual(order, ['a', 'b']);
   // Signed out, or allowed in the settings, while it waited.
