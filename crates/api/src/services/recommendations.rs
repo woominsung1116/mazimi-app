@@ -343,9 +343,8 @@ pub(crate) struct Placed {
     /// this viewer: by what the row itself states, which the SQL predicate
     /// over the verdicts ([`youth_fit::demoted_sql`]) does not read.
     pub kept: Vec<Uuid>,
-    /// The rows at [`Place::ForMost`], the most worth to anyone first, and
-    /// whether each is a loan.
-    pub for_most: Vec<(Uuid, bool)>,
+    /// The rows at [`Place::ForMost`], the most worth to anyone first.
+    pub for_most: Vec<Uuid>,
     /// How many questions about themselves the viewer answered.
     pub answers: usize,
 }
@@ -389,7 +388,7 @@ impl Placed {
             for_most: Vec::new(),
             answers: 0,
         };
-        let mut for_most: Vec<(f64, Uuid, bool)> = Vec::new();
+        let mut for_most: Vec<(f64, Uuid)> = Vec::new();
         for (cached, place) in snapshot.rows.iter().zip(places) {
             let id = cached.row.program.id;
             if place != Place::General {
@@ -404,14 +403,11 @@ impl Placed {
                     field: None,
                     ..RowValue::of(&cached.row)
                 };
-                for_most.push((ranking_score(0.0, &value), id, value.kind == Kind::Loan));
+                for_most.push((ranking_score(0.0, &value), id));
             }
         }
         for_most.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        placed.for_most = for_most
-            .into_iter()
-            .map(|(_, id, loan)| (id, loan))
-            .collect();
+        placed.for_most = for_most.into_iter().map(|(_, id)| id).collect();
         placed
     }
 
@@ -726,7 +722,9 @@ fn evaluate_snapshot(
             {
                 Place::AnotherWay
             }
-            Place::ForMost if !(open && row.is_for_most(input, &audience_profile)) => {
+            Place::ForMost
+                if !(open && row.is_for_most(&cached.audience, input, &audience_profile)) =>
+            {
                 Place::MeetsBroadly
             }
             place => place,
@@ -819,6 +817,12 @@ struct RowValue<'a> {
 }
 
 impl<'a> RowValue<'a> {
+    /// Money, a voucher, goods or a waiver, or an amount read from the notice
+    /// of a service (a training allowance); never a loan, advice or a course.
+    fn gives_money(&self) -> bool {
+        self.kind == Kind::Direct || self.kind != Kind::Loan && self.monthly.is_some()
+    }
+
     fn of(row: &'a CatalogueRow) -> Self {
         let program = &row.program;
         let published = program.benefit_amount_monthly.is_some()
@@ -1716,12 +1720,19 @@ impl CatalogueRow {
         self.gate.facts(&self.program, applicant)
     }
 
-    /// Whether the row is a nationwide programme for nearly everybody: its
+    /// Whether the row is a nationwide programme for nearly everybody that
+    /// gives money, a voucher or a lower price ([`RowValue::gives_money`]),
+    /// to someone who may have the earnings it asks for: its
     /// source marks people in and out of work, and people of no listed
     /// circumstance, as its applicants, for a pupil or a student them too; it
     /// leaves out at most the highest incomes and the user's is not known to
     /// be one; and nine in ten rows of that source are read less.
-    fn is_for_most(&self, input: &ProfileInput, profile: &AudienceProfile) -> bool {
+    fn is_for_most(
+        &self,
+        audience: &audience::Audience,
+        input: &ProfileInput,
+        profile: &AudienceProfile,
+    ) -> bool {
         use mazimi_core::income::{condition, IncomeCondition};
         let income = match condition(&self.program) {
             None => true,
@@ -1743,6 +1754,11 @@ impl CatalogueRow {
         };
         income
             && named
+            && RowValue::of(self).gives_money()
+            && !audience.states.lacks_earnings(
+                input.enrollment_status.as_deref(),
+                input.employment_status.as_deref(),
+            )
             && self.names_everybody
             && self.program.regions.as_ref().is_none_or(Vec::is_empty)
             && self.reach.is_some_and(|percentile| percentile >= 90)

@@ -1169,9 +1169,9 @@ pub(crate) fn list_filter(
         "{OPEN_STATE_SQL}, ({fails}), COALESCE(normalized_payload->>'scope_note' = '{}', false)",
         mazimi_core::structural::NOTE_NATIONAL_AREA_CONDITION
     );
-    // "마감 임박" lists what closes soon, by its date alone.
+    // Nothing is mixed into "마감 임박", which lists what closes soon.
     let mix = standing
-        .mix(field == Some("finance"))
+        .mix()
         .filter(|_| !behind.is_empty() && params.closing_within.is_none())
         .map(|Mix { rows, first, every }| {
             order_binds.push(Bind::Uuids(rows));

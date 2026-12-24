@@ -31,6 +31,9 @@ pub struct States {
     pub worker: Need,
     pub jobless: Need,
     pub business: Need,
+    /// Asks for income from work or a business ("근로소득, 사업소득 또는
+    /// 종교인소득이 있는 가구").
+    pub earnings: bool,
 }
 
 /// The words of one state.
@@ -149,6 +152,9 @@ impl States {
             ]
             .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
         });
+        static EARNINGS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new("(?:근로|사업)소득[^\n.]{0,20}이있는").expect("static pattern compiles")
+        });
         let title = squash(title);
         let target: String = target
             .chars()
@@ -165,7 +171,22 @@ impl States {
             } else {
                 Need::No
             },
+            earnings: EARNINGS.is_match(&target),
         }
+    }
+
+    /// Whether the row asks for earnings and the answers name none: looking
+    /// for work, or studying without a job beside it.
+    pub fn lacks_earnings(&self, enrollment: Option<&str>, employment: Option<&str>) -> bool {
+        self.earnings
+            && match employment {
+                Some("unemployed" | "preparing") => true,
+                Some("employed" | "new_hire" | "self_employed") => false,
+                _ => matches!(
+                    enrollment,
+                    Some("enrolled" | "on_leave" | "research_student")
+                ),
+            }
     }
 
     /// What the answers say of the states a row asks for: `Fail` when one
@@ -206,6 +227,24 @@ impl States {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 8c988e07; 43b0b534 names earners and asks for no earnings.
+    #[test]
+    fn earnings_asked_for_are_missing_without_work() {
+        let credit = States::read(
+            "근로·자녀장려금",
+            "○ 신청요건을 모두 충족하는 근로소득, 사업소득 또는 종교인소득이 있는 가구로써",
+        );
+        assert!(credit.lacks_earnings(None, Some("unemployed")));
+        assert!(credit.lacks_earnings(Some("enrolled"), None));
+        assert!(!credit.lacks_earnings(Some("enrolled"), Some("employed")));
+        assert!(!credit.lacks_earnings(None, None));
+        let hospital = States::read(
+            "충청남도 입원 생활비 지원",
+            "국민건강보험 지역가입 자격의 자 - (근로소득자) 입원",
+        );
+        assert!(!hospital.lacks_earnings(None, Some("unemployed")));
+    }
 
     /// Real rows, by the first characters of their ids.
     #[test]

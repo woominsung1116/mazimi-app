@@ -585,6 +585,9 @@ async fn a_programme_for_nearly_everybody_is_mixed_in_near_the_top() {
         ("교통비 환급", Some(&everybody), None, None),
         ("직업훈련 카드", Some(&no_students), Some(75), None),
         ("단체보험 가입 지원", Some(&nothing_said), Some(64), None),
+        ("노후 상담", Some(&everybody), None, None),
+        ("생활비 대출", Some(&everybody), None, None),
+        ("근로 장려금", Some(&everybody), None, None),
         ("청년 월세 지원", None, Some(39), Some(3)),
         ("청년 면접 수당", None, Some(39), Some(4)),
         ("청년 이사비 지원", None, Some(39), Some(5)),
@@ -594,19 +597,38 @@ async fn a_programme_for_nearly_everybody_is_mixed_in_near_the_top() {
             "INSERT INTO programs(program_type,source_type,source_id,title,summary,program_status,is_active, \
                  regions,min_age,max_age,deadline_at,raw_payload) \
              VALUES('policy','gov_benefits',$1,$2,$2,'active',true,'{}',19,$3,now() + $4 * interval '1 day', \
-                 jsonb_build_object('사용자구분','개인','supportConditions',$5::jsonb)) RETURNING id",
+                 jsonb_build_object('사용자구분','개인','supportConditions',$5::jsonb,'지원대상',$6::text)) RETURNING id",
         )
         .bind(format!("{tag}-{title}"))
         .bind(format!("{title} {tag}"))
         .bind(max_age)
         .bind(closes_in)
         .bind(flags)
+        .bind(match title {
+            "근로 장려금" => "근로소득, 사업소득 또는 종교인소득이 있는 가구",
+            _ => "",
+        })
         .fetch_one(&pool)
         .await
         .unwrap();
         sqlx::query("INSERT INTO program_reach(program_id,percentile) VALUES($1,$2) ON CONFLICT (program_id) DO UPDATE SET percentile = $2")
             .bind(id)
             .bind(if title == "직업훈련 카드" { 90_i16 } else { 100 })
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The training card is a service with an allowance, the advice has none.
+        let (kind, monthly) = match title {
+            "노후 상담" => ("service", None),
+            "생활비 대출" => ("loan", Some(100_000)),
+            "직업훈련 카드" => ("service", Some(50_000)),
+            "근로 장려금" => ("direct", Some(137_500)),
+            _ => ("direct", None),
+        };
+        sqlx::query("INSERT INTO program_benefit_signals(program_id,kind,monthly_amount,amount_quote,rules_version,input_hash) VALUES($1,$2,$3,CASE WHEN $3 IS NULL THEN NULL ELSE '월' END,'test',repeat('a',64)) ON CONFLICT (program_id) DO UPDATE SET kind = $2, monthly_amount = $3")
+            .bind(id)
+            .bind(kind)
+            .bind(monthly)
             .execute(&pool)
             .await
             .unwrap();
@@ -618,36 +640,47 @@ async fn a_programme_for_nearly_everybody_is_mixed_in_near_the_top() {
             .unwrap();
         rows.push(id);
     }
-    let [fares, training, insurance, rent, interview, moving, test_fee] = rows[..] else {
+    let [fares, training, insurance, advice, loan, credit, rent, interview, moving, test_fee] =
+        rows[..]
+    else {
         unreachable!()
     };
     let (user, token, _) = create_test_user(&base).await;
-    for (enrollment, sort, want) in [
+    for (enrollment, employment, sort, want) in [
         (
             "graduated",
+            "unemployed",
             "deadline",
-            vec![
-                rent, fares, interview, training, moving, test_fee, insurance,
-            ],
+            vec![rent, fares, interview, training, moving, test_fee],
+        ),
+        // Who earns may have the credit that asks for earnings.
+        (
+            "graduated",
+            "employed",
+            "deadline",
+            vec![rent, credit, interview, fares, moving, training, test_fee],
         ),
         (
             "enrolled",
+            "unemployed",
             "deadline",
             vec![rent, fares, interview, moving, test_fee],
         ),
-        // "마감 임박" stays a list of dates.
+        // Nothing is mixed into "마감 임박".
         (
             "graduated",
+            "employed",
             "deadline&closing_within=7",
             vec![rent, interview, moving, test_fee],
         ),
     ] {
         sqlx::query(
-            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, enrollment_status = $3 WHERE user_id = $1",
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, enrollment_status = $3, employment_status = $4 WHERE user_id = $1",
         )
         .bind(user)
         .bind(chrono::Datelike::year(&Utc::now()) - 27)
         .bind(enrollment)
+        .bind(employment)
         .execute(&pool)
         .await
         .unwrap();
@@ -668,7 +701,17 @@ async fn a_programme_for_nearly_everybody_is_mixed_in_near_the_top() {
             .iter()
             .map(|item| item["id"].as_str().unwrap().parse().unwrap())
             .collect();
-        assert_eq!(listed[..want.len()], want, "{enrollment}, {sort}: {body}");
+        assert_eq!(
+            listed[..want.len()],
+            want,
+            "{enrollment}, {employment}, {sort}: {body}"
+        );
+        // Advice, a loan and what everybody is not said to get keep their
+        // ordinary place, and are listed.
+        let mixed = !sort.contains("closing_within");
+        for (name, row) in [("advice", advice), ("loan", loan), ("insurance", insurance)] {
+            assert_eq!(listed[want.len()..].contains(&row), mixed, "{name}, {sort}");
+        }
     }
     sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
         .bind(&tag)
