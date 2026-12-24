@@ -31,6 +31,9 @@ export type ProfileState = "loading" | "found" | "none" | "error";
 /** Shown when an action needs the saved conditions and the read failed. "Try again", never "you have none". */
 export const PROFILE_RETRY_TOAST = "저장한 조건을 불러오지 못했어요. 잠시 후 다시 눌러 주세요.";
 
+/** A place that shows the saved conditions and could not read them; pressing it reads again. */
+export const PROFILE_LOAD_ERROR = "저장된 정보를 불러오지 못했어요. 눌러서 다시 시도해 주세요.";
+
 /** found / none (404 or empty) / error, from the profile read (same query and cache as useBenefitProfile). */
 export function profileStateOf(query: { isSuccess: boolean; isError: boolean; error: unknown; data?: { profile?: unknown } | null }): ProfileState {
   // Loaded conditions stay "found" even if a background refetch then failed (TanStack keeps data, sets isError).

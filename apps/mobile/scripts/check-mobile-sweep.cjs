@@ -45,3 +45,15 @@ test("no sheet is wrapped in its own pressable backdrop (M5)", () => {
     visit(source);
   }
 });
+
+test("a failed profile or settings read is never shown as an answer (M7)", () => {
+  const profile = read("app/(tabs)/profile.tsx");
+  assert.match(profile, /profileState === "error" \? <Pressable [^\n]*profile\.refetch\(\)[^\n]*\{PROFILE_LOAD_ERROR\}/);
+  assert.ok(profile.indexOf('profileState === "error"') < profile.indexOf("추천에 필요한 정보를 더 입력해 주세요"));
+  assert.match(profile, /profileState === "none" \? "\/onboarding\?mode=edit" : "\/profile-edit"/, "only a member without conditions enters them from the start");
+  assert.match(profile, /query\.isError \? <Pressable [\s\S]{0,260}다시 시도<\/Text><\/Pressable> : toggle/);
+  assert.equal((profile.match(/<FigmaToggle /g) ?? []).length, (profile.match(/setting\((item\.label|AI_TRAINING_SETTING), \w+, <FigmaToggle /g) ?? []).length, "every switch goes through it");
+  assert.match(read("components/RecommendationList.tsx"), /user && !profile \? <ConditionsState /);
+  const state = read("components/ConditionsState.tsx");
+  assert.ok(state.indexOf('state === "error"') < state.indexOf("맞춤 혜택을 찾아볼까요?"));
+});
