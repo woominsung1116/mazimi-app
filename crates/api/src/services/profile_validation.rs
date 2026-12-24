@@ -423,6 +423,17 @@ mod tests {
         assert_eq!(profile.employment_status.as_deref(), Some("preparing"));
     }
 
+    /// "해당 없음" is an answer; a blank is none.
+    #[test]
+    fn every_offered_enrollment_answer_is_accepted_as_it_is() {
+        for code in mazimi_core::PROFILE_ENROLLMENT_CODES {
+            let mut profile = input(json!({ "enrollment_status": code }));
+            normalize_profile(&mut profile).unwrap();
+            assert_eq!(profile.enrollment_status.as_deref(), Some(*code));
+        }
+        assert!(mazimi_core::PROFILE_ENROLLMENT_CODES.contains(&"not_student"));
+    }
+
     #[test]
     fn blank_status_answers_stay_unknown() {
         for (enrollment, employment) in [("", ""), ("none", "해당없음"), ("  ", "해당 없음")]

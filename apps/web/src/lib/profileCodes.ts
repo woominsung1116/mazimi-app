@@ -1,7 +1,7 @@
 // Canonical profile codes shared with the server contract.
 // The client SENDS these codes and DISPLAYS the Korean labels.
 
-export const ENROLLMENT_CODES = ["enrolled", "on_leave", "graduated", "research_student"] as const;
+export const ENROLLMENT_CODES = ["enrolled", "on_leave", "graduated", "research_student", "not_student"] as const;
 export type EnrollmentCode = (typeof ENROLLMENT_CODES)[number];
 
 export const EMPLOYMENT_CODES = ["employed", "new_hire", "unemployed", "preparing", "self_employed", "student", "other"] as const;
@@ -14,6 +14,7 @@ export const ENROLLMENT_LABELS: Record<EnrollmentCode, string> = {
   on_leave: "휴학",
   graduated: "졸업",
   research_student: "수료 후 연구생",
+  not_student: "해당 없음",
 };
 
 export const EMPLOYMENT_LABELS: Record<EmploymentCode, string> = {

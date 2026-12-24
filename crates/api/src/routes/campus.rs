@@ -125,7 +125,8 @@ pub async fn programs(
     // the Korean alias. Compare on the canonical code so both vocabularies
     // select the same offers.
     let enrollment =
-        crate::services::profile_validation::enrollment_status(query.enrollment_status.as_deref())?;
+        crate::services::profile_validation::enrollment_status(query.enrollment_status.as_deref())?
+            .map(mazimi_core::enrollment_status_candidates);
     // The school's own offers (mazimi_core::categories::school_offer_sql: the
     // one place a campus offer is listed) and the companies' offers for every
     // university student.
@@ -136,7 +137,7 @@ pub async fn programs(
            {school_offer}
            OR (p.program_type='corporate_benefit' AND p.normalized_payload->>'audience_scope'='{higher_education}'))
            AND ($2::text[] IS NULL OR {search})
-           AND ($3::text IS NULL OR p.normalized_payload->'enrollment_statuses' IS NULL OR p.normalized_payload->'enrollment_statuses'='null'::jsonb OR (p.normalized_payload->'enrollment_statuses') ? $3)",
+           AND ($3::text[] IS NULL OR p.normalized_payload->'enrollment_statuses' IS NULL OR p.normalized_payload->'enrollment_statuses'='null'::jsonb OR (p.normalized_payload->'enrollment_statuses') ?| $3)",
         available = mazimi_core::currently_available_sql("p.", "now()"),
         school_offer = mazimi_core::categories::school_offer_sql("p", "$1"),
         higher_education = mazimi_core::structural::HIGHER_EDUCATION,
@@ -148,7 +149,7 @@ pub async fn programs(
     ))
     .bind(&school_id)
     .bind(&search)
-    .bind(enrollment)
+    .bind(&enrollment)
     .fetch_one(&pool)
     .await
     .map_err(crate::errors::internal_error)?;
@@ -157,7 +158,7 @@ pub async fn programs(
     ))
     .bind(school_id)
     .bind(search)
-    .bind(enrollment)
+    .bind(&enrollment)
     .bind((page - 1) * 100)
     .fetch_all(&pool)
     .await

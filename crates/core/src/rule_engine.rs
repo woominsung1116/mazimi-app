@@ -300,6 +300,7 @@ impl EligibilityProfile for UserProfile {
             ),
             "major_category" => major_category(self.major_group.as_deref()),
             "school_type" => school_types(self.school_type.as_deref()),
+            "enrollment_status" => enrollment_statuses(self.enrollment_status.as_deref()),
             _ => self.eligibility_value(field).map(|value| vec![value]),
         }
     }
@@ -362,6 +363,7 @@ impl EligibilityProfile for ProfileInput {
             ),
             "major_category" => major_category(self.major_group.as_deref()),
             "school_type" => school_types(self.school_type.as_deref()),
+            "enrollment_status" => enrollment_statuses(self.enrollment_status.as_deref()),
             _ => self.eligibility_value(field).map(|value| vec![value]),
         }
     }
@@ -519,6 +521,18 @@ fn major_category(major_group: Option<&str>) -> Option<Vec<Value>> {
     major_group
         .and_then(crate::education::canonical_major_category)
         .map(|category| vec![Value::from(category)])
+}
+
+/// `enrollment_status` candidates ([`crate::enrollment_status_candidates`]);
+/// an unrecognised answer stays as written.
+fn enrollment_statuses(answer: Option<&str>) -> Option<Vec<Value>> {
+    let answer = answer?;
+    let known = crate::enrollment_status_candidates(answer);
+    Some(if known.is_empty() {
+        vec![Value::from(answer)]
+    } else {
+        known.into_iter().map(Value::from).collect()
+    })
 }
 
 /// A derived field's single value, for callers that read one value: none
@@ -1307,9 +1321,11 @@ pub fn evaluate<P: EligibilityProfile + ?Sized>(
                 "enrollment_status" => format!(
                     "{} ({})",
                     crate::ENROLLMENT_REASON_STEM,
+                    // The first candidate is the stored answer itself.
                     detail
                         .actual
                         .as_deref()
+                        .and_then(|actual| actual.split('~').next())
                         .map(crate::enrollment_status_label)
                         .unwrap_or("기타")
                 ),
@@ -1860,6 +1876,38 @@ mod tests {
         let e = evaluate(&profile, &rule, &AgeBasis::today());
         assert_eq!(e.verdict, RuleVerdict::Unknown);
         assert_eq!(e.unknown_rules.len(), 1);
+    }
+
+    /// The same reading as the structural list: not a student, perhaps a
+    /// graduate. What stays open is a check, not a question already answered.
+    #[test]
+    fn a_person_who_is_no_student_may_be_a_graduate() {
+        let profile = make_profile("busan", None, Some("not_student"));
+        let decide = |op: &str, value: Value| {
+            let rule = parse_rule_json(&json!({"all": [
+                {"field": "enrollment_status", "op": op, "value": value}
+            ]}))
+            .unwrap();
+            evaluate(&profile, &rule, &AgeBasis::today())
+        };
+        assert_eq!(decide("eq", json!("enrolled")).verdict, RuleVerdict::Fail);
+        assert_eq!(
+            decide("in", json!(["enrolled", "on_leave", "research_student"])).verdict,
+            RuleVerdict::Fail
+        );
+        for open in [
+            decide("eq", json!("graduated")),
+            decide("in", json!(["enrolled", "graduated"])),
+        ] {
+            assert_eq!(open.verdict, RuleVerdict::Unknown);
+            assert_eq!(fields_to_ask(&open.unknown_rules).count(), 0);
+            let said = open.explain_reasons.join(" ");
+            assert!(!said.contains("재학 여부를 입력하면"), "{said}");
+        }
+        let passed = decide("not_in", json!(["enrolled", "on_leave"]));
+        assert_eq!(passed.verdict, RuleVerdict::Pass);
+        let said = passed.explain_reasons.join(" ");
+        assert!(said.contains("재학 상태 조건 맞음 (해당 없음)"), "{said}");
     }
 
     fn make_profile(region: &str, income: Option<i32>, enrollment: Option<&str>) -> UserProfile {

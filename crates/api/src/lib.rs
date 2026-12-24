@@ -696,6 +696,7 @@ fn build_app_with_options(
     // ── General public routes: relaxed limit (100/min per IP) ──
     let public_routes = Router::new()
         .route("/api/v1/auth/providers", get(routes::auth::providers))
+        .route("/api/v1/profile-options", get(routes::profile::options))
         .route(
             "/api/v1/campus/universities",
             get(routes::campus::universities),

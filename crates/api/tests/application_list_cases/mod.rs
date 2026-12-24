@@ -125,6 +125,26 @@ async fn list_items_carry_the_detail_pages_programme_facts() {
         .unwrap();
     assert_eq!(card["stage_label"], current["label"]);
 
+    // A benefit not open yet: the card has the detail page's opening date.
+    sqlx::query("UPDATE programs SET application_start_at=now() + interval '3 days' WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let body = list(&client, &base, &token).await;
+    let card = item(&body, id).expect("the record is listed");
+    let detail: Value = client
+        .get(format!("{base}/api/v1/programs/{id}"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(card["application_start_at"].is_string(), "{card}");
+    assert_eq!(card["application_start_at"], detail["application_start_at"]);
+    assert_eq!(card["program_status"], "upcoming");
+
     // A record of a withheld source (금융 콘텐츠 운영 E안) shows none of the
     // programme's facts.
     let withheld = insert_program(&pool, "신청 이력 제외 fixture").await;
@@ -137,7 +157,14 @@ async fn list_items_carry_the_detail_pages_programme_facts() {
     let body = list(&client, &base, &token).await;
     let card = item(&body, withheld).unwrap();
     assert_eq!(card["withheld"], true);
-    for key in ["category", "region_label", "deadline", "stage_label"] {
+    for key in [
+        "category",
+        "region_label",
+        "deadline",
+        "application_start_at",
+        "program_status",
+        "stage_label",
+    ] {
         assert_eq!(card[key], Value::Null, "{key}");
     }
     assert_eq!(card["required_documents"], json!([]));

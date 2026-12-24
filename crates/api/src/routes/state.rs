@@ -98,6 +98,10 @@ pub struct ApplicationListItem {
     pub region_label: Option<String>,
     /// `deadline_date` of the detail page.
     pub deadline: Option<chrono::NaiveDate>,
+    /// Start of the intake `deadline` belongs to, and the programme's state on
+    /// the day of the request: a benefit not open yet shows when it opens.
+    pub application_start_at: Option<DateTime<Utc>>,
+    pub program_status: Option<String>,
     /// The current stage of `GET /programs/{id}/progress`; none when every
     /// stage is done.
     pub stage_label: Option<&'static str>,
@@ -517,13 +521,16 @@ pub async fn list_applications(
             Some(_) => documents.remove(&program_id).unwrap_or_default(),
             None => Vec::new(),
         };
-        let (category, region_label, deadline) = match program {
+        let (category, region_label, deadline, application_start_at, program_status) = match program
+        {
             Some(row) => (
                 row.field_category,
                 region_label(&row.program),
                 row.program.deadline_date(),
+                row.program.application_start_at,
+                Some(row.program.program_status),
             ),
-            None => (None, None, None),
+            None => (None, None, None, None, None),
         };
         items.push(ApplicationListItem {
             detail: ApplicationDetail {
@@ -550,6 +557,8 @@ pub async fn list_applications(
             category,
             region_label,
             deadline,
+            application_start_at,
+            program_status,
             stage_label,
             required_documents,
         });

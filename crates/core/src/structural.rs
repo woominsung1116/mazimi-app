@@ -780,12 +780,19 @@ pub fn structural_checks_at(
             .collect();
         match profile.enrollment_status.filter(|s| !s.is_empty()) {
             None => c.missing_field = Some("enrollment_status"),
-            Some(s) => match crate::canonical_enrollment_status(s) {
-                Some(mine) if listed.contains(&mine) => c.status = RuleVerdict::Pass,
-                Some(_) if listed.len() == statuses.len() => c.status = RuleVerdict::Fail,
-                // An unread answer, or a listed status no code covers.
-                _ => {}
-            },
+            Some(s) => {
+                let mine = crate::enrollment_status_candidates(s);
+                let admitted = mine.iter().filter(|code| listed.contains(code)).count();
+                if admitted > 0 {
+                    // Some readings of the answer admitted, some not: open.
+                    if admitted == mine.len() {
+                        c.status = RuleVerdict::Pass;
+                    }
+                } else if !mine.is_empty() && listed.len() == statuses.len() {
+                    c.status = RuleVerdict::Fail;
+                }
+                // Else an unread answer, or a listed status no code covers.
+            }
         }
         checks.push(c);
     }
@@ -1642,5 +1649,40 @@ mod tests {
             RuleVerdict::Unknown
         );
         assert_eq!(decide(json!(["enrolled"]), None), RuleVerdict::Unknown);
+    }
+
+    /// "해당 없음" says the user is not a student now. It contradicts a list
+    /// of student states, and may or may not be a graduate.
+    #[test]
+    fn a_person_who_is_no_student_is_outside_student_lists_only() {
+        let check = |listed: Value| {
+            let mut p = test_program("policy");
+            p.normalized_payload = Some(json!({ "enrollment_statuses": listed }));
+            let profile = StructuralProfile {
+                enrollment_status: Some("not_student"),
+                ..Default::default()
+            };
+            structural_checks(&p, None, &profile)
+                .into_iter()
+                .find(|c| c.kind == CheckKind::Enrollment)
+                .unwrap()
+        };
+        for listed in [
+            json!(["enrolled"]),
+            json!(["재학", "휴학"]),
+            json!(["enrolled", "on_leave", "research_student"]),
+        ] {
+            assert_eq!(check(listed.clone()).status, RuleVerdict::Fail, "{listed}");
+        }
+        for listed in [
+            json!(["graduated"]),
+            json!(["enrolled", "졸업"]),
+            json!(["enrolled", "졸업예정자"]),
+        ] {
+            let found = check(listed.clone());
+            assert_eq!(found.status, RuleVerdict::Unknown, "{listed}");
+            // Answered: the same question again would settle nothing.
+            assert_eq!(found.missing_field, None, "{listed}");
+        }
     }
 }
