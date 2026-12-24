@@ -88,10 +88,20 @@ export default function ProgramDetailPage() {
     if (!url || !["reviewed_notice", "platform_detail"].includes(line.source)) return [];
     return [{ url, label: line.source === "reviewed_notice" ? line.value : line.label }];
   });
+  const documents = program.required_documents ?? [];
+  // No list could be read: the notice's own words.
+  const documentText = documents.length || program.no_documents_required ? [] : displayLines(null, null, program.submission_documents ?? null);
+  const documentNotes = program.required_document_notes ?? [];
   const criteria = program.benefit_conditions_lines ?? [];
   const screening = program.source_type === "scholarship" ? displayLines(null, null, program.screening_method ?? null) : [];
+  const intro = program.application_procedure?.intro;
+  // A scholarship's screening has its own section above.
+  const steps = (program.application_procedure?.steps ?? []).filter(step => !screening.length || step.source !== "screening_method");
+  const StepList = program.application_procedure?.ordered && steps.length > 1 ? "ol" : "ul";
   const deadline = effectiveDeadline(program);
   const deadlineDate = deadline ? formatDeadlineDate(deadline) : null;
+  // Reviewed notices have their own buttons, and a dated period its own card.
+  const methodLines = lines.filter(line => !["reviewed_notice", "platform_detail"].includes(line.source) && !(deadlineDate && line.label === "신청 기간"));
   const resources = program.application_policy?.resources;
 
   return (
@@ -192,6 +202,32 @@ export default function ProgramDetailPage() {
           <ol className="list-decimal space-y-2 pl-5 text-sm text-gray-600">
             {screening.map((item, i) => <li key={i}>{item}</li>)}
           </ol>
+        </section>}
+        {(documents.length > 0 || documentText.length > 0 || documentNotes.length > 0 || program.no_documents_required) && <section className="mb-6 rounded-xl bg-white p-5">
+          <h2 className="mb-2 font-semibold">필요 서류</h2>
+          {program.no_documents_required && <p className="text-sm text-gray-600">공고상 별도 제출 서류 없음</p>}
+          {documents.length > 0 && <ul className="list-disc space-y-2 pl-5 text-sm text-gray-600">
+            {documents.map(doc => <li key={doc.id}>
+              {doc.document_name}{doc.is_required === false && " (해당 시)"}
+              {doc.description && <p className="whitespace-pre-line text-xs text-gray-500">{doc.description}</p>}
+            </li>)}
+          </ul>}
+          {documentText.map((line, i) => <p key={i} className="text-sm text-gray-600">{line}</p>)}
+          {documentNotes.map((note, i) => <p key={i} className="mt-2 text-xs text-gray-500">※ {note}</p>)}
+        </section>}
+        {(methodLines.length > 0 || intro || steps.length > 0) && <section className="mb-6 rounded-xl bg-white p-5">
+          <h2 className="mb-2 font-semibold">신청 방법</h2>
+          <div className="space-y-2 text-sm text-gray-600">
+            {methodLines.map((line, i) => {
+              const url = safeHttpsUrl(line.url);
+              const text = line.value ? `${line.label} : ${line.value}` : line.label;
+              return <p key={i}>{url ? <a href={url} target="_blank" rel="noopener noreferrer" className="font-medium text-teal-700 underline">{text}</a> : text}</p>;
+            })}
+            {intro && <p>{intro}</p>}
+            {steps.length > 0 && <StepList className={`${StepList === "ol" ? "list-decimal" : "list-disc"} space-y-2 pl-5`}>
+              {steps.map((step, i) => <li key={i}>{step.title}{step.detail && <p className="text-xs text-gray-500">{step.detail}</p>}</li>)}
+            </StepList>}
+          </div>
         </section>}
         {/* Deadline: the earliest end date (application, notice or validity) */}
         {deadlineDate && (
