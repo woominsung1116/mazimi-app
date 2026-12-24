@@ -277,9 +277,10 @@ mod tests {
         // A correction set aside is not in force and holds nothing back.
         sqlx::query(
             "INSERT INTO program_ai_field_overrides
-                 (program_id, field, origin, operator_value, source_value, source_now)
+                 (program_id, field, origin, operator_value, source_value, source_now,
+                  source_changed_at)
              SELECT id, 'application_end_at', 'set_aside', to_jsonb(now()),
-                    to_jsonb(application_end_at), to_jsonb(application_end_at)
+                    to_jsonb(application_end_at), to_jsonb(application_end_at), now()
                FROM programs WHERE id = $1",
         )
         .bind(ids[0])

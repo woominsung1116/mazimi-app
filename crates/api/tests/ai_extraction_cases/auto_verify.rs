@@ -488,8 +488,10 @@ async fn a_field_an_operator_emptied_is_not_filled_again() {
         let id = program(&pool).await;
         sqlx::query(
             "INSERT INTO program_ai_field_overrides
-                 (program_id, field, origin, operator_value, source_value, source_now)
-             SELECT $1, field, $2, 'null', source, CASE WHEN $2 = 'set_aside' THEN source END
+                 (program_id, field, origin, operator_value, source_value, source_now,
+                  source_changed_at)
+             SELECT $1, field, $2, 'null', source, CASE WHEN $2 = 'set_aside' THEN source END,
+                    CASE WHEN $2 = 'set_aside' THEN now() END
                FROM (VALUES ('min_age', '19'::jsonb), ('max_age', '34')) AS f(field, source)",
         )
         .bind(id)
