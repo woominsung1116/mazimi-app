@@ -1,0 +1,437 @@
+//! The order, the named place and the rescue of a catalogue search, the
+//! amount sort and the collapsing of copies. Titles, providers and regions
+//! are production rows of 2026-12-24.
+
+use super::*;
+
+struct Catalogue {
+    pool: sqlx::PgPool,
+    base: String,
+    /// `program_type` of this test's rows: every list below asks for it.
+    kind: String,
+}
+
+/// Source, title, provider, regions, districts.
+type Row<'a> = (&'a str, &'a str, &'a str, &'a [&'a str], &'a [&'a str]);
+
+impl Catalogue {
+    async fn new(rows: &[Row<'_>]) -> Self {
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&DATABASE_URL)
+            .await
+            .unwrap();
+        let catalogue = Self {
+            pool,
+            base: start_test_server().await,
+            kind: format!("find_{}", Uuid::new_v4().simple()),
+        };
+        for row in rows {
+            catalogue.add(row).await;
+        }
+        catalogue
+    }
+
+    async fn add(&self, (source, title, provider, regions, districts): &Row<'_>) -> Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO programs (title, source_type, source_id, program_type, program_status,
+                                   is_active, provider_name, regions, region_districts)
+             VALUES ($1, $2, gen_random_uuid()::text, $3, 'active', true, $4, $5, $6) RETURNING id",
+        )
+        .bind(title)
+        .bind(source)
+        .bind(&self.kind)
+        .bind(provider)
+        .bind(regions)
+        .bind(districts)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn set(&self, title: &str, change: &str) {
+        let done = sqlx::query(&format!(
+            "UPDATE programs SET {change} WHERE title = $1 AND program_type = $2"
+        ))
+        .bind(title)
+        .bind(&self.kind)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        assert_eq!(done.rows_affected(), 1, "{title}");
+    }
+
+    async fn page(&self, query: &[(&str, &str)], token: Option<&str>) -> Value {
+        let mut request = Client::new()
+            .get(format!("{}/api/v1/programs", self.base))
+            .query(&[("program_type", self.kind.as_str())])
+            .query(query);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 200, "{query:?}");
+        response.json().await.unwrap()
+    }
+
+    /// Titles as the installed app searches: always with `sort=deadline`.
+    async fn search(&self, q: &str, region: Option<&str>) -> Vec<String> {
+        let mut query = vec![("q", q)];
+        query.extend(region.map(|region| ("region", region)));
+        self.search_with(&query).await
+    }
+
+    async fn search_with(&self, query: &[(&str, &str)]) -> Vec<String> {
+        let mut query = query.to_vec();
+        query.push(("sort", "deadline"));
+        let body = self.page(&query, None).await;
+        let titles = titles(&body);
+        assert_eq!(body["total"], titles.len(), "{query:?}");
+        titles
+    }
+
+    async fn clean(self) {
+        sqlx::query("DELETE FROM programs WHERE program_type = $1")
+            .bind(&self.kind)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        self.pool.close().await;
+    }
+}
+
+fn titles(body: &Value) -> Vec<String> {
+    body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["title"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// S3: the match decides, whatever `sort` the app sends; then open intakes
+/// before the ones that have not begun.
+#[tokio::test]
+async fn a_search_is_ordered_by_how_well_a_row_matches() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let c = Catalogue::new(&[
+        (
+            "manual",
+            "충남도립대 등록금 장학금 지급",
+            "교무학생처",
+            &["chungnam"],
+            &[],
+        ),
+        (
+            "manual",
+            "우수학생 국가장학금 지원",
+            "과학기술정보통신부",
+            &[],
+            &[],
+        ),
+        ("manual", "국가장학금(Ⅰ, Ⅱ유형)", "교육부", &[], &[]),
+        (
+            "manual",
+            "이공계 우수학생 국가장학금 지원",
+            "과학기술정보통신부",
+            &[],
+            &[],
+        ),
+    ])
+    .await;
+    // The one that closes first only mentions the words.
+    c.set(
+        "충남도립대 등록금 장학금 지급",
+        "summary = '국가장학금을 뺀 등록금', deadline_at = now() + interval '1 day'",
+    )
+    .await;
+    c.set("우수학생 국가장학금 지원", "program_status = 'always_open'")
+        .await;
+    let found = c.search("국가장학금", None).await;
+    let spaced = c.search("국가 장학금", None).await;
+    c.clean().await;
+    assert_eq!(found[0], "국가장학금(Ⅰ, Ⅱ유형)");
+    assert_eq!(found[3], "충남도립대 등록금 장학금 지급");
+    assert_eq!(spaced, found);
+}
+
+/// S4: a place in the query is the region asked for, not the profile's; a
+/// word that only looks like a place stays a word.
+#[tokio::test]
+async fn a_place_in_the_query_takes_the_place_of_the_profile_region() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let c = Catalogue::new(&[
+        (
+            "manual",
+            "청년 월세 지원 사업",
+            "부산광역시 인구청년정책",
+            &["busan"],
+            &[],
+        ),
+        (
+            "manual",
+            "2026 청년 월세 지원",
+            "서울특별시 주택실",
+            &["seoul"],
+            &[],
+        ),
+        ("manual", "주거안정 월세대출", "국토교통부", &[], &[]),
+        (
+            "manual",
+            "청년 월세 지원",
+            "경기도 수원시 문화청년",
+            &["gyeonggi"],
+            &["41111", "41113", "41115", "41117"],
+        ),
+        (
+            "manual",
+            "청년월세 지원",
+            "경기도 도시주택실",
+            &["gyeonggi"],
+            &[],
+        ),
+        (
+            "manual",
+            "고령 운전자 면허 반납 지원",
+            "서울특별시",
+            &["seoul"],
+            &[],
+        ),
+        (
+            "manual",
+            "고령 농업인 보행기 지원",
+            "경상북도 고령군",
+            &["gyeongbuk"],
+            &["47830"],
+        ),
+    ])
+    .await;
+    let busan = c.search("부산 월세", Some("seoul")).await;
+    let district = c.search("수원시 월세", Some("seoul")).await;
+    let seoul = c.search("월세", Some("seoul")).await;
+    let place_only = c.search("부산", Some("seoul")).await;
+    let word = c.search("고령 운전자", Some("seoul")).await;
+    let county = c.search("고령군 보행기", Some("seoul")).await;
+    c.clean().await;
+    assert_eq!(busan, ["청년 월세 지원 사업", "주거안정 월세대출"]);
+    // The named city, its province, the country.
+    assert_eq!(
+        district,
+        ["청년 월세 지원", "청년월세 지원", "주거안정 월세대출"]
+    );
+    assert_eq!(
+        seoul.len(),
+        2,
+        "without a place the profile decides: {seoul:?}"
+    );
+    assert_eq!(place_only, ["청년 월세 지원 사업"]);
+    assert_eq!(word, ["고령 운전자 면허 반납 지원"]);
+    assert_eq!(county, ["고령 농업인 보행기 지원"]);
+}
+
+/// A name that is a 광역시 and the member's own city is their city.
+#[tokio::test]
+async fn a_shared_place_name_is_read_from_the_members_own_district() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let c = Catalogue::new(&[
+        (
+            "manual",
+            "청년 월세 한시 특별지원",
+            "전남광주통합특별시",
+            &["gwangju"],
+            &[],
+        ),
+        (
+            "manual",
+            "광주시 청년 월세 지원",
+            "경기도 광주시",
+            &["gyeonggi"],
+            &["41610"],
+        ),
+    ])
+    .await;
+    let query = |district| {
+        [
+            ("q", "광주 월세"),
+            ("region", "gyeonggi"),
+            ("district", district),
+        ]
+    };
+    let own = c.search_with(&query("41610")).await;
+    let other = c.search_with(&query("41110")).await;
+    c.clean().await;
+    // The other one carries the name in its text, so it stays, after.
+    assert_eq!(own, ["광주시 청년 월세 지원", "청년 월세 한시 특별지원"]);
+    assert_eq!(other[0], "청년 월세 한시 특별지원", "{other:?}");
+}
+
+/// S7: the everyday name, the support text and a slip find the programme;
+/// none of them adds a row to a search that finds something itself.
+#[tokio::test]
+async fn a_search_without_a_match_is_rescued_and_never_diluted() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let c = Catalogue::new(&[
+        (
+            "national_welfare",
+            "통합문화이용권",
+            "문화체육관광부",
+            &[],
+            &[],
+        ),
+        (
+            "manual",
+            "공연티켓할인(문화누리카드)",
+            "(재)인천문화재단",
+            &["incheon"],
+            &[],
+        ),
+        (
+            "youth_center",
+            "영도 청년 자격증 응시료 지원",
+            "부산광역시 영도구",
+            &["busan"],
+            &["26200"],
+        ),
+        ("manual", "국가장학금(Ⅰ, Ⅱ유형)", "교육부", &[], &[]),
+        (
+            "manual",
+            "부산 대중교통비 지원",
+            "부산광역시",
+            &["busan"],
+            &[],
+        ),
+    ])
+    .await;
+    let alias = "문화누리카드";
+    let id = format!("test-{}", c.kind);
+    c.set("통합문화이용권", &format!("source_id = '{id}'"))
+        .await;
+    sqlx::query("INSERT INTO program_search_aliases (source_type, source_id, alias, evidence) VALUES ('national_welfare', $1, $2, 'test')")
+        .bind(&id).bind(alias).execute(&c.pool).await.unwrap();
+    c.set(
+        "영도 청년 자격증 응시료 지원",
+        "raw_payload = jsonb_build_object('plcySprtCn', '토익, 토플 등 어학시험 응시료 실비')",
+    )
+    .await;
+    let named = c.search(alias, None).await;
+    let support = c.search("토익 응시료", None).await;
+    let own = c.search("응시료", None).await;
+    let slip = c.search("국가장항금", None).await;
+    let exact = c.search("국가장학금", None).await;
+    let school = c.search("부산대", None).await;
+    let nothing = c.search("스타벅스", None).await;
+    // Another word, and two unknown ones: no slip of one.
+    let other = c.search("비행기", None).await;
+    let two = c.search("국가장항금 스타벅스", None).await;
+    let beside = c.search("국가장항금 교육부", None).await;
+    sqlx::query("DELETE FROM program_search_aliases WHERE source_id = $1")
+        .bind(&id)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    c.clean().await;
+    assert_eq!(named, ["통합문화이용권", "공연티켓할인(문화누리카드)"]);
+    assert_eq!(support, ["영도 청년 자격증 응시료 지원"]);
+    assert_eq!(own, support);
+    assert_eq!(slip, ["국가장학금(Ⅰ, Ⅱ유형)"]);
+    assert_eq!(exact, slip);
+    assert_eq!(school, Vec::<String>::new(), "부산대 is not 부산 대중교통");
+    assert_eq!(nothing, Vec::<String>::new());
+    assert_eq!(other, nothing);
+    assert_eq!(two, nothing);
+    assert_eq!(beside, slip);
+}
+
+/// S5: the amounts read from the text order the list and are not served.
+#[tokio::test]
+async fn the_amount_sort_reads_the_amount_of_the_text() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let c = Catalogue::new(&[
+        ("manual", "청년일자리도약장려금", "고용노동부", &[], &[]),
+        ("manual", "청년 면접수당", "경기도", &[], &[]),
+        ("manual", "청년 월세 지원", "국토교통부", &[], &[]),
+    ])
+    .await;
+    for (title, amount) in [("청년 면접수당", 25_000), ("청년 월세 지원", 200_000)] {
+        sqlx::query(
+            "INSERT INTO program_benefit_signals (program_id, kind, monthly_amount, amount_quote, rules_version, input_hash)
+             SELECT id, 'direct', $2, 'quote', 'test', 'test' FROM programs WHERE title = $1 AND program_type = $3",
+        )
+        .bind(title)
+        .bind(amount)
+        .bind(&c.kind)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    }
+    let body = c.page(&[("sort", "benefit_desc")], None).await;
+    c.clean().await;
+    assert_eq!(
+        titles(&body),
+        ["청년 월세 지원", "청년 면접수당", "청년일자리도약장려금"]
+    );
+    assert_eq!(body["items"][0]["benefit_amount_monthly"], Value::Null);
+}
+
+/// S9: two sources' rows of one programme are one row of the list, on every
+/// page and in the total: the open one, the member's own if they saved one.
+#[tokio::test]
+async fn copies_of_one_programme_are_one_row_before_paging() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let c = Catalogue::new(&[
+        ("manual", "청년내일저축계좌", "보건복지부", &[], &[]),
+        (
+            "manual",
+            "국민취업지원제도",
+            "제주특별자치도",
+            &["jeju"],
+            &[],
+        ),
+    ])
+    .await;
+    let row = |source| (source, "국민취업지원제도", "고용노동부", &[][..], &[][..]);
+    let first = c.add(&row("gov_benefits")).await;
+    let second = c.add(&row("youth_center")).await;
+    let mut connection = c.pool.acquire().await.unwrap();
+    mazimi_core::copies::refresh(&mut connection).await.unwrap();
+    drop(connection);
+    let (user, token, _) = create_test_user(&c.base).await;
+    let mut pages = Vec::new();
+    for page in ["1", "2", "3"] {
+        let body = c
+            .page(&[("per_page", "1"), ("page", page)], Some(&token))
+            .await;
+        assert_eq!(body["total"], 3);
+        assert_eq!(body["has_next"], page != "3");
+        pages.extend(ids(&body));
+    }
+    let listed = pages.iter().find(|id| [first, second].contains(id));
+    let hidden = if listed == Some(&first) {
+        second
+    } else {
+        first
+    };
+    let both = pages.contains(&first) && pages.contains(&second);
+    sqlx::query("INSERT INTO user_bookmarks(user_id, program_id) VALUES($1, $2)")
+        .bind(user)
+        .bind(hidden)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let own = ids(&c.page(&[("q", "국민취업지원제도")], Some(&token)).await);
+    let guest = ids(&c.page(&[("q", "국민취업지원제도")], None).await);
+    c.clean().await;
+    assert!(listed.is_some() && !both, "{pages:?}");
+    assert_eq!(own.len(), 2);
+    assert!(own.contains(&hidden), "the saved copy is the one listed");
+    assert!(!guest.contains(&hidden));
+}
+
+fn ids(body: &Value) -> Vec<Uuid> {
+    body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+        .collect()
+}

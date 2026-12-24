@@ -37,6 +37,8 @@ try {
   const busanRequested = deferred(), busanResponse = deferred(), busanCompleted = deferred();
   const adminRequested = deferred(), adminResponse = deferred(), adminCompleted = deferred();
   let failProgramList = false, failAdmin = true;
+  // The search "paging" has 45 rows; its second page fails once.
+  const pagesAsked = [];
   // POST /recommend/preview is a read. The held 수영구 request fails once released.
   const previewBodies = [], suyeongRequested = deferred(), suyeongResponse = deferred();
   async function previewRoute(route, headers) {
@@ -56,6 +58,14 @@ try {
     if (url.pathname.endsWith("/alerts")) return reply({ total: 0, items: [] });
     // Onboarding prefills a signed-in member's saved nickname.
     if (url.pathname.endsWith("/profile")) return reply({ user_id: "fixture-user", profile: { user_id: "fixture-user", nickname: "저장된닉네임" } });
+    if (url.pathname.endsWith("/programs") && url.searchParams.get("q") === "paging") {
+      const number = Number(url.searchParams.get("page")); pagesAsked.push(number);
+      if (number === 2 && pagesAsked.filter(asked => asked === 2).length === 1) return reply({ error: "Temporary fixture outage" }, 503);
+      // Row 20 moved to the second page between the two requests.
+      const first = number === 1 ? 1 : (number - 1) * 20, last = Math.min(number * 20, 45);
+      const items = Array.from({ length: last - first + 1 }, (_, i) => ({ id: `row-${first + i}`, title: `쪽 fixture ${first + i}.`, program_type: "scholarship", regions: [], provider_name: "가짜 제공처", deadline_at: null }));
+      return reply({ total: 45, has_next: number < 3, items });
+    }
     if (url.pathname.endsWith("/programs")) {
       const region = url.searchParams.get("region");
       const name = region === "busan" ? "부산 응답 fixture" : region === "daegu" ? "대구 응답 fixture" : "전체 응답 fixture";
@@ -91,6 +101,17 @@ try {
   assert.equal(await page.getByText("등록된 프로그램이 없어요", { exact: true }).count(), 0);
   failProgramList = false; await page.getByRole("button", { name: "다시 시도", exact: true }).click(); await page.getByText("전체 응답 fixture", { exact: true }).waitFor();
   results.push("Program API outage renders an error, and retry succeeds without claiming there are no programs.");
+  await page.getByRole("searchbox").fill("paging"); await page.getByRole("button", { name: "검색", exact: true }).click();
+  await page.getByText("쪽 fixture 1.", { exact: true }).waitFor();
+  assert.deepEqual([...new Set(pagesAsked)], [1], "the next page waits for the reader");
+  const rows = page.getByText(/^쪽 fixture/);
+  await rows.last().scrollIntoViewIfNeeded(); await page.getByRole("alert").filter({ hasText: "불러오지 못했어요" }).waitFor();
+  assert.equal(await rows.count(), 20, "a failed next page keeps the shown rows");
+  await page.getByRole("button", { name: "다시 시도", exact: true }).click(); await page.getByText("쪽 fixture 40.", { exact: true }).waitFor();
+  await rows.last().scrollIntoViewIfNeeded(); await page.getByText("쪽 fixture 45.", { exact: true }).waitFor();
+  assert.equal(await rows.count(), 45, "every row once");
+  assert.equal(await page.locator(".animate-spin").count(), 0, "the last page ends the list");
+  results.push("The programme list reads further pages on scroll; a failed page keeps the list and is retried.");
   session = "old-admin"; await page.goto(base + "/admin"); await adminRequested.promise;
   // Another tab signs in as someone else or out; returning focus re-checks.
   const changeSession = async next => { session = next; await page.evaluate(() => window.dispatchEvent(new Event("focus"))); };

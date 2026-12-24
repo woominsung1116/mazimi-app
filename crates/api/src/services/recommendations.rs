@@ -319,7 +319,7 @@ pub(crate) struct Evaluated {
     /// status.
     pub items: Vec<RecommendationItem>,
     /// Rows left out of the served list because another source's copy of the
-    /// same programme ([`super::recommendation_cache::copies`]) ranks higher.
+    /// same programme ([`mazimi_core::copies`]) ranks higher.
     pub copies: HashSet<Uuid>,
     pub filter_summary: FilterSummary,
     /// Each catalogue row's status, aligned with the snapshot's rows:

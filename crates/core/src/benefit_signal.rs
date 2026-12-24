@@ -18,7 +18,7 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 /// Bump on any change to the reading below; every row is then read again.
-pub const RULES_VERSION: &str = "benefit_signal_v2";
+pub const RULES_VERSION: &str = "benefit_signal_v4";
 
 /// The version stored with each row: [`RULES_VERSION`] with a digest of the
 /// code tables and word lists.
@@ -105,6 +105,7 @@ pub const RAW_KEYS: &[&str] = &[
     // 보조금24
     "지원유형",
     "사용자구분",
+    "지원대상",
     "지원내용",
     // 온통청년
     "plcyPvsnMthdCd",
@@ -198,8 +199,14 @@ pub fn read(source_type: &str, summary: Option<&str>, raw: &Value) -> Signal {
         || applicants
             .split("||")
             .any(|who| matches!(who.trim(), "개인" | "가구"));
+    // The notice is for organisations or buildings too: a sum is one
+    // person's only where its clause says so.
+    let shared = applicants
+        .split("||")
+        .any(|who| matches!(who.trim(), "소상공인" | "법인/시설/단체"))
+        || NOT_A_PERSON.is_match(text(raw, "지원대상"));
     // What an insurance pays depends on an accident.
-    let insured = text(raw, "지원유형") == "현금(보험)";
+    let insured = text(raw, "지원유형") == "현금(보험)" || text(raw, "plcyPvsnMthdCd") == "0042008";
     let support = match source_type {
         "gov_benefits" => text(raw, "지원내용"),
         "youth_center" => text(raw, "plcySprtCn"),
@@ -209,7 +216,7 @@ pub fn read(source_type: &str, summary: Option<&str>, raw: &Value) -> Signal {
     };
     let amount =
         if personal && !insured && matches!(kind, Kind::Direct | Kind::Service | Kind::Unknown) {
-            amount(support)
+            amount(support, shared)
         } else {
             None
         };
@@ -462,6 +469,34 @@ pattern!(
     TO_ORGANISATION,
     r"(?:기업|업체|사업장|기관|시설|단체|법인)(?:들)?(?:에게|에\s*(?:월|연|최대|인당|1인당|지원|지급|[0-9]))|채용\s*(?:시|하는|한\s*(?:기업|업체))"
 );
+// An item of the 지원대상 that is itself an organisation or a building
+// ("북한이탈주민 고용사업체", "생산자단체 또는 개인", "법인 및 단체: …"), not one
+// in a sentence ("특수법인 및 법정협회 등이 주관하는 대회") and not a person of one ("중소기업 재직자", "아동복지시설 퇴소 아동").
+pattern!(
+    NOT_A_PERSON,
+    r"(?m)(?:기업|업체|사업장|사업주|법인|단체|건축물|건물)\s*(?:(?:및|또는)\s+[^\s:：]+\s*)?(?:$|[:：])"
+);
+// The sums are a building's: "단독주택(최대 1,200만원)", "1동당 700만원".
+pattern!(
+    OF_A_BUILDING,
+    r"(?:주택|건축물|건물|시설물)\s*\(\s*(?:최대\s*)?[0-9][0-9,.]*\s*[천백십만억]*\s*원\s*[),]|[0-9]\s*동\s*당"
+);
+pattern!(RENT, r"월세[^0-9]{0,8}$");
+// One payment, said right after the sum or right before it. "생애 1회" says
+// how often one may apply, "2회" and "1회차" are instalments.
+pattern!(
+    ONCE_AFTER,
+    r"^[^0-9]{0,12}(?:(?:^|[^0-9애])1회(?:[^0-9차당]|$)|일시금|일시불|일시지급)"
+);
+pattern!(
+    ONCE_BEFORE,
+    r"(?:(?:^|[^0-9애])1회(?:에한해|한)?|일시금|일시불)(?:최대|[:(])*$"
+);
+// "1,080만원 : 30만원 x 36개월": the sum of its months.
+pattern!(
+    MONTHS_OF_SUM,
+    r"^[:(=]*(?:월)?[0-9][0-9,.]*[천백십만]*원?[x×*]([0-9]{1,2})개?월"
+);
 // The period word before the sum, with no other number between them.
 // "월남참전" is no month.
 pattern!(
@@ -550,8 +585,9 @@ const MAX_MONTHLY: f64 = 1_500_000.0;
 const MIN_WON: f64 = 1_000.0;
 
 /// The sum one applicant receives according to the support text: the first
-/// sum stated (tiers and instalments follow it).
-fn amount(support: &str) -> Option<Amount> {
+/// sum stated (tiers and instalments follow it). `shared`: the notice is not
+/// for persons alone.
+fn amount(support: &str, shared: bool) -> Option<Amount> {
     let support = head(support, FIELD_CHARS);
     let clauses = clauses(support);
     clauses.iter().enumerate().find_map(|(at, range)| {
@@ -565,11 +601,14 @@ fn amount(support: &str) -> Option<Amount> {
         if !has(clause, GIVING) && !has(heading, GIVING) && !wrapped {
             return None;
         }
-        if has(clause, NOT_PERSONAL) || TO_ORGANISATION.is_match(clause) || CHARGES.is_match(clause)
+        if has(clause, NOT_PERSONAL)
+            || TO_ORGANISATION.is_match(clause)
+            || OF_A_BUILDING.is_match(clause)
+            || CHARGES.is_match(clause)
         {
             return None;
         }
-        if has(clause, ORGANISATIONS) && !PERSON.is_match(clause) {
+        if (shared || has(clause, ORGANISATIONS)) && !PERSON.is_match(clause) {
             return None;
         }
         let (monthly, sum) = MONEY
@@ -651,7 +690,21 @@ fn received(clause: &str, found: &regex::Captures) -> Option<f64> {
     {
         return None;
     }
-    let (monthly, yearly) = if is("month") || is("monthly") {
+    // "월세 실비 지원(최대 100만원, 1회)" is one payment: the 월 of a rent is
+    // no period then. A sum said to be both monthly and paid once is neither.
+    let once = ONCE_AFTER.is_match(&after) || ONCE_BEFORE.is_match(&before);
+    let monthly = is("month") || is("monthly");
+    let rent = is("monthly") && RENT.is_match(&before);
+    if once && monthly && !rent {
+        return None;
+    }
+    let in_months = MONTHS_OF_SUM
+        .captures(&after)
+        .and_then(|c| c[1].parse::<f64>().ok())
+        .filter(|months| *months > 12.0);
+    let (monthly, yearly) = if let Some(months) = in_months {
+        (won / months, won / months * 12.0)
+    } else if monthly && !once {
         // "월 50만원, 3개월": a quarter of a year of it.
         let months = MONTHS
             .captures_iter(clause)
@@ -941,6 +994,98 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Production rows of 2026-12-24 that led the amount sort.
+    #[test]
+    fn a_sum_that_is_no_persons_or_has_no_clear_period_is_no_amount() {
+        let row = |who: &str, target: &str, support: &str| {
+            read(
+                "gov_benefits",
+                None,
+                &json!({"사용자구분": who, "지원유형": "현금", "지원대상": target, "지원내용": support}),
+            )
+            .amount
+            .map(|amount| amount.monthly)
+        };
+        for (who, target, support) in [
+            (
+                "개인||가구||소상공인||법인/시설/단체",
+                "○ 지진안전 시설물 인증을 받고자 하는 민간건축물(건축물 소유주가 민간)(공공 제외)",
+                "- 내진성능평가: 3,000만원 한도로 국가 60%(최대 1,800만원 지원), 지자체 30~40% 지원",
+            ),
+            (
+                "개인||법인/시설/단체",
+                "자연채 인증 생산자단체 또는 개인",
+                "2. 지원내용 : 홈쇼핑 방송 송출료 지원(15백만원 한도)",
+            ),
+            (
+                "개인",
+                "ㅇ 북한이탈주민\r\nㅇ 북한이탈주민 고용사업체",
+                "법령에 따른 우선구매 지원, 재정지원(3년간, 최대 4천만원), 포상 연계 등",
+            ),
+            (
+                "개인",
+                "주소지가 고양시인 전문예술인 및 전문예술단체",
+                "○ 지역예술인 및 예술활동 활동비 지원 최대 1,500만원",
+            ),
+            (
+                "개인",
+                "",
+                "(지원금액) 단독주택(최대1,200만원), 공동주택(최대 공용1,600만원, 전유500만원) 지원",
+            ),
+            ("가구", "", "(일반가구) 1동당 최대 700만원 지원(소규모 우선지원)"),
+            (
+                "개인",
+                "- 법인 및 단체: 할인 구매 대상 제외",
+                "지류형(1천원권·5천원권·1만원권·5만원권)과 모바일형으로 제공",
+            ),
+            ("개인", "", "월 20만원 지원(일시금)"),
+        ] {
+            assert_eq!(row(who, target, support), None, "{support}");
+        }
+        for (target, support, monthly) in [
+            // Paid once, whatever the word 월세 says.
+            (
+                "전세사기피해자",
+                "○ 동작구 전세피해임차인 월세 실비 지원(최대 100만원 실비지원, 1회)",
+                83_333,
+            ),
+            ("", "실제 납부하는 월세 최대 20만원까지 지원", 200_000),
+            ("", "월 최대 20만원씩 12개월 주거비 지원(생애 1회)", 200_000),
+            ("", "첫째아 1,080만원 : 30만원 x 36개월 지원", 300_000),
+            // A person of an organisation is a person.
+            (
+                "중소기업, 비영리법인, 사회복지법인 등에 근무하는 청년",
+                "근속장려금 120만원 지급",
+                100_000,
+            ),
+            (
+                "아동복지시설 퇴소 아동",
+                "자립정착금 1,500만원 지급",
+                1_250_000,
+            ),
+            // An organisation inside a sentence about a person.
+            (
+                "- 특기장학생 : 공공기관, 특수법인 및 법정협회 등이 주관하는 대회에서 3위 이내에 입상한 자",
+                "- 초·중학생 30만원 / 고등학생 60만원 지급",
+                50_000,
+            ),
+            (
+                "2. 취창업 정착: 산림·임업 분야 기업 및 단체 취·창업자\r\n※ 3개월 이상 유지 중인 자(또는 단체)에 한함",
+                "- (고등학생) 도서문화상품권 30만원 지급",
+                25_000,
+            ),
+            (
+                "전문예술인 및 전문예술단체",
+                "예술인 1인당 120만원 지원",
+                100_000,
+            ),
+        ] {
+            assert_eq!(row("개인", target, support), Some(monthly), "{support}");
+        }
+        let insured = json!({"plcyPvsnMthdCd": "0042008", "plcySprtCn": "질병으로 사망한 경우 1,000만원 지급"});
+        assert_eq!(read("youth_center", None, &insured).amount, None);
     }
 
     #[test]

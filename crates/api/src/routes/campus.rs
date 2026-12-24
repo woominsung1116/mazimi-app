@@ -119,7 +119,8 @@ pub async fn programs(
     // Common offers retain their corporate program ID, source monitor and
     // application history. Never clone them once per university.
     let page = query.page.unwrap_or(1).clamp(1, 10_000);
-    let search = super::programs::search_text(query.q.as_deref());
+    let search = super::programs::search_text(query.q.as_deref())
+        .map(|text| super::programs::search_patterns(&text));
     // Mobile sends "재학"/"휴학"; stored payloads list canonical codes next to
     // the Korean alias. Compare on the canonical code so both vocabularies
     // select the same offers.
@@ -134,7 +135,7 @@ pub async fn programs(
          WHERE {available} AND (
            {school_offer}
            OR (p.program_type='corporate_benefit' AND p.normalized_payload->>'audience_scope'='{higher_education}'))
-           AND ($2::text IS NULL OR {search})
+           AND ($2::text[] IS NULL OR {search})
            AND ($3::text IS NULL OR p.normalized_payload->'enrollment_statuses' IS NULL OR p.normalized_payload->'enrollment_statuses'='null'::jsonb OR (p.normalized_payload->'enrollment_statuses') ? $3)",
         available = mazimi_core::currently_available_sql("p.", "now()"),
         school_offer = mazimi_core::categories::school_offer_sql("p", "$1"),

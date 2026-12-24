@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { api, type ApiProgram, displayTitle, formatBenefit } from "@/lib/api";
 import DeadlineBadge from "@/components/DeadlineBadge";
@@ -14,10 +14,16 @@ export default function ProgramsPage() {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [retry, setRetry] = useState(0);
-  const [result, setResult] = useState<{ key: string; items: ApiProgram[]; error: boolean } | null>(null);
+  const [result, setResult] = useState<{ key: string; items: ApiProgram[]; page: number; hasNext: boolean; error: boolean } | null>(null);
+  // The page the list was scrolled to; of another request, the first one.
+  const [wanted, setWanted] = useState({ key: "", page: 1, attempt: 0 });
+  const end = useRef<HTMLDivElement>(null);
   const requestKey = JSON.stringify([typeFilter, regionFilter, query, retry]);
   const loading = result?.key !== requestKey;
   const programs = loading ? [] : result.items;
+  const { page, attempt } = wanted.key === requestKey ? wanted : { page: 1, attempt: 0 };
+  // The next page is asked for once the shown ones have arrived.
+  const nextPage = !loading && !result.error && result.hasNext && result.page === page ? page + 1 : null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -26,15 +32,43 @@ export default function ProgramsPage() {
         program_type: typeFilter || undefined,
         region: regionFilter || undefined,
         q: query || undefined,
+        page,
       }, controller.signal, session.status === "unauthenticated"))
       .then((data) => {
-        if (!controller.signal.aborted) setResult({ key: requestKey, items: data.items || [], error: false });
+        if (controller.signal.aborted) return;
+        setResult((shown) => {
+          const before = page > 1 && shown?.key === requestKey ? shown.items : [];
+          // A row that moved between two requests is listed once.
+          const seen = new Set(before.map((program) => program.id));
+          const items = [...before, ...(data.items || []).filter((program) => !seen.has(program.id))];
+          return { key: requestKey, items, page, hasNext: data.has_next === true, error: false };
+        });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setResult({ key: requestKey, items: [], error: true });
+        if (controller.signal.aborted) return;
+        setResult((shown) => page > 1 && shown?.key === requestKey
+          ? { ...shown, error: true }
+          : { key: requestKey, items: [], page: 1, hasNext: false, error: true });
       });
     return () => controller.abort();
-  }, [typeFilter, regionFilter, query, requestKey]);
+  }, [typeFilter, regionFilter, query, requestKey, page, attempt]);
+
+  useEffect(() => {
+    if (nextPage === null || !end.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setWanted({ key: requestKey, page: nextPage, attempt: 0 });
+    }, { rootMargin: "600px" });
+    observer.observe(end.current);
+    return () => observer.disconnect();
+  }, [nextPage, requestKey]);
+
+  const spinner = <div className="h-8 w-8 border-2 border-teal-600 border-t-transparent rounded-full animate-spin" />;
+  const failed = (onRetry: () => void) => (
+    <div role="alert" className="rounded-xl bg-white p-8 text-center shadow-sm border border-gray-100">
+      <p className="text-gray-500">프로그램을 불러오지 못했어요.</p>
+      <button type="button" onClick={onRetry} className="mt-4 text-teal-700 font-medium">다시 시도</button>
+    </div>
+  );
 
   return (
     <main className="min-h-screen px-4 py-8">
@@ -114,13 +148,10 @@ export default function ProgramsPage() {
         {/* List */}
         {loading ? (
           <div className="flex justify-center py-16">
-            <div className="h-8 w-8 border-2 border-teal-600 border-t-transparent rounded-full animate-spin" />
+            {spinner}
           </div>
-        ) : result?.error ? (
-          <div role="alert" className="rounded-xl bg-white p-8 text-center shadow-sm border border-gray-100">
-            <p className="text-gray-500">프로그램을 불러오지 못했어요.</p>
-            <button type="button" onClick={() => setRetry(value => value + 1)} className="mt-4 text-teal-700 font-medium">다시 시도</button>
-          </div>
+        ) : result.error && programs.length === 0 ? (
+          failed(() => setRetry(value => value + 1))
         ) : programs.length === 0 ? (
           <div className="rounded-xl bg-white p-8 text-center shadow-sm border border-gray-100">
             <p className="text-gray-500">등록된 프로그램이 없어요</p>
@@ -158,6 +189,12 @@ export default function ProgramsPage() {
                 </p>
               </Link>
             ))}
+            {result.error
+              ? failed(() => {
+                setResult({ ...result, error: false });
+                setWanted({ key: requestKey, page, attempt: attempt + 1 });
+              })
+              : result.hasNext && <div ref={end} className="flex justify-center py-4">{spinner}</div>}
           </div>
         )}
       </div>

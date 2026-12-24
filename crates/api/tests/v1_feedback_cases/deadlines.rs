@@ -18,10 +18,11 @@ async fn closing_within_counts_korean_days_and_the_deadline_sort_puts_rolling_ro
     };
     let insert = |title: String, status: &'static str, end: Option<chrono::DateTime<Utc>>| {
         let pool = pool.clone();
+        let term = term.clone();
         async move {
             let id = Uuid::new_v4();
-            sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,is_active,application_end_at) VALUES($1,'policy','manual',$2,$3,$4,'{}',true,$5)")
-                .bind(id).bind(id.to_string()).bind(title).bind(status).bind(end)
+            sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,is_active,application_end_at,provider_kind) VALUES($1,'policy','manual',$2,$3,$4,'{}',true,$5,$6)")
+                .bind(id).bind(id.to_string()).bind(title).bind(status).bind(end).bind(term)
                 .execute(&pool).await.unwrap();
             id
         }
@@ -37,7 +38,8 @@ async fn closing_within_counts_korean_days_and_the_deadline_sort_puts_rolling_ro
         let base = base.clone();
         let term = term.clone();
         async move {
-            let mut query = vec![("q", term)];
+            // A search would order by its match.
+            let mut query = vec![("provider_kind", term)];
             query.extend(params);
             let response = Client::new()
                 .get(format!("{base}/api/v1/programs"))

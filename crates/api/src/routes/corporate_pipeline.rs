@@ -89,6 +89,7 @@ async fn browse_categories(pool: &PgPool) -> Result<Value, ApiError> {
     };
     let filter = list_filter(
         &query,
+        None,
         mazimi_core::youth_fit::GateProfile::default(),
         false,
     )?;
