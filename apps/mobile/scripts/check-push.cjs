@@ -320,3 +320,7 @@ test('every place that turns an alert on uses the shared check', () => {
   }
   assert.match(read('app/(tabs)/agent.tsx'), /api\.getAgentConversation\(openConversation\)/);
 });
+
+test('내 정보 변경 알림 is not offered: nothing sends it', () => {
+  assert.doesNotMatch(read('app/(tabs)/profile.tsx'), /label: "내 정보 변경 알림"/);
+});
