@@ -624,6 +624,25 @@ async fn main() -> anyhow::Result<()> {
         })?)
         .await?;
 
+    // When each programme takes applications (migration 20261224000001): at
+    // start, spawned so startup never waits on it, then every five minutes
+    // for the rows written since.
+    tokio::spawn({
+        let pool = pool.clone();
+        async move { mazimi_worker::intake::refresh_scheduled(&pool).await }
+    });
+    sched
+        .add(Job::new_async("10 */5 * * * *", {
+            let pool = pool.clone();
+            move |_uuid, _l| {
+                let pool = pool.clone();
+                Box::pin(async move {
+                    mazimi_worker::intake::refresh_scheduled(&pool).await;
+                })
+            }
+        })?)
+        .await?;
+
     // What each programme gives (migration 20261223000001): at start, then
     // hourly after the reach percentiles. Ordering only.
     tokio::spawn({

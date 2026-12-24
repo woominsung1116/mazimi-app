@@ -528,20 +528,18 @@ fn read_rounds(
     (!merged.is_empty()).then_some(merged)
 }
 
-/// Whether `신청기한` says, as the whole text, that nobody can apply now:
-/// "신규신청불가" (only existing recipients), "신청불필요" (nothing to apply
-/// for) or "OOOO년 신규모집 계획 없음". Longer texts that merely contain these
-/// words ("예산 소진 시 신청 불가") are left to the date parser.
+/// Whether `신청기한` says, as the whole text, that nobody can apply:
+/// "신규신청불가" (only existing recipients). Longer texts that merely contain
+/// these words ("예산 소진 시 신청 불가") are left to the date parser.
+/// "신청불필요" is no closure (the benefit comes without applying), and
+/// "OOOO년 신규모집 계획 없음" closes that year only
+/// ([`mazimi_core::stated_window::closed_notice`]).
 pub(crate) fn declares_not_open(text: &str) -> bool {
     let compact: String = text
         .chars()
         .filter(|c| !c.is_whitespace() && !matches!(c, '○' | '-' | '·' | '.'))
         .collect();
-    let compact = compact.trim_start_matches(|c: char| c.is_ascii_digit() || c == '년');
-    matches!(
-        compact,
-        "신규신청불가" | "신청불필요" | "신규모집계획없음" | "신규신청불가능"
-    )
+    matches!(compact.as_str(), "신규신청불가" | "신규신청불가능")
 }
 
 struct Patterns {
@@ -717,15 +715,13 @@ mod tests {
     /// Distinct production 신청기한 values (2026-10-12).
     #[test]
     fn only_whole_not_open_statements_close_a_row() {
-        for text in [
-            "신규신청불가",
-            "신청불필요",
-            "신청 불필요 ",
-            "2026년 신규모집 계획 없음",
-        ] {
+        for text in ["신규신청불가", "신규 신청 불가능 "] {
             assert!(declares_not_open(text), "{text}");
         }
         for text in [
+            // Paid without applying, and closed for one year only.
+            "신청불필요",
+            "2026년 신규모집 계획 없음",
             "예산 소진 시 신청 불가",
             "반기별 1회 지급(신청불필요)",
             "상시신청, 선착순 마감",

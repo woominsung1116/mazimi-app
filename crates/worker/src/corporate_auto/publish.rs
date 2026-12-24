@@ -78,6 +78,8 @@ pub const DETAIL_TABLE_CLASSES: &[(&str, &str)] = &[
     ("benefit_feeds", "visibility"),
     ("benefit_source_domains", "visibility"),
     ("withheld_program_sources", "visibility"),
+    // The view joins it for every programme but a corporate one.
+    ("program_intakes", "visibility"),
     // Existing resolver navigation, never an offer term. Alternate notices
     // are restricted to same-ID government and youth platform details.
     ("program_link_selections", "navigation"),

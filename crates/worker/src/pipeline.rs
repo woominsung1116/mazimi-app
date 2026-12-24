@@ -63,7 +63,7 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // v5 reads explicit dated windows out of the 신청기한 text.
         // v6 maps supportConditions (ages, target groups, applicant types),
         // keeps 시·군·구 districts, narrows the scope-unknown heuristic and
-        // closes "신규신청불가"/"신청불필요".
+        // closes "신규신청불가".
         // v7 compiles supportConditions groups the profile answers (대학생,
         // 구직자, 장애인; 다문화, 1인 가구) into label conditions (named
         // checks that never hide).
@@ -94,7 +94,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // mention of scholarships in the audience is not a scholarship.
         // v12 recognizes an explicit scholarship or tuition award even if
         // the audience field says only who can apply.
-        "gov_benefits" => 12,
+        // v13 no longer closes "신청불필요", nor "OOOO년 신규모집 계획 없음"
+        // beyond its year (mazimi_core::intake).
+        "gov_benefits" => 13,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
         // into the source rule and types a 상품구분 학자금대출 row as a
@@ -1549,7 +1551,9 @@ async fn reconcile_source_lifecycle_tx(
                AND source_id IN (SELECT unnest($2::text[])) \
                AND normalized_payload->>'source_status' IS DISTINCT FROM 'closed' \
                AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL \
-                    OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now()) \
+                    OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now() \
+                    OR intake_is_held(program_type, application_start_at, \
+                        LEAST(benefit_valid_until, deadline_at, application_end_at), raw_payload, now())) \
              RETURNING id, source_id \
          ), audit AS ( \
              INSERT INTO ingestion_items (id, run_id, source_id, program_id, status, created_at) \
@@ -5955,9 +5959,13 @@ async fn sync_side_detail(
         return Ok(());
     };
     sqlx::query(
-        "UPDATE programs SET raw_payload = jsonb_set(raw_payload, '{detail}', $3) \
-         WHERE source_type = $1 AND source_id = $2 AND jsonb_typeof(raw_payload) = 'object' \
-           AND raw_payload->'detail' IS DISTINCT FROM $3",
+        // The detail's text is evidence of the intake: read that again.
+        "WITH changed AS ( \
+             UPDATE programs SET raw_payload = jsonb_set(raw_payload, '{detail}', $3) \
+             WHERE source_type = $1 AND source_id = $2 AND jsonb_typeof(raw_payload) = 'object' \
+               AND raw_payload->'detail' IS DISTINCT FROM $3 RETURNING id) \
+         UPDATE program_intakes i SET rules_version = 'stale' FROM changed c \
+         WHERE i.program_id = c.id",
     )
     .bind(source_name)
     .bind(source_id)
@@ -6887,6 +6895,10 @@ pub struct NormalizedProgram {
     /// follows the source in both directions. `None`: the dates decide.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_status: Option<&'static str>,
+    /// The source's own business period: an application window equal to it is
+    /// no deadline ([`mazimi_core::intake`]).
+    #[serde(skip)]
+    pub business_period: Option<(NaiveDate, NaiveDate)>,
     /// Current 법정동 시군구 codes the residence scope is limited to
     /// (`programs.region_districts`); see [`crate::regions::Scope`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -6942,7 +6954,34 @@ fn program_status_with(
     end: Option<DateTime<Utc>>,
 ) -> &'static str {
     norm.source_status
-        .unwrap_or_else(|| compute_program_status(start, end))
+        .unwrap_or_else(|| compute_program_status(norm.business_period, start, end))
+}
+
+#[cfg(test)]
+mod held_business_period_tests {
+    use super::*;
+
+    /// A re-ingested business year stays open for its source until May; an
+    /// application window of its own closes at its end.
+    #[test]
+    fn a_business_period_is_held_over_the_new_year() {
+        let day = |text: &str| -> NaiveDate { text.parse().unwrap() };
+        let status = |now: &str, start: &str, end: &str| {
+            status_on(
+                now.parse().unwrap(),
+                Some((day("2026-03-01"), day("2026-12-31"))),
+                Some(kst_start_of_day(day(start))),
+                Some(kst_end_of_day(day(end))),
+            )
+        };
+        let after = "2026-12-31T15:10:00Z";
+        assert_eq!(status(after, "2026-01-01", "2026-12-31"), "active");
+        assert_eq!(status(after, "2026-03-01", "2026-12-31"), "active");
+        assert_eq!(status(after, "2026-02-01", "2026-12-31"), "closed");
+        assert_eq!(status(after, "2026-03-01", "2026-12-30"), "closed");
+        let may = "2027-04-30T15:00:00Z";
+        assert_eq!(status(may, "2026-01-01", "2026-12-31"), "closed");
+    }
 }
 
 #[cfg(test)]
@@ -7600,6 +7639,7 @@ fn normalize(
             submission_documents: None,
             screening_method: None,
             source_status: None,
+            business_period: None,
             ..Default::default()
         },
     }
@@ -7719,6 +7759,7 @@ fn normalize_youth_center(
         submission_documents,
         screening_method,
         source_status: youth_center_intake_status(p["aplyPrdSeCd"].as_str()),
+        business_period: mazimi_core::intake::stated_business_period(p),
         region_districts: scope.districts,
         scope_note: scope.note,
         target_groups: conditions.target_groups.clone(),
@@ -7974,7 +8015,7 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
         .as_str()
         .and_then(crate::sources::gov_benefits::parse_stated_rounds);
     let window = current_round_on(rounds.as_deref());
-    // "신규신청불가" / "신청불필요": nobody can apply, whatever the dates say.
+    // "신규신청불가": nobody can apply, whatever the dates say.
     let source_status = p["신청기한"]
         .as_str()
         .is_some_and(crate::sources::gov_benefits::declares_not_open)
@@ -8516,37 +8557,35 @@ fn stored_rounds(
 /// - No dates at all  → "active" (assume always-open)
 /// - Before start     → "upcoming"
 /// - Within window    → "active"
-/// - After end        → "closed"
+/// - After end        → "closed", unless the window is a business period
+///   (`business`, the source's own) still held for its source
+///   ([`mazimi_core::intake::held_until`])
 fn compute_program_status(
+    business: Option<(NaiveDate, NaiveDate)>,
     start: Option<chrono::DateTime<Utc>>,
     end: Option<chrono::DateTime<Utc>>,
 ) -> &'static str {
-    let now = Utc::now();
-    match (start, end) {
-        (None, None) => "active",
-        (Some(s), None) => {
-            if now < s {
-                "upcoming"
-            } else {
-                "active"
-            }
-        }
-        (None, Some(e)) => {
-            if now > e {
-                "closed"
-            } else {
-                "active"
-            }
-        }
-        (Some(s), Some(e)) => {
-            if now < s {
-                "upcoming"
-            } else if now > e {
-                "closed"
-            } else {
-                "active"
-            }
-        }
+    status_on(Utc::now(), business, start, end)
+}
+
+fn status_on(
+    now: DateTime<Utc>,
+    business: Option<(NaiveDate, NaiveDate)>,
+    start: Option<DateTime<Utc>>,
+    end: Option<DateTime<Utc>>,
+) -> &'static str {
+    use mazimi_core::{deadline_date, intake, seoul_date};
+    let held = |end: DateTime<Utc>| {
+        let last = deadline_date(end);
+        start.is_some_and(|start| intake::is_business_period(seoul_date(start), last, business))
+            && now < intake::held_until(last)
+    };
+    if start.is_some_and(|start| now < start) {
+        "upcoming"
+    } else if end.is_some_and(|end| now > end && !held(end)) {
+        "closed"
+    } else {
+        "active"
     }
 }
 
@@ -8944,7 +8983,7 @@ mod reco_ingestion_dry_run {
                 bump(format!("{src}: has an age band"));
             }
             if norm.source_status == Some("closed") && src == "gov_benefits" {
-                let key = "gov_benefits: closed by 신청기한 (신규신청불가/신청불필요)".to_string();
+                let key = "gov_benefits: closed by 신청기한 (신규신청불가)".to_string();
                 bump(key.clone());
                 if cur.is_active {
                     note(key, &mut changes);
@@ -9128,7 +9167,7 @@ mod date_parsing_tests {
         let morning_kst: DateTime<Utc> = "2026-12-31T01:00:00Z".parse().unwrap();
         assert!(morning_kst < kst_end_of_day(date));
         assert_eq!(
-            compute_program_status(None, Some(kst_end_of_day(date))),
+            compute_program_status(None, None, Some(kst_end_of_day(date))),
             "active"
         );
     }

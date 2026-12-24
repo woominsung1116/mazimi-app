@@ -37,6 +37,9 @@ pub async fn run(pool: &PgPool) -> Result<MaintenanceSummary> {
     if advanced > 0 {
         tracing::info!(advanced, "programmes moved to their next application round");
     }
+    // Expiry asks the stored intakes, so read the new and changed rows first.
+    // A failure is no reason to skip expiry: it keeps what is stored.
+    crate::intake::refresh_scheduled(pool).await;
     summary.programs_expired += sqlx::query_scalar::<_, i64>("SELECT expire_all_programs()")
         .fetch_one(pool)
         .await

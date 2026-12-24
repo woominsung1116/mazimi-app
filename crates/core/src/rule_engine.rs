@@ -656,7 +656,8 @@ impl AgeBasis {
         // A notice that states its day (`programs.age_basis`) counts on that
         // day alone; the year is the notice's (its closing day's, else
         // today's).
-        let closing = program.application_end_at.or(program.deadline_at);
+        let dates = program.source_dates();
+        let closing = dates.end.or(dates.deadline);
         let year = || {
             use chrono::Datelike;
             closing.map_or(today, crate::deadline_date).year()
@@ -677,9 +678,9 @@ impl AgeBasis {
             Some(crate::models::NoticeAgeBasis::Window) | None => {}
         }
         let mut basis = Self::on(today);
-        if let Some(end) = program.application_end_at.or(program.deadline_at) {
+        if let Some(end) = closing {
             basis.include(crate::deadline_date(end));
-            if let Some(start) = program.application_start_at {
+            if let Some(start) = dates.start {
                 basis.include(crate::seoul_date(start));
             }
         }

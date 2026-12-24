@@ -20,9 +20,9 @@
 //! it is over the row is unknown until [`held_until`], because the source
 //! rewrites such rows weeks or months into the new year.
 //!
-//! The worker stores [`Evidence::timeline`] in `program_intakes`, and the
-//! views `programs_effective` and `current_programs` pick the entry of
-//! `now()`: an opening or closing takes effect without a refresh.
+//! The worker stores [`Evidence::timeline`] in `program_intakes`, and the view
+//! `current_programs` picks the entry of `now()`: an opening or closing takes
+//! effect without a refresh.
 
 use crate::{
     intake_rounds::{self, Round},
@@ -315,7 +315,11 @@ impl Evidence {
         self.stated_at(today)
     }
 
-    fn round(&self, now: DateTime<Utc>) -> Option<&'static Round> {
+    /// The reviewed round that decides at `now`: none once the source states
+    /// an intake that starts after the round closed. The round was read
+    /// before that intake was known. A programme that ended for good returns
+    /// only by a new review.
+    pub fn round(&self, now: DateTime<Utc>) -> Option<&'static Round> {
         let round = *self.rounds.iter().find(|round| round.decides(now))?;
         let later = !round.ended()
             && last_intake(self.stated, self.start, self.end)
@@ -409,7 +413,7 @@ impl Evidence {
                 {
                     return text(Phase::Open, *open, today);
                 }
-                if self.always && !self.business_end.is_some_and(|end| end < today) {
+                if self.always && self.business_end.is_none_or(|end| end >= today) {
                     return Intake {
                         rolling: true,
                         ..Intake::new(Phase::Open, Basis::ProviderBadge)
@@ -418,6 +422,14 @@ impl Evidence {
                 Intake::UNKNOWN
             }
         }
+    }
+
+    /// The moments other than a midnight at which the intake may change.
+    fn moments(&self) -> impl Iterator<Item = DateTime<Utc>> + '_ {
+        self.start
+            .into_iter()
+            .chain(self.end)
+            .chain(self.rounds.iter().flat_map(|round| round.moments()))
     }
 
     /// The intake now and every change in the next `days`, in order: the
@@ -429,9 +441,7 @@ impl Evidence {
         let mut moments: Vec<DateTime<Utc>> = (0..=days)
             .filter_map(|n| today.checked_add_days(Days::new(n)))
             .map(day_start)
-            .chain(self.start)
-            .chain(self.end)
-            .chain(self.rounds.iter().flat_map(|round| round.moments()))
+            .chain(self.moments())
             .filter(|at| (first..=last).contains(at))
             .collect();
         moments.sort_unstable();
@@ -484,7 +494,18 @@ impl Timeline {
     }
 }
 
-/// `current_programs.intake`: the stored timeline, one array per field.
+/// The dates a row's source gave, whatever its intake makes of them: what a
+/// fingerprint of the notice is taken over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+pub struct SourceDates {
+    pub start: Option<DateTime<Utc>>,
+    pub end: Option<DateTime<Utc>>,
+    pub deadline: Option<DateTime<Utc>>,
+    pub valid_until: Option<DateTime<Utc>>,
+}
+
+/// `current_programs.intake`: the stored timeline, one array per field, and
+/// the dates the view's own replaced.
 #[derive(Debug, Clone, Deserialize)]
 pub struct StoredTimeline {
     from_at: Vec<DateTime<Utc>>,
@@ -492,10 +513,26 @@ pub struct StoredTimeline {
     opens_at: Vec<Option<DateTime<Utc>>>,
     closes_at: Vec<Option<DateTime<Utc>>>,
     bases: Vec<Option<String>>,
-    statuses: Vec<String>,
+    rolling: Vec<bool>,
+    source: SourceDates,
 }
 
 impl StoredTimeline {
+    fn new(timeline: &Timeline, source: SourceDates) -> Self {
+        fn list<T>(timeline: &Timeline, value: impl Fn(&Intake) -> T) -> Vec<T> {
+            timeline.0.iter().map(|(_, intake)| value(intake)).collect()
+        }
+        Self {
+            from_at: timeline.0.iter().map(|(from, _)| *from).collect(),
+            phases: list(timeline, |i| i.phase.as_str().to_owned()),
+            opens_at: list(timeline, |i| i.opens_at),
+            closes_at: list(timeline, |i| i.closes_at),
+            bases: list(timeline, |i| i.basis.map(|b| b.as_str().to_owned())),
+            rolling: list(timeline, |i| i.rolling),
+            source,
+        }
+    }
+
     fn read(&self) -> Option<Timeline> {
         let entries = (0..self.from_at.len()).map(|i| {
             Some((
@@ -505,7 +542,7 @@ impl StoredTimeline {
                     opens_at: *self.opens_at.get(i)?,
                     closes_at: *self.closes_at.get(i)?,
                     basis: self.bases.get(i)?.as_deref().and_then(Basis::parse),
-                    rolling: self.statuses.get(i)? == "always_open",
+                    rolling: *self.rolling.get(i)?,
                 },
             ))
         });
@@ -525,6 +562,14 @@ pub enum Schedule {
 }
 
 impl Schedule {
+    /// The moments at which the answer changes, as far as they are known.
+    pub fn moments(&self) -> Vec<DateTime<Utc>> {
+        match self {
+            Self::Stored(timeline) => timeline.0.iter().map(|(from, _)| *from).collect(),
+            Self::Read(evidence) => evidence.moments().collect(),
+        }
+    }
+
     pub fn of(p: &Program) -> Self {
         p.intake
             .as_ref()
@@ -546,24 +591,58 @@ impl Program {
         Schedule::of(self).at(now)
     }
 
+    /// The dates the source gave ([`SourceDates`]).
+    pub fn source_dates(&self) -> SourceDates {
+        self.intake.as_ref().map_or(
+            SourceDates {
+                start: self.application_start_at,
+                end: self.application_end_at,
+                deadline: self.deadline_at,
+                valid_until: self.benefit_valid_until,
+            },
+            |stored| stored.0.source,
+        )
+    }
+
     /// Put the intake at `now` in the fields clients read, as
-    /// `current_programs` does, on a row read from `programs`.
+    /// `current_programs` does, on a published row read from `programs`.
     pub fn apply_intake(&mut self, now: DateTime<Utc>) {
-        if self.program_type == "corporate_benefit" || !self.is_active {
+        let published = OPEN_PROGRAM_STATUSES.contains(&self.program_status.as_str())
+            || self.program_status == "upcoming";
+        if self.program_type == "corporate_benefit" || !self.is_active || !published {
             return;
         }
-        if !OPEN_PROGRAM_STATUSES.contains(&self.program_status.as_str())
-            && self.program_status != "upcoming"
-        {
-            return;
-        }
-        let intake = self.intake_at(now);
+        let timeline = match Schedule::of(self) {
+            Schedule::Stored(timeline) => timeline,
+            Schedule::Read(evidence) => evidence.timeline(now, 1),
+        };
+        let source = self.source_dates();
+        let intake = timeline.at(now).unwrap_or(Intake::UNKNOWN);
+        self.intake = Some(sqlx::types::Json(StoredTimeline::new(&timeline, source)));
         self.program_status = intake.program_status(&self.program_status).to_owned();
         self.application_start_at = intake.opens_at;
-        self.application_end_at = intake.closes_at;
-        self.deadline_at = None;
-        self.benefit_valid_until = None;
+        if intake.closes_at.is_none() || intake.closes_at != self.effective_deadline() {
+            self.application_end_at = intake.closes_at;
+            self.deadline_at = None;
+            self.benefit_valid_until = None;
+        }
     }
+}
+
+/// The days before a deadline an alert goes out on.
+pub const ALERT_DAYS: [i64; 3] = [7, 3, 1];
+
+/// Whether a deadline alert can still go out for an intake that ends at
+/// `closes_at`: an alert day is ahead, or is today before the last hourly
+/// run (20:00 KST).
+pub fn alert_can_fire(closes_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    closes_at.is_some_and(|end| {
+        let left = crate::days_until(end, now);
+        let last_run = day_start(seoul_date(now)) + Duration::hours(20);
+        ALERT_DAYS
+            .iter()
+            .any(|day| left > *day || (left == *day && now < last_run))
+    })
 }
 
 /// The source's own words for when a row without any stored deadline takes
@@ -944,6 +1023,39 @@ mod tests {
             let now = at(TODAY) + Duration::hours(hour);
             assert_eq!(timeline.at(now), Some(evidence.at(now)), "{now}");
         }
+    }
+
+    /// A row read from `programs` shows what the view shows, twice too, and
+    /// keeps the dates its fingerprints were taken over.
+    #[test]
+    fn an_applied_intake_is_stable() {
+        let raw = row(json!({
+            "application_start_at": "2025-12-31T15:00:00Z", "application_end_at": "2026-12-31T14:59:59Z",
+            "raw_payload": {"aplyYmd": "20260101 ~ 20261231"},
+        }));
+        for now in [BEFORE, AFTER] {
+            let mut p = raw.clone();
+            let expected = raw.intake_at(at(now));
+            for _ in 0..2 {
+                p.apply_intake(at(now));
+                assert_eq!(p.intake_at(at(now)), expected);
+                assert_eq!(
+                    (p.program_status.as_str(), p.effective_deadline()),
+                    ("active", None)
+                );
+                assert_eq!(p.source_dates(), raw.source_dates());
+            }
+        }
+    }
+
+    #[test]
+    fn an_alert_needs_a_day_ahead() {
+        let end = Some(at("2027-01-07T09:00:00Z"));
+        assert!(alert_can_fire(end, at(TODAY)));
+        assert!(alert_can_fire(end, at("2027-01-06T10:59:00Z")));
+        assert!(!alert_can_fire(end, at("2027-01-06T11:00:00Z")));
+        assert!(!alert_can_fire(end, at("2027-01-08T00:00:00Z")));
+        assert!(!alert_can_fire(None, at(TODAY)));
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod eligibility_codes;
 pub mod enrichment;
 pub mod error_safety;
 pub mod form_auto;
+pub mod intake;
 pub mod link_resolver;
 pub mod ollama;
 pub mod operations;
