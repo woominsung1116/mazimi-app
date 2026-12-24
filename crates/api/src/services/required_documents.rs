@@ -46,6 +46,12 @@ impl RequiredDocument {
     pub fn required(&self) -> bool {
         self.is_required != Some(false)
     }
+
+    /// A paper this applicant may have to hand in: every one but those the
+    /// notice marks optional. A conditional paper's name says for whom.
+    pub fn to_prepare(&self) -> bool {
+        self.required() || self.role == Role::Conditional
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -75,6 +81,25 @@ impl RequiredDocuments {
 fn application_code_only(program: &Program, application: &str) -> bool {
     program.application_method.as_deref().map(str::trim) == Some(application)
         && mazimi_core::application_workflow::enumerated_only(application)
+}
+
+/// A line that is no paper to submit, with the lines written under it: they
+/// name the papers when the item is a title the splitter did not read as one,
+/// or say what is needed after all.
+fn with_lines(item: &documents::DocumentItem) -> String {
+    let lines: Vec<&str> = item
+        .description
+        .iter()
+        .flat_map(|d| d.lines())
+        .skip(usize::from(item.group.is_some()))
+        .collect();
+    if lines.is_empty() {
+        item.name.clone()
+    } else if item.group.is_none() && item.role == Role::OfficialCheck {
+        format!("{}: {}", item.name, lines.join(", "))
+    } else {
+        format!("{} ({})", item.name, lines.join(", "))
+    }
 }
 
 /// The documents of one notice, from its documents field and its own
@@ -117,12 +142,15 @@ fn official(program: &Program, application: Option<&str>) -> RequiredDocuments {
             Role::NotNeeded if documents::states_none(Some(&item.name)) => {
                 statements.extend(item.group.map(|g| format!("{g}: {}", item.name)))
             }
-            Role::NotNeeded => statements.push(item.name),
+            Role::NotNeeded => statements.push(with_lines(&item)),
             Role::OfficialCheck if documents::states_none(Some(&item.name)) => {}
-            Role::OfficialCheck => match looked_up.iter_mut().find(|(g, _)| *g == item.group) {
-                Some((_, names)) => names.push(item.name),
-                None => looked_up.push((item.group, vec![item.name])),
-            },
+            Role::OfficialCheck => {
+                let name = with_lines(&item);
+                match looked_up.iter_mut().find(|(g, _)| *g == item.group) {
+                    Some((_, names)) => names.push(name),
+                    None => looked_up.push((item.group, vec![name])),
+                }
+            }
             Role::Applicant | Role::Conditional => {
                 let digest = Sha256::digest(format!("{}\0{index}\0{}", program.id, item.name));
                 let mut bytes = [0u8; 16];
@@ -367,6 +395,55 @@ mod tests {
             ]
         );
         assert!(!d.none_required);
+    }
+
+    #[test]
+    fn a_paper_an_applicant_may_need_stays_to_prepare() {
+        let d = stated(
+            "1. 신청서\n2. 위임장(대리인 신청 시)\n3. [선택] 가점사항 증빙서류(해당 시)",
+            "방문신청",
+            "방문 신청",
+        );
+        let prepare: Vec<&str> = d
+            .items
+            .iter()
+            .filter(|i| i.to_prepare())
+            .map(|i| i.document_name.as_str())
+            .collect();
+        assert_eq!(prepare, ["신청서", "위임장(대리인 신청 시)"]);
+        assert_eq!(names(&d, true), ["신청서"]);
+    }
+
+    /// The papers officials look up keep their names in the note, also when
+    /// they stand under an unread title (2ea4849f, c680d47c, a36ee66a).
+    #[test]
+    fn official_checks_name_their_papers() {
+        for (text, note) in [
+            (
+                "○ 신청인이 제출해야 하는 서류\n  - 신청서 1부\n\n○ 공무원이 확인해야 하는 서류.(필요한 경우, 별도 서류)\n - 소득 증빙자료(건강보험료 납부확인서)\n - 출생증명서(출생신고 전)",
+                "공무원이 확인해야 하는 서류.(필요한 경우, 별도 서류): 소득 증빙자료(건강보험료 납부확인서), 출생증명서(출생신고 전)",
+            ),
+            (
+                "○신청인 제출서류 \n서비스신청서\n개인정보제공동의서 \n\n○공무원 확인가능 서류 \n생계의료 수급자 증명서 \n가족관계증명서",
+                "공무원 확인가능 서류: 생계의료 수급자 증명서, 가족관계증명서",
+            ),
+            (
+                "○ 신청인 제출서류: 진료비영수증, 통장사본\n\n○ 공무원 확인가능 서류(신청인 미제출 서류)\n - 주민등록 등본(행정정보공동이용 동의자)",
+                "공무원 확인가능 서류(신청인 미제출 서류): 주민등록 등본(행정정보공동이용 동의자)",
+            ),
+        ] {
+            assert_eq!(stated(text, "방문신청", "방문 신청").statements, [note]);
+        }
+        // 814e5ccc: what follows "해당없음" is still said.
+        let d = stated(
+            "- 온라인 신청: 신분증\n- 대리 신청: 해당없음\n_현장 확인: 증빙서류를 직접 제출해야 합니다.",
+            "방문신청",
+            "방문 신청",
+        );
+        assert_eq!(
+            d.statements,
+            ["대리 신청: 해당없음 (_현장 확인: 증빙서류를 직접 제출해야 합니다.)"]
+        );
     }
 
     /// One JSON line per row of a catalogue export, for a before/after

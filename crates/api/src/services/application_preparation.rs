@@ -274,8 +274,9 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
     if policy.workflow.no_application_required {
         tasks.push(Task { id:"access_conditions".into(),title:"혜택 이용 조건 확인".into(),detail:"별도 신청이 필요하지 않다는 안내를 확인하고, 실제 이용 대상과 이용 절차를 확인해 주세요.".into(),kind:"information_check" });
     } else {
-        let required: Vec<_> = documents.items.iter().filter(|d| d.required()).collect();
-        for doc in &required {
+        // A conditional paper stays: its name says for whom.
+        let papers: Vec<_> = documents.items.iter().filter(|d| d.to_prepare()).collect();
+        for doc in &papers {
             tasks.push(Task {
                 id: format!("document:{}", doc.document_name),
                 title: doc.document_name.clone(),
@@ -286,7 +287,7 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
                 kind: "document",
             });
         }
-        if required.is_empty() {
+        if papers.is_empty() {
             // The notice states nothing is to be submitted: a check, not an
             // unknown list (no 서류 보관함 link).
             let none = documents.none_required;

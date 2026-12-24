@@ -257,8 +257,10 @@ async fn gov24_documents_list_none_required_and_unknown() {
             .cloned()
     };
     assert!(task(&plan, "document:신분증").is_some(), "{plan}");
+    // Conditional, so not counted as required, and still a task under the
+    // name that says for whom.
     assert!(
-        task(&plan, "document:재학증명서(해당자)").is_none(),
+        task(&plan, "document:재학증명서(해당자)").is_some(),
         "{plan}"
     );
     // The procedure task says what the detail page's 신청 방법 says.

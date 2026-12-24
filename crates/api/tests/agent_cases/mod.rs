@@ -2025,10 +2025,6 @@ async fn a_suspect_goal_gets_no_write_card_even_with_a_read() {
     }
 }
 
-/// Round 12: an answer about the programme on screen carries its write
-/// buttons in the direction the user's own state allows, read from the
-/// database (alert on and saved: "끄기" and "저장 취소"), and an unplanned
-/// goal's fallback carries them too.
 /// "Like this one" searches the field and type of the programme on screen
 /// and does not list that programme; a question there is about it.
 #[tokio::test]
@@ -2064,6 +2060,10 @@ async fn similar_programmes_share_the_field_and_leave_the_screen_out() {
     cleanup(&pool, &[user], &[id, other]).await;
 }
 
+/// Round 12: an answer about the programme on screen carries its write
+/// buttons in the direction the user's own state allows, read from the
+/// database (alert on and saved: "끄기" and "저장 취소"), and an unplanned
+/// goal's fallback carries them too.
 #[tokio::test]
 async fn programme_answers_carry_state_aware_write_buttons() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;

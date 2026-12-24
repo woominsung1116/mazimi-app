@@ -878,7 +878,7 @@ pub async fn match_vault_documents(
     let required: Vec<(String, String)> = documents
         .items
         .iter()
-        .filter(|d| d.required())
+        .filter(|d| d.to_prepare())
         .map(|d| {
             (
                 d.document_name.clone(),

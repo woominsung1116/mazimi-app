@@ -1650,12 +1650,14 @@ fn decide_rest(goal: &str, context: GoalContext, model: bool, extras: Extras) ->
     }
 }
 
-/// The goal asks for benefits from the catalogue: a search verb, or "is
-/// there / show me / what can I get" with a word for a benefit. "알바 하고
-/// 있으면 못 받나?" and "문의 전화번호 알려줘" are neither.
+/// The goal asks for benefits from the catalogue: a search verb, "is there /
+/// show me / what can I get" with a word for a benefit, or whether some other
+/// place gives something too ("면접비 주는 데도 있나?"). "알바 하고 있으면 못
+/// 받나?" and "문의 전화번호 알려줘" are neither.
 fn asks_catalogue(goal: &str, words: &[String]) -> bool {
     has(words, SEARCH_VERBS)
         || has(words, CAN_GET)
+        || has(words, &["데도|곳도 있"])
         || (has(words, SEARCH) && guard::benefit_anchor(goal) && !has(words, DEICTIC))
 }
 
@@ -5924,6 +5926,8 @@ mod tests {
             "창업 지원금 뭐 있어?",
             "서울 청년 월세 지원 찾아줘",
             "이번 주 마감되는 혜택 뭐 있어?",
+            "면접비 주는 데도 있나?",
+            "교통비 대주는 곳도 있어?",
             "저장한 혜택들 마감일 보여줘",
             "이거 저장해줘",
             "안녕",

@@ -131,12 +131,35 @@ fn nothing_needed(line: &str) -> bool {
     rest.is_empty()
 }
 
+/// A phrase that covers every new applicant, whatever its shape: the first
+/// application ("최초 신청 시", also as one of several cases: "최초 신청
+/// 또는 변경 시"), the applicant in person ("본인 신청인 경우"), or a step on
+/// the way ("임산부 등록 시", "심사통과 시").
+fn everyone(phrase: &str) -> bool {
+    const IN_PERSON: &[&str] = &[
+        "본인", "신청", "방문", "청구", "직접", "하는", "인", "이", "의", "경우", "시", "제출",
+        "구비", "필요", "서류",
+    ];
+    let first = phrase.split([',', '/']).any(|case| {
+        let case = compact(case);
+        case.starts_with("최초신청") || case.starts_with("신규신청")
+    });
+    let p = compact(phrase);
+    first
+        || (p.starts_with("본인") && only(&p, IN_PERSON))
+        || p.ends_with("등록시")
+        || p.ends_with("통과시")
+}
+
 /// A phrase that limits who submits ("해당자", "필요 시", "대리인 신청 시",
 /// "…인 경우"). An exemption ("동의 시 생략") limits nobody. Any other "… 시"
 /// may be a step everyone goes through ("비용청구 시"), so it counts only for
 /// `one` paper's own bracket ("출생증명서(출산 후 신청 시)"); "구입연월 표시"
-/// and "용인시" are no condition at all.
+/// and "용인시" are no condition at all, nor is one [`everyone`] meets.
 fn condition(phrase: &str, one: bool) -> bool {
+    if everyone(phrase) {
+        return false;
+    }
     let p = compact(phrase);
     if ["생략", "미제출", "불필요", "없음", "대체", "포함"]
         .iter()
@@ -183,9 +206,10 @@ fn group_role(title: &str) -> Role {
     {
         return Role::OfficialCheck;
     }
-    if ["해당자", "해당시", "필요시", "경우", "대리신청"]
-        .iter()
-        .any(|cue| words.contains(cue))
+    if (!everyone(&outside)
+        && ["해당자", "해당시", "필요시", "경우", "대리신청"]
+            .iter()
+            .any(|cue| words.contains(cue)))
         || inside.iter().any(|part| condition(part, false))
         || condition(&outside, false)
     {
@@ -195,7 +219,8 @@ fn group_role(title: &str) -> Role {
     }
 }
 
-/// The role of one item, from its own words and its group title.
+/// The role of one item, from its own words and its group title. The
+/// notice's own "(필수)" or "(선택)" says more than a condition in the line.
 fn role(name: &str, group: Option<Role>) -> Role {
     if group == Some(Role::OfficialCheck) || group_role(name) == Role::OfficialCheck {
         return Role::OfficialCheck;
@@ -203,14 +228,24 @@ fn role(name: &str, group: Option<Role>) -> Role {
     if nothing_needed(name) {
         return Role::NotNeeded;
     }
+    match required(name) {
+        Some(false) => return Role::Applicant,
+        Some(true) if group != Some(Role::Conditional) => return Role::Applicant,
+        _ => {}
+    }
     let name = name.trim();
     let (outside, inside) = unbracketed(name);
     let label = outside.split_once([':', '：']).map(|(label, _)| label);
     // The condition is the whole trailing bracket of one paper (after a list
-    // it is the last one's), a leading bracket, or the label before a colon.
+    // or an alternative it may be the last one's alone, unless it names the
+    // person: "등록증 및 자격증 사본(해당자)"), a leading bracket, or the
+    // label before a colon.
+    let several = outside.contains("또는") || outside.contains(" 및 ");
     let trailing = name.ends_with(')')
         && !outside.contains(',')
-        && inside.last().is_some_and(|part| condition(part, true));
+        && inside.last().is_some_and(|part| {
+            condition(part, true) && (!several || compact(part).starts_with("해당자"))
+        });
     let leading =
         name.starts_with('(') && inside.first().is_some_and(|part| condition(part, false));
     let labelled = label.is_some_and(|l| compact(l).starts_with("대리신청") || condition(l, false));
@@ -309,13 +344,26 @@ pub fn denies(text: &str) -> bool {
 }
 
 /// The application text itself says that nobody applies ("별도 신청절차
-/// 없음", "신청없이 자동적으로 제공", "개인 신청 불필요").
+/// 없음", "신청없이 자동적으로 제공", "개인 신청 불필요"), and nothing else in
+/// it: no way to apply all the same ("방문 신청 : 주민센터", "동주민센터에
+/// 신청하시면") and no paper that brings the benefit ("계약서 제출시
+/// 자동지급"). A school or an office applying is no way for the applicant.
 pub fn needs_no_application(text: &str) -> bool {
     let t = compact(text);
-    t.match_indices("신청").any(|(at, word)| {
-        let after: String = t[at + word.len()..].chars().take(6).collect();
-        ["없", "불필요", "불요"].iter().any(|no| after.contains(no))
-    })
+    let mut denied = false;
+    for (at, word) in t.match_indices("신청") {
+        let after = &t[at + word.len()..];
+        let near: String = after.chars().take(6).collect();
+        if ["없", "불필요", "불요"].iter().any(|no| near.contains(no)) {
+            denied = true;
+        } else if t[..at].ends_with("방문")
+            || t[..at].ends_with("온라인")
+            || after.starts_with("하시면")
+        {
+            return false;
+        }
+    }
+    denied && !t.contains("제출시")
 }
 
 /// The application text speaks of papers at all. Used only to hold back
@@ -330,12 +378,25 @@ pub fn mentions_documents(text: &str) -> bool {
 /// The documents an application text lists on its one labelled line
 /// ("구비서류 : 신청서, 신분증, 재학증명서(해당자)"), with that line as the
 /// note. `None` unless every part reads as a document: two labels are two
-/// cases, and a sentence is not a list.
+/// cases, and a sentence is not a list. `None` too when the text is in
+/// titled parts ("<구매방법>", "<가맹점 등록>"), as the line speaks for one of
+/// them, or asks for an application form the line leaves out.
 pub fn in_application(text: &str) -> Option<DocumentList> {
     let values = labelled(text);
     let [(value, line)] = values.as_slice() else {
         return None;
     };
+    let titled = |l: &&str| bracketed(l.trim());
+    if text.lines().filter(titled).count() >= 2 {
+        return None;
+    }
+    let names_form = |t: &str| {
+        t.match_indices("신청서")
+            .any(|(at, form)| !t[at + form.len()..].starts_with('류'))
+    };
+    if names_form(text) && !names_form(value) {
+        return None;
+    }
     let mut parts = vec![String::new()];
     let mut depth = 0i32;
     for c in value.chars() {
@@ -473,12 +534,17 @@ fn clean_item(piece: &str) -> String {
     }
 }
 
+/// The whole line in "<…>" or "[…]".
+fn bracketed(line: &str) -> bool {
+    (line.starts_with('<') && line.ends_with('>')) || (line.starts_with('[') && line.ends_with(']'))
+}
+
 /// "<공통제출서류>", "[추가서류]", "제출서류:", "1차 제출서류": a section
 /// title, not a document. A titled entry with a note ("추가서류(필요시)(선택)")
 /// is an item the user prepares.
 fn heading(name: &str) -> bool {
     let n = name.trim();
-    if (n.starts_with('<') && n.ends_with('>')) || (n.starts_with('[') && n.ends_with(']')) {
+    if bracketed(n) {
         return true;
     }
     if n.ends_with(':') {
@@ -529,9 +595,10 @@ fn group_title(name: &str) -> bool {
 
 fn required(name: &str) -> Option<bool> {
     let n = name.trim();
-    if n.ends_with("(필수)") || n.starts_with("(필수)") {
+    let marked = |marks: [&str; 2]| marks.iter().any(|m| n.starts_with(m) || n.ends_with(m));
+    if marked(["(필수)", "[필수]"]) {
         Some(true)
-    } else if n.ends_with("(선택)") || n.starts_with("(선택)") {
+    } else if marked(["(선택)", "[선택]"]) {
         Some(false)
     } else {
         None
@@ -579,14 +646,22 @@ fn choose(marks: &[Mark]) -> Option<Mark> {
 /// pieces with marked lines of another kind under them are at least two, or
 /// all of its pieces, every such piece being a [`group_title`] ("○ 신청인 제출서류\n- 신분증\n-
 /// 신청서\n○ 공무원 확인 서류\n- 주민등록등본"). Pieces of that kind
-/// without lines under them stay items.
+/// without lines under them stay items. A "*" line amid
+/// the papers (their mark stands before it and after it) is a note to the
+/// one it follows, never a title.
 fn group_kind(pieces: &[(&str, Option<Mark>)]) -> Option<Mark> {
     let mut kinds: Vec<Mark> = Vec::new();
-    for (_, m) in pieces {
+    let mut star_is_note = false;
+    for (i, (_, m)) in pieces.iter().enumerate() {
         if let Some(m) = m.filter(|m| *m != Mark::Note && !kinds.contains(m)) {
             kinds.push(m);
+            if m == Mark::Symbol('*') {
+                let next = pieces[i + 1..].iter().find_map(|(_, next)| *next);
+                star_is_note = next.is_some_and(|n| n != m && kinds.contains(&n));
+            }
         }
     }
+    kinds.retain(|m| *m != Mark::Symbol('*') || !star_is_note);
     kinds.into_iter().find(|kind| {
         let parents: Vec<&str> = pieces
             .iter()
@@ -612,18 +687,18 @@ fn group_kind(pieces: &[(&str, Option<Mark>)]) -> Option<Mark> {
 /// The checklist of a documents text, or `None` when it is not a list.
 pub fn split(text: Option<&str>) -> Option<DocumentList> {
     let text = text?.replace("\r\n", "\n").replace('\r', "\n");
-    // (piece, split off inside a line)
-    let raw: Vec<(&str, bool)> = text
-        .lines()
-        .flat_map(|line| {
-            pieces(line)
-                .into_iter()
-                .enumerate()
-                .map(|(i, piece)| (piece, i > 0))
-        })
-        .filter(|(p, _)| !p.trim().is_empty())
-        .collect();
-    let marked_pieces: Vec<(&str, Option<Mark>)> = raw.iter().map(|(p, _)| (*p, mark(p))).collect();
+    // (piece, split off inside a line, first after a blank line)
+    let mut raw: Vec<(&str, bool, bool)> = Vec::new();
+    let mut blank = false;
+    for line in text.lines() {
+        let parts = pieces(line).into_iter().enumerate();
+        for (i, piece) in parts.filter(|(_, p)| !p.trim().is_empty()) {
+            raw.push((piece, i > 0, std::mem::take(&mut blank)));
+        }
+        blank |= line.trim().is_empty();
+    }
+    let marked_pieces: Vec<(&str, Option<Mark>)> =
+        raw.iter().map(|(p, _, _)| (*p, mark(p))).collect();
     let group = group_kind(&marked_pieces);
     // A group title with lines under it is not an item; the item mark is
     // chosen among the other kinds.
@@ -648,12 +723,16 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
     // description, so "공무원 확인 가능 서류(신청인 미제출 서류)" or "양수
     // 검사비 지원 신청 시 제출 서류" stays with the documents it qualifies.
     let mut under: Option<String> = None;
+    // How many items stood before the heading line that set `under`, when it
+    // states a condition: a blank line after an item of its own closes it, so
+    // that "[…인 경우]" does not reach the general papers after it.
+    let mut headed: Option<usize> = None;
     // The item later unmarked lines describe; a group title or a heading
     // line ends it.
     let mut current: Option<usize> = None;
     // An inline ※ note that ends with (필수)/(선택) marks the item it follows.
     let mut marked: Vec<(usize, bool)> = Vec::new();
-    for (index, (piece, inline)) in raw.into_iter().enumerate() {
+    for (index, (piece, inline, after_blank)) in raw.into_iter().enumerate() {
         let cleaned = clean_item(piece);
         if cleaned.is_empty() {
             continue;
@@ -669,6 +748,7 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
         if is_group_title(index) {
             current = None;
             under = Some(cleaned);
+            headed = None;
             continue;
         }
         let starts_item = match primary {
@@ -677,6 +757,10 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             None => true,
         };
         if starts_item {
+            if after_blank && headed.is_some_and(|before| items.len() > before) {
+                under = None;
+                headed = None;
+            }
             let context = if m.is_some() && m == group {
                 // A childless piece of the group kind is not under a group.
                 under = None;
@@ -691,12 +775,11 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             // "<해당 세대 제출>": a heading line describes no item; it
             // qualifies the items after it, as a group title does.
             current = None;
-            under = Some(
-                cleaned
-                    .trim_matches(|c| matches!(c, '<' | '>' | '[' | ']'))
-                    .trim()
-                    .to_owned(),
-            );
+            let title = cleaned
+                .trim_matches(|c| matches!(c, '<' | '>' | '[' | ']'))
+                .trim();
+            headed = (group_role(title) == Role::Conditional).then_some(items.len());
+            under = Some(title.to_owned());
         } else if let Some(description) = current.and_then(|i| items.get_mut(i)) {
             description.1.push(cleaned);
         }
@@ -713,10 +796,7 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
     list.items = items
         .into_iter()
         .enumerate()
-        .filter(|(_, (name, lines, title))| {
-            // A title that holds lines of its own is kept with them.
-            !heading(name) && (lines.len() > usize::from(title.is_some()) || !names_nothing(name))
-        })
+        .filter(|(_, (name, _, _))| !heading(name))
         .map(|(index, (name, description, group))| DocumentItem {
             role: roles[index],
             group,
@@ -739,7 +819,14 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
         }
         fresh
     });
-    (list.items.len() >= 2).then_some(list)
+    // A title without lines of its own is no paper, but it counted as an
+    // entry: "신청인 제출서류" over one line of papers is still a list.
+    let entries = list.items.len();
+    list.items.retain(|item| {
+        let lines = item.description.iter().flat_map(|d| d.lines()).count();
+        lines > usize::from(item.group.is_some()) || !names_nothing(&item.name)
+    });
+    (entries >= 2 && !list.items.is_empty()).then_some(list)
 }
 
 #[cfg(test)]
@@ -1026,6 +1113,120 @@ mod tests {
         assert!(!names_nothing("신청서") && !names_nothing("필요서류 목록표"));
     }
 
+    /// Production rows whose papers every applicant hands in, once read as
+    /// papers of only some applicants (programme id prefixes in comments).
+    #[test]
+    fn a_paper_everyone_submits_is_not_conditional() {
+        for line in [
+            // d56269a9, fd5e130c, 2707d490, f2f1dedd, fb00b009, 80f757de: the first application.
+            "난임시술용 진단서(최초 신청시/단 시술유형이 다를 경우 제출)",
+            "신분증 또는 주민등록등본 1부(주소지 확인,최초 신청 시)",
+            "대상자 본인 명의 입금 통장사본1부(최초 신청 또는 변경 시)",
+            "통신요금명세서(최초신청시)",
+            "육아휴직확인서(최초 신청 시, 휴직대상아동 변경 시)",
+            "사업자 등록증 사본 1부 (최초 신청시, 변동사항 발생시 및 매해 1분기 신청시)",
+            "바우처카드 발급 신청서(신규 신청 대상자의 경우)",
+            // 8dc44c14, d022ec5c: the applicant in person.
+            "본인신분증(본인 신청인 경우)",
+            "본인신분증(본인인 경우)",
+            // 9bfba26b, 2e2342c2: a step on the way.
+            "임신확인서(임산부 등록 시)",
+            "환자 본인 통장 사본 1부(심사통과 시)",
+            // 77d7231c: marked required.
+            "[필수] 신청관련 자격별 기타 증빙서류(창업기업 확인서, 사업자등록증명원, 법인등기사항전부증명서(법인인 경우), 주주명부(법인인 경우))",
+            // d3e5ab1a, ff9aab4b: the bracket is about the last of several papers.
+            "가족수 확인을 위한 서류 : 주민등록등본 또는 가족관계증명서(다문화가정 등 등본으로 가족 확인 수 불가한 경우)",
+            "신청서 및 재학증명서(필요시)",
+        ] {
+            assert_eq!(role(line, None), Role::Applicant, "{line}");
+        }
+        for line in [
+            // Not the applicant in person, or not a first application alone.
+            "대상자와의 관계를 증명할 수 있는 서류 1부.(본인이 신청하지 못하는 경우)",
+            "토지사용승낙서(본인 토지가 아닐 경우)",
+            "난임시술 가능성에 대한 의사 소견서(건강보험 적용 횟수가 초과된 난임부부의 경우 건보초과형 최초 신청 시)",
+            // "해당자" speaks of the person, so of every paper before it.
+            "영업신고증 및 사업자등록증 사본(해당자)",
+            // a904fdbb: each line of an either/or pair names its own case.
+            "(소득이 있는 경우) 국세청 소득금액 증명원 1부 : 신청자 및 배우자",
+            "(소득이 없는 경우) 소득없음 사실증명원 1부 : 신청자 및 배우자",
+        ] {
+            assert_eq!(role(line, None), Role::Conditional, "{line}");
+        }
+        assert_eq!(group_role("본인이 신청하는 경우 구비서류"), Role::Applicant);
+        // [선택] is the notice's own word for optional, [필수] for required;
+        // under a conditional title, required still means "of those".
+        let list = split(Some(
+            "1. [필수] 신청서\n2. [선택] 가점사항 증빙서류(해당 시)\n3. [선택] IR자료",
+        ))
+        .unwrap();
+        assert_eq!(
+            list.items
+                .iter()
+                .map(|i| (i.is_required, i.role))
+                .collect::<Vec<_>>(),
+            [
+                (Some(true), Role::Applicant),
+                (Some(false), Role::Applicant),
+                (Some(false), Role::Applicant)
+            ]
+        );
+        assert_eq!(
+            role("위임장(필수)", Some(Role::Conditional)),
+            Role::Conditional
+        );
+    }
+
+    /// 354abe70 귀농·귀향인 영농 지원: the title is dropped, its papers stay.
+    #[test]
+    fn one_line_of_papers_under_a_title_is_a_list() {
+        assert_eq!(
+            names("○ 신청인 제출서류\n○ 귀농귀촌신고서, 사업신청서, 견적서"),
+            ["귀농귀촌신고서, 사업신청서, 견적서"]
+        );
+        assert!(split(Some("○ 온라인 신청\n○ 방문신청")).is_none());
+    }
+
+    #[test]
+    fn a_note_or_a_finished_heading_titles_no_later_paper() {
+        // 141e2dce 발달장애인 긴급돌봄: the "*" line is a note to ③.
+        let list = split(Some("① 이용신청서 1부\n② 개인정보 제공동의서 1부\n③ 주민등록표등본 1부\n* 2촌 밖의 보호자의 경우 실질적 주 돌봄자임을 확인할 수 있는 증빙서류\n④ 장애인복지카드 사본\n⑤ 긴급돌봄 상황 증빙서류")).unwrap();
+        assert_eq!(list.items.len(), 5);
+        assert!(list
+            .items
+            .iter()
+            .all(|i| i.role == Role::Applicant && i.group.is_none()));
+        assert_eq!(
+            list.items[2].description.as_deref(),
+            Some("2촌 밖의 보호자의 경우 실질적 주 돌봄자임을 확인할 수 있는 증빙서류")
+        );
+        // f2f1dedd: a "*" line that opens the text is its title.
+        let list = split(Some("* 구비서류\n- 신청서\n- 육아휴직확인서")).unwrap();
+        assert_eq!(list.items[0].group.as_deref(), Some("구비서류"));
+        // eec46f55 아토피 의료비: so does one that opens the papers of a part.
+        let list = split(Some("- 보습제: 연 1회\n  * 신청시 구비서류\n  1. 진단서 1부\n  2. 등본 1부\n- 의료비: 연 15만원\n  * 신청시 구비서류\n  1. 영수증 1부\n  2. 통장사본 1부")).unwrap();
+        assert!(list
+            .items
+            .iter()
+            .all(|i| i.group.as_deref() == Some("신청시 구비서류")));
+        // 05120550 금정구 구민안전보험: a blank line closes "[…인 경우]".
+        let list = split(Some("○신청인 제출서류(직접제출)\n- 공제금 청구서\n- 신분증 사본\n[사고자가 미성년자인 경우]\n- 미성년자 본인의 기본증명서\n\n- 기타 증빙자료(각 담보별 요청 서류에 따름)")).unwrap();
+        let roles: Vec<Role> = list.items.iter().map(|i| i.role).collect();
+        assert_eq!(
+            roles,
+            [
+                Role::Applicant,
+                Role::Applicant,
+                Role::Conditional,
+                Role::Applicant
+            ]
+        );
+        assert_eq!(list.items[3].group, None);
+        // 4ee41c57: any other heading keeps its papers across blank lines.
+        let list = split(Some("[의료비 신청]\n- 검사비\n\n- 치과 치료비")).unwrap();
+        assert_eq!(list.items[1].group.as_deref(), Some("의료비 신청"));
+    }
+
     #[test]
     fn an_application_text_lists_or_denies_documents() {
         let listed = |text: &str| {
@@ -1065,6 +1266,12 @@ mod tests {
             "- 구비서류 : 계룡시 인구증가 시책 지원",
             "서류 제출(방문, 메일, 우편)",
             "구비서류: 신청서\n제출서류: 신분증",
+            // 62bd98e7 목포사랑상품권: the shop's papers, not the buyer's.
+            "<구매방법>\n- 본인신분증 지참\n\n<가맹점 등록>\n신청방법 : 동 행정복지센터 방문\n구비서류 : 신청서, 신분증, 사업자등록증",
+            // 574e2e86 과수계약재배, fb41cfbc 가족사진: the text asks for an
+            // application form the line leaves out.
+            " - 증빙서류*를 첨부하여 출하비 지원신청서(별지 제1호 서식) 제출\n * 증빙서류 : 인증서, 계약서",
+            " - 신청방법: 부 또는 모(보호자)가 직접 신청서 접수\n - 구비서류: 신분증",
         ] {
             assert_eq!(listed(unread), None, "{unread}");
             assert!(!denies(unread), "{unread}");
@@ -1078,6 +1285,14 @@ mod tests {
             "○ 개인 신청불필요 - 개별 학교에서 담당교사가 일괄 신청",
         ] {
             assert!(needs_no_application(none), "{none}");
+        }
+        for applied in [
+            // a3977207 기초생활보장수급자 이사비용, edba8b55 냉난방비, e3c3fa46 무상교복.
+            "○ 개인 신청절차 없음\r\n - 전입신고후 계약서 제출시 자동지급",
+            "해당 서비스는 신청없이 자격대상자에게 자동적으로 제공되나, 관할 동주민센터에 신청하시면 지원이 가능합니다.",
+            "○ 방문 신청\n - 주민센터 : 거주지 읍면사무소 신청\n\n○ 개인 신청절차 없음\n - 관내 학교에서 대상자 취합 후 일괄 신청",
+        ] {
+            assert!(!needs_no_application(applied), "{applied}");
         }
         assert!(!needs_no_application("○ 온라인 신청 : 전북시민대학"));
         assert!(!mentions_documents(
