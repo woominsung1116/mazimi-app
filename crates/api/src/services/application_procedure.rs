@@ -164,6 +164,28 @@ fn online_sites(
     sites
 }
 
+/// 보조금24's 전화문의 ("부서/번호||부서/번호") as text: a comma between
+/// contacts, without the form's empty numbers ("-", "0", "()") and a part
+/// written twice.
+fn contacts(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for entry in text.split("||") {
+        let mut parts: Vec<&str> = Vec::new();
+        for part in entry.split('/').map(str::trim) {
+            let filled = part.chars().any(char::is_alphabetic)
+                || part.chars().filter(char::is_ascii_digit).count() >= 3;
+            if filled && !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
+        let entry = parts.join(" ");
+        if !entry.is_empty() && !out.contains(&entry) {
+            out.push(entry);
+        }
+    }
+    out.join(", ")
+}
+
 /// Letters and digits only, an address without its scheme and "www.": how
 /// two statements of one thing are compared.
 fn bare(text: &str) -> String {
@@ -252,7 +274,8 @@ pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProce
         }
     }
     let contact = raw(program, &["전화문의"])
-        .map(|t| (t.replace('/', " "), "전화문의"))
+        .map(|t| (contacts(t), "전화문의"))
+        .filter(|(text, _)| !text.is_empty())
         .or_else(|| raw(program, &["rprsCtadr"]).map(|t| (t.to_owned(), "rprsCtadr")));
     if let Some((value, source)) = contact {
         lines.push(Line {
@@ -626,6 +649,25 @@ pub(crate) mod tests {
             p.application_end_at = Some(end.parse().unwrap());
             let d = derived(&p);
             assert_eq!(line(&d, "신청 기간").unwrap().value.as_deref(), Some(shown));
+        }
+    }
+
+    #[test]
+    fn contacts_read_as_text_without_the_forms_empty_parts() {
+        for (field, shown) in [
+            (
+                "국가보훈부 보훈상담센터/1577-0606||주소지 관할 보훈지(방)청/1577-0606",
+                "국가보훈부 보훈상담센터 1577-0606, 주소지 관할 보훈지(방)청 1577-0606",
+            ),
+            (
+                "여성긴급전화/1366||지자체 담당부서/120",
+                "여성긴급전화 1366, 지자체 담당부서 120",
+            ),
+            ("해당지역 시군구청/-", "해당지역 시군구청"),
+            ("해당지역 보건소/해당지역 보건소", "해당지역 보건소"),
+            ("-/0", ""),
+        ] {
+            assert_eq!(contacts(field), shown);
         }
     }
 
