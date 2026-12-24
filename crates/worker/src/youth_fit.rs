@@ -603,7 +603,7 @@ mod tests {
         let id = insert_program(
             &pool,
             "문화 체험 지원",
-            json!({"사용자구분": "개인", "supportConditions": {"JA0110": 6, "JA0111": 12}}),
+            json!({"사용자구분": "개인", "supportConditions": {"JA0110": 65}}),
         )
         .await;
         refresh(&pool).await.unwrap();
@@ -611,19 +611,17 @@ mod tests {
         sqlx::query(
             "INSERT INTO program_ai_field_overrides
                  (program_id, field, origin, operator_value, source_value)
-             VALUES ($1, 'min_age', 'operator', '19', '6'), ($1, 'max_age', 'operator', '34', '12')",
+             VALUES ($1, 'min_age', 'operator', '19', '65')",
         )
         .bind(id)
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query(
-            "UPDATE programs SET min_age = 19, max_age = 34, updated_at = now() WHERE id = $1",
-        )
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query("UPDATE programs SET min_age = 19, updated_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
         refresh(&pool).await.unwrap();
         let after = stored(&pool, id).await.unwrap();
         sqlx::query("DELETE FROM programs WHERE id = $1")
@@ -631,8 +629,8 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(before.0, "child_only", "{before:?}");
-        assert_ne!(after.0, "child_only", "{after:?}");
+        assert_eq!((before.0.as_str(), before.1.as_str()), ("off_target", "S3"));
+        assert_ne!(after.0, "off_target", "{after:?}");
     }
 
     /// Classifies new rows, skips unchanged ones, recomputes on a content or

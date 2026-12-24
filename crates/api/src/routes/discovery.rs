@@ -1226,7 +1226,7 @@ pub async fn review_candidate(
     sqlx::query(
         "WITH ended AS (
              DELETE FROM program_ai_field_overrides o USING programs p
-              WHERE p.id = o.program_id AND o.origin = 'operator'
+              WHERE p.id = o.program_id AND o.origin <> 'ai'
                 AND p.source_type = 'corporate_official' AND p.source_id = $1
              RETURNING o.program_id, o.field, o.operator_value)
          INSERT INTO program_admin_changes (program_id, admin_id, action, field, old_value)

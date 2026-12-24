@@ -167,6 +167,12 @@ fn canonicalize_regions(values: Option<Vec<String>>) -> Result<Option<Vec<String
         return Err(invalid("regions", "지역은 17개까지 고를 수 있어요."));
     }
 
+    // The stored word for "not known". Without any region a benefit is shown
+    // everywhere.
+    if values.len() == 1 && values[0].trim() == "unknown" {
+        return Ok(Some(values));
+    }
+
     let mut seen = HashSet::new();
     let mut regions = Vec::with_capacity(values.len());
     for value in values {
@@ -221,7 +227,8 @@ fn validate_field(field: &str, value: Value) -> Result<Value, ApiError> {
             validate_nonnegative_amount(amount, field)?;
             Ok(json!(amount))
         }
-        "regions" => canonicalize_regions(read(field, value)?).map(|regions| json!(regions)),
+        "regions" => canonicalize_regions(read(field, value)?)
+            .map(|regions| json!(regions.unwrap_or_else(|| vec!["unknown".to_owned()]))),
         "is_active" => Err(bad_request(
             "공개 여부는 활성화·비활성화 단추로 바꿔요. 화면을 새로 고쳐 주세요.",
         )),
@@ -538,16 +545,21 @@ async fn admin_detail(pool: &PgPool, id: Uuid) -> Result<Value, ApiError> {
     ) = sqlx::query_as(
         "SELECT p.retired_at, p.retirement_reason,
                 (SELECT COALESCE(jsonb_agg(jsonb_build_object(
-                     'field', o.field, 'value', o.operator_value, 'source_value', o.source_value,
+                     'field', o.field, 'set_aside', o.origin = 'set_aside', 'value', o.operator_value, 'source_value', o.source_value,
                      'source_now', o.source_now, 'source_changed_at', o.source_changed_at,
-                     'corrected_by', u.email, 'corrected_at', o.approved_at, 'note', o.note)
+                     'corrected_by', COALESCE(u.email, a.login_id, '운영자'), 'corrected_at', o.approved_at, 'note', o.note)
                      ORDER BY o.field), '[]'::jsonb)
                    FROM program_ai_field_overrides o LEFT JOIN users u ON u.id = o.approved_by
-                  WHERE o.program_id = p.id AND o.origin = 'operator'),
+                        LEFT JOIN admin_passwords a ON a.user_id = o.approved_by
+                  WHERE o.program_id = p.id AND o.origin <> 'ai'),
                 (SELECT COALESCE(jsonb_agg(to_jsonb(c) ORDER BY c.id DESC), '[]'::jsonb)
-                   FROM (SELECT l.id, l.changed_at, u.email AS changed_by, l.action, l.field,
-                                l.old_value, l.new_value, l.note
+                   FROM (SELECT l.id, l.changed_at,
+                                CASE WHEN l.action NOT IN
+                                    ('source_changed', 'source_agreed', 'ended', 'set_aside')
+                                THEN COALESCE(u.email, a.login_id, '운영자') END AS changed_by,
+                                l.action, l.field, l.old_value, l.new_value, l.note
                            FROM program_admin_changes l LEFT JOIN users u ON u.id = l.admin_id
+                                LEFT JOIN admin_passwords a ON a.user_id = l.admin_id
                           WHERE l.program_id = p.id ORDER BY l.id DESC LIMIT 50) c)
          FROM programs p WHERE p.id = $1",
     )
@@ -797,13 +809,13 @@ async fn write_fields(
     Ok(())
 }
 
-/// Closes the review of a row none of whose corrected fields waits any more.
+/// Closes the reviews of a corrected row that have no cause any more.
 async fn settle_review(connection: &mut PgConnection, id: Uuid) -> Result<(), sqlx::Error> {
     sqlx::query(
         "UPDATE program_data_quality_issues SET status = 'resolved', resolved_at = now()
-         WHERE program_id = $1 AND issue_code = 'corrected_field_changed' AND status <> 'resolved'
-           AND NOT EXISTS (SELECT 1 FROM program_ai_field_overrides o
-                            WHERE o.program_id = $1 AND o.source_now IS NOT NULL)",
+         WHERE program_id = $1 AND status <> 'resolved'
+           AND issue_code IN ('corrected_field_changed', 'corrected_window_ended', 'corrected_row_merged')
+           AND NOT correction_needs_review(program_id, issue_code)",
     )
     .bind(id)
     .execute(connection)
@@ -839,8 +851,8 @@ const REREAD: &[&str] = &[
 ///
 /// Each changed field of a collected programme becomes an operator
 /// correction, which every later write of the row keeps
-/// (`programs_keep_operator_corrections`). A value the source gives itself
-/// ends the correction.
+/// (`programs_keep_operator_corrections`), also when the source's own record
+/// holds that value: a later step had replaced it.
 pub async fn update_program(
     admin: AdminUser,
     State(pool): State<PgPool>,
@@ -893,6 +905,9 @@ pub async fn update_program(
             merged.application_start_at.as_ref(),
             merged.application_end_at.as_ref(),
         )?;
+    }
+    if changed(&["title"]) {
+        refuse_redeem_brand_title(&mut tx, id, &merged.title).await?;
     }
     if existing.is_active && changed(&["program_type"]) {
         if let Some(refusal) = publication_refusal(&mut tx, id, &merged.program_type)
@@ -949,9 +964,30 @@ pub async fn update_program(
     admin_detail(&pool, id).await.map(Json)
 }
 
+/// An issuer's offer is not titled by the brand it is redeemed at
+/// (`check_issuer_redeem`, which would refuse the commit).
+async fn refuse_redeem_brand_title(
+    connection: &mut PgConnection,
+    id: Uuid,
+    title: &str,
+) -> Result<(), ApiError> {
+    let refused: bool = sqlx::query_scalar("SELECT title_names_redeem_brand($1, $2)")
+        .bind(id)
+        .bind(title)
+        .fetch_one(connection)
+        .await
+        .map_err(crate::errors::internal_error)?;
+    if refused {
+        return Err(invalid(
+            "title",
+            "혜택을 쓰는 곳의 이름으로 시작할 수 없어요. 혜택을 주는 곳부터 써 주세요.",
+        ));
+    }
+    Ok(())
+}
+
 /// Stores `value` as the operator's correction of `field`, over an approved
-/// AI value too, or ends the correction when the source says the same.
-/// `said` is what the source says when no earlier correction records it.
+/// AI value too. `said` is what the source says when no earlier correction records it.
 async fn correct_field(
     connection: &mut PgConnection,
     id: Uuid,
@@ -962,7 +998,7 @@ async fn correct_field(
 ) -> Result<(), ApiError> {
     let recorded: Option<Value> = sqlx::query_scalar(
         "SELECT COALESCE(source_now, source_value) FROM program_ai_field_overrides
-         WHERE program_id = $1 AND field = $2 AND origin = 'operator'",
+         WHERE program_id = $1 AND field = $2 AND origin <> 'ai'",
     )
     .bind(id)
     .bind(field)
@@ -970,24 +1006,6 @@ async fn correct_field(
     .await
     .map_err(crate::errors::internal_error)?;
     let said = recorded.as_ref().unwrap_or(said);
-    // In the stored form: the source's record may spell a day differently.
-    let agrees: bool =
-        sqlx::query_scalar("SELECT program_field_value($1, $2) = program_field_value($1, $3)")
-            .bind(field)
-            .bind(value)
-            .bind(said)
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(crate::errors::internal_error)?;
-    if agrees {
-        sqlx::query("DELETE FROM program_ai_field_overrides WHERE program_id = $1 AND field = $2")
-            .bind(id)
-            .bind(field)
-            .execute(connection)
-            .await
-            .map_err(crate::errors::internal_error)?;
-        return Ok(());
-    }
     // int_value and timestamp_value repeat the value for the previous
     // release, which clears a row whose value differs from the programme's.
     sqlx::query(
@@ -1022,7 +1040,9 @@ async fn correct_field(
 /// POST /api/v1/admin/programs/{id}/corrections/{field}
 ///
 /// `use_source` ends a correction and takes the source's value; `keep`
-/// confirms it against what the source says now.
+/// confirms it against what the source says now, and applies it again when it
+/// was set aside. A corrected other half that the source's value does not fit
+/// is set aside by `programs_keep_operator_corrections`.
 pub async fn settle_correction(
     admin: AdminUser,
     State(pool): State<PgPool>,
@@ -1039,7 +1059,7 @@ pub async fn settle_correction(
                 program_field_value(field, COALESCE(source_now, source_value))
                     = program_field_value(field, $3)
          FROM program_ai_field_overrides
-         WHERE program_id = $1 AND field = $2 AND origin = 'operator'",
+         WHERE program_id = $1 AND field = $2 AND origin <> 'ai'",
     )
     .bind(id)
     .bind(&field)
@@ -1058,10 +1078,44 @@ pub async fn settle_correction(
             "conflicts": [{"field": field, "seen": input.source_value, "current": said}]
         })));
     }
-    if input.action == "keep" {
+    let keep = input.action == "keep";
+    let other = [
+        ("application_start_at", "application_end_at"),
+        ("min_age", "max_age"),
+    ]
+    .into_iter()
+    .find_map(|(low, high)| match field.as_str() {
+        f if f == low => Some(high),
+        f if f == high => Some(low),
+        _ => None,
+    });
+    let other_corrected: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM program_ai_field_overrides
+                         WHERE program_id = $1 AND field = $2 AND origin = 'operator')",
+    )
+    .bind(id)
+    .bind(other)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(crate::errors::internal_error)?;
+    if keep || !other_corrected {
+        let mut merged = stored.clone();
+        merged[field.as_str()] = if keep { value.clone() } else { said.clone() };
+        let merged: Program =
+            serde_json::from_value(merged).map_err(crate::errors::internal_error)?;
+        validate_age_range(merged.min_age, merged.max_age)?;
+        validate_date_range(
+            merged.application_start_at.as_ref(),
+            merged.application_end_at.as_ref(),
+        )?;
+        if field == "title" {
+            refuse_redeem_brand_title(&mut tx, id, &merged.title).await?;
+        }
+    }
+    if keep {
         sqlx::query(
             "UPDATE program_ai_field_overrides
-             SET source_value = COALESCE(source_now, source_value), source_now = NULL,
+             SET origin = 'operator', source_value = COALESCE(source_now, source_value), source_now = NULL,
                  source_changed_at = NULL, approved_by = $3, approved_at = now()
              WHERE program_id = $1 AND field = $2",
         )
@@ -1071,6 +1125,14 @@ pub async fn settle_correction(
         .execute(&mut *tx)
         .await
         .map_err(crate::errors::internal_error)?;
+        write_fields(&mut tx, id, &json!({ field.as_str(): value }))
+            .await
+            .map_err(crate::errors::internal_error)?;
+        if REREAD.contains(&field.as_str()) {
+            reread_source(&mut tx, id)
+                .await
+                .map_err(crate::errors::internal_error)?;
+        }
         log_change(
             &mut tx,
             id,

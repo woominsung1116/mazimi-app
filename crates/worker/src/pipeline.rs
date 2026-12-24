@@ -6122,11 +6122,14 @@ async fn effective_program_status(
             .find(|(f, _)| f == field)
             .map_or(parsed, |(_, value)| *value)
     };
-    Ok(program_status_with(
-        norm,
-        effective("application_start_at", norm.application_start_at),
-        effective("application_end_at", norm.application_end_at),
-    ))
+    let mut start = effective("application_start_at", norm.application_start_at);
+    let mut end = effective("application_end_at", norm.application_end_at);
+    // A corrected half that the source's new window has passed is set aside
+    // by `programs_keep_operator_corrections`: the row stores the source's.
+    if start.zip(end).is_some_and(|(start, end)| start > end) {
+        (start, end) = (norm.application_start_at, norm.application_end_at);
+    }
+    Ok(program_status_with(norm, start, end))
 }
 
 /// 복지로's own deep link beats 온통청년's often bare URL. The 온통청년 upsert

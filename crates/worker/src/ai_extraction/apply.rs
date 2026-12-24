@@ -686,7 +686,7 @@ pub async fn apply(
                 .collect();
             let corrected: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM program_ai_field_overrides
-                                WHERE program_id = $1 AND field = ANY($2) AND origin = 'operator')",
+                                WHERE program_id = $1 AND field = ANY($2) AND origin <> 'ai')",
             )
             .bind(program_id)
             .bind(&fields)
@@ -988,7 +988,7 @@ async fn write_override(
              int_value = EXCLUDED.int_value, timestamp_value = EXCLUDED.timestamp_value,
              raw_payload_md5 = EXCLUDED.raw_payload_md5, candidate_id = EXCLUDED.candidate_id,
              approved_by = EXCLUDED.approved_by, approved_at = now()
-         WHERE program_ai_field_overrides.origin = 'ai'
+         WHERE program_ai_field_overrides.origin <> 'operator'
             OR (program_ai_field_overrides.int_value, program_ai_field_overrides.timestamp_value)
                IS DISTINCT FROM (EXCLUDED.int_value, EXCLUDED.timestamp_value)"
     } else {
@@ -1008,7 +1008,7 @@ async fn write_override(
          SELECT program_id, $3, 'edit', field, operator_value,
                 COALESCE(to_jsonb($4::int), to_jsonb($5::timestamptz)), 'AI 추출값 승인'
            FROM program_ai_field_overrides
-          WHERE program_id = $1 AND field = $2 AND origin = 'operator'
+          WHERE program_id = $1 AND field = $2 AND origin <> 'ai'
             AND (int_value, timestamp_value) IS DISTINCT FROM ($4::int, $5::timestamptz)",
     )
     .bind(program_id)

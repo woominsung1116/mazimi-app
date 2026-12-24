@@ -4716,6 +4716,63 @@ async fn corporate_benefit_requires_evidence_and_human_review() {
     .unwrap();
     assert_eq!(amounts, (None, None, None));
 
+    // Every field is stated in a review: a second one ends the corrections an
+    // operator made in between, and the history keeps them.
+    sqlx::query(
+        "INSERT INTO program_ai_field_overrides
+             (program_id, field, origin, operator_value, source_value)
+         VALUES ($1, 'title', 'operator', '\"고친 할인\"', '\"Example 청년 20% 할인\"')",
+    )
+    .bind(program_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE benefit_source_candidates SET status = 'review', raw_text = '만 19~34세 대상 20% 할인'
+         WHERE id = $1",
+    )
+    .bind(candidate_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let again = client
+        .put(format!(
+            "{base}/api/v1/admin/benefit-candidates/{candidate_id}/review"
+        ))
+        .bearer_auth(&admin_token)
+        .json(&json!({
+            "decision": "approve",
+            "title": "Example 청년 20% 할인",
+            "summary": "만 19~34세 고객이 행사 기간에 이용할 수 있는 20% 할인 혜택입니다.",
+            "provider_name": "Example Benefits",
+            "benefit_category": "discount",
+            "program_status": "active",
+            "application_end_at": (Utc::now() + Duration::days(30)).to_rfc3339(),
+            "deadline_at": (Utc::now() + Duration::days(30)).to_rfc3339(),
+            "min_age": 19,
+            "max_age": 34,
+            "regions": [],
+            "publish": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 200);
+    let (title, corrections, lifted): (String, i64, Option<Value>) = sqlx::query_as(
+        "SELECT title, (SELECT count(*) FROM program_ai_field_overrides WHERE program_id = p.id),
+                (SELECT old_value FROM program_admin_changes
+                  WHERE program_id = p.id AND action = 'lift' AND field = 'title')
+           FROM programs p WHERE id = $1",
+    )
+    .bind(program_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (title.as_str(), corrections, lifted),
+        ("Example 청년 20% 할인", 0, Some(json!("고친 할인")))
+    );
+
     let hidden_draft = client
         .get(format!("{base}/api/v1/programs/{program_id}"))
         .send()

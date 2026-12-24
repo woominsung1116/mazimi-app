@@ -5,6 +5,7 @@ use super::*;
 
 struct Console {
     base: String,
+    admin: Uuid,
     token: String,
     pool: sqlx::PgPool,
 }
@@ -12,13 +13,18 @@ struct Console {
 impl Console {
     async fn new() -> Self {
         let base = start_test_server().await;
-        let (_, token) = create_test_admin(&base).await;
+        let (admin, token) = create_test_admin(&base).await;
         let pool = PgPoolOptions::new()
             .max_connections(2)
             .connect(&DATABASE_URL)
             .await
             .unwrap();
-        Self { base, token, pool }
+        Self {
+            base,
+            admin,
+            token,
+            pool,
+        }
     }
 
     async fn send(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> (u16, Value) {
@@ -147,13 +153,14 @@ impl Collected {
         .execute(&console.pool)
         .await
         .unwrap();
-        mazimi_worker::pipeline::renormalize_stored_snapshots(
+        let summary = mazimi_worker::pipeline::renormalize_stored_snapshots(
             &console.pool,
             Some("gov_benefits"),
             1,
         )
         .await
         .unwrap();
+        assert_eq!((summary.renormalized, summary.failed), (1, 0));
         let version: i32 = sqlx::query_scalar(
             "SELECT normalizer_version FROM source_snapshots
              WHERE source_name = 'gov_benefits' AND source_id = $1",
@@ -182,6 +189,25 @@ fn correction<'a>(detail: &'a Value, field: &str) -> Option<&'a Value> {
         .as_array()?
         .iter()
         .find(|c| c["field"] == field)
+}
+
+/// Whether the next collection reads the stored notice again.
+async fn read_again(console: &Console, record: &Collected) -> bool {
+    sqlx::query_scalar(
+        "SELECT normalizer_version = 0 FROM source_snapshots
+          WHERE source_name = 'gov_benefits' AND source_id = $1",
+    )
+    .bind(&record.source_id)
+    .fetch_one(&console.pool)
+    .await
+    .unwrap()
+}
+
+fn actions(detail: &Value) -> Vec<(&str, &str)> {
+    let changes = detail["changes"].as_array().unwrap().iter();
+    changes
+        .filter_map(|c| Some((c["action"].as_str()?, c["field"].as_str()?)))
+        .collect()
 }
 
 async fn review_open(console: &Console, id: Uuid) -> bool {
@@ -240,7 +266,8 @@ async fn corrections_outlive_a_replay_until_lifted_or_the_source_agrees() {
     assert_eq!(found(format!("원본{token}")).await, 0);
     let title = correction(&replayed, "title").expect("a correction");
     assert_eq!(title["source_value"], format!("원본{token} 월세 지원"));
-    assert!(title["corrected_by"].is_string() || title["corrected_by"].is_null());
+    // No e-mail and no login name: still a person, not the source.
+    assert_eq!(title["corrected_by"], "운영자");
     assert_eq!(title["source_changed_at"], Value::Null);
 
     // The source changes the field: the operator's value stays, the row
@@ -280,12 +307,7 @@ async fn corrections_outlive_a_replay_until_lifted_or_the_source_agrees() {
     let agreed = console.detail(id).await;
     assert_eq!(agreed["title"], wanted["title"]);
     assert!(correction(&agreed, "title").is_none());
-    let actions: Vec<(&str, &str)> = agreed["changes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|c| Some((c["action"].as_str()?, c["field"].as_str()?)))
-        .collect();
+    let actions = actions(&agreed);
     for expected in [
         ("edit", "title"),
         ("source_changed", "max_age"),
@@ -340,11 +362,12 @@ async fn an_emptied_field_is_cleared_and_an_absent_one_stays() {
         let seen = console.detail(id).await;
         assert_ne!(seen[field], Value::Null, "{field}");
         let (status, saved) = console.save(id, &seen, json!({ field: null })).await;
-        assert_eq!(
-            (status, &saved[field]),
-            (200, &Value::Null),
-            "{field}: {saved}"
-        );
+        // Without any region a benefit shows everywhere: "not known" is a word.
+        let empty = match field {
+            "regions" => json!(["unknown"]),
+            _ => Value::Null,
+        };
+        assert_eq!((status, &saved[field]), (200, &empty), "{field}: {saved}");
         for other in ["title", "program_type"] {
             assert_eq!(saved[other], seen[other], "{field} left {other} alone");
         }
@@ -508,4 +531,491 @@ async fn an_edit_is_judged_by_the_fields_it_changes() {
         assert_eq!(saved[columns], seen[columns], "{columns} is kept as it was");
         console.delete(&[id]).await;
     }
+}
+
+/// The next yearly round begins after the end an operator corrected: the
+/// source's window is stored, the correction waits and nothing is refused.
+#[tokio::test]
+async fn a_corrected_half_gives_way_to_a_source_pair_it_does_not_fit() {
+    let console = Console::new().await;
+    let mut record = Collected::new(&console, "해마다 여는 지원").await;
+    let id = record.id;
+    record.payload["신청기한"] = json!("2097. 5. 6. ~ 2097. 5. 19.");
+    record.replay(&console).await;
+    let seen = console.detail(id).await;
+    let end = json!("2097-05-31T14:59:59Z");
+    let (status, saved) = console
+        .save(id, &seen, json!({"application_end_at": end, "max_age": 24}))
+        .await;
+    assert_eq!(status, 200, "{saved}");
+    assert!(read_again(&console, &record).await, "after an edit");
+
+    record.payload["서비스명"] = json!("다음 해의 지원");
+    record.payload["신청기한"] = json!("2098. 5. 6. ~ 2098. 5. 19.");
+    record.payload["supportConditions"] = json!({"JA0110": 30, "JA0111": 45});
+    record.replay(&console).await;
+    let next = console.detail(id).await;
+    assert_eq!(next["title"], "다음 해의 지원");
+    assert_eq!(next["application_start_at"], "2098-05-05T15:00:00Z");
+    assert_eq!(next["application_end_at"], "2098-05-19T14:59:59Z");
+    assert_eq!(
+        (&next["min_age"], &next["max_age"]),
+        (&json!(30), &json!(45))
+    );
+    assert!(review_open(&console, id).await);
+    for (field, value) in [("application_end_at", &end), ("max_age", &json!(24))] {
+        let waiting = correction(&next, field).expect("kept for the operator");
+        assert_eq!(
+            (&waiting["set_aside"], &waiting["value"]),
+            (&json!(true), value)
+        );
+        assert!(actions(&next).contains(&("set_aside", field)));
+    }
+    let by = |action: &str| {
+        let changes = next["changes"].as_array().unwrap().iter();
+        let of = changes.filter(|c| c["action"] == action);
+        of.map(|c| c["changed_by"].clone()).next().unwrap()
+    };
+    assert_eq!(
+        (by("set_aside"), by("edit")),
+        (Value::Null, json!("운영자"))
+    );
+
+    // An operator without an e-mail is named by the login name.
+    let login = format!("op-{}", &Uuid::new_v4().simple().to_string()[..10]);
+    sqlx::query(
+        "INSERT INTO admin_passwords (user_id, login_id, password_hash) VALUES ($1, $2, 'x')",
+    )
+    .bind(console.admin)
+    .bind(&login)
+    .execute(&console.pool)
+    .await
+    .unwrap();
+    let named = console.detail(id).await;
+    assert_eq!(
+        correction(&named, "max_age").unwrap()["corrected_by"],
+        login
+    );
+    let edit = named["changes"].as_array().unwrap().iter();
+    let edit = edit.filter(|c| c["action"] == "edit").next_back().unwrap();
+    assert_eq!(edit["changed_by"], login);
+
+    // It cannot return as it is; the source's value ends it.
+    let source = next["application_end_at"].clone();
+    let (status, refused) = console
+        .settle(id, "application_end_at", "keep", source.clone())
+        .await;
+    assert_eq!(
+        (status, &refused["field"]),
+        (400, &json!("application_end_at"))
+    );
+    let (status, lifted) = console
+        .settle(id, "application_end_at", "use_source", source)
+        .await;
+    assert_eq!(status, 200, "{lifted}");
+    assert_eq!(lifted["application_end_at"], next["application_end_at"]);
+    // It returns once the other half allows it.
+    let (status, _) = console.save(id, &lifted, json!({"min_age": 20})).await;
+    assert_eq!(status, 200);
+    let (status, kept) = console.settle(id, "max_age", "keep", json!(45)).await;
+    assert_eq!((status, &kept["max_age"]), (200, &json!(24)), "{kept}");
+    assert_eq!(correction(&kept, "max_age").unwrap()["set_aside"], false);
+    assert!(!review_open(&console, id).await);
+    record.replay(&console).await;
+    assert_eq!(console.detail(id).await["max_age"], 24);
+    record.delete(&console).await;
+}
+
+/// Both ends corrected into the next year: either may be lifted first.
+#[tokio::test]
+async fn one_half_of_a_moved_window_can_be_lifted() {
+    let console = Console::new().await;
+    for (first, second) in [
+        ("application_end_at", "application_start_at"),
+        ("application_start_at", "application_end_at"),
+    ] {
+        let mut record = Collected::new(&console, "옮긴 기간").await;
+        record.payload["신청기한"] = json!("2097. 5. 6. ~ 2097. 5. 19.");
+        record.replay(&console).await;
+        let id = record.id;
+        let seen = console.detail(id).await;
+        let moved = json!({
+            "application_start_at": "2098-05-05T15:00:00Z",
+            "application_end_at": "2098-05-19T14:59:59Z",
+        });
+        let (status, _) = console.save(id, &seen, moved).await;
+        assert_eq!(status, 200);
+        record.replay(&console).await;
+        for field in [first, second] {
+            let (status, body) = console
+                .settle(id, field, "use_source", seen[field].clone())
+                .await;
+            assert_eq!(
+                (status, &body[field]),
+                (200, &seen[field]),
+                "{field}: {body}"
+            );
+            assert!(read_again(&console, &record).await, "after lifting {field}");
+        }
+        let after = console.detail(id).await;
+        assert_eq!(after["application_start_at"], seen["application_start_at"]);
+        assert_eq!(after["application_end_at"], seen["application_end_at"]);
+        assert_eq!(after["corrections"], json!([]));
+        record.delete(&console).await;
+    }
+}
+
+/// A later step replaced the notice's own address with a wrong one. Putting
+/// it back is a decision, although the source's record says the same.
+#[tokio::test]
+async fn a_correction_to_the_sources_own_value_is_kept() {
+    let console = Console::new().await;
+    let record = Collected::new(&console, "주소가 바뀌는 지원").await;
+    let id = record.id;
+    let own = console.detail(id).await["official_url"].clone();
+    let wrong = || async {
+        sqlx::query(
+            "UPDATE programs SET official_url = 'https://www.bokjiro.go.kr/wrong' WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&console.pool)
+        .await
+        .unwrap();
+    };
+    wrong().await;
+    let seen = console.detail(id).await;
+    assert_ne!(seen["official_url"], own);
+    let (status, _) = console.save(id, &seen, json!({"official_url": own})).await;
+    assert_eq!(status, 200);
+    for _ in 0..2 {
+        record.replay(&console).await;
+        wrong().await;
+        assert_eq!(console.detail(id).await["official_url"], own);
+    }
+    record.delete(&console).await;
+}
+
+/// An issuer's offer may not carry the name of the shop it is used at.
+#[tokio::test]
+async fn a_corrected_title_and_the_brand_it_is_redeemed_at() {
+    let console = Console::new().await;
+    let mut record = Collected::new(&console, "가나은행 청년 할인").await;
+    let id = record.id;
+    let mut brands = vec![];
+    for name in ["가나은행", "다라카페"] {
+        let brand: Uuid = sqlx::query_scalar(
+            "INSERT INTO brands (name, normalized_name, source_type, source_id)
+             VALUES ($1, $1, 'test', gen_random_uuid()::text) RETURNING id",
+        )
+        .bind(name)
+        .fetch_one(&console.pool)
+        .await
+        .unwrap();
+        brands.push(brand);
+    }
+    let link = |brand: Uuid, kind: &'static str| {
+        sqlx::query("INSERT INTO program_brands (program_id, brand_id, relationship_type) VALUES ($1, $2, $3)")
+            .bind(id)
+            .bind(brand)
+            .bind(kind)
+            .execute(&console.pool)
+    };
+    sqlx::query(
+        "UPDATE programs SET eligibility_condition = '가나은행 카드가 있는 사람' WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&console.pool)
+    .await
+    .unwrap();
+    link(brands[0], "sponsor").await.unwrap();
+    let seen = console.detail(id).await;
+    let (status, _) = console
+        .save(id, &seen, json!({"title": "다라카페 할인"}))
+        .await;
+    assert_eq!(status, 200);
+    // The link arrives later: it is stored, and the source's title returns.
+    link(brands[1], "redeemable_at").await.unwrap();
+    let after = console.detail(id).await;
+    assert_eq!(after["title"], "가나은행 청년 할인");
+    assert_eq!(correction(&after, "title").unwrap()["set_aside"], true);
+    assert!(review_open(&console, id).await);
+    let source = after["title"].clone();
+    let (status, refused) = console.settle(id, "title", "keep", source).await;
+    assert_eq!((status, &refused["field"]), (400, &json!("title")));
+    let (status, refused) = console
+        .save(id, &after, json!({"title": "다라카페 반값"}))
+        .await;
+    assert_eq!(
+        (status, &refused["field"]),
+        (400, &json!("title")),
+        "{refused}"
+    );
+    record.payload["지원대상"] = json!("청년");
+    record.replay(&console).await;
+    record.delete(&console).await;
+    sqlx::query("DELETE FROM brands WHERE id = ANY($1)")
+        .bind(&brands)
+        .execute(&console.pool)
+        .await
+        .unwrap();
+}
+
+/// What the notice's text and districts add to ages and regions is no longer
+/// true of the corrected ones.
+#[tokio::test]
+async fn the_notices_ages_and_districts_leave_with_a_correction() {
+    let console = Console::new().await;
+    let record = Collected::new(&console, "글에 나이가 있는 지원").await;
+    let id = record.id;
+    let write = || async {
+        sqlx::query(
+            "UPDATE programs SET region_districts = ARRAY['11110', '26110'],
+                    normalized_payload = normalized_payload
+                        || '{\"scope_note\": \"종로구\", \"eligibility_text\": {\"age\": {\"min\": 19}, \"job\": 1}}'
+              WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&console.pool)
+        .await
+        .unwrap();
+        let row: (Option<Vec<String>>, Value, bool) = sqlx::query_as(
+            "SELECT region_districts, normalized_payload->'eligibility_text',
+                    normalized_payload ? 'scope_note' FROM programs WHERE id = $1",
+        )
+        .bind(id)
+        .fetch_one(&console.pool)
+        .await
+        .unwrap();
+        row
+    };
+    let both = Some(vec!["11110".to_owned(), "26110".to_owned()]);
+    assert_eq!(
+        write().await,
+        (both, json!({"age": {"min": 19}, "job": 1}), true)
+    );
+    let seen = console.detail(id).await;
+    let (status, _) = console
+        .save(id, &seen, json!({"min_age": 20, "regions": ["busan"]}))
+        .await;
+    assert_eq!(status, 200);
+    let busan = Some(vec!["26110".to_owned()]);
+    assert_eq!(write().await, (busan, json!({"job": 1}), false));
+    record.delete(&console).await;
+}
+
+/// The operations page: a review with a cause cannot be ticked off, and a
+/// merged copy takes its corrections out of sight.
+#[tokio::test]
+async fn a_review_stays_until_its_cause_is_gone() {
+    let console = Console::new().await;
+    let mut record = Collected::new(&console, "검토가 남는 지원").await;
+    let id = record.id;
+    let seen = console.detail(id).await;
+    console.save(id, &seen, json!({"max_age": 24})).await;
+    record.payload["supportConditions"]["JA0111"] = json!(45);
+    record.replay(&console).await;
+    let retire = |reason: Option<&'static str>| {
+        sqlx::query("UPDATE programs SET is_active = $2, retirement_reason = $3 WHERE id = $1")
+            .bind(id)
+            .bind(reason.is_none())
+            .bind(reason)
+            .execute(&console.pool)
+    };
+    retire(Some("duplicate")).await.unwrap();
+    let recheck = |code: &'static str| {
+        let console = &console;
+        async move {
+            let issue: Uuid = sqlx::query_scalar(
+                "SELECT id FROM program_data_quality_issues WHERE program_id = $1 AND issue_code = $2",
+            )
+            .bind(id)
+            .bind(code)
+            .fetch_one(&console.pool)
+            .await
+            .unwrap();
+            let url = format!("{}/api/v1/admin/data-quality-issues/{issue}", console.base);
+            let request = Client::new().put(url).bearer_auth(&console.token);
+            let body = json!({"action": "recheck", "note": "확인"});
+            request.json(&body).send().await.unwrap().status().as_u16()
+        }
+    };
+    assert_eq!(recheck("corrected_field_changed").await, 409);
+    assert_eq!(recheck("corrected_row_merged").await, 409);
+    retire(None).await.unwrap();
+    assert_eq!(recheck("corrected_row_merged").await, 200);
+    let (status, _) = console.settle(id, "max_age", "keep", json!(45)).await;
+    assert_eq!(status, 200);
+    assert_eq!(recheck("corrected_field_changed").await, 200);
+    record.delete(&console).await;
+}
+
+/// Every result of the next tests is collected, so that one finding does not
+/// hide the next.
+#[tokio::test]
+async fn a_replay_keeps_each_corrected_field() {
+    let console = Console::new().await;
+    let mut lost = vec![];
+    for (field, value) in [
+        ("title", json!("고친 제목 월세 지원")),
+        ("min_age", json!(18)),
+        ("max_age", json!(45)),
+        ("regions", json!(["busan"])),
+        ("application_end_at", json!("2098-06-30T14:59:59Z")),
+        (
+            "official_url",
+            json!("https://www.busan.go.kr/young/notice"),
+        ),
+        ("program_status", json!("always_open")),
+    ] {
+        let record = Collected::new(&console, "원본 제목 월세 지원").await;
+        let seen = console.detail(record.id).await;
+        let (status, saved) = console
+            .save(record.id, &seen, json!({ field: value }))
+            .await;
+        assert_eq!(
+            (status, &saved[field]),
+            (200, &value),
+            "the edit itself: {field} {saved}"
+        );
+        record.replay(&console).await;
+        let after = console.detail(record.id).await[field].clone();
+        if after != value {
+            lost.push(format!("{field}: saved {value}, after the replay {after}"));
+        }
+        record.delete(&console).await;
+    }
+    assert!(lost.is_empty(), "LOST {lost:#?}");
+}
+
+#[tokio::test]
+async fn each_emptied_field_is_cleared() {
+    let console = Console::new().await;
+    let mut kept = vec![];
+    for (field, value) in [
+        ("application_start_at", "'2026-08-01'"),
+        ("application_end_at", "'2026-08-31'"),
+        ("benefit_amount_once", "10000"),
+        ("min_age", "19"),
+        ("max_age", "34"),
+    ] {
+        let id = console
+            .insert(
+                &format!("source_type, title, is_active, {field}"),
+                &format!("'manual', '비우기', false, {value}"),
+            )
+            .await;
+        let seen = console.detail(id).await;
+        let (status, _) = console.save(id, &seen, json!({ field: null })).await;
+        let after = console.detail(id).await[field].clone();
+        if !after.is_null() {
+            kept.push(format!("{field}: answer {status}, still {after}"));
+        }
+        console.delete(&[id]).await;
+    }
+    assert!(kept.is_empty(), "NOT CLEARED {kept:#?}");
+}
+
+#[tokio::test]
+async fn an_old_tab_neither_overwrites_nor_republishes() {
+    let console = Console::new().await;
+    let mut wrong = vec![];
+    let id = console
+        .insert(
+            "source_type, title, is_active",
+            "'manual', '처음 제목', true",
+        )
+        .await;
+    let tab = console.detail(id).await;
+    let (status, _) = console.save(id, &tab, json!({"title": "동료 제목"})).await;
+    assert_eq!(status, 200);
+    let (status, _) = console.save(id, &tab, json!({"title": "내 제목"})).await;
+    let title = console.detail(id).await["title"].clone();
+    if title != "동료 제목" {
+        wrong.push(format!("overwritten: answer {status}, title {title}"));
+    }
+    // Both operators see it public and press "hide".
+    let (status, _) = console.publish(id, false, &tab).await;
+    assert_eq!(status, 200);
+    let (status, _) = console.publish(id, false, &tab).await;
+    if console.detail(id).await["is_active"] != false {
+        wrong.push(format!(
+            "the second hide published it again: answer {status}"
+        ));
+    }
+    console.delete(&[id]).await;
+    assert!(wrong.is_empty(), "WRONG {wrong:#?}");
+}
+
+#[tokio::test]
+async fn registering_accepts_each_empty_optional_field() {
+    let console = Console::new().await;
+    let mut refused = vec![];
+    for field in [
+        "summary",
+        "provider_name",
+        "official_url",
+        "deadline_at",
+        "application_end_at",
+    ] {
+        let (status, body) = console
+            .send(
+                reqwest::Method::POST,
+                "",
+                Some(json!({"program_type": "support", "title": "빈 칸 등록", "is_active": false, field: ""})),
+            )
+            .await;
+        if status == 200 {
+            console
+                .delete(&[body["id"].as_str().unwrap().parse().unwrap()])
+                .await;
+        } else {
+            refused.push(format!("{field}: answer {status} {body}"));
+        }
+    }
+    assert!(refused.is_empty(), "REFUSED {refused:#?}");
+}
+
+#[tokio::test]
+async fn a_merged_or_unchecked_corporate_row_stays_hidden() {
+    let console = Console::new().await;
+    let mut shown = vec![];
+    let twin = console
+        .insert(
+            "source_type, title, is_active",
+            "'manual', '공개된 혜택', true",
+        )
+        .await;
+    let merged = console
+        .insert(
+            "source_type, title, is_active, retired_at, retirement_reason, normalized_payload",
+            &format!("'manual', '합쳐진 혜택', false, now(), 'duplicate', '{{\"duplicate_of\": \"{twin}\"}}'"),
+        )
+        .await;
+    let corporate = console
+        .insert(
+            "source_type, title, is_active",
+            "'manual', '기업 혜택', false",
+        )
+        .await;
+    sqlx::query("UPDATE programs SET program_type = 'corporate_benefit' WHERE id = $1")
+        .bind(corporate)
+        .execute(&console.pool)
+        .await
+        .unwrap();
+    for (name, id) in [
+        ("merged duplicate", merged),
+        ("corporate, no checked source", corporate),
+    ] {
+        let (status, _) = console.publish(id, true, &console.detail(id).await).await;
+        let active: bool = sqlx::query_scalar("SELECT is_active FROM programs WHERE id = $1")
+            .bind(id)
+            .fetch_one(&console.pool)
+            .await
+            .unwrap();
+        if active {
+            shown.push(format!("{name}: answer {status}, public"));
+        }
+    }
+    console.delete(&[merged, corporate, twin]).await;
+    assert!(shown.is_empty(), "PUBLISHED {shown:#?}");
 }
