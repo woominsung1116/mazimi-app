@@ -1,3 +1,20 @@
+{
+    # Caddy's own error line (an unreachable upstream: 502) holds the whole
+    # request. Keep the path; drop the query, the visitor's address and headers.
+    log {
+        format filter {
+            wrap json
+            fields {
+                request>uri regexp \?.* ""
+                request>remote_ip delete
+                request>remote_port delete
+                request>client_ip delete
+                request>headers delete
+            }
+        }
+    }
+}
+
 # Redirect www to apex domain
 www.{$DOMAIN:localhost} {
     redir https://{$DOMAIN}{uri} permanent
