@@ -73,9 +73,8 @@ $COMPOSE run --rm --no-deps api api-migrate
 
 log "Replacing application data in one transaction"
 if ! {
-    cat "$RESET_SQL"
-    gunzip -c "$BACKUP_FILE"
-    cat "$FINISH_SQL"
+    # One chain: a failure of any part must reach the exit status.
+    cat "$RESET_SQL" && gunzip -c "$BACKUP_FILE" && cat "$FINISH_SQL"
 } | $COMPOSE run --rm -T --no-deps db-tools psql \
         --dbname="$DATABASE_URL" \
         --set=ON_ERROR_STOP=on \
