@@ -1427,6 +1427,9 @@ pub fn classify(t: &AudienceText) -> Audience {
             .and_then(|text| stated_ages(first_line(text))),
         youth_only: (t.max_age.is_none())
             .then(|| {
+                if not_for_the_young_themselves(&title, &format!("{summary}\n{lines}")) {
+                    return None;
+                }
                 let titled = title_names_only_the_young(&title);
                 let others = [t.summary, t.target]
                     .into_iter()
@@ -1446,6 +1449,25 @@ pub fn classify(t: &AudienceText) -> Audience {
 /// "청년 월세 지원", not "신혼부부 및 청년", "청년·여성" or "청년과 어르신".
 fn title_names_only_the_young(title: &str) -> bool {
     title.contains("청년") && !names_others_beside_the_young(title) && groups_in(title).is_empty()
+}
+
+/// Whether a title for the young is about whom a business hires, or its text
+/// opens the row to every resident. Texts without whitespace.
+fn not_for_the_young_themselves(title: &str, text: &str) -> bool {
+    static PATTERNS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+        [
+            "(?m)청년[가-힣]{0,6}[을를](?:정규직)?(?:신규)?(?:채용|고용)(?:한|시|하는|하고)\
+             |일자리를창출한|인건비지원을통해기업의|기업\\d+개사\
+             |대상\\)?:?(?:[가-힣]{0,12}및)?[가-힣]{0,4}[시군구도]민|[시군구도]민으로서",
+            "(?:하는|인)자(?:에|를|$)",
+        ]
+        .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+    });
+    let [others, whoever] = &*PATTERNS;
+    title.contains("청년")
+        && (contains_any(title, &["고용연계", "강소기업"])
+            || others.is_match(text)
+            || !text.contains("청년") && whoever.is_match(text))
 }
 
 /// Whether `text` (no whitespace) names somebody beside 청년: "신혼부부·청년",
@@ -2466,6 +2488,41 @@ mod tests {
         ] {
             assert_eq!(status(title, None, 70), (None, false), "{title}");
         }
+        // edc09d8e, faf2c78f, dd598771, 9c01d686: whom a business hires.
+        // 9a0c2168, 015ece05, fb24e490: any resident.
+        for (title, life, summary) in [
+            ("청년고용연계자금", None, "청년 소상공인의 경영활성화 및 청년 일자리를 창출한 소상공인 지원"),
+            ("청년일자리 강소기업 선정 지원사업", None, "○ 지원대상 : 정부인증을 준비 중인 관내 중소·중견기업 10개사"),
+            ("제주 콘텐츠 청년 일자리 빌드업 지원사업", young, "정규직 청년 일자리를 창출하고, 일정 기간 인건비 지원을 통해 기업의 초기 채용 부담을 완화하여"),
+            ("청년 취업지원 희망프로젝트", None, "각 사업에 참여하는 청년을 정규직 채용 시 인건비 일부 지원"),
+            ("경산청년지식놀이터", None, "ㅇ (대상) 경산시민"),
+            ("청년고리 로컬마켓", None, "ㅇ (대상) 관내 청년창업가 및 관내 시민"),
+            ("고시원 등 거주청년 주거상향 지원", None, "열악한 환경에서 3개월 이상 거주하는 자에 대하여"),
+        ] {
+            assert_eq!(read(title, life, Some(summary), 60), (None, false), "{title}");
+        }
+        // 4b414596: the young are hired, and get the benefit.
+        assert_eq!(
+            read(
+                "부산청년 취업성공풀패키지 지원",
+                young,
+                Some("부산지역 기업에 취업한 청년들에게"),
+                60
+            )
+            .0,
+            Some(RuleVerdict::Fail)
+        );
+        // 406d5285: what it spares a business is background.
+        assert_eq!(
+            read(
+                "성남시 청년 면접준비 지원사업",
+                young,
+                Some("면접을 포기하는 구직 청년들이 많음, 면접불참으로 인해 기업의 채용비용 증가"),
+                60
+            )
+            .0,
+            Some(RuleVerdict::Fail)
+        );
         assert_eq!(
             status("마음건강 지원", Some("청년"), 70).0,
             Some(RuleVerdict::Unknown)
