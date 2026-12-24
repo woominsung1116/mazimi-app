@@ -219,6 +219,21 @@ fn group_role(title: &str) -> Role {
     }
 }
 
+/// The line asks the applicant for the paper in some case ("미동의시 제출",
+/// "직접 제출해야 함", "… 경우 신청인이 제출"), whoever checks it otherwise.
+/// "신청인이 제출한 서류" speaks of papers already in.
+fn asks_applicant(line: &str) -> bool {
+    let line = compact(line);
+    ["시제출", "직접제출", "신청인이제출"].iter().any(|ask| {
+        line.match_indices(ask).any(|(at, ask)| {
+            let after = &line[at + ask.len()..];
+            !["한", "불필요", "생략"]
+                .iter()
+                .any(|w| after.starts_with(w))
+        })
+    })
+}
+
 /// The role of one item, from its own words and its group title. The
 /// notice's own "(필수)" or "(선택)" says more than a condition in the line.
 fn role(name: &str, group: Option<Role>) -> Role {
@@ -732,6 +747,8 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
     let mut current: Option<usize> = None;
     // An inline ※ note that ends with (필수)/(선택) marks the item it follows.
     let mut marked: Vec<(usize, bool)> = Vec::new();
+    // Items whose own note asks the applicant for them in some case.
+    let mut asked: Vec<usize> = Vec::new();
     for (index, (piece, inline, after_blank)) in raw.into_iter().enumerate() {
         let cleaned = clean_item(piece);
         if cleaned.is_empty() {
@@ -741,6 +758,9 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
         if m == Some(Mark::Note) {
             if let (true, Some(flag), false) = (inline, required(&cleaned), items.is_empty()) {
                 marked.push((items.len() - 1, flag));
+            }
+            if let (Some(item), true) = (current, asks_applicant(&cleaned)) {
+                asked.push(item);
             }
             list.notes.push(cleaned);
             continue;
@@ -788,9 +808,14 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
     }
     let roles: Vec<Role> = items
         .iter()
-        .map(|(name, _, title)| {
-            let title = title.as_deref();
-            role(name, title.map(group_role))
+        .enumerate()
+        .map(|(index, (name, _, title))| {
+            let role = role(name, title.as_deref().map(group_role));
+            if role == Role::OfficialCheck && (asks_applicant(name) || asked.contains(&index)) {
+                Role::Conditional
+            } else {
+                role
+            }
         })
         .collect();
     list.items = items
@@ -1195,6 +1220,27 @@ mod tests {
                 ("주민등록등본", Role::Applicant),
                 ("장애인증명서", Role::OfficialCheck),
                 ("신청서", Role::Applicant)
+            ]
+        );
+    }
+
+    /// Under an official-check title, a line or its own note may still ask the
+    /// applicant for the paper: 7f8dc50e 다자녀가정 학자금, 890e07d6 인구증가
+    /// 기업체, 4170e6f4 산모·신생아 건강관리.
+    #[test]
+    fn an_official_check_the_applicant_submits_in_some_case_is_conditional() {
+        let list = split(Some("○ 신청인 제출서류\n- 신청서\n○ 공무원 확인가능 서류(신청인 미제출 서류)\n- 주민등록등본(초본) : 행정정보공동이용 미동의 시에는 직접 제출해야 함\n- 주민등록 초본(단, 개인정보등 동의할 경우. 미동의시 제출)\n- (산후 신청의 경우) 출생증명서\n※ 단, 출생신고 전인 경우 신청인이 제출\n- 장애인증명서\n- 신청인이 제출한 서류를 기반으로 위원회 개최\n- 개인정보 활용에 동의한 경우 가족관계증명서 제출 불필요")).unwrap();
+        let roles: Vec<Role> = list.items.iter().map(|i| i.role).collect();
+        assert_eq!(
+            roles,
+            [
+                Role::Applicant,
+                Role::Conditional,
+                Role::Conditional,
+                Role::Conditional,
+                Role::OfficialCheck,
+                Role::OfficialCheck,
+                Role::OfficialCheck
             ]
         );
     }
