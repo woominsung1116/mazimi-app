@@ -328,19 +328,11 @@ pub async fn inspect(
                     .ok_or_else(unavailable)?
             };
             if *enabled {
-                let dated: bool = sqlx::query_scalar(
-                    "SELECT LEAST(deadline_at, application_end_at, benefit_valid_until) IS NOT NULL
-                     FROM programs WHERE id=$1",
-                )
-                .bind(program)
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(db_error)?;
-                if !dated {
-                    return Err(tool_error(
-                        "no_deadline",
-                        "마감일 정보가 없어 마감 알림을 켤 수 없어요.",
-                    ));
+                let deadline = crate::routes::alerts::deadline(&mut *connection, program)
+                    .await
+                    .map_err(db_error)?;
+                if let Some(reason) = crate::routes::alerts::no_alert_reason(deadline) {
+                    return Err(tool_error("no_deadline", reason));
                 }
             }
             let current: bool = sqlx::query_scalar::<_, bool>(

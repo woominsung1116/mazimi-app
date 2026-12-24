@@ -415,7 +415,7 @@ pub async fn list_applications(
 
     // Programme facts of the cards, read once for every row.
     let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
-    let programs = sqlx::query_as::<_, ListedProgram>(&format!(
+    let mut programs = sqlx::query_as::<_, ListedProgram>(&format!(
         "SELECT {}, field_category FROM programs WHERE id = ANY($1)",
         super::programs::PROGRAM_COLUMNS
     ))
@@ -423,6 +423,10 @@ pub async fn list_applications(
     .fetch_all(&pool)
     .await
     .map_err(db_error)?;
+    let now = Utc::now();
+    for row in &mut programs {
+        row.program.apply_intake(now);
+    }
     let mut connection = pool.acquire().await.map_err(db_error)?;
     let listed: Vec<&mazimi_core::models::Program> =
         programs.iter().map(|row| &row.program).collect();

@@ -1,12 +1,14 @@
 //! Display-only supplement to the brief list summary. Only documented public
 //! fields are allowed. None of this text establishes personal eligibility.
 use super::application_destination;
-use chrono::{DateTime, Datelike, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Utc};
 use mazimi_core::{
-    display_text, intake_rounds,
+    display_text,
+    intake::{self, stated_period, Evidence, Intake, Phase},
+    intake_rounds,
     models::Program,
     scholarship, seoul_date,
-    stated_window::{self, After, StatedWindow, WindowState},
+    stated_window::{self, After, StatedWindow},
 };
 use std::sync::LazyLock;
 
@@ -49,20 +51,6 @@ fn add(lines: &mut Vec<String>, label: &str, value: Option<&str>) {
     }
 }
 
-/// The source's own words for when a row without any stored deadline takes
-/// applications.
-fn stated_period(p: &Program) -> Option<&str> {
-    if p.effective_deadline().is_some() {
-        return None;
-    }
-    let key = match p.source_type.as_str() {
-        "gov_benefits" => "신청기한",
-        "youth_center" => "aplyYmd",
-        _ => return None,
-    };
-    p.raw_payload.as_ref()?.get(key)?.as_str()
-}
-
 pub fn old_schedule(p: &Program, year: i32) -> bool {
     stated_period(p).is_some_and(|text| past_year_only(text, year))
 }
@@ -70,81 +58,20 @@ pub fn old_schedule(p: &Program, year: i32) -> bool {
 /// Whether nothing is known of the row's intake this year but that last
 /// year's was closed, by a badge or by a reviewed round that has lapsed.
 fn reopened(p: &Program, now: DateTime<Utc>) -> bool {
-    let stated = window(p);
+    let stated = intake::window(p);
     let today = seoul_date(now);
     let badge = matches!(stated, StatedWindow::Closed { until: Some(until), .. } if until <= today);
     let lapsed = || {
         let round = intake_rounds::lapsed(p, now).map(|round| seoul_date(round.closes_at));
         round.is_some_and(|closed| {
             closed.year() < today.year()
-                && last_intake(p, stated).is_none_or(|start| start <= closed)
+                && intake::last_intake(stated, p.application_start_at, p.application_end_at)
+                    .is_none_or(|start| start <= closed)
         })
     };
     p.effective_deadline().is_none()
-        && window_state(p, stated, now) == WindowState::Unknown
+        && p.intake_at(now).phase == Phase::Unknown
         && (badge || lapsed())
-}
-
-/// The day the source last edited the row ("20261028105048",
-/// "2026-04-07 16:49:09").
-fn edited(p: &Program) -> Option<NaiveDate> {
-    let raw = p.raw_payload.as_ref()?;
-    let text = ["수정일시", "lastMdfcnDt", "lastModYmd"]
-        .iter()
-        .find_map(|key| raw.get(key)?.as_str())?;
-    let digits: String = text.chars().filter(char::is_ascii_digit).take(8).collect();
-    NaiveDate::parse_from_str(&digits, "%Y%m%d").ok()
-}
-
-/// What the row's source says of its intake: that it is closed
-/// ([`stated_window::closed_notice`]), else [`stated_window::read`] of its
-/// [`stated_period`]. A badge closes the intake it was written about: not a
-/// stored one that starts after it, nor one it cannot be dated against.
-pub(crate) fn window(p: &Program) -> StatedWindow {
-    let period = stated_period(p);
-    let written = edited(p);
-    let start = p.application_start_at.map(seoul_date);
-    let another = match written {
-        Some(written) => start.is_some_and(|start| start > written),
-        None => start.is_some() || p.effective_deadline().is_some(),
-    };
-    let badge = (!another)
-        .then(|| stated_window::closed_notice(&p.title, period.unwrap_or(""), written))
-        .flatten();
-    badge.unwrap_or_else(|| period.map_or(StatedWindow::Unknown, stated_window::read))
-}
-
-/// The reviewed round that decides for the row at `now`: none once the
-/// source states an intake that starts after the round closed (`stated`, or
-/// the row's own dates). The round was read before that intake was known. A
-/// programme that ended for good returns only by a new review.
-pub(crate) fn reviewed_round(
-    p: &Program,
-    stated: StatedWindow,
-    now: DateTime<Utc>,
-) -> Option<&'static intake_rounds::Round> {
-    let round = intake_rounds::for_program(p, now)?;
-    let later = !round.ended()
-        && last_intake(p, stated).is_some_and(|start| start > seoul_date(round.closes_at));
-    (!later).then_some(round)
-}
-
-/// The start of the last intake the row's source states: in its period
-/// sentence, else its own dates.
-fn last_intake(p: &Program, stated: StatedWindow) -> Option<NaiveDate> {
-    if let StatedWindow::Dated { intake, .. } = stated {
-        return intake;
-    }
-    let start = seoul_date(p.application_start_at?);
-    let end = p.application_end_at.map(seoul_date);
-    (!end.is_some_and(|end| stated_window::whole_years(start, end))).then_some(start)
-}
-
-/// Whether the row takes applications at `now`: its reviewed round when
-/// one decides ([`reviewed_round`]), else what its source states (`stated`,
-/// its [`window`]).
-pub(crate) fn window_state(p: &Program, stated: StatedWindow, now: DateTime<Utc>) -> WindowState {
-    reviewed_round(p, stated, now).map_or_else(|| stated.on(seoul_date(now)), |round| round.on(now))
 }
 
 pub fn schedule_note(p: &Program) -> Option<&'static str> {
@@ -155,7 +82,7 @@ fn schedule_note_at(p: &Program, now: DateTime<Utc>) -> Option<&'static str> {
     if p.program_type == "corporate_benefit" {
         return None;
     }
-    if let Some(round) = reviewed_round(p, window(p), now) {
+    if let Some(round) = Evidence::of(p).round(now) {
         return Some(&round.period);
     }
     if old_schedule(p, mazimi_core::seoul_year(now)) || reopened(p, now) {
@@ -181,19 +108,22 @@ fn schedule_note_at(p: &Program, now: DateTime<Utc>) -> Option<&'static str> {
         .then_some("학교나 기관의 추천을 거쳐야 한다면 공고 마감 전에 내부 접수가 끝날 수 있어요. 담당 부서에 먼저 확인하세요.")
 }
 
+/// Whether the row may be recommended and prepared for at `now`: published
+/// and taking applications as far as its intake says. A yearly season that is
+/// out stays, ranked down.
 pub fn can_recommend(p: &Program, now: DateTime<Utc>) -> bool {
-    can_recommend_in(p, window(p), now)
+    can_recommend_in(p, &p.intake_at(now), now)
 }
 
-/// [`can_recommend`] with the row's [`window`] already read (the catalogue
-/// snapshot reads each row's once, not per request).
-pub(crate) fn can_recommend_in(p: &Program, stated: StatedWindow, now: DateTime<Utc>) -> bool {
-    p.is_currently_available(now)
-        && !(p.program_type == "corporate_benefit" && mazimi_core::is_flash_sale(&p.title))
-        && window_state(p, stated, now) != WindowState::Past
-        && scholarship::for_program(p)
-            .and_then(|round| round.limit(p.application_end_at))
-            .is_none_or(|end| end > now)
+/// [`can_recommend`] with the row's intake already read (the catalogue
+/// snapshot keeps each row's schedule).
+pub(crate) fn can_recommend_in(p: &Program, intake: &Intake, now: DateTime<Utc>) -> bool {
+    if p.program_type == "corporate_benefit" {
+        return p.is_currently_available(now) && !mazimi_core::is_flash_sale(&p.title);
+    }
+    p.is_active
+        && p.program_status != "review_required"
+        && (intake.may_be_open() || intake.phase == Phase::OffSeason)
 }
 
 /// Apply only verified changes to the current in-memory record. Run after
@@ -473,11 +403,7 @@ mod tests {
             let before = back - chrono::Duration::seconds(1);
             assert!(!can_recommend(&program, before), "{id}");
             assert!(can_recommend(&program, back), "{id}");
-            assert_eq!(
-                window_state(&program, window(&program), back),
-                WindowState::Unknown,
-                "{id}"
-            );
+            assert_eq!(program.intake_at(back).phase, Phase::Unknown, "{id}");
         }
     }
 
@@ -507,7 +433,7 @@ mod tests {
         ] {
             let p = row(title, period, edited);
             assert!(!can_recommend(&p, now), "{title} {period}");
-            assert_eq!(window_state(&p, window(&p), next), WindowState::Unknown);
+            assert_eq!(p.intake_at(next).phase, Phase::Unknown);
             assert!(can_recommend(&p, next), "{title} {period}");
         }
         for (title, period, written) in [
@@ -555,16 +481,28 @@ mod tests {
         let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
         let id = "B55370100044";
         let now = at("2026-12-23T03:00:00Z");
-        for (period, listed) in [
-            ("'26.6월 출시", false),
-            ("2026.10.7.~10.16.", false),
-            ("2027.1.11.~1.22.", true),
-            ("2차 2026.10.7.~10.16., 3차 2027.1.11.~1.22.", true),
+        let within = at("2027-01-12T03:00:00Z");
+        for (period, on_time, during) in [
+            ("'26.6월 출시", Phase::Closed, Phase::Unknown),
+            ("2026.10.7.~10.16.", Phase::Closed, Phase::Unknown),
+            ("2027.1.11.~1.22.", Phase::Upcoming, Phase::Open),
+            // Between two rounds: not closed.
+            (
+                "2차 2026.10.7.~10.16., 3차 2027.1.11.~1.22.",
+                Phase::Open,
+                Phase::Open,
+            ),
             // One long period around the round is no later intake.
-            ("2026.1.1.~2027.12.31.", false),
+            ("2026.1.1.~2027.12.31.", Phase::Closed, Phase::Open),
         ] {
             let program = undated("gov_benefits", id, Some(period));
-            assert_eq!(can_recommend(&program, now), listed, "{period}");
+            assert_eq!(program.intake_at(now).phase, on_time, "{period}");
+            assert_eq!(program.intake_at(within).phase, during, "{period}");
+            assert_eq!(
+                can_recommend(&program, within),
+                during != Phase::Closed,
+                "{period}"
+            );
             let policy =
                 crate::services::application_policy::with_resources(&program, Default::default());
             assert_eq!(
@@ -603,7 +541,7 @@ mod tests {
             ("2027. 1. 11. ~ 예산 소진 시까지", true),
         ] {
             let p = undated("gov_benefits", "161300000099", Some(period));
-            if reviewed_round(&p, window(&p), now).is_none() != beats {
+            if Evidence::of(&p).round(now).is_none() != beats {
                 wrong.push(period);
             }
         }
@@ -611,7 +549,7 @@ mod tests {
         let mut dated = undated("gov_benefits", "161300000099", None);
         dated.application_start_at = Some(at("2026-12-31T15:00:00Z"));
         dated.application_end_at = Some(at("2027-12-31T14:59:59Z"));
-        if reviewed_round(&dated, window(&dated), now).is_none() {
+        if Evidence::of(&dated).round(now).is_none() {
             wrong.push("a whole-year row");
         }
         for (period, now) in [
@@ -632,27 +570,26 @@ mod tests {
     /// later, and proves nothing when nobody knows which came first.
     #[test]
     fn a_stored_intake_beats_a_badge_written_before_it() {
-        use WindowState::{Past, Unknown};
         let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
         let now = at("2026-12-24T03:00:00Z");
         let (february, december) = ("2026-02-01T15:00:00Z", "2026-11-30T15:00:00Z");
         let (closed, dated) = ("청년 지원 (접수마감)", "[2026년 마감] 청년 지원");
         let mut wrong = Vec::new();
-        for (title, edited, start, end, state) in [
+        for (title, edited, start, end, past) in [
             // The intake starts after the badge.
             (
                 closed,
                 Some("2026-10-28 10:50:48"),
                 Some(december),
                 true,
-                Unknown,
+                false,
             ),
             (
                 closed,
                 Some("2026-10-28 10:50:48"),
                 Some(december),
                 false,
-                Unknown,
+                false,
             ),
             // The badge closed the intake that was on (동구 컬처페이).
             (
@@ -660,23 +597,23 @@ mod tests {
                 Some("2026-04-07 16:49:09"),
                 Some(february),
                 true,
-                Past,
+                true,
             ),
-            (closed, Some("2026-04-07 16:49:09"), None, true, Past),
-            (closed, Some("2026-04-07 16:49:09"), None, false, Past),
+            (closed, Some("2026-04-07 16:49:09"), None, true, true),
+            (closed, Some("2026-04-07 16:49:09"), None, false, true),
             // No edit date to compare with.
-            (closed, None, Some(february), true, Unknown),
-            (dated, None, Some(february), true, Unknown),
-            (dated, None, None, true, Unknown),
-            (dated, None, None, false, Past),
+            (closed, None, Some(february), true, false),
+            (dated, None, Some(february), true, false),
+            (dated, None, None, true, false),
+            (dated, None, None, false, true),
         ] {
             let mut p = undated("youth_center", "badge", None);
             p.title = title.into();
             p.raw_payload.as_mut().unwrap()["lastMdfcnDt"] = edited.into();
             p.application_start_at = start.map(at);
             p.application_end_at = end.then(|| at("2026-12-31T14:59:59Z"));
-            let read = window_state(&p, window(&p), now);
-            if read != state || can_recommend(&p, now) != (state != Past) {
+            let read = p.intake_at(now).phase;
+            if (read == Phase::Closed) != past || can_recommend(&p, now) == past {
                 wrong.push(format!("{title} {edited:?} {start:?} {end}: {read:?}"));
             }
         }

@@ -1093,13 +1093,17 @@ async fn program_state(app: &AppState, ctx: &RunContext) -> Option<compose::Prog
         .await?;
         // A withheld source's row (금융 콘텐츠 운영 E안) gives the answer no
         // facts, as if it did not exist.
-        let program = sqlx::query_as::<_, mazimi_core::models::Program>(&format!(
+        let mut program = sqlx::query_as::<_, mazimi_core::models::Program>(&format!(
             "SELECT * FROM programs WHERE id=$1 AND NOT {}",
             mazimi_core::withheld::withheld_sql("programs")
         ))
         .bind(id)
         .fetch_optional(&mut *connection)
         .await?;
+        let now = Utc::now();
+        if let Some(program) = program.as_mut() {
+            program.apply_intake(now);
+        }
         let open: bool = sqlx::query_scalar(&format!(
             "SELECT EXISTS(SELECT 1 FROM current_programs WHERE id=$1 AND {})",
             mazimi_core::currently_available_sql("", "now()")
@@ -1116,6 +1120,9 @@ async fn program_state(app: &AppState, ctx: &RunContext) -> Option<compose::Prog
             false,
             super::calendar::kst_today(),
         );
+        facts.has_deadline = program
+            .as_ref()
+            .is_some_and(|p| mazimi_core::intake::alert_can_fire(p.effective_deadline(), now));
         if let Some(p) = program.as_ref().filter(|_| open) {
             let resources =
                 crate::services::application_resources::load(&mut connection, p).await?;
@@ -1124,7 +1131,7 @@ async fn program_state(app: &AppState, ctx: &RunContext) -> Option<compose::Prog
                 && !policy.workflow.no_application_required
                 && !policy.resources.templates.is_empty();
             facts.official_handoff = policy.reviewed_application().is_some();
-            facts.open = crate::services::program_content::can_recommend(p, Utc::now());
+            facts.open = crate::services::program_content::can_recommend(p, now);
         }
         Ok::<_, sqlx::Error>(compose::ProgramState {
             id,

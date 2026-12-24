@@ -87,6 +87,33 @@ struct AlertSubscriptionRow {
     program_title: String,
 }
 
+/// The deadline the alert worker reads: the effective one of
+/// `current_programs`.
+pub(crate) async fn deadline<'e, E: sqlx::PgExecutor<'e>>(
+    executor: E,
+    program: Uuid,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+        "SELECT LEAST(deadline_at, application_end_at, benefit_valid_until)
+         FROM current_programs WHERE id = $1",
+    )
+    .bind(program)
+    .fetch_optional(executor)
+    .await
+    .map(Option::flatten)
+}
+
+/// Why no deadline alert can go out for `deadline`; `None` when one can.
+pub(crate) fn no_alert_reason(
+    deadline: Option<chrono::DateTime<chrono::Utc>>,
+) -> Option<&'static str> {
+    if deadline.is_none() {
+        return Some("마감일 정보가 없어 마감 알림을 켤 수 없어요.");
+    }
+    (!mazimi_core::intake::alert_can_fire(deadline, chrono::Utc::now()))
+        .then_some("마감 전에 알림을 보낼 날이 남지 않았어요.")
+}
+
 // ── Handlers ────────────────────────────────────────────────────────────────
 
 /// GET /api/v1/alerts?limit=20&offset=0
@@ -111,16 +138,24 @@ pub async fn list_alerts(
             ad.read_at,
             p.title  AS program_title,
             p.official_url,
-            p.deadline_at,
-            p.application_end_at,
+            shown.deadline_at,
+            shown.application_end_at,
             {deadline} AS deadline_date
         FROM alert_deliveries ad
         JOIN programs p ON p.id = ad.program_id
+        -- The dates every screen shows (current_programs), else the row's own.
+        CROSS JOIN LATERAL (
+            SELECT deadline_at, application_end_at, benefit_valid_until
+              FROM current_programs WHERE id = p.id
+            UNION ALL
+            SELECT p.deadline_at, p.application_end_at, p.benefit_valid_until
+             WHERE NOT EXISTS (SELECT 1 FROM current_programs WHERE id = p.id)
+        ) shown
         WHERE ad.user_id = $1 AND ad.in_app_visible AND NOT {withheld}
         ORDER BY ad.alert_date DESC, ad.created_at DESC
         LIMIT $2 OFFSET $3
         "#,
-        deadline = mazimi_core::deadline_date_sql("p"),
+        deadline = mazimi_core::deadline_date_sql("shown"),
         withheld = mazimi_core::withheld::withheld_sql("p"),
     ))
     .bind(user_id)
@@ -209,6 +244,8 @@ pub async fn get_preference(
     }
 
     // 구독 행이 없으면 알림을 받은 적이 없는 것이므로 enabled=false가 맞다.
+    // A subscription whose programme has no alert day ahead is kept and
+    // answered as off: it alerts again once the source gives a date.
     let enabled: bool = sqlx::query_scalar(
         "SELECT enabled FROM alert_subscriptions WHERE user_id = $1 AND program_id = $2",
     )
@@ -218,6 +255,13 @@ pub async fn get_preference(
     .await
     .map_err(crate::errors::internal_error)?
     .unwrap_or(false);
+    let enabled = enabled
+        && no_alert_reason(
+            deadline(&pool, program_id)
+                .await
+                .map_err(crate::errors::internal_error)?,
+        )
+        .is_none();
 
     Ok(Json(json!({
         "program_id": program_id,
@@ -251,6 +295,20 @@ pub async fn upsert_preferences(
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "program not found or inactive" })),
         ));
+    }
+
+    // Never "on" where no alert can go out. The apps in use show an error
+    // here as "알림 설정을 바꾸지 못했어요" and keep the bell off.
+    if payload.enabled {
+        let deadline = deadline(&pool, payload.program_id)
+            .await
+            .map_err(crate::errors::internal_error)?;
+        if let Some(reason) = no_alert_reason(deadline) {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({ "error": reason, "code": "no_deadline" })),
+            ));
+        }
     }
 
     // upsert alert_subscriptions

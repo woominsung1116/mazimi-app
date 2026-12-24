@@ -52,10 +52,12 @@ pub async fn get_saved(
     .fetch_all(&pool)
     .await
     .map_err(crate::errors::internal_error)?;
+    let now = Utc::now();
     let items: Vec<Value> = programs
         .iter_mut()
         .map(|saved| {
             let Some(reason) = saved.withheld_reason.as_deref() else {
+                saved.program.apply_intake(now);
                 saved.effective_deadline = saved.program.effective_deadline();
                 return json!(saved);
             };

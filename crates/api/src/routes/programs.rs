@@ -620,6 +620,9 @@ fn title_match_sql(param: &str, alias: &str) -> String {
     )
 }
 
+/// Rows of `current_programs` whose shown deadline is not over.
+const UNEXPIRED_SQL: &str = "(LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())";
+
 /// `status` values the catalogue filters on.
 const STATUSES: [&str; 3] = ["active", "upcoming", "open"];
 
@@ -731,15 +734,13 @@ pub(crate) fn list_filter(
     //
     // Without a `status` filter the catalogue lists exactly the programs the
     // assistant, compare and preparation endpoints accept, so nothing shown
-    // here answers 404 there. `status=upcoming|closed` asks a different
-    // question and keeps the looser visibility predicate below.
-    let mut conditions: Vec<String> = if status.is_none() {
-        vec![mazimi_core::currently_available_sql("", "now()")]
-    } else {
-        vec![
-            "is_active = true".to_string(),
-            "(LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())".to_string(),
-        ]
+    // here answers 404 there. `status=upcoming` asks a different question.
+    // A search also finds a benefit that is closed or not open yet, last
+    // and with that status: its detail page answers too.
+    let mut conditions: Vec<String> = match (status, &search) {
+        (Some(_), _) => vec![UNEXPIRED_SQL.to_string()],
+        (None, None) => vec![mazimi_core::currently_available_sql("", "now()")],
+        (None, Some(_)) => vec![format!("(intake_phase = 'closed' OR {UNEXPIRED_SQL})")],
     };
     // A school's own offer is listed only by its school's 대학 tab
     // (routes::campus), never to every viewer.
@@ -797,12 +798,13 @@ pub(crate) fn list_filter(
         }
     }
     // status → program_status. `active` and `open` are rows open now: their
-    // start has come, as on the default list (audit L2).
+    // start has come, as on the default list (audit L2), and it is not the
+    // off-season of a yearly intake.
     if let Some(v) = status {
         let p = bind(Bind::Static(v));
         conditions.push(format!("(program_status = ${p} OR (${p} = 'open' AND program_status IN ('always_open', 'active')))"));
         if v != "upcoming" {
-            conditions.push("(application_start_at IS NULL OR application_start_at <= now()) AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())".into());
+            conditions.push("(application_start_at IS NULL OR application_start_at <= now()) AND intake_phase <> 'off_season'".into());
         }
     }
     if let Some(days) = params.closing_within {
@@ -944,7 +946,11 @@ pub async fn list_programs(
     let limit_param = filter.next_param();
     let offset_param = limit_param + 1;
     let demoted_last = if has_fts {
-        format!("({demoted}) ASC, ")
+        // Open first, then not yet open, then closed.
+        format!(
+            "(CASE intake_phase WHEN 'closed' THEN 2 WHEN 'upcoming' THEN 1 ELSE 0 END) ASC, \
+             ({demoted}) ASC, "
+        )
     } else {
         format!("({open_tier}) ASC, ")
     };
@@ -1030,8 +1036,7 @@ pub async fn get_program(
         let pool = pool.clone();
         async move {
             sqlx::query_as::<_, Program>(&format!(
-                "SELECT {PROGRAM_COLUMNS} \
-                 FROM current_programs WHERE id = $1 AND is_active = true AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())"
+                "SELECT {PROGRAM_COLUMNS}, intake FROM current_programs WHERE id = $1"
             ))
             .bind(id)
             .fetch_optional(&pool)

@@ -2185,7 +2185,7 @@ async fn get_alert_preference_reflects_subscription_state() {
     let (_, token, _) = create_test_user(&base).await;
 
     let program_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO programs(id,program_type,source_type,title,program_status,is_active) VALUES($1,'scholarship','manual','알림 설정 조회 회귀 테스트','active',true)")
+    sqlx::query("INSERT INTO programs(id,program_type,source_type,title,program_status,is_active,application_end_at) VALUES($1,'scholarship','manual','알림 설정 조회 회귀 테스트','active',true,now()+interval '30 days')")
         .bind(program_id)
         .execute(&pool)
         .await
@@ -2221,6 +2221,132 @@ async fn get_alert_preference_reflects_subscription_state() {
     assert_eq!(resp.status(), 200);
     let body: Value = resp.json().await.expect("invalid json");
     assert_eq!(body["enabled"], true);
+
+    // No date, or none far enough ahead: no alert can go out, so the kept
+    // subscription reads as off and cannot be switched on; off always can.
+    for end in ["NULL", "now() + interval '1 hour'"] {
+        sqlx::query(&format!(
+            "UPDATE programs SET application_end_at = {end} WHERE id = $1"
+        ))
+        .bind(program_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let resp = client
+            .get(format!("{base}/api/v1/alerts/preferences/{program_id}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .expect("request failed");
+        let body: Value = resp.json().await.expect("invalid json");
+        assert_eq!(body["enabled"], false, "{end}");
+        for (enabled, status) in [(true, 409), (false, 200)] {
+            let resp = client
+                .post(format!("{base}/api/v1/alerts/preferences"))
+                .bearer_auth(&token)
+                .json(&json!({ "program_id": program_id, "enabled": enabled }))
+                .send()
+                .await
+                .expect("request failed");
+            assert_eq!(resp.status(), status, "{end} {enabled}");
+        }
+    }
+    sqlx::query("DELETE FROM programs WHERE id = $1")
+        .bind(program_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+/// A programme whose text says the intake is over leaves the lists, the open
+/// filter and preparation; a search by name still finds it, last and closed,
+/// and its page answers. A business year shows no date anywhere.
+#[tokio::test]
+async fn a_closed_intake_stays_findable_and_a_business_year_has_no_deadline() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let tag = format!("접수확인{}", &Uuid::new_v4().simple().to_string()[..8]);
+    let (closed, year, open) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for (id, summary, start, end) in [
+        (closed, "(모집기간: 2025.5.4. ~ 2025.5.20.)", None, None),
+        (
+            year,
+            "사업기간 : 1. ~ 12.",
+            Some("2020-01-01 00:00+09"),
+            Some("2099-12-31 23:59:59+09"),
+        ),
+        (open, "상시 지원", None, None),
+    ] {
+        sqlx::query(
+            "INSERT INTO programs(id,program_type,source_type,source_id,title,summary,program_status,is_active,
+                 regions,application_method,application_start_at,application_end_at)
+             VALUES($1,'policy','national_welfare',$1::text,$2,$3,'active',true,'{}','방문신청',$4::timestamptz,$5::timestamptz)",
+        )
+        .bind(id)
+        .bind(&tag)
+        .bind(summary)
+        .bind(start)
+        .bind(end)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    mazimi_worker::intake::refresh(&pool, chrono::Utc::now())
+        .await
+        .unwrap();
+    let client = Client::new();
+    let get = |path: String| {
+        let request = client.get(format!("{base}/api/v1/programs{path}"));
+        async move {
+            let response = request.send().await.unwrap();
+            (
+                response.status().as_u16(),
+                response.json::<Value>().await.unwrap(),
+            )
+        }
+    };
+    let ids = |body: &Value| -> Vec<String> {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (_, searched) = get(format!("?q={tag}")).await;
+    let (_, only_open) = get(format!("?q={tag}&status=open")).await;
+    let (_, soon) = get(format!("?q={tag}&closing_within=31")).await;
+    let (status, page) = get(format!("/{closed}")).await;
+    let (_, whole) = get(format!("/{year}")).await;
+    sqlx::query("DELETE FROM programs WHERE id = ANY($1)")
+        .bind(vec![closed, year, open])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let found = ids(&searched);
+    assert_eq!(found.len(), 3, "{searched}");
+    assert_eq!(found[2], closed.to_string());
+    assert_eq!(searched["items"][2]["program_status"], "closed");
+    assert_eq!(ids(&only_open).len(), 2);
+    assert!(!ids(&only_open).contains(&closed.to_string()));
+    assert!(ids(&soon).is_empty());
+    assert_eq!(status, 200);
+    assert_eq!(page["program_status"], "closed");
+    assert_eq!(page["deadline_date"], "2025-05-20");
+    assert_eq!(page["application_policy"]["can_prepare"], false);
+    for key in [
+        "deadline_date",
+        "application_end_at",
+        "application_start_at",
+    ] {
+        assert!(whole[key].is_null(), "{key}: {whole}");
+    }
+    assert_eq!(whole["application_policy"]["can_prepare"], true);
 }
 
 #[tokio::test]

@@ -435,8 +435,9 @@ fn evaluate_snapshot(
         let row = &cached.row;
         let id = row.program.id;
         let applicant = snapshot.applicant.get(&id).copied();
+        let intake = cached.schedule.at(now);
         let decision = (|| {
-            if !super::program_content::can_recommend_in(&row.program, cached.window, now) {
+            if !super::program_content::can_recommend_in(&row.program, &intake, now) {
                 return Err(ExclusionReason::NotOpen);
             }
             // Same structural gate `evaluate_assumed` starts with; checked
@@ -500,7 +501,7 @@ fn evaluate_snapshot(
         });
         if let Ok(mut item) = decision {
             item.0 = ranking_score(
-                item.0 + intake_points(&row.program, cached.window, now),
+                item.0 + intake_points(&row.program, &intake, now),
                 &RowValue::of(row),
             );
             item.1.categories = row.categories.clone().into();
@@ -602,26 +603,27 @@ fn ranking_score(fit: f64, row: &RowValue) -> f64 {
         + weights.usefulness_points(mazimi_core::usefulness::score(row.reach, row.field))
 }
 
-/// Whether a row without a deadline takes applications now, in points: its
-/// reviewed round counts as the deadline, an unstated window or a recurring
-/// one out of season ranks lower. A deadline is already in the score.
+/// Whether a row without a deadline takes applications now, in points: an
+/// end its intake gives counts as the deadline, an unknown intake or a
+/// recurring one out of season ranks lower. A deadline is already in the
+/// score.
 fn intake_points(
     program: &Program,
-    stated: mazimi_core::stated_window::StatedWindow,
+    intake: &mazimi_core::intake::Intake,
     now: DateTime<Utc>,
 ) -> f64 {
-    use mazimi_core::stated_window::WindowState;
-    if program.effective_deadline().is_some() {
+    use mazimi_core::intake::Phase;
+    if program.effective_deadline().is_some() || program.program_type == "corporate_benefit" {
         return 0.0;
     }
     let weights = rule_engine::RankWeights::current();
-    if let Some(round) = super::program_content::reviewed_round(program, stated, now) {
-        return weights.deadline_points(Some(round.closes_at), now) - weights.rolling;
+    if intake.closes_at.is_some() {
+        return weights.deadline_points(intake.closes_at, now) - weights.rolling;
     }
-    match super::program_content::window_state(program, stated, now) {
-        WindowState::Unknown => -weights.window_unknown,
-        WindowState::OffSeason => -weights.off_season,
-        WindowState::Open | WindowState::Past => 0.0,
+    match intake.phase {
+        Phase::Unknown => -weights.window_unknown,
+        Phase::OffSeason => -weights.off_season,
+        Phase::Open | Phase::Upcoming | Phase::Closed => 0.0,
     }
 }
 
@@ -1275,7 +1277,7 @@ pub(crate) fn decision_columns() -> &'static str {
              created_at, updated_at, company_name, company_logo_url, benefit_category, \
              provider_kind, NULL::jsonb AS application_steps, NULL::text AS application_method, \
              NULL::text AS submission_documents, NULL::text AS screening_method, region_districts, \
-             eligibility_condition, holder_requirement, age_basis",
+             eligibility_condition, holder_requirement, age_basis, intake",
             income_keys = mazimi_core::income::PAYLOAD_KEYS_SQL,
             status_text = mazimi_core::income::status_text_sql(),
             bound_text = mazimi_core::income::bound_text_sql(),
@@ -3473,10 +3475,15 @@ mod tests {
                     monthly: Option<i32>,
                     reach: i16| {
             let mut p = program(title, None, (None, None));
-            p.source_type = "national_welfare".into();
+            // A reviewed programme by its 복지로 id, else a stated period.
+            p.source_type = if source_id.is_some() {
+                "national_welfare".into()
+            } else {
+                "gov_benefits".into()
+            };
             p.source_id = source_id.map(str::to_owned);
+            p.raw_payload = Some(json!({"신청기한": stated}));
             let (fit, item) = evaluate(&p, None, &i, None, rule).unwrap();
-            let stated = mazimi_core::stated_window::read(stated);
             let row = RowValue {
                 reach: Some(reach),
                 field: Some("life_welfare"),
@@ -3485,7 +3492,7 @@ mod tests {
                 published: false,
             };
             (
-                ranking_score(fit + intake_points(&p, stated, now), &row),
+                ranking_score(fit + intake_points(&p, &p.intake_at(now), now), &row),
                 item,
             )
         };

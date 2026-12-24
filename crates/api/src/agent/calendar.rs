@@ -244,12 +244,13 @@ pub async fn resolve(
             tracing::warn!(error = %error, "calendar date query failed");
             tool_error("tool_failed", "현재 상태를 확인하지 못했어요.")
         })?;
-    let program = row.filter(|p| p.is_active).ok_or_else(|| {
+    let mut program = row.filter(|p| p.is_active).ok_or_else(|| {
         tool_error(
             "program_unavailable",
             "지금 안내할 수 있는 혜택이 아니에요. 공고 상태를 확인해 주세요.",
         )
     })?;
+    program.apply_intake(chrono::Utc::now());
     propose_before(&program, kind, days_before, kst_today())
 }
 

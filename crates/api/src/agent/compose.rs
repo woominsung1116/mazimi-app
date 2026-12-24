@@ -457,7 +457,12 @@ fn sentence(result: &ToolResult) -> Option<String> {
             } else {
                 // One line per programme, as the search answer (QA: #04 named
                 // no programme in its text).
-                let mut text = format!("저장·준비 중인 혜택에서 마감이 가까운 {}개예요.", items.len());
+                // Undated ones are no near deadline.
+                let mut text = if items.iter().all(|item| item["deadline_at"].is_string()) {
+                    format!("저장·준비 중인 혜택에서 마감이 가까운 {}개예요.", items.len())
+                } else {
+                    format!("저장·준비 중인 혜택 {}개예요.", items.len())
+                };
                 for (i, item) in items.iter().enumerate() {
                     let when = item["deadline_at"]
                         .as_str()
