@@ -7574,6 +7574,10 @@ const MAX_GUIDE_TEXT_CHARS: usize = 4000;
 fn validate_normalized_program(program: &mut NormalizedProgram) -> Result<()> {
     program.program_type = program.program_type.trim().to_string();
     program.title = program.title.trim().to_string();
+    program.official_url = program
+        .official_url
+        .take()
+        .map(|url| crate::link_resolver::candidates::restore_query_mark(url.trim()));
     for text in [
         &mut program.summary,
         &mut program.application_method,
@@ -7906,8 +7910,10 @@ fn select_official_url(
     }
 
     let aply = clean(aply_url);
-    let ref1 = clean(ref_url1);
-    let ref2 = clean(ref_url2);
+    // A press article or a private site's rewrite about the policy is not its
+    // official page, whichever slot of the list it would fill.
+    let ref1 = clean(ref_url1).filter(|u| !is_third_party_repost(u));
+    let ref2 = clean(ref_url2).filter(|u| !is_third_party_repost(u));
 
     if let Some(u) = aply.filter(|u| is_specific_url(u)) {
         return Some(u.to_string());
@@ -8004,6 +8010,30 @@ fn is_shared_ref_url(url: &str, shared_ref_urls: &HashSet<String>) -> bool {
 /// genuinely different pages as the same shared/untrusted URL.
 fn normalize_ref_url_for_dedup(url: &str) -> String {
     url.trim().trim_end_matches('/').to_string()
+}
+
+/// A private site's page about a policy it does not run: a news article (the
+/// path says so) or a site that republishes policy notices. Public-sector
+/// hosts and the government's own news site are never one.
+fn is_third_party_repost(url: &str) -> bool {
+    const REPUBLISHERS: &[&str] = &["welfarehello.com"];
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or("").trim_start_matches("www.");
+    if crate::link_resolver::candidates::is_public_sector(&format!(".{host}")) || host == "korea.kr"
+    {
+        return false;
+    }
+    REPUBLISHERS.contains(&host)
+        || url.path_segments().is_some_and(|mut segments| {
+            segments.any(|s| {
+                let s = s.to_ascii_lowercase();
+                s.strip_prefix("article").is_some_and(|rest| {
+                    !rest.starts_with(|c: char| c.is_ascii_lowercase()) || rest.starts_with("view")
+                })
+            })
+        })
 }
 
 /// Returns true if `s` starts with an http/https scheme.
@@ -11361,6 +11391,71 @@ mod dedup_tests {
 #[cfg(test)]
 mod official_url_tests {
     use super::*;
+
+    /// Audit ING-7: 5f5927da and three rows that linked a newspaper.
+    #[test]
+    fn a_repost_is_not_the_official_page() {
+        for (url, repost) in [
+            (
+                "https://www.welfarehello.com/community/hometownNews/abc",
+                true,
+            ),
+            (
+                "https://www.kyongbuk.co.kr/news/articleView.html?idxno=4064274",
+                true,
+            ),
+            (
+                "https://www.kukinews.com/article/view/kuk202602130188",
+                true,
+            ),
+            ("https://www.newsro.kr/article243/1142302/", true),
+            (
+                "https://www.impactsquare.com/news-1/isq-local-2026-731-1800",
+                false,
+            ),
+            (
+                "https://www.korea.kr/news/customizedNewsView.do?newsId=148957867",
+                false,
+            ),
+            (
+                "https://www.chilgok.go.kr/portal/article/view.do?id=1",
+                false,
+            ),
+            ("https://www.flagup.kr/application/intro.php", false),
+        ] {
+            assert_eq!(is_third_party_repost(url), repost, "{url}");
+        }
+        let none = HashSet::new();
+        assert_eq!(
+            select_official_url(
+                None,
+                Some("https://www.welfarehello.com/community/hometownNews/abc"),
+                None,
+                Some("20261020005400214114"),
+                &none
+            ),
+            Some(youth_center_detail_url("20261020005400214114"))
+        );
+    }
+
+    /// The data portal serves KOSAF links without the `?` (32 rows).
+    #[test]
+    fn a_link_without_its_question_mark_is_repaired_for_every_source() {
+        let mut program = normalize(
+            "scholarship",
+            "fixture",
+            &serde_json::json!({
+                "상품명": "다문화 멘토링장학금",
+                "홈페이지 주소": "https://www.kosaf.go.kr/ko/mkinfo.dopg=PTMKKsSrvMntoringCult_01M&naviParam=MK030301",
+            }),
+            &HashSet::new(),
+        );
+        validate_normalized_program(&mut program).unwrap();
+        assert_eq!(
+            program.official_url.as_deref(),
+            Some("https://www.kosaf.go.kr/ko/mkinfo.do?pg=PTMKKsSrvMntoringCult_01M&naviParam=MK030301")
+        );
+    }
 
     /// Shorthand for "guard disabled" — matches pre-guard call sites/behavior.
     fn no_shared() -> HashSet<String> {
