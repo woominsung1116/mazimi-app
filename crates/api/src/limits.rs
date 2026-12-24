@@ -5,25 +5,25 @@
 //! Everyone else is counted by address, and a mobile carrier puts many
 //! people behind one address: its allowance is several times a member's. The
 //! routes where guessing pays (sign-in, admin, publisher) keep strict buckets
-//! per address ([`ClientAddress`]).
+//! per address ([`crate::client_ip::ClientNetworkKey`]).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::{
-    extract::{ConnectInfo, Request, State},
-    http::{header, Extensions, HeaderMap, HeaderValue, StatusCode},
+    extract::{Request, State},
+    http::{header, Extensions, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
 };
 use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tower_governor::{key_extractor::KeyExtractor, GovernorError};
 use uuid::Uuid;
 
+use crate::client_ip::{address, network};
 use crate::fair_queue::{FairQueue, Turn};
 use crate::AppState;
 
@@ -37,47 +37,6 @@ pub(crate) enum Client {
 /// The address of a request as a client, whoever is signed in. Set with it.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Origin(pub Client);
-
-/// The address the nearest proxy saw. Caddy replaces `X-Forwarded-For`; a
-/// proxy that appended to it would add the address last, so what a client
-/// put in front never counts.
-pub(crate) fn address(headers: &HeaderMap, extensions: &Extensions) -> IpAddr {
-    let last = |name: &str| -> Option<IpAddr> {
-        let value = headers.get_all(name).iter().next_back()?;
-        value.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
-    };
-    last("x-forwarded-for")
-        .or_else(|| last("x-real-ip"))
-        .or_else(|| {
-            extensions
-                .get::<ConnectInfo<SocketAddr>>()
-                .map(|peer| peer.ip())
-        })
-        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-}
-
-/// One customer line holds a whole IPv6 /64: it counts as one address.
-fn line(address: IpAddr) -> IpAddr {
-    match address.to_canonical() {
-        IpAddr::V6(v6) => {
-            let network = v6.to_bits() & !u128::from(u64::MAX);
-            IpAddr::V6(Ipv6Addr::from_bits(network))
-        }
-        v4 => v4,
-    }
-}
-
-/// Counts by address whoever is signed in: for the strict buckets.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ClientAddress;
-
-impl KeyExtractor for ClientAddress {
-    type Key = IpAddr;
-
-    fn extract<T>(&self, request: &axum::http::Request<T>) -> Result<IpAddr, GovernorError> {
-        Ok(line(address(request.headers(), request.extensions())))
-    }
-}
 
 /// `burst` requests at once, then one per `period`, for each client.
 pub(crate) struct Bucket {
@@ -391,7 +350,7 @@ pub(crate) async fn identify(
     mut request: Request,
     next: Next,
 ) -> Response {
-    let origin = Client::Address(line(address(request.headers(), request.extensions())));
+    let origin = Client::Address(network(address(request.headers(), request.extensions())));
     let client = crate::auth::bearer_user(request.headers(), &state.jwt_secret)
         .map_or(origin, Client::Member);
     request.extensions_mut().insert(Origin(origin));
@@ -402,38 +361,6 @@ pub(crate) async fn identify(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn seen(headers: &[(&'static str, &str)]) -> IpAddr {
-        let mut map = HeaderMap::new();
-        for (name, value) in headers {
-            map.append(*name, value.parse().unwrap());
-        }
-        line(address(&map, &Extensions::new()))
-    }
-
-    #[test]
-    fn only_the_nearest_proxys_word_counts_and_a_64_is_one_line() {
-        let real: IpAddr = "203.0.113.7".parse().unwrap();
-        assert_eq!(seen(&[("x-forwarded-for", "203.0.113.7")]), real);
-        assert_eq!(seen(&[("x-forwarded-for", "1.1.1.1, 203.0.113.7")]), real);
-        assert_eq!(
-            seen(&[
-                ("x-forwarded-for", "1.1.1.1"),
-                ("x-forwarded-for", "203.0.113.7"),
-                ("x-real-ip", "2.2.2.2"),
-            ]),
-            real
-        );
-        assert_eq!(seen(&[("x-forwarded-for", "::ffff:203.0.113.7")]), real);
-        assert_eq!(
-            seen(&[("x-forwarded-for", "2001:db8:1:2:aaaa::1")]),
-            seen(&[("x-forwarded-for", "2001:db8:1:2:bbbb::2")])
-        );
-        assert_ne!(
-            seen(&[("x-forwarded-for", "2001:db8:1:2::1")]),
-            seen(&[("x-forwarded-for", "2001:db8:1:3::1")])
-        );
-    }
 
     #[test]
     fn a_bucket_holds_its_burst_and_refills_one_per_period() {

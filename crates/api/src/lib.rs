@@ -1185,7 +1185,7 @@ async fn admin_access_log_middleware(
         .get::<auth::AuthUser>()
         .filter(|user| user.role == "admin")
         .map(|user| user.id);
-    let client_ip = limits::address(req.headers(), req.extensions());
+    let client_ip = client_ip::address(req.headers(), req.extensions());
     let method = req.method().to_string();
     // Same bound as the column: a route's `{id}` segment can be any length.
     let path: String = req.uri().path().chars().take(500).collect();
