@@ -1458,6 +1458,7 @@ mod tests {
             window: None,
             categories: Default::default(),
             conditions: Default::default(),
+            place: Default::default(),
         }
     }
 

@@ -12,7 +12,7 @@ use mazimi_core::condition_review::overrides::{self, CodeColumns, CodeOverride};
 use mazimi_core::condition_review::{self, Assessment, ServeFacts};
 use mazimi_core::eligibility_text;
 use mazimi_core::models::{
-    ConditionCounts, ConditionStatus, EligibilityRule, ExclusionReason, FilterSummary,
+    ConditionCounts, ConditionStatus, EligibilityRule, ExclusionReason, FilterSummary, Place,
     ProfileInput, Program, RecommendScope, RecommendationItem, RecommendationResult, UserProfile,
     UNVERIFIED_CONDITIONS_LABEL,
 };
@@ -271,6 +271,51 @@ pub(crate) async fn condition_statuses(
     Ok((rows, evaluated.section_enabled))
 }
 
+/// The [`Place`] of every row of `snapshot` for `input`, aligned with its
+/// rows: the full list's own decisions. Kept apart from the list, which is a
+/// thousand times larger, so that paging decides nothing again.
+pub(super) async fn places(
+    pool: &PgPool,
+    snapshot: &super::recommendation_cache::Snapshot,
+    input: ProfileInput,
+) -> Result<std::sync::Arc<Vec<Place>>, (StatusCode, Json<Value>)> {
+    use super::recommendation_cache::{ResultCache, ResultKey};
+    static PLACES: std::sync::LazyLock<ResultCache<Vec<Place>>> =
+        std::sync::LazyLock::new(ResultCache::new);
+    let now = Utc::now();
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(crate::errors::internal_error)?;
+    let (input, school) = prepare_input(&mut connection, input).await?;
+    // Not held while the rows are decided.
+    drop(connection);
+    let request = format!("{input:?}|{school:?}");
+    let key = ResultKey::new(&request, snapshot.generation, mazimi_core::seoul_date(now));
+    if let Some(hit) = PLACES.get(&key, &request, now) {
+        return Ok(hit);
+    }
+    let list = evaluated(
+        snapshot,
+        &input,
+        school.as_ref(),
+        RecommendScope::All,
+        &[],
+        &[],
+        now,
+        true,
+    );
+    let places = std::sync::Arc::new(list.places.clone());
+    PLACES.put(key, request, snapshot.valid_until(now), places.clone());
+    Ok(places)
+}
+
+impl super::recommendation_cache::Weight for Vec<Place> {
+    fn weight(&self) -> usize {
+        self.len()
+    }
+}
+
 /// The status a row hidden for `reason` shows where it is still listed
 /// (explore): `failed` only when a condition of the row was evaluated and
 /// the profile contradicts it. A reason read from a classifier or a
@@ -328,6 +373,10 @@ pub(crate) struct Evaluated {
     /// [`HIDDEN_NONE`], [`HIDDEN_FAILED`] or [`LISTED`] (the item's own
     /// counts decide it). One byte a row instead of a map.
     pub statuses: Vec<u8>,
+    /// Each catalogue row's place in a list for this person, aligned with
+    /// the snapshot's rows. Of the full scope only: another leaves the rows
+    /// it does not decide [`Place::Open`].
+    pub places: Vec<Place>,
     pub section_enabled: bool,
 }
 
@@ -359,6 +408,7 @@ impl super::recommendation_cache::Weight for Evaluated {
         };
         std::mem::size_of::<Self>()
             + self.statuses.len()
+            + self.places.len()
             + self.copies.len() * std::mem::size_of::<Uuid>()
             + self
                 .items
@@ -429,6 +479,8 @@ fn evaluate_snapshot(
     let persona = persona(input);
     let mut decisions: Vec<Result<bool, ExclusionReason>> = Vec::with_capacity(snapshot.rows.len());
     let mut statuses: Vec<u8> = Vec::with_capacity(snapshot.rows.len());
+    let mut places: Vec<Place> = Vec::with_capacity(snapshot.rows.len());
+    let gate = youth_fit_gate_profile(input, &audience_profile);
     let mut items: Vec<(f64, RecommendationItem)> = Vec::new();
     // Reviewed `indirect`: an institution applies, the user takes part
     // through it.
@@ -438,10 +490,8 @@ fn evaluate_snapshot(
         let id = row.program.id;
         let applicant = snapshot.applicant.get(&id).copied();
         let intake = cached.schedule.at(now);
-        let decision = (|| {
-            if !super::program_content::can_recommend_in(&row.program, &intake, now) {
-                return Err(ExclusionReason::NotOpen);
-            }
+        let open = super::program_content::can_recommend_in(&row.program, &intake, now);
+        let decide = || {
             // Same structural gate `evaluate_assumed` starts with; checked
             // here first so the audience gates read only rows it keeps. Only
             // `S-` overrides matter here; they read the programme's columns.
@@ -488,7 +538,46 @@ fn evaluate_snapshot(
                 },
                 assumed,
             )
-        })();
+        };
+        // The catalogue also lists rows that are not open yet, so the full
+        // list decides them before the intake takes them out.
+        let mut decision = if open || scope == RecommendScope::All {
+            decide()
+        } else {
+            Err(ExclusionReason::NotOpen)
+        };
+        if let Ok((_, item)) = &mut decision {
+            if exception(item)
+                || undeclared(item)
+                || applicant == Some(ReviewEffect::Demote)
+                || cached.audience.outside_stated_ages(&audience_profile)
+            {
+                item.place = item.place.max(Place::Open);
+            }
+        }
+        let place = place_of(
+            &decision,
+            &row.program,
+            outside_group(cached, &audience_profile),
+            demoted(row, gate),
+            row.facts(None)
+                .holder
+                .map(|holder| audience_profile.holdings.verdict(&holder)),
+        );
+        // A row for children only leaves nothing to ask of a user who
+        // answered that they have one.
+        let for_their_child = place == Place::Open
+            && input.children_count.is_some_and(|children| children > 0)
+            && applicant != Some(ReviewEffect::Demote)
+            && for_children_only(cached, &decision);
+        places.push(if for_their_child {
+            Place::General
+        } else {
+            place
+        });
+        if !open {
+            decision = Err(ExclusionReason::NotOpen);
+        }
         // Confirmed in the summary = what a client may rest on (audit M1).
         decisions.push(
             decision
@@ -555,6 +644,7 @@ fn evaluate_snapshot(
         items,
         copies,
         statuses,
+        places,
         section_enabled,
     }
 }
@@ -754,14 +844,6 @@ pub(crate) fn rank_items(
     section_enabled: bool,
 ) {
     let first = |item: &RecommendationItem| section_enabled && item.verified;
-    let exception = |item: &RecommendationItem| {
-        item.remaining_checks
-            .iter()
-            .any(|check| check.kind == overrides::EXCEPTION_KIND)
-    };
-    let undeclared = |item: &RecommendationItem| {
-        condition_review::reserved_for_undeclared_group(&item.remaining_checks)
-    };
     items.sort_by(|a, b| {
         exception(&a.1)
             .cmp(&exception(&b.1))
@@ -774,6 +856,19 @@ pub(crate) fn rank_items(
             .then_with(|| undeclared(&a.1).cmp(&undeclared(&b.1)))
             .then(b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
     });
+}
+
+/// Listed only through another way in (an [`overrides::EXCEPTION_KIND`]
+/// check).
+fn exception(item: &RecommendationItem) -> bool {
+    item.remaining_checks
+        .iter()
+        .any(|check| check.kind == overrides::EXCEPTION_KIND)
+}
+
+/// Reserved for a group the profile has not declared.
+fn undeclared(item: &RecommendationItem) -> bool {
+    condition_review::reserved_for_undeclared_group(&item.remaining_checks)
 }
 
 /// A corporate offer the worker published from its official page
@@ -903,7 +998,7 @@ impl RowFacts<'_> {
     }
 
     /// The stored youth_fit verdict with its target.
-    fn tier(&self) -> Option<youth_fit::Tier> {
+    pub(super) fn tier(&self) -> Option<youth_fit::Tier> {
         self.youth_fit
             .and_then(|verdict| youth_fit::Tier::parse(verdict, self.youth_fit_target))
     }
@@ -1788,7 +1883,7 @@ pub(crate) fn evaluate_assumed(
         .chain(eval_result.iter().flatten())
         .chain(override_evals.iter())
         .collect();
-    let counts = condition_counts(
+    let stated = stated_conditions(
         input,
         &basis,
         &checks,
@@ -1797,6 +1892,11 @@ pub(crate) fn evaluate_assumed(
         &override_evals,
         assumed,
     );
+    let mut counts = ConditionCounts::default();
+    for (_, verdict) in &stated {
+        counts.add(*verdict);
+    }
+    let place = place_among(&stated, prog);
     let facts = review.facts;
     let mut assessment = condition_review::assess(
         input,
@@ -1835,6 +1935,7 @@ pub(crate) fn evaluate_assumed(
         );
         apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
         item.conditions = complete_counts(counts, &item, false);
+        item.place = place;
         return Ok((score + ruleless_fit(prog, input, relevance), item));
     };
 
@@ -1856,6 +1957,7 @@ pub(crate) fn evaluate_assumed(
         );
         apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
         item.conditions = complete_counts(counts, &item, false);
+        item.place = place;
         return Ok((score + ruleless_fit(prog, input, relevance), item));
     };
 
@@ -1931,6 +2033,7 @@ pub(crate) fn evaluate_assumed(
     );
     apply_assessment(&mut item, assessment, reviewed, review.section_enabled);
     item.conditions = complete_counts(counts, &item, notice_read);
+    item.place = place;
     Ok((final_score + open_fit, item))
 }
 
@@ -1958,14 +2061,135 @@ fn complete_counts(
     counts
 }
 
-/// [`ConditionCounts`] of one row, one entry per condition: each structural
+/// The [`Place`] of a row whose `stated` conditions the profile does not
+/// fail. An open means test (income, no home of one's own) is no open group:
+/// whoever left it blank, or is within the bound and may hold the status the
+/// notice names, may well get the benefit, so the row keeps the place its
+/// other conditions give it.
+fn place_among(stated: &[(ConditionKey, RuleVerdict)], prog: &Program) -> Place {
+    const MEANS: [&str; 4] = [
+        "income",
+        "income_bracket",
+        "kosaf_support_bracket",
+        "homeless_household",
+    ];
+    let field = |key: &ConditionKey| match key {
+        ConditionKey::Field(name) => *name,
+        _ => "",
+    };
+    if stated
+        .iter()
+        .any(|(key, verdict)| *verdict == RuleVerdict::Unknown && !MEANS.contains(&field(key)))
+    {
+        return Place::Open;
+    }
+    let met = |wanted: fn(&str) -> bool| {
+        stated
+            .iter()
+            .filter(|(key, verdict)| *verdict == RuleVerdict::Pass && wanted(field(key)))
+            .count()
+    };
+    let age = met(|field| field == "age") > 0;
+    let age_group =
+        prog.max_age.unwrap_or(OLDEST).min(OLDEST) - prog.min_age.unwrap_or(0) <= AGE_GROUP_YEARS;
+    let others = met(|field| !matches!(field, "age" | "region"));
+    match others + usize::from(age && age_group) {
+        0 if age => Place::MeetsBroadly,
+        0 => Place::General,
+        1 => Place::Meets,
+        _ => Place::MeetsSeveral,
+    }
+}
+
+/// The age of majority.
+const ADULT_AGE: i32 = 19;
+
+/// Where an age band without an upper limit is taken to end, and the widest
+/// band that still names an age group: 19 to 39, 15 to 49, 50 and over.
+const OLDEST: i32 = 90;
+const AGE_GROUP_YEARS: i32 = 40;
+
+/// The [`Place`] of one catalogue row: `outside` and `demoted` as the lists
+/// to browse read them, then its decision.
+fn place_of(
+    decision: &Result<(f64, RecommendationItem), ExclusionReason>,
+    prog: &Program,
+    outside: bool,
+    demoted: bool,
+    holder: Option<RuleVerdict>,
+) -> Place {
+    match decision {
+        _ if outside => Place::Outside,
+        _ if demoted => Place::Demoted,
+        Ok((_, item)) => item.place,
+        // A band that ends in childhood is the child's, not the applicant's.
+        Err(ExclusionReason::Age) if prog.max_age.is_some_and(|max| max < ADULT_AGE) => Place::Open,
+        Err(reason) if hidden_status(*reason) == ConditionStatus::Failed => Place::Fails,
+        Err(_) if holder == Some(RuleVerdict::Fail) => Place::Fails,
+        Err(_) => Place::Open,
+    }
+}
+
+/// Whether children are the only group a row is for: by its stored verdict,
+/// or by an age band (the one the user failed) that ends in childhood.
+fn for_children_only(
+    cached: &super::recommendation_cache::SnapshotRow,
+    decision: &Result<(f64, RecommendationItem), ExclusionReason>,
+) -> bool {
+    let of_children = match decision {
+        Ok(_) => cached.row.facts(None).youth_fit_verdict() == Some(youth_fit::Verdict::ChildOnly),
+        Err(reason) => *reason == ExclusionReason::Age,
+    };
+    let audience = &cached.audience;
+    of_children
+        && audience
+            .groups
+            .iter()
+            .chain(&audience.open_groups)
+            .all(|group| *group == audience::Group::Child)
+}
+
+/// Whether the user is known to be outside the group a row is reserved for
+/// ([`audience::outside_group`]). An age group is only a word ("노인"), and
+/// it stands in rows for others too (a water discount for the old, for large
+/// families and for welfare recipients), so a person's age rules a row out
+/// only when they are below the lowest age the row itself states.
+pub(super) fn outside_group(
+    cached: &super::recommendation_cache::SnapshotRow,
+    profile: &AudienceProfile,
+) -> bool {
+    let row = &cached.row;
+    let tier = row.facts(None).tier();
+    let outside =
+        |profile: &AudienceProfile| audience::outside_group(&cached.audience, tier, profile);
+    outside(profile)
+        && (outside(&AudienceProfile {
+            age: None,
+            youngest_age: None,
+            ..*profile
+        }) || row
+            .program
+            .min_age
+            .filter(|min| *min > 0)
+            .is_some_and(|min| profile.age.is_some_and(|age| age < min)))
+}
+
+/// Whether the stored verdict keeps a row out of the lists to browse
+/// ([`youth_fit::demoted`]).
+pub(super) fn demoted(row: &CatalogueRow, gate: youth_fit::GateProfile) -> bool {
+    row.facts(None)
+        .youth_fit_verdict()
+        .is_some_and(|verdict| youth_fit::demoted(verdict, gate))
+}
+
+/// The conditions of one row, one entry per condition: each structural
 /// check, the income check, each top-level condition of the hard filter and
 /// of the ranking rule (an `any` group is one condition with the group's
 /// verdict), and each override replacement. Conditions on the same profile
 /// field are one condition with the worse result (audit 2026-12-09 #5): a
 /// rule leaf on `region_code` or `age` is the structural region or age check
 /// read again, and the same condition in both rules counts once.
-fn condition_counts(
+fn stated_conditions(
     input: &impl rule_engine::EligibilityProfile,
     basis: &rule_engine::AgeBasis,
     checks: &[structural::StructuralCheck],
@@ -1973,7 +2197,7 @@ fn condition_counts(
     rule_row: Option<&EligibilityRule>,
     replacements: &[RuleEvalResult],
     assumed: &[&str],
-) -> ConditionCounts {
+) -> Vec<(ConditionKey, RuleVerdict)> {
     fn rank(verdict: RuleVerdict) -> u8 {
         match verdict {
             RuleVerdict::Pass => 0,
@@ -2012,11 +2236,7 @@ fn condition_counts(
     for replacement in replacements {
         add(ConditionKey::Distinct, replacement.verdict);
     }
-    let mut counts = ConditionCounts::default();
-    for (_, verdict) in conditions {
-        counts.add(verdict);
-    }
-    counts
+    conditions
 }
 
 /// What makes two conditions of one row the same condition.
@@ -2255,6 +2475,7 @@ fn build_item(
         evidence: Vec::new(),
         categories: Default::default(),
         conditions: Default::default(),
+        place: Default::default(),
     }
 }
 

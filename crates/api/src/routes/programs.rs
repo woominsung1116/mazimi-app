@@ -5,7 +5,7 @@ use axum::{
 };
 use mazimi_core::categories::{self, Categories, CategoryRow};
 use mazimi_core::corporate_categories;
-use mazimi_core::models::Program;
+use mazimi_core::models::{Place, Program};
 use mazimi_core::structural::DistrictFilter;
 use mazimi_core::youth_fit;
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::services::catalogue_search::{self, Search};
+use crate::services::standing::{Asked, Standing};
 
 // ── Query parameters ────────────────────────────────────────────────────────
 
@@ -169,35 +170,6 @@ impl YouthFit {
 /// The stored verdict of one programme (a reviewed verdict wins).
 const YOUTH_FIT_SQL: &str = "(SELECT COALESCE(yf.reviewed_verdict, yf.verdict) \
      FROM program_youth_fit yf WHERE yf.program_id = programs.id)";
-
-/// The profile facts that exempt youth_fit tiers for a signed-in viewer
-/// (the same exemptions as the recommendation gate).
-#[derive(sqlx::FromRow)]
-struct ViewerProfile {
-    birth_year: Option<i32>,
-    household_size: Option<i32>,
-    employment_status: Option<String>,
-    has_disability: Option<bool>,
-    veteran_family: Option<bool>,
-}
-
-impl ViewerProfile {
-    fn gate(self) -> youth_fit::GateProfile {
-        youth_fit::GateProfile {
-            self_employed: self
-                .employment_status
-                .as_deref()
-                .and_then(mazimi_core::canonical_employment_status)
-                == Some("self_employed"),
-            has_disability: self.has_disability,
-            veteran_family: self.veteran_family,
-            age: self
-                .birth_year
-                .map(|year| mazimi_core::seoul_year(chrono::Utc::now()) - year),
-            household_size: self.household_size,
-        }
-    }
-}
 
 /// One catalogue list row.
 #[derive(Debug, Serialize)]
@@ -419,37 +391,49 @@ fn db_error(e: sqlx::Error) -> (StatusCode, Json<Value>) {
     crate::errors::internal_error(e)
 }
 
-/// The viewer of a public list (from the bearer token, if any) and the
-/// youth_fit exemptions of their profile. A failed profile read serves the
-/// anonymous list rather than an error.
-async fn viewer_gate(
+/// The viewer of a public list and where its rows stand for them, under the
+/// region (or the place a search names), district and income band asked for.
+async fn viewer_standing(
     pool: &PgPool,
     secret: &crate::JwtSecret,
     headers: &HeaderMap,
-) -> (Option<Uuid>, youth_fit::GateProfile) {
-    let viewer = crate::auth::bearer_user(headers, &secret.0);
-    let gate = match viewer {
-        Some(user) => sqlx::query_as::<_, ViewerProfile>(
-            "SELECT birth_year, household_size, employment_status,
-                    has_disability_answer AS has_disability, veteran_family_answer AS veteran_family
-             FROM user_profiles WHERE user_id = $1",
-        )
-        .bind(user)
-        .fetch_optional(pool)
-        .await
-        .unwrap_or_else(|_| {
-            tracing::warn!("youth_fit viewer profile read failed; serving the anonymous list");
-            None
-        })
-        .map(ViewerProfile::gate)
-        .unwrap_or_default(),
-        None => youth_fit::GateProfile::default(),
+    params: &ProgramQuery,
+    search: Option<&Search>,
+) -> Standing {
+    let place = search.and_then(|search| search.place.as_ref());
+    let region = params
+        .region
+        .as_deref()
+        .and_then(|v| crate::services::profile_validation::region_code(v).ok());
+    let asked = match place {
+        Some(place) => Asked {
+            region: Some(place.region),
+            district: place.district.as_deref(),
+            ..Asked::default()
+        },
+        None => Asked {
+            region,
+            district: region.and(params.district.as_deref()),
+            ..Asked::default()
+        },
     };
-    (viewer, gate)
+    Standing::of(
+        pool,
+        secret,
+        headers,
+        Asked {
+            income_band: params
+                .income_band
+                .as_deref()
+                .and_then(mazimi_core::income::median_band),
+            ..asked
+        },
+    )
+    .await
 }
 
 /// The response headers of a list that depends on the viewer's token.
-fn viewer_headers(viewer: Option<Uuid>) -> HeaderMap {
+pub(crate) fn viewer_headers(viewer: Option<Uuid>) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(
         axum::http::header::VARY,
@@ -493,7 +477,6 @@ pub async fn corporate_category_counts(
     headers: HeaderMap,
     Query(params): Query<ProgramQuery>,
 ) -> Result<(HeaderMap, Json<CorporateCategoryCounts>), (StatusCode, Json<Value>)> {
-    let (viewer, gate) = viewer_gate(&pool, &secret, &headers).await;
     let search = catalogue_search::read(
         &pool,
         params.q.as_deref(),
@@ -502,7 +485,8 @@ pub async fn corporate_category_counts(
     )
     .await
     .map_err(db_error)?;
-    let filter = list_filter(&params, search.as_ref(), gate, false)?;
+    let standing = viewer_standing(&pool, &secret, &headers, &params, search.as_ref()).await;
+    let filter = list_filter(&params, search.as_ref(), &standing, false)?;
     // The stored chip (mazimi_core::corporate_categories::refresh). A row not
     // filled yet (NULL) has no chip but is in 전체, as in the list.
     let sql = format!(
@@ -512,7 +496,7 @@ pub async fn corporate_category_counts(
         where_clause = filter.where_clause,
         tab = categories::corporate_tab_sql("programs"),
     );
-    let q = sqlx::query_as::<_, (Option<String>, i64)>(&sql);
+    let q = sqlx::query_as::<_, (Option<String>, i64)>(&sql).persistent(false);
     let mut rows = bind_all!(q, filter.binds)
         .fetch_all(&pool)
         .await
@@ -532,7 +516,7 @@ pub async fn corporate_category_counts(
         })
         .collect();
     Ok((
-        viewer_headers(viewer),
+        viewer_headers(standing.viewer),
         Json(CorporateCategoryCounts { items, total }),
     ))
 }
@@ -573,19 +557,53 @@ pub(crate) use bind_all;
 pub(crate) struct ListFilter {
     pub(crate) where_clause: String,
     pub(crate) binds: Vec<Bind>,
-    search: Option<SearchOrder>,
-    /// The first keys of a list without a search: under a region filter the
-    /// [`UNRESOLVED_REGION_SQL`] rows last, then the rows shown only because
-    /// a disability or veteran flag is unanswered.
-    lead: String,
+    order: ListOrder,
+    /// What only the order reads, bound after `binds`.
+    order_binds: Vec<Bind>,
     /// SQL list: the copy of a programme with the lowest value is listed.
     copy_rank: String,
 }
 
-/// [`search_order`] and the one value it binds beyond the filter's.
-struct SearchOrder {
-    sql: String,
-    asked: Vec<String>,
+/// How a list orders its rows; every field is SQL.
+enum ListOrder {
+    /// [`search_order`]: by the match.
+    Search(String),
+    Browse {
+        /// The first keys: the rows left to check after all others, then the
+        /// ones the viewer fails; under a region filter the
+        /// [`UNRESOLVED_REGION_SQL`] rows last.
+        late: String,
+        /// The viewer's [`Place`] of a row, for the finer order: conditions
+        /// they meet before the rest. Empty for a guest, else ends in a comma.
+        place: String,
+    },
+}
+
+impl ListOrder {
+    /// The `ORDER BY` list. A search is ordered by its match: no client
+    /// offers another order while searching (the app hides the control and
+    /// still sends `sort`).
+    ///
+    /// Browsing, the viewer's place comes first and the chosen sort orders
+    /// the rows of one place. "마감 빠른 순" stays an order of deadlines:
+    /// there the place decides among the rows closing in the same week.
+    fn sql(&self, sort: Option<&str>) -> String {
+        let (late, place) = match self {
+            Self::Search(sql) => return sql.clone(),
+            Self::Browse { late, place } => (late, place),
+        };
+        match sort {
+            Some("deadline") => format!(
+                "{late}, {}, {place}{}",
+                &*DEADLINE_WEEK, &*DEADLINE_ORDER
+            ),
+            Some("benefit_desc") => format!("{late}, {place}{}", &*BENEFIT_ORDER),
+            // deadline_asc is the default
+            _ => format!(
+                "{late}, {place}LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC"
+            ),
+        }
+    }
 }
 
 /// Longest search text read (characters).
@@ -684,6 +702,9 @@ struct Ranking<'a> {
     asked: usize,
     /// `uuid[]`: rows the query calls by a stored alias.
     named: Option<usize>,
+    /// Rows for a group the viewer is not in: after everything else.
+    outside: &'a str,
+    /// Demoted rows and rows the viewer fails.
     demoted: &'a str,
     /// With a named place: whether the row is of exactly that 시·군·구, and
     /// the distance of its area from the place.
@@ -694,7 +715,8 @@ struct Ranking<'a> {
 }
 
 /// The order of a search whose patterns are bound at `$1`, over the row and
-/// its `program_search_text` as `texts`: closed rows after
+/// its `program_search_text` as `texts`: rows for a group the viewer is not
+/// in after everything; closed rows after
 /// all others, however well they match; under a region filter the rows whose
 /// region is open after those of it; rows of a named
 /// 시·군·구; how well the row matches (its whole title or a stored alias,
@@ -718,12 +740,13 @@ fn search_order(ranking: &Ranking) -> String {
     };
     let key = |sql: Option<&str>| sql.map(|sql| format!("{sql} ASC, ")).unwrap_or_default();
     format!(
-        "({OPEN_STATE_SQL} = {CLOSED}) ASC, {unresolved}{here}CASE {named}{national}WHEN {whole} THEN 1 \
+        "({outside}) ASC, ({OPEN_STATE_SQL} = {CLOSED}) ASC, {unresolved}{here}CASE {named}{national}WHEN {whole} THEN 1 \
               WHEN texts.title_text LIKE ALL($1::text[]) THEN 2 \
               WHEN concat_ws(chr(10), lower(programs.provider_name), texts.title_text) LIKE ALL($1::text[]) THEN 3 ELSE 4 END ASC, \
          (SELECT count(*) FROM unnest($1::text[]) AS term WHERE texts.title_text NOT LIKE term) ASC, \
          ({demoted}) ASC, {area}{OPEN_STATE_SQL} ASC, {usefulness} DESC, \
          LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
+        outside = ranking.outside,
         unresolved = key(ranking.unresolved_last.then_some(UNRESOLVED_REGION_SQL)),
         here = key(ranking.here),
         demoted = ranking.demoted,
@@ -743,7 +766,7 @@ const STATUSES: [&str; 3] = ["active", "upcoming", "open"];
 pub(crate) fn list_filter(
     params: &ProgramQuery,
     search: Option<&Search>,
-    gate: youth_fit::GateProfile,
+    standing: &Standing,
     with_corporate_category: bool,
 ) -> Result<ListFilter, (StatusCode, Json<Value>)> {
     let category = params.category.as_ref().or(params.program_type.as_ref());
@@ -825,6 +848,7 @@ pub(crate) fn list_filter(
         None
     };
 
+    let gate = standing.gate;
     // youth_fit: without a search the list leaves demoted rows out; a search
     // keeps them, after the rest. A disability or veteran tier is demoted
     // only for a viewer who answered that flag "no" (no client asks it, so
@@ -1035,27 +1059,70 @@ pub(crate) fn list_filter(
         ));
     }
     if search.is_none() {
-        conditions.push(format!("NOT {demoted}"));
+        // The gate of every list to browse ([`crate::services::standing`]);
+        // the stored verdict again for a row newer than the snapshot.
+        let hidden = bind(Bind::Uuids(standing.hidden()));
+        conditions.push(format!(
+            "NOT {demoted} AND NOT (programs.id = ANY(${hidden}))"
+        ));
     }
     let where_clause = format!("WHERE {}", conditions.join(" AND "));
-    let search = search.zip(order).map(|(search, named)| SearchOrder {
-        sql: search_order(&Ranking {
-            // Bound after every filter: only the order reads it.
-            asked: binds.len() + 1,
-            named,
-            demoted: &demoted,
-            here: here.as_deref(),
-            area: area.as_deref(),
-            unresolved_last,
-        }),
-        asked: vec![plain(&search.whole), plain(&search.text)],
-    });
+    // Only the order reads these, so they are bound after every filter.
+    let mut order_binds: Vec<Bind> = Vec::new();
+    let mut among = |value: Bind| {
+        order_binds.push(value);
+        binds.len() + order_binds.len()
+    };
+    let mut of = |place: Place| {
+        let p = among(Bind::Uuids(standing.rows(|row| row == place)));
+        format!("programs.id = ANY(${p})")
+    };
+    let fails = of(Place::Fails);
+    let order = match search.zip(order) {
+        Some((search, named)) => {
+            let outside = of(Place::Outside);
+            let demoted = format!("{demoted} OR {fails}");
+            let asked = among(Bind::Texts(vec![plain(&search.whole), plain(&search.text)]));
+            ListOrder::Search(search_order(&Ranking {
+                asked,
+                named,
+                outside: &outside,
+                demoted: &demoted,
+                here: here.as_deref(),
+                area: area.as_deref(),
+                unresolved_last,
+            }))
+        }
+        None => {
+            let late = format!(
+                "(CASE WHEN {fails} THEN 2 WHEN {} OR {open_tier} THEN 1 ELSE 0 END) ASC",
+                of(Place::Open)
+            );
+            let late = match (unresolved_last, standing.viewer) {
+                (false, _) => late,
+                // A region left open is one more thing to check.
+                (true, Some(_)) => format!("{late}, {UNRESOLVED_REGION_SQL} ASC"),
+                (true, None) => format!("{UNRESOLVED_REGION_SQL} ASC, {late}"),
+            };
+            let place = match standing.viewer {
+                Some(_) => format!(
+                    "(CASE WHEN {} THEN 0 WHEN {} THEN 1 WHEN {} THEN 2 ELSE 3 END) ASC, ",
+                    of(Place::MeetsSeveral),
+                    of(Place::Meets),
+                    of(Place::MeetsBroadly)
+                ),
+                // Nobody asked a guest anything.
+                None => String::new(),
+            };
+            ListOrder::Browse { late, place }
+        }
+    };
     // Which copy of a programme is listed after the member's own: an open
-    // one; one that states its area before one that leaves it to check;
+    // one; one the member does not fail; one that states its area before one that leaves it to check;
     // without a region, the nationwide row (one area's desk must not stand
     // for it).
     let copy_rank = format!(
-        "{OPEN_STATE_SQL}, COALESCE(normalized_payload->>'scope_note' = '{}', false)",
+        "{OPEN_STATE_SQL}, ({fails}), COALESCE(normalized_payload->>'scope_note' = '{}', false)",
         mazimi_core::structural::NOTE_NATIONAL_AREA_CONDITION
     );
     let copy_rank = if region.is_some() {
@@ -1069,12 +1136,8 @@ pub(crate) fn list_filter(
     Ok(ListFilter {
         where_clause,
         binds,
-        search,
-        lead: if unresolved_last {
-            format!("{UNRESOLVED_REGION_SQL} ASC, ({open_tier}) ASC")
-        } else {
-            format!("({open_tier}) ASC")
-        },
+        order,
+        order_binds,
         copy_rank,
     })
 }
@@ -1113,17 +1176,23 @@ static BENEFIT_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| 
 
 /// `sort=deadline`: rolling (상시) rows last (no deadline, or always open);
 /// dated rows by the week they close in (days 0–6 from today in Korea, 7–13,
-/// …), rows of one week by usefulness, then the earlier deadline. So the
-/// order is still about deadlines, and what leads a week is what most
+/// …). Within a week the viewer's place, then [`DEADLINE_ORDER`].
+static DEADLINE_WEEK: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    format!(
+        "(LEAST(deadline_at, application_end_at, benefit_valid_until) IS NULL OR program_status = 'always_open') ASC, \
+         ({deadline_date} - {today}) / 7 ASC NULLS LAST",
+        deadline_date = mazimi_core::deadline_date_sql(""),
+        today = mazimi_core::SEOUL_TODAY_SQL,
+    )
+});
+
+/// Rows of one [`DEADLINE_WEEK`] by usefulness, then the earlier deadline. So
+/// the order is still about deadlines, and what leads a week is what most
 /// people can use.
 static DEADLINE_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        "(LEAST(deadline_at, application_end_at, benefit_valid_until) IS NULL OR program_status = 'always_open') ASC, \
-         ({deadline_date} - {today}) / 7 ASC NULLS LAST, \
-         {usefulness} DESC, \
+        "{usefulness} DESC, \
          LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
-        deadline_date = mazimi_core::deadline_date_sql(""),
-        today = mazimi_core::SEOUL_TODAY_SQL,
         usefulness = &*USEFULNESS_SCORE
     )
 });
@@ -1168,24 +1237,10 @@ async fn list_page(
     offset: i64,
 ) -> sqlx::Result<(Vec<ListRow>, i64)> {
     let (where_clause, copy_rank) = (&filter.where_clause, &filter.copy_rank);
-    // A search is ordered by its match. No client offers another order
-    // while searching: the app hides the control and still sends `sort`.
-    let order = match (&filter.search, sort) {
-        (Some(search), _) => search.sql.clone(),
-        (None, sort) => format!(
-            "{}, {}",
-            filter.lead,
-            match sort {
-                Some("benefit_desc") => &*BENEFIT_ORDER,
-                Some("deadline") => &*DEADLINE_ORDER,
-                // deadline_asc is the default
-                _ => "LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
-            }
-        ),
-    };
-    // What a search asks for (a search only), then the viewer (a member only), then
-    // limit and offset follow the filter's own parameters.
-    let mut next = filter.binds.len() + usize::from(filter.search.is_some());
+    let order = filter.order.sql(sort);
+    // What the order reads, then the viewer (a member only), then limit and
+    // offset follow the filter's own parameters.
+    let mut next = filter.binds.len() + filter.order_binds.len();
     let own = match viewer {
         Some(_) => {
             next += 1;
@@ -1196,9 +1251,11 @@ async fn list_page(
     let (limit_param, offset_param) = (next + 1, next + 2);
     let category_columns = categories::columns_sql("programs");
     let list_columns = &*LIST_COLUMNS;
-    let texts = match filter.search {
-        Some(_) => "LEFT JOIN program_search_text texts ON texts.program_id = programs.id",
-        None => "",
+    let texts = match filter.order {
+        ListOrder::Search(_) => {
+            "LEFT JOIN program_search_text texts ON texts.program_id = programs.id"
+        }
+        ListOrder::Browse { .. } => "",
     };
     // The rank among copies is read of the few rows that have one (OFFSET 0
     // keeps it apart, so the sort carries none of what it reads).
@@ -1226,11 +1283,11 @@ async fn list_page(
            FROM page JOIN catalogue_programs programs ON programs.id = page.page_id \
           ORDER BY page.page_order"
     );
-    let q = bind_all!(sqlx::query_as::<_, ListRow>(&items_sql), filter.binds);
-    let q = match &filter.search {
-        Some(search) => q.bind(&search.asked),
-        None => q,
-    };
+    // Planned for its values: only then are the id lists looked up by hash
+    // (a generic plan scans them for every row).
+    let q = sqlx::query_as::<_, ListRow>(&items_sql).persistent(false);
+    let q = bind_all!(q, filter.binds);
+    let q = bind_all!(q, filter.order_binds);
     let q = match viewer {
         Some(viewer) => q.bind(viewer),
         None => q,
@@ -1244,9 +1301,8 @@ async fn list_page(
             let sql = format!(
                 "SELECT {ROWS_SQL} FROM catalogue_programs programs {COPIES_JOIN} {where_clause}"
             );
-            bind_all!(sqlx::query_scalar::<_, i64>(&sql), filter.binds)
-                .fetch_one(pool)
-                .await?
+            let q = sqlx::query_scalar::<_, i64>(&sql).persistent(false);
+            bind_all!(q, filter.binds).fetch_one(pool).await?
         }
     };
     Ok((rows, total))
@@ -1263,7 +1319,6 @@ pub async fn list_programs(
     let page = params.page.unwrap_or(1).clamp(1, 1_000_000);
     let per_page = params.per_page.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * per_page;
-    let (viewer, gate) = viewer_gate(&pool, &secret, &headers).await;
     let mut search = catalogue_search::read(
         &pool,
         params.q.as_deref(),
@@ -1272,10 +1327,12 @@ pub async fn list_programs(
     )
     .await
     .map_err(db_error)?;
+    let standing = viewer_standing(&pool, &secret, &headers, &params, search.as_ref()).await;
+    let viewer = standing.viewer;
     let list = |search: Option<Search>| {
-        let (pool, params) = (&pool, &params);
+        let (pool, params, standing) = (&pool, &params, &standing);
         async move {
-            let filter = list_filter(params, search.as_ref(), gate, true)?;
+            let filter = list_filter(params, search.as_ref(), standing, true)?;
             list_page(
                 pool,
                 params.sort.as_deref(),
@@ -1439,24 +1496,24 @@ mod tests {
     /// unfiltered list.
     #[test]
     fn income_band_filters_on_flagged_bands() {
-        let gate = youth_fit::GateProfile::default();
+        let guest = Standing::default();
         let band = ProgramQuery {
             income_band: Some("51-75".into()),
             ..ProgramQuery::default()
         };
-        let filter = list_filter(&band, None, gate, false).expect("valid band");
+        let filter = list_filter(&band, None, &guest, false).expect("valid band");
         assert!(
             filter.where_clause.contains("= ANY(b.income_median_bands)"),
             "{}",
             filter.where_clause
         );
-        let none = list_filter(&ProgramQuery::default(), None, gate, false).expect("no band");
+        let none = list_filter(&ProgramQuery::default(), None, &guest, false).expect("no band");
         assert!(!none.where_clause.contains("income_median_bands"));
         let bad = ProgramQuery {
             income_band: Some("le100".into()),
             ..ProgramQuery::default()
         };
-        assert!(list_filter(&bad, None, gate, false).is_err());
+        assert!(list_filter(&bad, None, &guest, false).is_err());
     }
 
     /// `#[sqlx(default)]` fields read `None` when a column list omits them,

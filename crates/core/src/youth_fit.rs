@@ -1512,8 +1512,15 @@ pub fn requested_targets(question: &str) -> Vec<Target> {
         .collect()
 }
 
-/// SQL predicate: the programme `id_expr` has a stored verdict demoted for
-/// this viewer: the same exemptions as the recommendation gate
+/// Whether the catalogue leaves a row with this stored verdict out of the
+/// lists `viewer` browses. Off-target rows are never exempt, whatever their
+/// target.
+pub fn demoted(verdict: Verdict, viewer: GateProfile) -> bool {
+    verdict == Verdict::OffTarget || recommendation_exclusion(verdict, None, viewer, &[]).is_some()
+}
+
+/// SQL predicate: the programme `id_expr` has a stored verdict [`demoted`]
+/// for this viewer: the same exemptions as the recommendation gate
 /// ([`recommendation_exclusion`] with no requested target), so a
 /// self-employed viewer keeps business rows, a likely parent child rows, a
 /// viewer who has not answered "no" to the disability or veteran flag those
@@ -1523,10 +1530,7 @@ pub fn requested_targets(question: &str) -> Vec<Target> {
 pub fn demoted_sql(id_expr: &str, viewer: GateProfile) -> String {
     let shown: Vec<String> = Verdict::ALL
         .into_iter()
-        .filter(|v| {
-            // Off-target rows are never exempt, whatever their target.
-            *v != Verdict::OffTarget && recommendation_exclusion(*v, None, viewer, &[]).is_none()
-        })
+        .filter(|v| !demoted(*v, viewer))
         .map(|v| format!("'{}'", v.as_str()))
         .collect();
     format!(

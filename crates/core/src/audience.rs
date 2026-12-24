@@ -1067,6 +1067,20 @@ impl Membership {
     }
 }
 
+/// Whether the user is known, by an answer or their age, to be outside the
+/// group the row is reserved for: the part of [`membership`] about who the
+/// user is, without what they hold. A list to browse leaves such a row out;
+/// nothing unanswered ever does.
+pub fn outside_group(
+    audience: &Audience,
+    tier: Option<crate::youth_fit::Tier>,
+    profile: &AudienceProfile,
+) -> bool {
+    reserved_checks(audience, tier, profile)
+        .iter()
+        .any(|check| check.status == RuleVerdict::Fail)
+}
+
 /// The membership check of a row. `audience` is its [`classify`] result;
 /// `tier` its stored youth_fit verdict and target. Pass = known inside a
 /// modelled group; Fail = a closed list known outside every group, or a
@@ -1078,45 +1092,10 @@ pub fn membership(
     tier: Option<crate::youth_fit::Tier>,
     profile: &AudienceProfile,
 ) -> Membership {
-    // Known outside by the service answer: that settles the row. A service
-    // answer that fits adds nothing, for length of service or rank is asked
-    // too.
-    if let Some(status) = profile.military_status {
-        if !audience.service.is_empty() && !audience.service.iter().any(|s| s.admits(status)) {
-            return Membership {
-                checks: vec![StructuralCheck {
-                    kind: CheckKind::Audience,
-                    status: RuleVerdict::Fail,
-                    missing_field: None,
-                    unresolved_scope: false,
-                    exposure_only: false,
-                    exception: false,
-                }],
-            };
-        }
+    let mut checks = reserved_checks(audience, tier, profile);
+    if outside_service(audience, profile) {
+        return Membership { checks };
     }
-    // (group, closed): text groups close with the list. A tier is the
-    // classifier's hedged reading ("…일 수 있음"), so it closes only on a
-    // flag the user answered against it; on age or anything else it admits
-    // (Pass) or stays Unknown, never a stated mismatch (review-final H-1).
-    let mut parts: Vec<Vec<(Group, bool)>> = Vec::new();
-    if !audience.groups.is_empty() {
-        parts.push(
-            audience
-                .groups
-                .iter()
-                .map(|group| (*group, audience.groups_closed))
-                .collect(),
-        );
-    }
-    if !audience.open_groups.is_empty() {
-        parts.push(audience.open_groups.iter().map(|g| (*g, false)).collect());
-    }
-    if let Some(group) = tier.and_then(tier_group) {
-        let answered_flag = group_field(group).is_some();
-        parts.push(vec![(group, answered_flag)]);
-    }
-    let mut checks = group_checks(&parts, profile);
     // The holder requirement is one more condition that must admit
     // (review C2): Pass when held, Fail (hidden) when answered "no",
     // otherwise Unknown with the field as the missing check.
@@ -1142,6 +1121,55 @@ pub fn membership(
         });
     }
     Membership { checks }
+}
+
+/// Known outside by the service answer: that settles the row. A service
+/// answer that fits adds nothing, for length of service or rank is asked too.
+fn outside_service(audience: &Audience, profile: &AudienceProfile) -> bool {
+    profile.military_status.is_some_and(|status| {
+        !audience.service.is_empty() && !audience.service.iter().any(|s| s.admits(status))
+    })
+}
+
+/// The checks of who the row is reserved for: the stage of service, the
+/// groups of its text and its stored tier.
+fn reserved_checks(
+    audience: &Audience,
+    tier: Option<crate::youth_fit::Tier>,
+    profile: &AudienceProfile,
+) -> Vec<StructuralCheck> {
+    if outside_service(audience, profile) {
+        return vec![StructuralCheck {
+            kind: CheckKind::Audience,
+            status: RuleVerdict::Fail,
+            missing_field: None,
+            unresolved_scope: false,
+            exposure_only: false,
+            exception: false,
+        }];
+    }
+    // (group, closed): text groups close with the list. A tier is the
+    // classifier's hedged reading ("…일 수 있음"), so it closes only on a
+    // flag the user answered against it; on age or anything else it admits
+    // (Pass) or stays Unknown, never a stated mismatch (review-final H-1).
+    let mut parts: Vec<Vec<(Group, bool)>> = Vec::new();
+    if !audience.groups.is_empty() {
+        parts.push(
+            audience
+                .groups
+                .iter()
+                .map(|group| (*group, audience.groups_closed))
+                .collect(),
+        );
+    }
+    if !audience.open_groups.is_empty() {
+        parts.push(audience.open_groups.iter().map(|g| (*g, false)).collect());
+    }
+    if let Some(group) = tier.and_then(tier_group) {
+        let answered_flag = group_field(group).is_some();
+        parts.push(vec![(group, answered_flag)]);
+    }
+    group_checks(&parts, profile)
 }
 
 /// The checks of the reserved-group parts: none when the row is reserved

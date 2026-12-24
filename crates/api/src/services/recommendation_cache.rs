@@ -229,6 +229,50 @@ pub(crate) async fn snapshot(
     Ok(snapshot)
 }
 
+/// The last snapshot, without waiting for a check: one that is due runs
+/// behind the request. For the lists to browse, which are right without it
+/// but for the viewer's own answers and must not wait for a rebuild. Before
+/// the first snapshot of the process it waits up to `wait` for that one
+/// (holding no connection), then gives `None`.
+pub(crate) async fn at_hand(pool: &sqlx::PgPool, wait: Duration) -> Option<Arc<Snapshot>> {
+    /// Held by the one check behind the requests.
+    static BEHIND: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Arc::default);
+    let config = CacheConfig::current();
+    if let Some(fresh) = fresh(config) {
+        return Some(fresh);
+    }
+    let read = |pool: sqlx::PgPool| async move {
+        let mut connection = pool.acquire().await?;
+        snapshot(&mut connection).await
+    };
+    let warn = |error: sqlx::Error| tracing::warn!(%error, "catalogue snapshot check failed");
+    if config.check_interval.is_zero() {
+        return read(pool.clone()).await.map_err(warn).ok();
+    }
+    if let Ok(only) = BEHIND.clone().try_lock_owned() {
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            let _only = only;
+            let _ = read(pool).await.map_err(warn);
+        });
+    }
+    let last = || {
+        let current = STATE.current.read().expect("snapshot lock");
+        current.as_ref().map(|(snapshot, _)| snapshot.clone())
+    };
+    if last().is_none() && !wait.is_zero() {
+        let _ = tokio::time::timeout(wait, BEHIND.lock()).await;
+    }
+    last()
+}
+
+/// Read the first snapshot before the first request asks for it.
+pub(crate) fn warm(pool: sqlx::PgPool) {
+    if !CacheConfig::current().check_interval.is_zero() {
+        tokio::spawn(async move { at_hand(&pool, Duration::ZERO).await });
+    }
+}
+
 /// The current snapshot when its digest was checked within the interval.
 fn fresh(config: &CacheConfig) -> Option<Arc<Snapshot>> {
     let current = STATE.current.read().expect("snapshot lock");

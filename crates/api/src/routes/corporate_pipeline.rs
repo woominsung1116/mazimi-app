@@ -90,7 +90,7 @@ async fn browse_categories(pool: &PgPool) -> Result<Value, ApiError> {
     let filter = list_filter(
         &query,
         None,
-        mazimi_core::youth_fit::GateProfile::default(),
+        &crate::services::standing::Standing::default(),
         false,
     )?;
     let rows_sql = format!(
