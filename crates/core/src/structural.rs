@@ -743,6 +743,7 @@ pub(crate) fn test_program(program_type: &str) -> Program {
         eligibility_condition: None,
         holder_requirement: None,
         age_basis: None,
+        intake: None,
     }
 }
 

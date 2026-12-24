@@ -46,6 +46,22 @@ impl Round {
         self.holds_until.is_none()
     }
 
+    pub fn opens_at(&self) -> DateTime<Utc> {
+        self.opens_at
+    }
+
+    /// The round decides from its opening until it lapses.
+    pub fn decides(&self, now: DateTime<Utc>) -> bool {
+        self.opens_at <= now && self.holds_until.is_none_or(|until| now < until)
+    }
+
+    /// Every moment the round changes a row.
+    pub fn moments(&self) -> impl Iterator<Item = DateTime<Utc>> {
+        [Some(self.opens_at), Some(self.closes_at), self.holds_until]
+            .into_iter()
+            .flatten()
+    }
+
     pub fn on(&self, now: DateTime<Utc>) -> WindowState {
         if now < self.closes_at {
             WindowState::Open
@@ -66,12 +82,15 @@ static ROUNDS: LazyLock<Vec<Round>> = LazyLock::new(|| {
 /// The reviewed round of `program` that `now` falls in: from its opening
 /// until it lapses.
 pub fn for_program(program: &Program, now: DateTime<Utc>) -> Option<&'static Round> {
-    let id = program.source_id.as_deref()?;
-    ROUNDS.iter().find(|round| {
-        round.opens_at <= now
-            && round.holds_until.is_none_or(|until| now < until)
-            && round.covers(program, id)
-    })
+    covering(program).find(|round| round.decides(now))
+}
+
+/// Every reviewed round of `program`, whatever the date.
+pub fn covering(program: &Program) -> impl Iterator<Item = &'static Round> + '_ {
+    let id = program.source_id.as_deref();
+    ROUNDS
+        .iter()
+        .filter(move |round| id.is_some_and(|id| round.covers(program, id)))
 }
 
 /// The last reviewed round of `program` that no longer decides at `now`.
@@ -95,16 +114,7 @@ pub fn programme(program: &Program) -> Option<usize> {
 /// Every moment a round changes a row: a list computed before one does not
 /// hold after it.
 pub fn boundaries() -> impl Iterator<Item = DateTime<Utc>> {
-    ROUNDS
-        .iter()
-        .flat_map(|round| {
-            [
-                Some(round.opens_at),
-                Some(round.closes_at),
-                round.holds_until,
-            ]
-        })
-        .flatten()
+    ROUNDS.iter().flat_map(Round::moments)
 }
 
 #[cfg(test)]

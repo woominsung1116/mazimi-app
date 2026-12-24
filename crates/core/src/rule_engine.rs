@@ -1909,6 +1909,7 @@ mod tests {
             eligibility_condition: None,
             holder_requirement: None,
             age_basis: None,
+            intake: None,
         }
     }
 
