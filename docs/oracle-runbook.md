@@ -60,11 +60,13 @@ PRE_DEPLOY_BACKUP=true
 
   | Pool Size | `API_DB_MAX_CONNECTIONS` | `WORKER_DB_MAX_CONNECTIONS` | `JOB_DB_MAX_CONNECTIONS` | 남는 연결 |
   |---|---|---|---|---|
-  | 15 (compose 기본값) | 8 | 4 | 2 | 1: 마이그레이션, 백업, `psql` 중 하나 |
+  | 15 (compose 기본값) | 7 | 5 | 2 | 1: 마이그레이션, 백업, `psql` 중 하나 |
   | 30 | 20 | 5 | 2 | 3 |
 
   늘릴 때는 Supabase 대시보드에서 Pool Size를 먼저 올리고 그다음 환경 파일을 바꾼다. 줄일 때는 반대다.
   `.env.production`에 값이 있으면 compose 기본값보다 먼저 쓰인다.
+- API는 시작할 때 자기 몫을 모두 열고 계속 유지한다. 배포 중에 자리가 없으면 한 개로 시작하고 5초마다
+  나머지를 다시 연다. `DB_MIN_CONNECTIONS`는 worker와 마이그레이션도 읽으므로 이 용도로 쓰지 않는다.
 - API는 연결을 `API_DB_ACQUIRE_TIMEOUT_SECS`(기본 3초)까지만 기다리고 `Retry-After`와 함께 503을 답한다.
   worker와 작업은 `DB_ACQUIRE_TIMEOUT_SECS`(기본 15초)를 쓴다.
 - crawler와 LLM은 키가 존재해도 위 플래그가 `false`면 실행되지 않는다.
