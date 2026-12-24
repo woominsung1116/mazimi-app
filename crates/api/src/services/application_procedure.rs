@@ -164,6 +164,18 @@ fn online_sites(
     sites
 }
 
+/// Letters and digits only, an address without its scheme and "www.": how
+/// two statements of one thing are compared.
+fn bare(text: &str) -> String {
+    text.to_lowercase()
+        .replace("https://", "")
+        .replace("http://", "")
+        .replace("www.", "")
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
 fn shown(day: NaiveDate) -> String {
     day.format("%Y.%m.%d").to_string()
 }
@@ -303,23 +315,32 @@ pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProce
                 (ministry, office) => ministry.or(office).map(str::to_owned),
             },
         );
-    // A step that only names a channel ("온라인신청 / 기장군청 홈페이지") says
-    // what a line, read off another field, already says; the line is the one
-    // statement of a channel.
-    let stated = |title: &str| {
-        application_workflow::enumerated_only(title)
-            && application_workflow::classify(Some(title))
+    // A step that only names a channel ("온라인신청") says what a line, read
+    // off another field, already says. What the notice writes under that name
+    // (site, menu path, papers to bring) stays, unless a line shows it too.
+    let on_a_line = |text: &str| {
+        let text = bare(text);
+        lines.iter().any(|line| {
+            line.value
+                .as_deref()
+                .is_some_and(|v| bare(v).contains(&text))
+                || line.url.as_deref().is_some_and(|url| bare(url) == text)
+        })
+    };
+    let stated = |step: &Step| {
+        application_workflow::enumerated_only(&step.title)
+            && application_workflow::classify(Some(&step.title))
                 .channels
                 .iter()
                 .all(|c| {
                     channel_label(c.id).is_some_and(|l| lines.iter().any(|line| line.label == l))
                 })
+            && step
+                .detail
+                .as_deref()
+                .is_none_or(|detail| detail.split(" · ").all(on_a_line))
     };
-    let steps_kept: Vec<Step> = steps
-        .steps
-        .into_iter()
-        .filter(|s| !stated(&s.title))
-        .collect();
+    let steps_kept: Vec<Step> = steps.steps.into_iter().filter(|s| !stated(s)).collect();
     ApplicationProcedure {
         organization,
         intro: steps.intro,
@@ -599,19 +620,57 @@ pub(crate) mod tests {
 
     /// Production 2026-11-05: 보조금24's serviceDetail 신청방법 ("온라인신청 /
     /// 기장군청 홈페이지") named the channel the 온라인 신청 line already gives
-    /// from 온라인신청사이트URL; the section said it twice.
+    /// from 온라인신청사이트URL; the section said it twice. Production
+    /// 2026-12-24: dropping the step dropped the notice's instructions with
+    /// it, so only a step a line already shows in full goes.
     #[test]
     fn a_step_naming_only_a_stated_channel_is_not_repeated() {
         let mut p = gijang();
         p.raw_payload.as_mut().unwrap()["detail"]["신청방법"] =
-            json!("온라인신청: 기장군청 홈페이지");
+            json!("온라인신청: https://www.gijang.go.kr/");
         let d = derived(&p);
         assert!(line(&d, "온라인 신청").is_some());
         assert!(d.steps.is_empty(), "{:?}", d.steps);
+        // The name the notice gives the site is on no line.
+        p.raw_payload.as_mut().unwrap()["detail"]["신청방법"] =
+            json!("온라인신청: 기장군청 홈페이지");
+        assert_eq!(
+            derived(&p).steps[0].detail.as_deref(),
+            Some("기장군청 홈페이지")
+        );
         // A step that says more than a channel stays.
         p.raw_payload.as_mut().unwrap()["detail"]["신청방법"] =
             json!("1. 기장군청 홈페이지 접속\n2. 신청서 작성 후 제출");
         assert_eq!(derived(&p).steps.len(), 2);
+    }
+
+    /// Production 2026-12-24: 진주시 학자금 이자, 울산 청년가구 주거비. The
+    /// site, the menu path and the warning were nowhere on the page.
+    #[test]
+    fn what_the_notice_writes_under_a_channel_stays() {
+        let mut p = gijang();
+        p.application_method = Some("기타 온라인신청||방문신청".into());
+        let raw = p.raw_payload.as_mut().unwrap();
+        raw["접수기관"] = json!("관할 행정복지센터");
+        raw["detail"]["신청방법"] = json!(
+            "○ 온라인 신청\r\n - 군청 누리집(www.gijang.go.kr) > 청년 > 면접수당\r\n※ 계좌가 바뀌면 반드시 변경 신청\r\n○ 방문 신청 : 관할 행정복지센터"
+        );
+        let d = derived(&p);
+        let text = d
+            .text_lines()
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for words in ["누리집(www.gijang.go.kr)", "면접수당", "반드시 변경 신청"] {
+            assert!(text.contains(words), "{words}: {text}");
+        }
+        // The visit step says only what the 방문 신청 line says.
+        assert_eq!(d.steps.len(), 1, "{:?}", d.steps);
+        assert_eq!(
+            line(&d, "방문 신청").unwrap().value.as_deref(),
+            Some("관할 행정복지센터")
+        );
     }
 
     /// Production 2026-12-24: 서울 청년수당 and 국가근로장학금 named their own
