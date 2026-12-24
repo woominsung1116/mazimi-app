@@ -87,6 +87,7 @@ pub struct AppState {
     /// The privacy policy's dates the routes apply.
     pub policy_dates: PolicyDates,
     pub(crate) limits: Arc<limits::Limits>,
+    pub(crate) readiness: Arc<routes::health::Readiness>,
 }
 
 /// Dates from the privacy policy: [`PolicyDates::current`] in every built
@@ -337,6 +338,7 @@ fn build_app_with_options(
     limits.spawn_cleanup();
     let state = AppState {
         limits: limits.clone(),
+        readiness: Arc::default(),
         policy_dates,
         anonymous_preview,
         apple: Arc::new(apple),
@@ -708,6 +710,14 @@ fn build_app_with_options(
         ))
         .layer(GovernorLayer::new(Arc::clone(&admin_governor_conf)));
 
+    // ── Health: cheap (the answer is kept), and never refused, because the
+    // watchdog restarts an API that does not answer ──
+    let health_routes = Router::new()
+        .route("/health", get(routes::health::health))
+        .route("/api/v1/health", get(routes::health::health_detail))
+        .route("/ready", get(routes::health::readiness))
+        .route("/api/v1/ready", get(routes::health::readiness));
+
     let general_allowance =
         middleware::from_fn_with_state(limits.general.clone(), limits::allowance);
 
@@ -743,10 +753,6 @@ fn build_app_with_options(
             get(routes::campus::universities),
         )
         .route("/api/v1/campus/programs", get(routes::campus::programs))
-        .route("/health", get(routes::health::health))
-        .route("/api/v1/health", get(routes::health::health_detail))
-        .route("/ready", get(routes::health::readiness))
-        .route("/api/v1/ready", get(routes::health::readiness))
         .route("/api/v1/programs", get(routes::programs::list_programs))
         .route(
             "/api/v1/programs/corporate-categories",
@@ -1014,10 +1020,12 @@ fn build_app_with_options(
         .merge(payment_routes)
         .merge(event_routes)
         .merge(anonymous_event_routes)
+        .layer(middleware::from_fn_with_state(limits, limits::admit))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             limits::identify,
         ))
+        .merge(health_routes)
         // Apply security headers to every response
         .layer(middleware::from_fn_with_state(
             state.clone(),

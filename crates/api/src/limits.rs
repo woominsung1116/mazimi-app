@@ -246,6 +246,41 @@ impl Share {
 /// How long a search waits for a place before it is answered 503.
 const SEARCH_WAIT: Duration = Duration::from_secs(2);
 
+/// How long a request waits for its turn before it is answered 503.
+const TURN_WAIT: Duration = Duration::from_secs(1);
+
+/// The longest a read may take: the app stops waiting then too
+/// (`READ_TIMEOUT_MS` in apps/mobile/lib/api.ts).
+const READ_DEADLINE: Duration = Duration::from_secs(15);
+
+/// Let a bounded number of requests work at once. The others wait a moment
+/// for a turn and then get a 503, instead of queueing for longer than anyone
+/// waits. Health checks are not under this.
+pub(crate) async fn admit(
+    State(limits): State<Arc<Limits>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let client = client_of(request.extensions());
+    let Some(_place) = limits.work.enter(client, TURN_WAIT).await else {
+        return crate::errors::busy("too many requests in work").into_response();
+    };
+    // Writes are never cut off half way. The assistant, the admin reports and
+    // sign-in with another provider have their own, longer limits.
+    let path = request.uri().path();
+    let bounded = request.method().is_safe()
+        && !path.contains("/assistant")
+        && !path.starts_with("/api/v1/admin/")
+        && !path.starts_with("/api/v1/auth/");
+    if !bounded {
+        return next.run(request).await;
+    }
+    match tokio::time::timeout(READ_DEADLINE, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => crate::errors::busy("a read took too long").into_response(),
+    }
+}
+
 /// The searches that read the whole catalogue: at most three quarters of the
 /// database connections, so that the other requests keep some.
 #[derive(Clone)]
@@ -282,12 +317,17 @@ pub(crate) struct Limits {
     /// slow as ever and people who share an address do not lock each other
     /// out.
     pub session: Bucket,
+    /// All requests in work: one client gets a part of it.
+    work: Arc<Share>,
     searches: SearchShare,
 }
 
 impl Limits {
     pub(crate) fn new(connections: u32) -> Arc<Self> {
         let member = || Bucket::new(100, Duration::from_millis(600));
+        // A request holds a connection for a part of its time only. More
+        // than this at once would wait longer than anyone reads.
+        let work = (connections as usize * 8).max(64);
         let searches = (connections as usize * 3 / 4).max(2);
         Arc::new(Self {
             general: Arc::new(Allowance {
@@ -299,6 +339,7 @@ impl Limits {
                 address: Bucket::new(300, Duration::from_millis(200)),
             }),
             session: Bucket::new(5, Duration::from_secs(12)),
+            work: Share::new(work, work / 4, work / 2),
             searches: SearchShare(Share::new(searches, 2, (searches / 2).max(1))),
         })
     }

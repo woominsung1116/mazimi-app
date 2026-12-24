@@ -7577,11 +7577,6 @@ async fn people_behind_one_address_do_not_use_up_each_others_allowance() {
         assert_eq!(response.status(), 200);
     }
     let refused = refused.expect("a member has an allowance");
-    assert_eq!(refused.headers()["retry-after"], "1");
-    assert_eq!(
-        refused.json::<Value>().await.unwrap(),
-        json!({"error": "Too many requests"})
-    );
     // The neighbours: another member, guests, and more refreshes than the
     // strict bucket holds.
     for _ in 0..7 {
@@ -7596,6 +7591,58 @@ async fn people_behind_one_address_do_not_use_up_each_others_allowance() {
             .unwrap();
         assert_eq!(refreshed.status(), 200);
     }
+    assert_eq!(refused.headers()["retry-after"], "1");
+    assert_eq!(
+        refused.json::<Value>().await.unwrap(),
+        json!({"error": "Too many requests"})
+    );
+}
+
+/// All connections in use: a short wait and a 503 the app may retry, never a
+/// request that hangs, and an API that is only busy stays ready.
+#[tokio::test]
+async fn a_busy_api_answers_503_soon_and_stays_ready() {
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(3))
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let app = api::build_app_with_env(pool.clone(), JWT_SECRET.into(), "local".into());
+    let base = serve_test_app(app).await;
+    let client = Client::new();
+    let get = |path: &str, address: String| {
+        let request = client
+            .get(format!("{base}{path}"))
+            .header("x-forwarded-for", address)
+            .timeout(std::time::Duration::from_secs(10));
+        async move { request.send().await.unwrap() }
+    };
+    assert_eq!(get("/ready", "198.51.100.1".into()).await.status(), 200);
+
+    let held = [pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
+    // Past the kept answer: the check itself finds no connection.
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert_eq!(get("/ready", "198.51.100.1".into()).await.status(), 200);
+
+    // More requests than may be in work, from many addresses.
+    let started = std::time::Instant::now();
+    let answers = futures_util::future::join_all((0..100).map(|i| {
+        let answer = get("/api/v1/campus/universities", format!("203.0.113.{i}"));
+        async move { (answer.await, started.elapsed()) }
+    }))
+    .await;
+    let mut early = 0;
+    for (answer, after) in &answers {
+        assert_eq!(answer.status(), 503);
+        assert_eq!(answer.headers()["retry-after"], "2");
+        assert!(after.as_secs_f64() < 5.0, "{after:?}");
+        early += usize::from(after.as_secs_f64() < 2.5);
+    }
+    assert_eq!(early, 36, "64 in work, the others refused after a second");
+    drop(held);
+    let after = get("/api/v1/campus/universities", "203.0.113.1".into()).await;
+    assert_eq!(after.status(), 200);
 }
 
 /// Caddy replaces X-Forwarded-For. Even through a proxy that appends to it,
