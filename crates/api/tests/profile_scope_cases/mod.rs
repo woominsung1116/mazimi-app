@@ -450,6 +450,19 @@ async fn every_answer_beyond_the_base_profile_is_kept_when_a_save_omits_it() {
         "has_disability": false, "is_multicultural_family": true,
         "is_low_income_household": false, "veteran_family": true, "gender": "female"
     });
+    // A save stores no value for the answers no screen asks
+    // (`routes::profile::NOT_COLLECTED`); these were stored by an older release.
+    sqlx::query(
+        "UPDATE user_profiles SET telecom_carrier='skt', card_issuers='{kb}', pay_apps='{payco}', gender='female',
+             has_disability_answer=false, is_multicultural_family_answer=true,
+             is_low_income_household_answer=false, veteran_family_answer=true,
+             is_multicultural_family=true, veteran_family=true
+         WHERE user_id = $1",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
     let mut first = json!({"birth_year": 2000, "region_code": "busan"});
     first
         .as_object_mut()
@@ -506,99 +519,54 @@ async fn every_answer_beyond_the_base_profile_is_kept_when_a_save_omits_it() {
     );
 }
 
-/// Holder answers (review C2): saved and read back; a save that omits them
-/// keeps them (installed app builds do not know the fields); an explicit
-/// null clears one; an empty list is the answer "none"; codes outside the
-/// domain, duplicates and a list for the carrier are refused. The user id
-/// is the token's, never the body's.
+/// Holder answers (review C2) are not asked by any screen: a save keeps the
+/// stored ones whatever it sends, and an explicit null clears one. The user
+/// id is the token's, never the body's.
 #[tokio::test]
-async fn holder_answers_are_kept_when_absent_and_validated() {
+async fn stored_holder_answers_are_kept_and_cleared_by_null() {
     let base = start_test_server().await;
     let client = Client::new();
     let (user, token, _) = create_test_user(&base).await;
-    let save = |body: Value| {
-        let client = client.clone();
-        let token = token.clone();
-        let base = base.clone();
-        async move {
-            let response = client
-                .post(format!("{base}/api/v1/profile"))
-                .bearer_auth(&token)
-                .json(&body)
-                .send()
-                .await
-                .unwrap();
-            let status = response.status();
-            (status, response.json::<Value>().await.unwrap())
-        }
-    };
-    // Before any answer: unanswered (null), not "none".
-    let (status, body) = save(json!({"birth_year": 2001, "region_code": "busan"})).await;
-    assert_eq!(status, 200, "{body}");
-    for field in ["telecom_carrier", "card_issuers", "pay_apps"] {
-        assert_eq!(body["profile"][field], Value::Null, "{field}");
-    }
-    let (status, body) = save(json!({"birth_year": 2001, "region_code": "busan",
-        "telecom_carrier": "skt", "card_issuers": ["kb", "shinhan"], "pay_apps": [],
-        "user_id": Uuid::new_v4()}))
-    .await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["user_id"], json!(user), "identity from the token");
-    let p = &body["profile"];
-    assert_eq!(p["telecom_carrier"], "skt");
-    assert_eq!(p["card_issuers"], json!(["kb", "shinhan"]));
-    assert_eq!(p["pay_apps"], json!([]), "an empty list is an answer");
-
-    // An installed build's save names none of them: all three are kept.
-    let (status, body) = save(
-        json!({"birth_year": 2001, "region_code": "busan", "employment_status": "unemployed"}),
-    )
-    .await;
-    assert_eq!(status, 200, "{body}");
-    let p = &body["profile"];
-    assert_eq!(p["telecom_carrier"], "skt", "{p}");
-    assert_eq!(p["card_issuers"], json!(["kb", "shinhan"]));
-    assert_eq!(p["pay_apps"], json!([]));
-
-    // An explicit null clears one answer and keeps the others.
-    let (status, body) = save(json!({"birth_year": 2001, "region_code": "busan",
-        "card_issuers": null}))
-    .await;
-    assert_eq!(status, 200, "{body}");
-    assert_eq!(body["profile"]["card_issuers"], Value::Null);
-    assert_eq!(body["profile"]["telecom_carrier"], "skt");
-
-    for bad in [
-        json!({"telecom_carrier": "sk"}),
-        json!({"telecom_carrier": ["skt"]}),
-        json!({"card_issuers": ["kb", "kb"]}),
-        json!({"card_issuers": ["visa"]}),
-        json!({"pay_apps": "payco"}),
-        // 성별 takes GENDERS only (audit 2026-12-09 #9).
-        json!({"gender": "other"}),
-        json!({"gender": "F"}),
-    ] {
-        let mut body = json!({"birth_year": 2001, "region_code": "busan"});
-        for (k, v) in bad.as_object().unwrap() {
-            body[k] = v.clone();
-        }
-        let (status, reply) = save(body.clone()).await;
-        assert!(status.is_client_error(), "{body}: {status} {reply}");
-        let text = reply.to_string();
-        assert!(
-            !text.contains("violates") && !text.contains("SQL"),
-            "{text}"
-        );
-    }
-    let response = client
-        .get(format!("{base}/api/v1/profile"))
-        .bearer_auth(&token)
-        .send()
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
         .await
         .unwrap();
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["profile"]["telecom_carrier"], "skt");
-    assert_eq!(body["profile"]["card_issuers"], Value::Null);
+    sqlx::query(
+        "UPDATE user_profiles SET telecom_carrier='skt', card_issuers='{kb,shinhan}', pay_apps='{}'
+         WHERE user_id = $1",
+    )
+    .bind(user)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (extra, cards) in [
+        (json!({}), json!(["kb", "shinhan"])),
+        (
+            json!({"telecom_carrier": "kt", "card_issuers": ["visa"], "pay_apps": "payco"}),
+            json!(["kb", "shinhan"]),
+        ),
+        (json!({"card_issuers": null}), Value::Null),
+    ] {
+        let mut body =
+            json!({"birth_year": 2001, "region_code": "busan", "user_id": Uuid::new_v4()});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let response = client
+            .post(format!("{base}/api/v1/profile"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "{extra}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["user_id"], json!(user), "identity from the token");
+        assert_eq!(body["profile"]["telecom_carrier"], "skt", "{extra}");
+        assert_eq!(body["profile"]["card_issuers"], cards, "{extra}");
+        assert_eq!(body["profile"]["pay_apps"], json!([]), "{extra}");
+    }
 }
 
 /// 군 복무: one of the four codes, read back by GET; a save that omits it

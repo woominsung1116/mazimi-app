@@ -57,6 +57,22 @@ pub(crate) const KEEP_WHEN_ABSENT: [&str; 14] = [
     "military_status",
 ];
 
+/// Answers no screen asks and the privacy policy (제2조) does not list as
+/// collected; it says 장애 여부 is not collected at all. A save never stores a
+/// value for one: the stored answer stays, and an explicit `null` still clears
+/// it. A question for one of them starts with the policy and the consent it
+/// needs, then leaves this list.
+pub(crate) const NOT_COLLECTED: [&str; 8] = [
+    "has_disability",
+    "is_multicultural_family",
+    "is_low_income_household",
+    "veteran_family",
+    "gender",
+    "telecom_carrier",
+    "card_issuers",
+    "pay_apps",
+];
+
 /// POST /api/v1/profile
 ///
 /// Upserts the authenticated user's profile.
@@ -67,6 +83,8 @@ pub(crate) const KEEP_WHEN_ABSENT: [&str; 14] = [
 /// omits its key keeps the stored value, an explicit `null` clears it. Any
 /// field added to `ProfileInput` from now on is keep-when-absent; the route
 /// tests enumerate the fields, so one left out of both lists fails them.
+///
+/// A value for a [`NOT_COLLECTED`] answer is dropped as if its key were absent.
 ///
 /// `birth_date` is written only when the body names it (an explicit `null`
 /// clears it). A body without it (an older client) keeps the stored date
@@ -85,10 +103,13 @@ pub(crate) const KEEP_WHEN_ABSENT: [&str; 14] = [
 pub async fn save_profile(
     auth_user: AuthUser,
     State(pool): State<PgPool>,
-    Json(body): Json<Value>,
+    Json(mut body): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     use crate::services::profile_validation::field_error;
     let user_id = auth_user.id;
+    if let Some(sent) = body.as_object_mut() {
+        sent.retain(|key, value| value.is_null() || !NOT_COLLECTED.contains(&key.as_str()));
+    }
     let birth_date_sent = body.get("birth_date").is_some();
     let nickname_sent = body.get("nickname").is_some();
     if body
@@ -423,6 +444,7 @@ mod tests {
                 "{key} is no ProfileInput field"
             );
         }
+        assert!(NOT_COLLECTED.iter().all(|f| KEEP_WHEN_ABSENT.contains(f)));
         assert!(!BASE_PROFILE.iter().any(|f| KEEP_WHEN_ABSENT.contains(f)));
     }
 }

@@ -200,3 +200,23 @@ async fn onboarding_needs_the_agreement_and_an_onboarded_member_does_not() {
     assert_eq!(status, 200, "{body}");
     remove(&pool, &[member, new], &[]).await;
 }
+
+#[tokio::test]
+async fn answers_nobody_asks_for_are_not_stored() {
+    let base = start_test_server().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let sent = json!({"has_disability": true, "is_multicultural_family": true,
+        "is_low_income_household": false, "veteran_family": true, "gender": "female",
+        "telecom_carrier": "skt", "card_issuers": ["kb"], "pay_apps": ["payco"]});
+    let mut body = json!({"birth_year": 2000, "region_code": "busan", "children_count": 1});
+    body.as_object_mut()
+        .unwrap()
+        .extend(sent.as_object().unwrap().clone());
+    let (status, body) = post(&base, &token, "profile", body).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["profile"]["children_count"], 1);
+    for key in sent.as_object().unwrap().keys() {
+        assert_eq!(body["profile"][key], Value::Null, "{key}");
+    }
+    remove(&pool().await, &[user], &[]).await;
+}
