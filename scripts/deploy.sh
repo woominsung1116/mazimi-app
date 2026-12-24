@@ -427,7 +427,7 @@ done
 # 6. Start all services
 # -----------------------------------------------------------------------------
 log "Starting all services..."
-SERVICES=(api worker web caddy)
+SERVICES=(api worker web)
 if [[ "$DATABASE_MODE" == "local" ]]; then
     SERVICES=(db "${SERVICES[@]}")
 fi
@@ -496,7 +496,9 @@ put_back() {
         fi
     done
     # shellcheck disable=SC2086 # a list of service names
-    $COMPOSE up -d --no-build --no-deps $back caddy || sick+=" (docker compose up failed)"
+    $COMPOSE up -d --no-build --no-deps $back || sick+=" (docker compose up failed)"
+    # Started if it does not run, but not replaced: it may still be the old one.
+    $COMPOSE up -d --no-deps --no-recreate caddy || sick+=" caddy"
     keep_networks
     for service in $back; do
         _wait_healthy "$service" 120 || sick+=" $service"
@@ -527,6 +529,11 @@ for service in "${APP_SERVICES[@]}"; do
     fi
 done
 [[ "$STARTED" == true ]] || die "Deployment aborted because docker compose could not start every service"
+# The proxy comes last and alone. In one `up` with the others, compose removes
+# it first and starts it only when api and web are healthy, and every site on
+# this host, those of other projects too, is away meanwhile.
+$COMPOSE up -d --no-deps caddy || die "Deployment aborted because the proxy did not start"
+keep_networks
 _wait_proxy || die "Deployment aborted because the proxy does not answer"
 # A changed Caddyfile does not recreate the container.
 $COMPOSE exec -T caddy caddy reload --config /etc/caddy/Caddyfile || die "Deployment aborted because the proxy refused its configuration"

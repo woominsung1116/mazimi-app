@@ -11,6 +11,8 @@ from ops_stubs import REPO, HostScripts
 DOCKER = '''
 switched() { grep -q "docker tag mazimi-api:candidate mazimi-api:latest" "%(calls)s"; }
 back() { grep -q "docker tag mazimi-api:rollback-.* mazimi-api:latest" "%(calls)s"; }
+# Whether the container in question is a new one: networks connected by hand are gone.
+replaced() { if [ "$last" = id-caddy ]; then grep -q " up -d --no-deps caddy" "%(calls)s"; else switched; fi; }
 for last; do :; done
 case "$*" in
   "ps -aq "*oneoff=False*) [ -z "${PS_FAILS:-}" ] || exit 1; last=${last##*=}; case " ${FIRST:-} ${MISSING:-} " in *" $last "*|*" all "*) ;; *) echo "id-$last" ;; esac ;;
@@ -28,13 +30,14 @@ case "$*" in
   *"caddy adapt"*) echo "{\\"match\\":[{\\"host\\":[\\"app.example\\"]}${KEPT:+,{\\"host\\":[\\"$KEPT\\"]}}]}" ;;
   *NetworkSettings*) echo mazimi_default
      for pair in ${DECLARED:-}; do [ "id-${pair%%%%:*}" != "$last" ] || echo "${pair#*:}"; done
-     switched || for pair in ${BY_HAND:-}; do [ "id-${pair%%%%:*}" != "$last" ] || echo "${pair#*:}"; done ;;
+     for pair in ${BY_HAND:-}; do [ "id-${pair%%%%:*}" != "$last" ] || replaced || echo "${pair#*:}"; done
+     [ -n "${CONNECT_FAILS:-}" ] || sed -n "s/^docker network connect \\(.*\\) $last$/\\1/p" "%(calls)s" ;;
   "network inspect"*) case "$last" in mazimi_*) echo mazimi ;; *) echo ;; esac ;;
   *"network connect"*) [ -z "${CONNECT_FAILS:-}" ] || exit 1 ;;
   *"caddy validate"*) [ -z "${CADDYFILE_BAD:-}" ] || exit 1 ;;
   *"caddy reload"*) [ -z "${RELOAD_FAILS:-}" ] || exit 1 ;;
   *" build "*) [ -z "${BUILD_FAILS:-}" ] || exit 1 ;;
-  *" up -d api worker web caddy") [ -z "${UP_FAILS:-}" ] || exit 1 ;;
+  *" up -d api worker web") [ -z "${UP_FAILS:-}" ] || exit 1 ;;
   *api-migrate*) [ -z "${MIGRATE_FAILS:-}" ] || exit 1 ;;
 esac'''
 
@@ -66,8 +69,8 @@ class Deploy(HostScripts):
     def assertPutBack(self, done, services=('api', 'worker', 'web')):
         self.assertNotEqual(done.returncode, 0, 'the deploy did fail')
         self.assertEqual(self.tagged(r'mazimi-\w+:rollback-\d+', 'latest'), list(services))
-        self.assertTrue(self.up()[-1].endswith(
-            f"up -d --no-build --no-deps {' '.join(services)} caddy"), self.up())
+        self.assertTrue(self.up()[-2].endswith(f"up -d --no-build --no-deps {' '.join(services)}"), self.up())
+        self.assertTrue(self.up()[-1].endswith('up -d --no-deps --no-recreate caddy'), self.up())
         self.assertFalse(self.called('migrate revert'))
 
     def assertUntouched(self, done):
@@ -86,9 +89,10 @@ class Deploy(HostScripts):
         self.assertEqual(self.tagged(r'mazimi-\w+:rollback-\d+', 'latest'), [])
         order = self.calls.read_text()
         steps = ['docker tag sha256:old', ' build --parallel', 'api-migrate',
-                 'docker tag mazimi-api:candidate', ' up -d', 'docker tag mazimi-api:latest']
+                 'docker tag mazimi-api:candidate', ' up -d api worker web', ' up -d --no-deps caddy',
+                 'docker tag mazimi-api:latest']
         self.assertEqual(sorted(steps, key=order.index), steps)
-        self.assertEqual(len(self.up()), 1)
+        self.assertEqual(len(self.up()), 2)
         self.assertFalse((self.root / 'backups' / '.deploy-running').exists())
 
     def test_new_images_are_not_latest_before_their_migrations(self):
@@ -201,8 +205,8 @@ class Deploy(HostScripts):
         joined = 'docker network connect board id-caddy'
         self.assertEqual(self.deploy(**nets).returncode, 0)
         self.assertEqual(self.called('network connect'), [joined])
-        self.assertPutBack(self.deploy(**nets, SICK='api'))
-        self.assertEqual(self.called('network connect'), [joined, joined], 'after a rollback too')
+        self.assertPutBack(self.deploy(**nets, RELOAD_FAILS='1'))
+        self.assertEqual(self.called('network connect'), [joined], 'after a rollback too')
         self.assertEqual(self.deploy(BY_HAND='api:other web:other').returncode, 0)
         self.assertEqual(self.called('network connect'),
                          ['docker network connect other id-api', 'docker network connect other id-web'])
@@ -226,7 +230,9 @@ class Deploy(HostScripts):
         self.assertFalse(listed.exists())
 
     def test_networks_come_back_without_a_previous_version_too(self):
-        done = self.deploy(BY_HAND='caddy:board', FIRST='api worker web', SICK='web', SIGNAL='TERM')
+        done = self.deploy(BY_HAND='api:board', WAS_ID='web', WAS='restarting ',
+                           DEPLOY_WITHOUT_ROLLBACK='true', SICK='web', SIGNAL='TERM',
+                           CONNECT_FAILS='1')
         self.assertIn('no previous version', done.stderr)
         self.assertEqual(len(self.called('network connect')), 2, 'after the start and on the way out')
 
@@ -286,6 +292,14 @@ class Deploy(HostScripts):
         self.assertIn('infra/caddy/host/', done.stderr)
         self.assertFalse(self.called('docker compose --env-file'), 'nothing was touched')
         self.assertEqual(mine.read_text(), edited)
+
+    def test_a_failed_version_never_replaces_the_proxy(self):
+        """It serves other projects too."""
+        for env in ({'SICK': 'api'}, {'UP_FAILS': '1'}):
+            with self.subTest(env):
+                self.assertPutBack(self.deploy(**env))
+                self.assertEqual([line.split(' up ')[1] for line in self.up() if line.endswith('caddy')],
+                                 ['-d --no-deps --no-recreate caddy'])
 
 
 class Timers(HostScripts):
