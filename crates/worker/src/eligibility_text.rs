@@ -600,8 +600,14 @@ re!(CITATION, r"조례|시행규칙|시행령|가이드라인|지침");
 // Schools no adult applicant attends, unless a university stands beside them.
 re!(
     BELOW_UNIVERSITY,
-    r"초등|중학|고등|고교|고3|중고생|초중고|[초중]\s?[·ㆍ‧․・,/~]\s?[중고]|특수학교|유치원"
+    r"초등|중학|고등|고교|고3|특성화고|학교\s?밖|중고생|초중고|[초중]\s?[·ㆍ‧․・,/~]\s?[중고]|특수학교|유치원"
 );
+// A school named among organisations ("시·군, 대학, 전통시장",
+// "기관/단체/학교/대학/도서관") is one of them, not where someone studies.
+re!(AMONG_ORGANISATIONS, r"(?:[,/]\s?(?:학교|대학교?)\s?)+[,/]");
+// "도내 미혼청년인 중소기업 근로자": the area says where the person lives.
+re!(THEIR_OWN, r"청년|주민");
+re!(PARENTS, r"(?:^|[^한])부모|직계|보호자");
 re!(CASE_OF, r"의?\s?경우[^\n]*$");
 
 // "서울시민(서울시 소재 직장인 포함)": who else may apply.
@@ -617,8 +623,8 @@ re!(
 /// Relations of the people a list names who belong to the area by work or
 /// study beside others who live there: "당진시 거주자 및 당진소재 재학생,
 /// 재직자", or one bullet for each. An address that is asked without naming
-/// people ("주민등록 요건"), or above, below or outside the list, binds
-/// everyone in it.
+/// people ("주민등록 요건"), or of the parents too, or above, below or outside
+/// the list, binds everyone in it.
 fn listed_beside_residents<'a>(
     text: &'a str,
     own: &[&str],
@@ -644,6 +650,7 @@ fn listed_beside_residents<'a>(
             for entry in entries(list) {
                 let phrase = CASE_OF.replace(entry.text, "");
                 let phrase = MAY_APPLY.replace(&phrase, "").replace("대학병원", "병원");
+                let phrase = AMONG_ORGANISATIONS.replace_all(&phrase, ",");
                 if !names_people(&phrase)
                     || lives(entry.text)
                     || NOT_THE_APPLICANT_NOW.is_match(&phrase)
@@ -654,6 +661,7 @@ fn listed_beside_residents<'a>(
                 }
                 let area = BELONGS_HERE
                     .captures(&phrase)
+                    .filter(|c| !THEIR_OWN.is_match(&c[0]))
                     .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
                     .map(|m| m.as_str().trim());
                 here = area.map_or(here && belongs(&phrase), |area| {
@@ -681,6 +689,7 @@ fn listed_beside_residents<'a>(
     let bound = items.iter().enumerate().any(|(at, item)| {
         lives(item.text)
             && (asks_address(item.text)
+                || PARENTS.is_match(item.text) && !CASE_OF.is_match(item.text)
                 || !found.iter().any(|(i, ..)| items[*i].parent == item.parent)
                 || homes(item.text).any(|e| !names_residents(&e))
                     && (found.iter().any(|(i, ..)| *i == at)
