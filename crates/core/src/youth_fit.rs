@@ -67,8 +67,10 @@
 use crate::audience::{
     self, contains_any, first_line, list_items, squash, youth_age_span, AudienceText, YOUTH_TERMS,
 };
+use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
 
 /// Bump on any change to the rule *logic*. Word lists and thresholds are
 /// covered by [`classifier_version`] automatically. v2: `audience::squash`
@@ -1400,26 +1402,70 @@ pub struct RowAges {
     max: Option<i32>,
     /// The title names the middle-aged ("중장년", "신중년").
     middle_aged: bool,
-    /// The title names a birth, not a child who is there.
-    birth: bool,
+    childless: Childless,
+}
+
+/// Whether a row stored as one for children only leaves somebody without a
+/// child a way in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Childless {
+    /// A child who is there is the only way in.
+    #[default]
+    Never,
+    /// A birth or an adoption, which may be on the way, or a relative's child.
+    Expecting,
+    /// The text names no child, or grown-ups beside one: the stored verdict
+    /// is not the row's.
+    Anyone,
+}
+
+impl Childless {
+    /// Read from what the row says of who it is for.
+    pub fn read(title: &str, summary: &str, target: &str) -> Self {
+        static PATTERNS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+            [
+                "아동|영유아|영아|유아|아이|어린|미아|미숙아|소년|자녀|초등|중학|고등|중고|중·고\
+                 |학생|학교|유치원|보육|신생아|양육|육아|키즈|다둥이|둘째|셋째|손자|손녀|입학\
+                 |교복|출생|취학|부모|돌봄|드림스타트|1[0-9]세|(?:^|[^0-9])[0-9]세|개월",
+                // Who looks after the children for pay, or any resident.
+                "(?:아이돌보미|보육교사)들?(?:에게|의?처우|에대한|의식비|의?수당)\
+                 |(?:[^탈]주민|[시도군구국]민)(?:에게|또는|을위한)",
+                "임신부|임산부|산모|임부|태아|예비부모|난임|출산(?:가정|예정)|(?:친족|친인척)(?:포함|이|도|등)",
+                "출산|출생|임신|임산부|산모|난임|신생아|입양(?:가정)?(?:축하|장려|촉진)",
+            ]
+            .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+        });
+        let [child, grown_up, expecting, birth] = &*PATTERNS;
+        let text = squash(&format!("{title}\n{summary}\n{target}"));
+        let title = squash(title);
+        if birth.is_match(&title) || expecting.is_match(&text) {
+            Self::Expecting
+        } else if !child.is_match(&text) || grown_up.is_match(&text) {
+            Self::Anyone
+        } else {
+            Self::Never
+        }
+    }
 }
 
 impl RowAges {
     pub fn new(min: Option<i32>, max: Option<i32>, title: &str) -> Self {
-        const BIRTH: [&str; 7] = ["출산", "출생", "임신", "임산부", "산모", "난임", "신생아"];
         let title = squash(title);
         Self {
             min,
             max,
             middle_aged: contains_any(&title, &["중장년", "신중년", "장년층"]),
-            birth: contains_any(&title, &BIRTH),
+            childless: Childless::Never,
         }
     }
 
-    /// Whether "no children" says that a row for children only is not theirs:
-    /// not of a birth, which may be on the way.
+    pub fn with(self, childless: Childless) -> Self {
+        Self { childless, ..self }
+    }
+
+    /// Whether "no children" says that a row for children only is not theirs.
     pub fn needs_a_child(self) -> bool {
-        !self.birth
+        self.childless == Childless::Never
     }
 
     /// The age from which a row for older people may be the user's: the one
@@ -1456,7 +1502,7 @@ impl GateProfile {
         match self.children_count {
             None => self.likely_parent(),
             Some(0) if ages.needs_a_child() => self.age.is_some_and(|age| ages.is_the_child(age)),
-            Some(0) => self.likely_parent(),
+            Some(0) => self.likely_parent() || self.age.is_some_and(|age| ages.is_the_child(age)),
             Some(_) => true,
         }
     }
@@ -1493,6 +1539,7 @@ pub fn recommendation_exclusion(
             _ => Some(Exclusion::TargetGroup),
         },
         Verdict::ChildOnly if profile.child_row(ages) => None,
+        Verdict::ChildOnly if ages.childless == Childless::Anyone && profile.age.is_some() => None,
         Verdict::ChildOnly => Some(Exclusion::TargetGroup),
         // One group is all a verdict stores; the row may name more. Whom a
         // "no" rules out is read with the text ([`audience::outside_group`]).
@@ -2069,6 +2116,149 @@ mod tests {
         assert_eq!(pupils("○ 학생 및 교원", 120), Verdict::Fit);
     }
 
+    /// Rows the catalogue stores as for children only (local welfare rows
+    /// have no target text): "no children" closes the ones a child who is
+    /// there is the only way into.
+    #[test]
+    fn no_children_closes_only_what_needs_a_child_who_is_there() {
+        use Childless::{Anyone, Expecting, Never};
+        for (want, title, summary, target) in [
+            // 02bf0a2d, b3b198c6, ced5cb4a, d2ba44cc
+            (
+                Expecting,
+                "태아 기형아 검사(쿼드) 지원 사업",
+                "우리 시 임신부를 대상으로 태아 기형아 검사비를 지원하여",
+                "",
+            ),
+            (
+                Expecting,
+                "산후조리비 지원",
+                "출산가정의 산모들에게 산후조리비를 지원",
+                "",
+            ),
+            (
+                Expecting,
+                "은평구 드림스타트",
+                "신체/건강, 인지/언어, 정서/행동, 부모/가족",
+                "만 12세 이하(초등학생 이하) 취약계층 아동 및 가족, 임산부",
+            ),
+            (
+                Expecting,
+                "군산형 가사서비스 지원사업",
+                "임산부, 맞벌이, 한부모, 다자녀 가정 대상 가사서비스 지원으로",
+                "",
+            ),
+            // 5ea9779b, 6e2043c6, 9c9b28a1, 7b737bbd; 2764e738
+            (
+                Expecting,
+                "입양가정 입양축하금 지원",
+                "입양을 축하하기 위하여 입양가정에 지원",
+                "",
+            ),
+            (
+                Expecting,
+                "입양아동 가족지원 (입양축하금)",
+                "보호가 필요한 아동을 입양한 가정에",
+                "",
+            ),
+            (
+                Expecting,
+                "충청남도 입양축하금 지원",
+                "입양아동의 복지증진 강화",
+                "",
+            ),
+            (
+                Expecting,
+                "입양가정 입양장려금 지원",
+                "보호대상 아동의 건전한 입양",
+                "",
+            ),
+            (
+                Expecting,
+                "충남형 가족돌봄 지원사업",
+                "양육 공백 가정에서 조부모(4촌 이내 친족 포함)가 손자녀를 돌볼 경우",
+                "",
+            ),
+            // cbcf8ab2, 4ef1f02c, ccbd7317, 38bda1b4
+            (
+                Anyone,
+                "저소득층 선택 예방접종사업",
+                "저소득층에게 민간 의료기관에서만 실시하는 선택예방 접종(A형간염)을 무료로 지원",
+                "",
+            ),
+            (
+                Anyone,
+                "영아종일제등전담아이돌보미지원",
+                "아이돌보미의 식비 등 복리후생성 수당 지급과",
+                "",
+            ),
+            (
+                Anyone,
+                "저소득주민특별지원",
+                "저소득주민에게 자녀교통비, 월동대책비 지원",
+                "○ 자녀교통비 지원\n○ 월동대책비 지원",
+            ),
+            (
+                Anyone,
+                "차량사업소 견학",
+                "신청한 국민에게 차량사업소 견학 프로그램 제공",
+                "○ 어린이 및 중·고생, 성인",
+            ),
+            // fd0aaf45, 0064744a, 71dbbc02, 404fcaa4, 23: a school, a nursery
+            (
+                Never,
+                "입양아동의 입학준비금 지원",
+                "요보호아동의 관내 입양 촉진과 건전한 양육지원을 통하여",
+                "",
+            ),
+            (Never, "입양아동 교육비 지원", "입양가정을 지원함으로써", ""),
+            (
+                Never,
+                "다자녀학생 방과후학교 자유수강권 지원",
+                "",
+                "출산 또는 입양으로 셋 이상 자녀를 양육하는 가정의 자녀",
+            ),
+            (
+                Never,
+                "입양 및 가정위탁아동 지원",
+                "",
+                "○ 위탁아동 : 만18세 미만의 아동",
+            ),
+            (
+                Never,
+                "어린이집 입학준비금 지원",
+                "출산장려 및 영유아교육비 부담 경감으로",
+                "",
+            ),
+            (
+                Never,
+                "다함께 돌봄 사업",
+                "맞벌이 가구 등의 육아부담을 경감합니다.",
+                "",
+            ),
+        ] {
+            assert_eq!(Childless::read(title, summary, target), want, "{title}");
+        }
+        let shown = |childless, age| {
+            let profile = GateProfile {
+                age: Some(age),
+                children_count: Some(0),
+                ..GateProfile::default()
+            };
+            let ages = RowAges::new(None, None, "").with(childless);
+            let child = Some(Target::Child);
+            recommendation_exclusion(Verdict::ChildOnly, child, profile, ages, &[]).is_none()
+        };
+        assert_eq!(
+            [Never, Expecting, Anyone].map(|c| shown(c, 31)),
+            [false, true, true]
+        );
+        assert_eq!(
+            [Never, Expecting, Anyone].map(|c| shown(c, 20)),
+            [false, false, true]
+        );
+    }
+
     /// 73983a6d (기초연금), c404c892 (노인일자리), 4b317a2b (교육급여) and a
     /// row that names old people without an age.
     #[test]
@@ -2079,7 +2269,7 @@ mod tests {
                 children_count,
                 ..GateProfile::default()
             };
-            let ages = RowAges::new(min, max, title);
+            let ages = RowAges::new(min, max, title).with(Childless::read(title, "", "아동"));
             recommendation_exclusion(verdict, Some(target), profile, ages, &[]).is_none()
         };
         let elder = |min, title, age| {

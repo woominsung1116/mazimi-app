@@ -113,6 +113,16 @@ pub struct Audience {
     /// ("저소득층 및 국가유공자"). `groups_closed` is also false for an item
     /// that names nobody at all, which a stored tier outweighs.
     pub names_others: bool,
+    /// The group the text names does not apply: who employs, serves or buries
+    /// its members does, or anybody may ([`others_apply`]).
+    pub others_apply: bool,
+    /// The source names the family, the carers or the household of the group
+    /// as users. Nobody is asked whether they have a disabled relative, so a
+    /// "no" leaves the row to check ([`Audience::through_family`]).
+    pub family: bool,
+    /// Whether somebody without a child may use a row stored as one for
+    /// children only.
+    pub childless: crate::youth_fit::Childless,
     /// The lowest age the source states, which an age group is read by.
     pub min_age: Option<i32>,
     /// The title names the group the row is for ("노인 목욕비"), and not as one
@@ -154,6 +164,22 @@ impl Audience {
         profile.military_status.is_some_and(|status| {
             !self.service.is_empty() && !self.service.iter().any(|s| s.admits(status))
         })
+    }
+
+    /// Whether the user is outside every group of the row, which its source
+    /// also opens to the family of one: theirs only through a relative.
+    pub fn through_family(
+        &self,
+        tier: Option<crate::youth_fit::Tier>,
+        profile: &AudienceProfile,
+    ) -> bool {
+        self.family && {
+            let alone = Self {
+                family: false,
+                ..self.clone()
+            };
+            outside_group(&alone, tier, profile)
+        }
     }
 
     /// Whether every reading of the user's age is outside `stated_ages`.
@@ -704,6 +730,80 @@ const OTHER_PEOPLE: &[&str] = &[
     "국민",
 ];
 
+/// Whether the text says that somebody other than the group it names applies:
+/// who employs, serves or buries its members, or the general public. Texts
+/// without whitespace, `lead` the first line of the target.
+fn others_apply(title: &str, summary: &str, target: &str, lead: &str) -> bool {
+    static PATTERNS: LazyLock<[Regex; 5]> = LazyLock::new(|| {
+        [
+            // In a title: aid for employing them, or for whoever serves them.
+            "고용(?:장려|촉진|증진|개선|유지|지원금|지원사업|시설)|표준사업장|업소(?:지원|보상)\
+             |종사자|활동지원사(?:$|[^업])|(?:지원|수행|제공)인력|생활지원사|요양보호사|활동보조인|옹호인",
+            // In a sentence: "노인을 고용한 업체", "지원인력에 대한 처우개선".
+            "(?:장애인|노인|어르신|고령자|중장년|신중년)[가-힣]{0,2}[을를](?:신규|계속|직접)?(?:고용|채용)\
+             |(?:장애인|노인|고령자|중장년|신중년)(?:신규)?(?:고용|채용)(?:한|하는|하고|사업주|기업|업체)\
+             |업소에|(?:종사[자원]|지원사|보조인|보호사|도우미|(?:지원|수행|제공)인력)들?(?:에게|에대한|의?처우)",
+            // Whoever it is for has died.
+            "장제비|장례|장의비|사망(?:위로|조의)",
+            "(?:장제비|장례비용?|장의비)[을를]?(?:지원|지급)",
+            // "국민 모두 가능", "수어에 관심 있는 관내 주민"
+            "(?m)^[^0-9가-힣]*(?:모든|전)?[가-힣]{0,3}(?:국민|[시도군구]민|주민)(?:모두|누구나)\
+             |관심(?:이|을)?(?:있는|있으신|갖고있는|가진)(?:관내|지역|[가-힣]{1,3}[시군구])?(?:주민|[시도군구]민|국민|누구나|일반인)",
+        ]
+        .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+    });
+    let [aid, sentence, burial, burial_aid, public] = &*PATTERNS;
+    // A title that names the staff says nothing where the target goes on to
+    // name the group alone.
+    aid.is_match(title) && (groups_in(lead).is_empty() || aid.is_match(lead))
+        || [title, summary, target]
+            .iter()
+            .any(|text| sentence.is_match(text))
+        // The answer about veterans covers their survivors.
+        || !contains_any(title, VETERAN_TERMS)
+            && (burial.is_match(title) || burial_aid.is_match(summary))
+        || [summary, target].iter().any(|text| public.is_match(text))
+}
+
+/// Whether a text names the family, the carers or the household of disabled
+/// or old people as users of the programme. That it eases their burden says
+/// what it is for, not who uses it.
+fn family_uses(title: &str, texts: [&str; 2]) -> bool {
+    const RELATIVES: &str = "(?:가족|가정|가구|세대|부모|보호자|배우자|자녀)";
+    static PATTERNS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+        let disabled = "장애(?:인|아동|아|우|학생)(?:및|과|와|의|[·,/]|또는)?그?";
+        [
+            format!("{disabled}{RELATIVES}|부모(?:교육|자질|상담)|봉양|모시는가[정구]"),
+            format!(
+                "{disabled}{RELATIVES}(?:구성원)?들?(?:에|[을를](?:대상|위)|대상|의|이|$|[,·)\n])\
+                 |장애(?:인|아)의양육|보호자(?:1인|1명)|활동보조자|노인가족\
+                 |(?:노인|어르신|부모)[을를]?(?:한건물내에서)?(?:모시고|모시는(?:가[정구]|봉양|세대|자)|봉양)"
+            ),
+            // "가족의 부담 경감", not "가족의 부담 경감 및 복지지원"; what a
+            // household may earn; somebody who lives alone.
+            format!(
+                "{disabled}?{RELATIVES}(?:의|에)?[가-힣·]{{0,12}}\
+                 (?:부담|생활안정|의료비|삶의질|소득|세대원)[가-힣·]*\
+                 |(?:독[거고]|홀로)[가-힣]{{0,14}}{disabled}(?:가구|세대)"
+            ),
+            "부담[을의]?(?:경감|완화|감소)및(?:복지|생활|돌봄)?지원".to_owned(),
+        ]
+        .map(|pattern| Regex::new(&pattern).expect("static pattern compiles"))
+    });
+    let [titled, named, burden, and_support] = &*PATTERNS;
+    titled.is_match(title)
+        || texts.iter().any(|text| {
+            let text = burden.replace_all(text, |found: &regex::Captures| {
+                if and_support.is_match(&found[0]) {
+                    found[0].to_owned()
+                } else {
+                    String::new()
+                }
+            });
+            named.is_match(&text)
+        })
+}
+
 /// Whether an item of a list, naming no group, names people no group models.
 fn other_people(item: &str) -> bool {
     groups_in(item).is_empty()
@@ -714,6 +814,10 @@ fn other_people(item: &str) -> bool {
 
 /// "시민과", "수급자 가구", not "주민등록을" or "국민건강보험".
 fn starts_with_other_people(item: &str) -> bool {
+    let item = ["지역", "관내", "인근"]
+        .iter()
+        .find_map(|area| item.strip_prefix(area))
+        .unwrap_or(item);
     OTHER_PEOPLE.iter().any(|term| {
         item.strip_prefix(term).is_some_and(|rest| {
             !rest.starts_with("등록")
@@ -807,7 +911,8 @@ fn named_beside(text: &str, own: &[Group]) -> LeadGroups {
         let items: Vec<String> = JOINS
             .split(&part)
             .map(squash)
-            .filter(|item| !item.is_empty())
+            // "국가유공자와 그 가족 및 지역주민"
+            .filter(|item| !["", "가족", "그가족"].contains(&item.as_str()))
             .collect();
         for first in 0..items.len() {
             let Some(who) = ends(&items[first]) else {
@@ -1151,15 +1256,12 @@ pub fn classify(t: &AudienceText) -> Audience {
     let mut groups = Vec::new();
     let mut lead = lead_groups(first_line(t.target.unwrap_or("")));
     let mut title_groups = groups_in(&title);
-    // Who learns about a group is not of it, nor, unless the target says so,
-    // who works with it or employs it.
-    static STAFF_AND_EMPLOYERS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new("종사자|활동지원사(?:$|[^업])|고용(?:장려|촉진|증진|개선)|표준사업장|및[가-힣]*(?:외국인|주민)")
-            .expect("static pattern compiles")
-    });
+    // Who learns about a group is not of it.
+    static AND_RESIDENTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("및[가-힣]*(?:외국인|주민)").expect("static pattern compiles"));
     lead.open |= !title_groups.is_empty()
         && (contains_any(&title, &["인식개선", "이해교육"])
-            || lead.groups.is_empty() && STAFF_AND_EMPLOYERS.is_match(&title));
+            || lead.groups.is_empty() && AND_RESIDENTS.is_match(&title));
     // A title that names the group says whose the list below it is.
     if title_groups.is_empty() && !lead.groups.is_empty() {
         let below = list_below(t.target.unwrap_or(""));
@@ -1233,7 +1335,12 @@ pub fn classify(t: &AudienceText) -> Audience {
         || (groups.is_empty() && (central_youth || contains_any(&all, WEAK_YOUTH_TERMS)));
     // Whoever else the source lets in keeps the row open: a list names them
     // beside the group, in the title, the target or the summary.
-    let mut names_others = false;
+    let lines: String = whole_target
+        .lines()
+        .map(|line| squash(line) + "\n")
+        .collect();
+    let others_apply = others_apply(&title, &summary, &lines, &squash(first_line(whole_target)));
+    let mut names_others = others_apply;
     if !groups.is_empty() {
         for text in [t.title, whole_target, t.summary.unwrap_or("")] {
             let beside = named_beside(text, &groups);
@@ -1300,6 +1407,13 @@ pub fn classify(t: &AudienceText) -> Audience {
         groups,
         groups_closed: !lead.open,
         names_others,
+        others_apply,
+        family: family_uses(&title, [&summary, &lines]),
+        childless: crate::youth_fit::Childless::read(
+            t.title,
+            t.summary.unwrap_or(""),
+            whole_target,
+        ),
         open_groups,
         holder: None,
         holder_unreadable: false,
@@ -1710,7 +1824,14 @@ fn group_checks(
             let closed = groups.iter().all(|(_, closed)| *closed);
             if each.contains(&RuleVerdict::Pass) {
                 RuleVerdict::Pass
-            } else if closed && each.iter().all(|v| *v == RuleVerdict::Fail) {
+            } else if closed
+                && each.iter().all(|v| *v == RuleVerdict::Fail)
+                // The other answers are about the family already.
+                && !(audience.family
+                    && groups
+                        .iter()
+                        .any(|(group, _)| matches!(group, Group::Disability | Group::Senior)))
+            {
                 RuleVerdict::Fail
             } else {
                 RuleVerdict::Unknown
@@ -1911,7 +2032,7 @@ mod tests {
                 None,
             ),
             (
-                "장애인가구 냉난방비",
+                "장애인 냉난방비",
                 "○ 등록장애인 중 기초생활수급자",
                 "",
                 None,
@@ -2018,6 +2139,180 @@ mod tests {
         );
     }
 
+    /// The group a title or a sentence names is whom others employ, serve,
+    /// care for or bury, or the source lets the general public in: a "no"
+    /// closes none of these. What names the family or the household of a
+    /// disabled person stays through them alone.
+    #[test]
+    fn a_no_closes_no_row_that_others_apply_for() {
+        let age = |age| AudienceProfile {
+            age: Some(age),
+            ..NOBODY
+        };
+        let read = |title: &str, target: &str, summary: &str| {
+            classify(&AudienceText {
+                source_type: "local_welfare",
+                title,
+                target: Some(target).filter(|text| !text.is_empty()),
+                summary: Some(summary).filter(|text| !text.is_empty()),
+                ..Default::default()
+            })
+        };
+        let ways = |title: &str, target: &str, summary: &str| {
+            let audience = read(title, target, summary);
+            (
+                outside_group(&audience, None, &age(45)),
+                audience.through_family(None, &age(45)),
+            )
+        };
+        let everybody = "○ 국민 모두 가능(다만, 일반국민은 진료비 감면 혜택 없음)\n\n○ 진료비 감면 대상자\n - (100% 감면) 애국지사, 전상군경, 공상군경\n - (90% 감면) 참전유공자";
+        for (title, target, summary) in [
+            // d15c3b5b, 8973fee8, 51c93c10, dad37017
+            ("노인고용촉진장려금 지원", "○ 도내에 주소지를 둔 65세 이상 노인을 고용한 경우\n- 사업자등록을한 상시 근로자수 50인 미만의 사업체", "65세 이상 노인을 고용한 업체에  분기별 고용촉진장려금 지원"),
+            ("경로우대이용업소지원", "", "경로우대 이용업소에 보상금 지급"),
+            ("중장년 취업지원프로젝트", "", "중장년을 신규채용한 제주도내 중소기업에 인건비 지원"),
+            ("경로우대업소 보상", "", "지역 어르신들에게 이미용 및 목욕 이용요금 할인서비스를 제공함으로써"),
+            // 2236d36e and six more, 7dcd0d0c
+            ("의료 서비스(광주보훈병원)", everybody, "국가유공자와 그 가족 및 지역주민에게 진료와 재활서비스 제공"),
+            ("보훈휴양원 휴양시설 제공 서비스", "○ 국민 모두 가능(다만, 일반국민은 할인 혜택 없음)\n\n○ 객실 할인 혜택 대상자\n - (70% 할인) 국가유공자 미망인", "보훈복지 대상자에게 충주보훈휴양원 이용요금 감면(대상자별 상이)"),
+            // c76f4908, d2280b8f
+            ("청각장애인 수어 교육", "○ 수어에 관심 있는 관내 주민", "수어에 관심 있는 주민에게 무료 수어교육 지원"),
+            ("장애인복지센터 운영", "", "장애인 및 지역주민의 복지증진과 여가활동"),
+            // ba6bd27e, e3a2b0b8, de0362e1, 634d4b6a
+            ("영광군 장애인복지서비스 지원인력 장기근속 수당", "", "장애인복지서비스 지원 기관에 근무하는 복지서비스 지원인력에 대한 처우개선으로"),
+            ("독거 중증장애인 활동보조 가산수당 지원", "", "활동보조인에게 가산수당을 지급하여 기피현상을 완화하고"),
+            ("장애인활동지원사 종합건강검진비 지원", "○ 장애인활동지원사", ""),
+            ("노인맞춤돌봄서비스사업 수행인력 교통비 지원", "", ""),
+            // 85ccfb5d
+            ("장수노인 장제비 지원사업", "", "군민의 장례비용 부담 경감을 위한 장제비 지원 장제비 지원"),
+        ] {
+            assert_eq!(ways(title, target, summary), (false, false), "{title}");
+        }
+        for (title, target, summary) in [
+            // a5bdabd1, 270180bb, a90d323c, f134e087, b1296bea
+            (
+                "장애인가족지원센터 긴급돌봄서비스",
+                "",
+                "돌봄이 필요한 장애인의 주 돌봄 제공자인 가족구성원의 부재 시, 장애당사자에게",
+            ),
+            (
+                "장애인가족휴식",
+                "",
+                "장애인가족의 휴식지원과 유대관계 강화",
+            ),
+            (
+                "발달장애인 등 생필품 지원사업",
+                "",
+                "발달장애인 및 그 가족의 일상적인 양육부담 경감 및 복지지원",
+            ),
+            (
+                "지적장애인평생교육 및 부모자질 함양교육 운영",
+                "",
+                "발달장애인과 그 가족에 대한 평생 복지를 제공하며",
+            ),
+            (
+                "공주시한마음장학회 장애인가정자녀 장학생 선발",
+                "○ 장애인가정자녀장학생",
+                "장애인가정자녀 학생에게 장학금 지급",
+            ),
+            // fa43673a, c4c9e97c, c08da660, 6a4419d5, c599ed69
+            (
+                "심한장애인 가구 상하수도요금 감면 지원",
+                "",
+                "심한 장애인가구 경제적 부담 경감",
+            ),
+            (
+                "장애인가구 냉난방비",
+                "",
+                "기초생활 수급 중증 장애인가구에 냉난방비 지원으로 생활안정 도모",
+            ),
+            (
+                "장애인생활지원금",
+                "",
+                "생활이 어려운 저소득 장애인 가구에게 일정한 생활지원금을 지급함으로써",
+            ),
+            (
+                "사회적약자 미술관 입장료 면제",
+                "국가유공자, 장애인, 중증장애인(보호자 1인 포함)",
+                "",
+            ),
+            (
+                "어르신 봉양수당지급",
+                "",
+                "어르신을 봉양하는 가구주에게 봉양수당을 지급하여",
+            ),
+        ] {
+            assert_eq!(ways(title, target, summary), (false, true), "{title}");
+        }
+        for (title, target, summary) in [
+            // 9a9d2b19, 172da252, bafa30a2, a8db5207, 04ee623b, 9c33c1aa,
+            // 72073c81, 42594162, f920bf11, e7c46f31
+            (
+                "노인 백내장 수술비 지원",
+                "○ 대상: 관할지역 주민으로 백내장 수술이 필요한 어르신",
+                "",
+            ),
+            (
+                "장애인활동지원 시 추가사업",
+                "",
+                "장애인의 자립생활 지원을 통해 가족의 부담 경감 및  장애인의 삶의 질 제고",
+            ),
+            (
+                "장애인활동지원 시 추가지원",
+                "",
+                "중증장애인의 자립생활 지원 및 가족의 부담 경감",
+            ),
+            (
+                "청각장애인 인공달팽이관 수술지원",
+                "",
+                "청각기능 회복 및 장애인 가정의 의료비 부담 경감 도모",
+            ),
+            (
+                "효사랑 안마사업",
+                "▢ 18세 이상 등록 시각장애인 중 안마사 자격인증을 받은 자",
+                "미취업 시각장애인 안마사를 고용, 경로당 등 복지시설 이용 어르신에게",
+            ),
+            (
+                "장애인 이미용 서비스 지원 사업",
+                "",
+                "거동이 불편한 중증장애인의 가정을 방문하여 이미용 서비스를 지원",
+            ),
+            (
+                "장애인 주택개조사업",
+                "",
+                "등록장애인 가구의 소득이 전년도 도시근로자 가구당 월평균 소득액 이하인 자",
+            ),
+            (
+                "100세 장수축하금 지원",
+                "",
+                "100세를 맞이하는 노인에 대한 공경과 예우를 표하고, '어르신을 잘 모시는 제주 조성'",
+            ),
+            (
+                "여성장애인 양육지원금 지급",
+                "",
+                "여성장애인에게 양육지원금 지급",
+            ),
+            (
+                "재가장애인 무료급식 지원",
+                "",
+                "수급자/차상위계층 중 독거 장애인 가구에 무료급식 지원",
+            ),
+            // 723f49f2, bc50f4: who is employed or buried is of the group.
+            (
+                "중증장애인지원고용",
+                "",
+                "독립적인 직업생활영위가 어려운 중증장애인의 고용 증진을 위해",
+            ),
+            (
+                "국가보훈대상자 장례서비스",
+                "",
+                "국가보훈대상자 사망 시 장례용품 지원",
+            ),
+        ] {
+            assert_eq!(ways(title, target, summary), (true, false), "{title}");
+        }
+    }
+
     /// 440a7f and 6f9d03: "다문화가정 여부" does not ask whether somebody comes
     /// from North Korea, so neither answer decides a row for them.
     #[test]
@@ -2087,7 +2382,7 @@ mod tests {
         for (title, target) in [
             (
                 "사회적약자 미술관 입장료 면제",
-                "국가유공자, 장애인, 중증장애인(보호자 1인 포함)",
+                "국가유공자, 장애인, 중증장애인",
             ),
             (
                 "문화시설 주차요금 감면",

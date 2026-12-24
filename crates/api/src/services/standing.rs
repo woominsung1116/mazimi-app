@@ -212,6 +212,11 @@ async fn placed(
             Place::Outside
         } else if let Some(place) = recommendations::demoted_place(cached, gate) {
             place
+        } else if cached
+            .audience
+            .through_family(cached.row.facts(None).tier(), &answers)
+        {
+            Place::ThroughFamily
         } else if reserved(cached, &answers) {
             Place::Open
         } else {

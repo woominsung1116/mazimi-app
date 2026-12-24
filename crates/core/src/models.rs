@@ -583,6 +583,9 @@ pub enum Place {
     /// Something about the person is open: reserved for a group they were
     /// not asked about, or a status left unanswered.
     Open,
+    /// The person is outside the group, but its source also names the family
+    /// or the household of one, which nobody asked about.
+    ThroughFamily,
     /// The person fails a stated condition.
     Fails,
     /// The stored verdict keeps the row out of the lists to browse.

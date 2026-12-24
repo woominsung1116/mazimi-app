@@ -765,7 +765,9 @@ pub async fn search_with_cache(
     .map_err(crate::errors::internal_error)?
     .into_iter()
     .map(|(id, summary, financial, fit, target, min, max, title)| {
-        let ages = youth_fit::RowAges::new(min, max, &title);
+        let ages = youth_fit::RowAges::new(min, max, &title).with(
+            youth_fit::Childless::read(&title, summary.as_deref().unwrap_or(""), ""),
+        );
         (id, (summary, financial, fit, target, ages))
     })
     .collect();

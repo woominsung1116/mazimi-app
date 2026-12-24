@@ -670,6 +670,14 @@ fn evaluate_snapshot(
             && for_children_only(cached, &decision);
         places.push(match place {
             _ if for_their_child => Place::General,
+            place
+                if place < Place::ThroughFamily
+                    && cached
+                        .audience
+                        .through_family(row.facts(None).tier(), &audience_profile) =>
+            {
+                Place::ThroughFamily
+            }
             Place::ForMost if !(open && row.is_for_most(input, &audience_profile)) => {
                 Place::MeetsBroadly
             }
@@ -1161,8 +1169,9 @@ fn youth_fit_gate(
     };
     let target = facts.youth_fit_target.and_then(youth_fit::Target::parse);
     let gate = youth_fit_gate_profile(input, profile);
-    let verdict = verdict_for(verdict, audience, gate);
-    match youth_fit::recommendation_exclusion(verdict, target, gate, facts.ages(), requested) {
+    let verdict = verdict_for(verdict, target, audience, gate);
+    let ages = facts.ages().with(audience.childless);
+    match youth_fit::recommendation_exclusion(verdict, target, gate, ages, requested) {
         None => Ok(()),
         Some(youth_fit::Exclusion::NotIndividual) => Err(ExclusionReason::NotIndividual),
         Some(youth_fit::Exclusion::TargetGroup) => Err(ExclusionReason::TargetGroup),
@@ -2359,9 +2368,11 @@ pub(super) fn outside_group(
 
 /// The stored verdict as it reads for this user. A row for disabled children
 /// is one for children to somebody who is not disabled: a parent's "no" is
-/// about themselves.
+/// about themselves. An age rules nobody out of a row for old people that
+/// others apply for ([`audience::Audience::others_apply`]).
 fn verdict_for(
     verdict: youth_fit::Verdict,
+    target: Option<youth_fit::Target>,
     audience: &audience::Audience,
     gate: youth_fit::GateProfile,
 ) -> youth_fit::Verdict {
@@ -2376,6 +2387,11 @@ fn verdict_for(
         && of_children
     {
         youth_fit::Verdict::ChildOnly
+    } else if target == Some(youth_fit::Target::Elder)
+        && gate.age.is_some()
+        && (audience.others_apply || audience.family)
+    {
+        youth_fit::Verdict::Fit
     } else {
         verdict
     }
@@ -2391,12 +2407,11 @@ pub(super) fn demoted_place(
 ) -> Option<Place> {
     let facts = cached.row.facts(None);
     let mut tier = facts.tier()?;
-    tier.verdict = verdict_for(tier.verdict, &cached.audience, gate);
-    youth_fit::recommendation_exclusion(tier.verdict, tier.target, gate, facts.ages(), &[])?;
+    tier.verdict = verdict_for(tier.verdict, tier.target, &cached.audience, gate);
+    let ages = facts.ages().with(cached.audience.childless);
+    youth_fit::recommendation_exclusion(tier.verdict, tier.target, gate, ages, &[])?;
     let settled = match tier.verdict {
-        youth_fit::Verdict::ChildOnly => {
-            gate.children_count == Some(0) && facts.ages().needs_a_child()
-        }
+        youth_fit::Verdict::ChildOnly => gate.children_count == Some(0) && ages.needs_a_child(),
         _ => tier.target == Some(youth_fit::Target::Elder) && gate.age.is_some(),
     };
     Some(if settled {
