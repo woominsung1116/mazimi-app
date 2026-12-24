@@ -323,6 +323,41 @@ async fn wrong_passwords_shut_out_their_own_address_and_not_the_admin() {
 }
 
 #[tokio::test]
+async fn wrong_passwords_from_many_addresses_tell_the_operators() {
+    let pool = pool().await;
+    let base = start_test_server().await;
+    let (admin, _) = create_test_admin(&base).await;
+    let id = format!("m.{}", Uuid::new_v4().simple());
+    set_password(&pool, admin, &id, &Uuid::new_v4().to_string()).await;
+    let events = || async {
+        sqlx::query_as::<_, (String, Value, i32)>(
+            "SELECT message, details, occurrence_count FROM operational_events
+              WHERE fingerprint = $1 AND status = 'open'",
+        )
+        .bind(format!("admin_login:{admin}"))
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    for n in 0..21 {
+        assert!(events().await.is_empty() == (n < 20), "after {n}");
+        // Five from each address, which is then shut out.
+        let address = format!("198.51.100.{}", n / 5 + 1);
+        assert_eq!(admin_login(&address, &id, "wrong").await.0, 401);
+    }
+    let found = events().await;
+    assert_eq!((found.len(), found[0].2), (1, 1), "{found:?}");
+    let text = format!("{found:?}");
+    assert!(!text.contains("198.51") && !text.contains(&id), "{text}");
+    sqlx::query("DELETE FROM operational_events WHERE fingerprint = $1")
+        .bind(format!("admin_login:{admin}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    remove(&pool, &[admin], &[]).await;
+}
+
+#[tokio::test]
 async fn a_password_reset_ends_the_admins_sessions() {
     let pool = pool().await;
     let base = start_test_server().await;

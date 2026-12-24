@@ -81,8 +81,13 @@ fn locked_out(user: Uuid, address: IpAddr) -> bool {
         .is_some_and(|(count, last)| *count >= MAX_FAILURES && last.elapsed() < LOCKOUT)
 }
 
-/// Counts one checked password; false when the address was shut out meanwhile.
-fn count_attempt(user: Uuid, address: IpAddr, valid: bool) -> bool {
+/// Wrong passwords for one admin, all addresses together, that tell the
+/// operators. One address stops at [`MAX_FAILURES`], so it takes several.
+const ALERT_FAILURES: u32 = 20;
+
+/// Counts one checked password: the wrong ones for this admin from every
+/// address in [`LOCKOUT`], `None` when this address was shut out meanwhile.
+fn count_attempt(user: Uuid, address: IpAddr, valid: bool) -> Option<u32> {
     let mut failures = FAILURES.lock().unwrap_or_else(PoisonError::into_inner);
     failures.retain(|_, (_, last)| last.elapsed() < LOCKOUT);
     let key = (user, address);
@@ -90,7 +95,7 @@ fn count_attempt(user: Uuid, address: IpAddr, valid: bool) -> bool {
         .get(&key)
         .is_some_and(|(count, _)| *count >= MAX_FAILURES)
     {
-        return false;
+        return None;
     }
     if valid {
         failures.remove(&key);
@@ -98,7 +103,32 @@ fn count_attempt(user: Uuid, address: IpAddr, valid: bool) -> bool {
         let entry = failures.entry(key).or_insert((0, Instant::now()));
         *entry = (entry.0 + 1, Instant::now());
     }
-    true
+    let of_user = failures.iter().filter(|((id, _), _)| *id == user);
+    Some(of_user.map(|(_, (count, _))| count).sum())
+}
+
+/// The event names the admin only: no address, login id or password. An
+/// operator closes it on the operations screen.
+async fn report_guessing(pool: &sqlx::PgPool, user: Uuid) {
+    use mazimi_worker::operations::{record_event, EventCommand, Severity};
+    let id = user.to_string();
+    let recorded = record_event(
+        pool,
+        &EventCommand {
+            fingerprint: &format!("admin_login:{id}"),
+            severity: Severity::Warning,
+            component: "admin",
+            event_type: "admin_password_failures",
+            subject_type: Some("user"),
+            subject_id: Some(&id),
+            message: "Many wrong passwords for one admin from several addresses",
+            details: json!({"failures": ALERT_FAILURES, "within_minutes": LOCKOUT.as_secs() / 60}),
+        },
+    )
+    .await;
+    if let Err(error) = recorded {
+        tracing::error!(error = %error, "failed to record wrong admin passwords");
+    }
 }
 
 fn denied() -> AuthError {
@@ -264,7 +294,10 @@ pub async fn login(
     .await
     .map_err(internal_error)?;
     let counted = count_attempt(user, address, valid);
-    if !(valid && current && counted) {
+    if !valid && counted == Some(ALERT_FAILURES) {
+        report_guessing(&state.pool, user).await;
+    }
+    if !(valid && current && counted.is_some()) {
         return Err(denied());
     }
     issue_session(&state, user, false).await
