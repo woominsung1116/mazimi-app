@@ -21,8 +21,8 @@ export default function OnboardingFrame({ title, description, children, next, di
   const { isGuest } = useGuest();
   const sessionProblem = useSessionProblem();
   const [lock] = useState(createStepLock);
-  useFocusEffect(useCallback(() => lock.arrive(Date.now()), [lock]));
-  const step = (go: () => void) => { if (lock.tap(Date.now())) go(); };
+  useFocusEffect(useCallback(() => lock.arrive(performance.now()), [lock]));
+  const step = (go: () => void) => { if (lock.tap(performance.now())) go(); };
   useEffect(() => { if (isGuest) router.replace("/login"); }, [isGuest, router]);
   if (isGuest) return <View style={styles.root} />;
   if (sessionProblem) return <View style={[styles.root, { paddingTop: insets.top }]}><SessionErrorState /></View>;

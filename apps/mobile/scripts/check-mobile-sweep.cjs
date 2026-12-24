@@ -33,7 +33,7 @@ test("a double tap on 다음 moves one step (M4)", () => {
   // Coming back, or a save that failed: the button works again.
   assert.equal(first.tap(8000), true);
   const frame = read("components/OnboardingFrame.tsx");
-  assert.match(frame, /useFocusEffect\(useCallback\(\(\) => lock\.arrive\(Date\.now\(\)\), \[lock\]\)\)/);
+  assert.match(frame, /useFocusEffect\(useCallback\(\(\) => lock\.arrive\(performance\.now\(\)\), \[lock\]\)\)/);
   assert.match(frame, /onPress=\{disabled \? onBlocked : \(\) => step\(next\)\}/);
   assert.match(frame, /onPress=\{\(\) => step\(onSkip\)\}/);
 });
@@ -58,7 +58,7 @@ test("a failed profile or settings read is never shown as an answer (M7)", () =>
   assert.match(profile, /profileState === "error" \? <Pressable [^\n]*profile\.refetch\(\)[^\n]*\{PROFILE_LOAD_ERROR\}/);
   assert.ok(profile.indexOf('profileState === "error"') < profile.indexOf("추천에 필요한 정보를 더 입력해 주세요"));
   assert.match(profile, /profileState === "none" \? "\/onboarding\?mode=edit" : "\/profile-edit"/, "only a member without conditions enters them from the start");
-  assert.match(profile, /query\.isError \? <Pressable [\s\S]{0,260}다시 시도<\/Text><\/Pressable> : toggle/);
+  assert.match(profile, /query\.isError && !query\.data \? <Pressable [\s\S]{0,260}다시 시도<\/Text><\/Pressable> : toggle/);
   assert.equal((profile.match(/<FigmaToggle /g) ?? []).length, (profile.match(/setting\((item\.label|AI_TRAINING_SETTING), \w+, <FigmaToggle /g) ?? []).length, "every switch goes through it");
   assert.match(read("components/RecommendationList.tsx"), /user && !profile \? <ConditionsState /);
   const state = read("components/ConditionsState.tsx");
@@ -125,6 +125,7 @@ test("no text or input grows past what its layout holds (M6)", () => {
   const text = read("components/Text.tsx");
   assert.match(text, /<NativeText maxFontSizeMultiplier=\{scale\} /);
   assert.match(text, /createContext\(LAYOUT_TEXT_SCALE\)/);
+  assert.match(read("components/AgentCards.tsx"), /<ReadingText>\s*\{message\?\.answer [\s\S]*?warnings[^\n]*\n\s*<\/ReadingText>/, "the assistant's answer is running text");
   assert.match(read("components/TextInput.tsx"), /<NativeTextInput maxFontSizeMultiplier=\{LAYOUT_TEXT_SCALE\} /);
   const files = ["app", "components"].flatMap(dir => fs.readdirSync(path.resolve(__dirname, "..", dir), { recursive: true }).filter(f => f.endsWith(".tsx")).map(f => `${dir}/${f}`));
   for (const file of files) {
