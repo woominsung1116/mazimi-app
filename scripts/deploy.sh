@@ -297,21 +297,37 @@ else
     warn "The proxy does not run, so its present sites could not be compared with the new configuration"
 fi
 
-# A new proxy container joins only the networks of the compose files. Other
-# projects may be reached over networks that were connected by hand.
-proxy_networks() {
-    local id
-    id=$(containers caddy) && [[ -n "$id" ]] || return 0
-    docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$id"
-}
-PROXY_NETWORKS=$(proxy_networks) || die "The networks of the proxy could not be read"
-keep_proxy_networks() {
-    local network id present
-    id=$(containers caddy) && present=$(proxy_networks) || { warn "The networks of the proxy could not be checked"; return 0; }
-    for network in $PROXY_NETWORKS; do
-        grep -qxF "$network" <<<"$present" || docker network connect "$network" "$id" \
-            || warn "The proxy could not join the network ${network}; sites of other projects may not answer"
+# A new container joins only the networks its compose files name. The proxy also
+# has one that was connected by hand (tools/team-qa/deploy.md). Web gets the same
+# one from compose.team.yml, so after `up` it is there and nothing is done.
+# Prints "<service> <network>" lines.
+service_networks() {
+    local service ids id
+    for service in "${APP_SERVICES[@]}" caddy; do
+        ids=$(containers "$service") || return 1
+        for id in $ids; do
+            docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$id" \
+                | sed -n "s/^\(..*\)/$service \1/p" || return 1
+        done
     done
+}
+NETWORKS=$(service_networks) || die "The networks of the running services could not be read"
+keep_networks() {
+    local service network id present
+    present=$(service_networks) || { warn "The networks of the services could not be checked"; return 0; }
+    while read -r service network; do
+        [[ -n "$network" ]] && ! grep -qxF "$service $network" <<<"$present" || continue
+        # The project's own networks are the compose files' business: one that is
+        # missing now was switched off.
+        [[ "$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$network" 2>/dev/null)" != mazimi ]] || continue
+        for id in $(containers "$service"); do
+            if docker network connect "$network" "$id"; then
+                log "${service} joined the network ${network} again. If it is meant to go: docker network disconnect ${network} ${id}"
+            else
+                warn "${service} could not join the network ${network}; what is reached over it may not answer"
+            fi
+        done
+    done <<<"$NETWORKS"
 }
 
 log "Building Docker images (this may take a few minutes on first run)..."
@@ -483,7 +499,7 @@ put_back() {
     done
     # shellcheck disable=SC2086 # a list of service names
     $COMPOSE up -d --no-build --no-deps $back caddy || sick+=" (docker compose up failed)"
-    keep_proxy_networks
+    keep_networks
     for service in $back; do
         _wait_healthy "$service" 120 || sick+=" $service"
     done
@@ -502,7 +518,7 @@ for service in "${APP_SERVICES[@]}"; do
 done
 STARTED=true
 $COMPOSE up -d "${SERVICES[@]}" || STARTED=false
-keep_proxy_networks
+keep_networks
 
 log "Running health checks (up to 120s for each service)..."
 for service in "${APP_SERVICES[@]}"; do

@@ -107,7 +107,8 @@ Caddy는 같은 서버에 있는 다른 프로젝트의 사이트도 내보낸�
 상태에서는 `deploy.sh`가 멈춘다. 그 프로젝트의 설치 스크립트가 Caddyfile 끝에 덧붙인다면 이 폴더에 쓰도록 바꾼다.
 
 `deploy.sh`는 빌드 전에 이 폴더까지 포함한 전체 설정을 검사하고, 지금 도는 사이트가 하나라도 빠지면 멈춘다.
-다른 프로젝트의 서버가 꺼져 있는 것은 배포를 막지 않는다. Caddy에 손으로 연결한 네트워크는 다시 연결한다.
+다른 프로젝트의 서버가 꺼져 있는 것은 배포를 막지 않는다. api, worker, web, Caddy에 손으로 연결한 외부
+네트워크는 배포와 자동 롤백 뒤에 다시 연결한다. `compose.team.yml`이 web에 주는 네트워크는 Compose가 맡는다.
 
 #### 한 번만: Caddyfile에 덧붙인 사이트 옮기기
 
@@ -115,12 +116,13 @@ Caddy는 같은 서버에 있는 다른 프로젝트의 사이트도 내보낸�
 서버의 모든 사이트가 잠깐 끊긴다. 약 5~15초를 예상한다**(열린 연결을 최대 10초 기다린 뒤 다시 뜬다). 인증서는
 `caddy_data` 볼륨에 있어 그대로 쓴다. 시작부터 끝까지 Caddy를 다시 시작하지 않고, `docker compose down`이나
 볼륨 삭제를 하지 않는다. `SITES`에는 다른 프로젝트까지 모든 사이트의 주소를 쓴다.
+코드가 200일 필요는 없다. 키가 필요한 사이트의 401처럼 전과 후가 같으면 된다.
 
 ```bash
 sudo -i
 cd /opt/mazimi
 C="docker compose --env-file .env.production -f compose.yml"
-SITES="https://<우리 주소>/api/ready https://<앱 주소>/ https://<다른 사이트>/ ..."
+SITES="https://<우리 주소>/api/ready https://<앱 주소>/ https://<다른 사이트>/healthz ..."
 check() { for u in $SITES; do echo "$u $(curl -s -o /dev/null -m 10 -w '%{http_code}' "$u")"; done; }
 check | tee /root/sites.before
 

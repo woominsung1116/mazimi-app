@@ -26,7 +26,10 @@ case "$*" in
      else echo healthy; fi ;;
   *2019/config*) [ -z "${PROXY_STOPPED:-}" ] || exit 1; echo "{\\"match\\":[{\\"host\\":[\\"app.example\\"${OTHER:+,\\"$OTHER\\"}]}]}" ;;
   *"caddy adapt"*) echo "{\\"match\\":[{\\"host\\":[\\"app.example\\"]}${KEPT:+,{\\"host\\":[\\"$KEPT\\"]}}]}" ;;
-  *NetworkSettings*) echo mazimi_default; ! switched && ! back && [ -n "${BY_HAND:-}" ] && echo "$BY_HAND"; exit 0 ;;
+  *NetworkSettings*) echo mazimi_default
+     for pair in ${DECLARED:-}; do [ "id-${pair%%%%:*}" != "$last" ] || echo "${pair#*:}"; done
+     switched || for pair in ${BY_HAND:-}; do [ "id-${pair%%%%:*}" != "$last" ] || echo "${pair#*:}"; done ;;
+  "network inspect"*) case "$last" in mazimi_*) echo mazimi ;; *) echo ;; esac ;;
   *"network connect"*) [ -z "${CONNECT_FAILS:-}" ] || exit 1 ;;
   *"caddy validate"*) [ -z "${CADDYFILE_BAD:-}" ] || exit 1 ;;
   *"caddy reload"*) [ -z "${RELOAD_FAILS:-}" ] || exit 1 ;;
@@ -192,14 +195,20 @@ class Deploy(HostScripts):
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_networks_connected_by_hand_are_kept(self):
-        joined = 'docker network connect other-net id-caddy'
-        self.assertEqual(self.deploy(BY_HAND='other-net').returncode, 0)
+        """The proxy is on the team board's network by hand, web through
+        compose.team.yml, and the API was on a network of ours that is off now."""
+        nets = {'BY_HAND': 'caddy:board api:mazimi_planner', 'DECLARED': 'web:board'}
+        joined = 'docker network connect board id-caddy'
+        self.assertEqual(self.deploy(**nets).returncode, 0)
         self.assertEqual(self.called('network connect'), [joined])
-        self.assertPutBack(self.deploy(BY_HAND='other-net', SICK='api'))
-        self.assertEqual(self.called('network connect'), [joined, joined])
-        done = self.deploy(BY_HAND='other-net', CONNECT_FAILS='1')
+        self.assertPutBack(self.deploy(**nets, SICK='api'))
+        self.assertEqual(self.called('network connect'), [joined, joined], 'after a rollback too')
+        self.assertEqual(self.deploy(BY_HAND='api:other web:other').returncode, 0)
+        self.assertEqual(self.called('network connect'),
+                         ['docker network connect other id-api', 'docker network connect other id-web'])
+        done = self.deploy(**nets, CONNECT_FAILS='1')
         self.assertEqual(done.returncode, 0, 'their network does not fail our deploy')
-        self.assertIn('other-net', done.stdout)
+        self.assertIn('could not join the network board', done.stdout)
 
     def test_a_proxy_file_edited_on_the_host_stops_pull_and_deploy(self):
         """With real git: neither may overwrite sites somebody added by hand."""
