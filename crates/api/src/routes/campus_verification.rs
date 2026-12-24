@@ -233,7 +233,7 @@ pub async fn admin_decide(
         .map_err(crate::errors::internal_error)?;
     }
     tx.commit().await.map_err(crate::errors::internal_error)?;
-    tracing::info!(request_id = %id, admin_id = %admin.0.id, decision = %input.decision, "admin decided campus verification");
+    tracing::info!(request_id = %id, member_id = %user_id, admin_id = %admin.0.id, decision = %input.decision, "admin decided campus verification");
     Ok(Json(json!({
         "id": id,
         "status": input.decision,

@@ -362,3 +362,51 @@ async fn a_rate_limit_counts_one_ipv6_customer_once() {
     }
     assert!(refused, "20 addresses of one /64 passed a burst of 5");
 }
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_campus_decision_is_logged_with_the_member_it_affects() {
+    let log = Log::default();
+    let writer = log.clone();
+    // The server runs on this test's thread, so its events arrive here.
+    let _log = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    tracing::callsite::rebuild_interest_cache();
+    let base = start_test_server().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let (admin, admin_token) = create_test_admin(&base).await;
+    let request = json!({"school_name": "부산대학교", "school_type": "university"});
+    let (status, body) = post(&base, &token, "my/campus-verification", request).await;
+    assert_eq!(status, 201, "{body}");
+    let pool = pool().await;
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM campus_verifications WHERE user_id = $1")
+        .bind(user)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let path = format!("admin/campus-verifications/{id}/decision");
+    let (status, _) = post(&base, &admin_token, &path, json!({"decision": "verified"})).await;
+    assert_eq!(status, 200);
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.contains(&id.to_string()))
+        .unwrap_or_else(|| panic!("no log line of the decision: {text}"));
+    assert!(line.contains(&user.to_string()), "{line}");
+    remove(&pool, &[user, admin], &[]).await;
+}
