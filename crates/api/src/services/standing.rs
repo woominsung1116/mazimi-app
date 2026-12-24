@@ -22,7 +22,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::recommendation_cache::{self, Snapshot};
-use super::recommendations;
+use super::recommendations::{self, Placed};
 
 /// How long a signed-in viewer's list waits for the first snapshot of the
 /// process before the stored verdicts alone gate it.
@@ -51,7 +51,7 @@ pub(crate) struct Standing {
     pub home: Option<(String, String)>,
     /// `None`: not known (no snapshot yet), the stored verdicts alone
     /// decide.
-    rows: Option<(Arc<Snapshot>, Arc<Vec<Place>>)>,
+    placed: Option<Arc<Placed>>,
     /// Without a snapshot: the rows the viewer's answers rule out.
     ruled_out: Vec<Uuid>,
 }
@@ -86,17 +86,14 @@ impl Standing {
         // Without a snapshot a guest's list is right but for its order; a
         // viewer's would show what their answers rule out.
         let wait = viewer.map_or(Duration::ZERO, |_| FIRST_SNAPSHOT_WAIT);
-        let rows = match recommendation_cache::at_hand(pool, wait).await {
-            Some(snapshot) => {
-                let places = places(pool, &snapshot, profile, gate, asked).await;
-                Some((snapshot, places))
-            }
+        let placed = match recommendation_cache::at_hand(pool, wait).await {
+            Some(snapshot) => Some(placed(pool, &snapshot, profile, gate, asked).await),
             None => {
                 return Self {
                     viewer,
                     gate,
                     home,
-                    rows: None,
+                    placed: None,
                     ruled_out: match profile {
                         Some(profile) => ruled_out(pool, &answers(&profile)).await,
                         None => Vec::new(),
@@ -108,49 +105,30 @@ impl Standing {
             viewer,
             gate,
             home,
-            rows,
+            placed,
             ruled_out: Vec::new(),
         }
     }
 
-    /// The rows whose place is `wanted`.
+    /// The rows whose place is `wanted`, which [`Place::General`] is not.
     pub(crate) fn rows(&self, wanted: impl Fn(Place) -> bool) -> Vec<Uuid> {
-        self.rows
+        let ruled_out = if wanted(Place::Outside) {
+            &self.ruled_out[..]
+        } else {
+            &[]
+        };
+        self.placed
             .iter()
-            .flat_map(|(snapshot, places)| {
-                snapshot
-                    .rows
-                    .iter()
-                    .zip(places.iter())
-                    .filter(|(_, place)| wanted(**place))
-                    .map(|(row, _)| row.row.program.id)
-            })
-            .chain(
-                self.ruled_out
-                    .iter()
-                    .copied()
-                    .filter(|_| wanted(Place::Outside)),
-            )
+            .flat_map(|placed| placed.rows(&wanted))
+            .chain(ruled_out.iter().copied())
             .collect()
     }
 
-    /// The rows with a stored verdict against them that the list keeps for
-    /// this viewer: by what the row itself states, which the SQL predicate
-    /// over the verdicts ([`youth_fit::demoted_sql`]) does not read.
+    /// [`Placed::kept`].
     pub(crate) fn kept(&self) -> Vec<Uuid> {
-        let Some((snapshot, places)) = &self.rows else {
-            return Vec::new();
-        };
-        snapshot
-            .rows
-            .iter()
-            .zip(places.iter())
-            .filter(|(cached, place)| {
-                let verdict = cached.row.facts(None).tier().map(|tier| tier.verdict);
-                !place.hidden() && verdict.is_some_and(youth_fit::Verdict::demoted)
-            })
-            .map(|(cached, _)| cached.row.program.id)
-            .collect()
+        self.placed
+            .as_ref()
+            .map_or_else(Vec::new, |placed| placed.kept.clone())
     }
 
     /// The rows a list to browse leaves out.
@@ -161,13 +139,13 @@ impl Standing {
 
 /// The places of the viewer: the full list's decisions for a profile that
 /// has what the list needs, else what the single answers say.
-async fn places(
+async fn placed(
     pool: &PgPool,
     snapshot: &Snapshot,
     profile: Option<UserProfile>,
     gate: youth_fit::GateProfile,
     asked: Asked<'_>,
-) -> Arc<Vec<Place>> {
+) -> Arc<Placed> {
     let answers = profile.as_ref().map(answers).unwrap_or_default();
     if let Some(mut input) = profile.and_then(super::benefit_assistant::bundles::profile_input) {
         if let Some(region) = asked.region {
@@ -186,27 +164,22 @@ async fn places(
             }
         }
         match recommendations::places(pool, snapshot, input).await {
-            Ok(places) => return places,
+            Ok(placed) => return placed,
             Err(_) => tracing::warn!("a saved profile gives no list; its answers alone gate it"),
         }
     }
-    Arc::new(
-        snapshot
-            .rows
-            .iter()
-            .map(|cached| {
-                if recommendations::outside_group(cached, &answers) {
-                    Place::Outside
-                } else if let Some(place) = recommendations::demoted_place(&cached.row, gate) {
-                    place
-                } else if reserved(cached, &answers) {
-                    Place::Open
-                } else {
-                    Place::General
-                }
-            })
-            .collect(),
-    )
+    let places = snapshot.rows.iter().map(|cached| {
+        if recommendations::outside_group(cached, &answers) {
+            Place::Outside
+        } else if let Some(place) = recommendations::demoted_place(&cached.row, gate) {
+            place
+        } else if reserved(cached, &answers) {
+            Place::Open
+        } else {
+            Place::General
+        }
+    });
+    Arc::new(Placed::of(snapshot, places))
 }
 
 /// The rows the viewer's own answers rule out, read without a snapshot.

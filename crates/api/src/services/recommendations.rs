@@ -271,16 +271,16 @@ pub(crate) async fn condition_statuses(
     Ok((rows, evaluated.section_enabled))
 }
 
-/// The [`Place`] of every row of `snapshot` for `input`, aligned with its
-/// rows: the full list's own decisions. Kept apart from the list, which is a
-/// thousand times larger, so that paging decides nothing again.
+/// The rows of `snapshot` by their [`Place`] for `input`: the full list's
+/// own decisions. Kept apart from the list, which is a thousand times
+/// larger, so that paging decides nothing again.
 pub(super) async fn places(
     pool: &PgPool,
     snapshot: &super::recommendation_cache::Snapshot,
     input: ProfileInput,
-) -> Result<std::sync::Arc<Vec<Place>>, (StatusCode, Json<Value>)> {
+) -> Result<std::sync::Arc<Placed>, (StatusCode, Json<Value>)> {
     use super::recommendation_cache::{ResultCache, ResultKey};
-    static PLACES: std::sync::LazyLock<ResultCache<Vec<Place>>> =
+    static PLACES: std::sync::LazyLock<ResultCache<Placed>> =
         std::sync::LazyLock::new(ResultCache::new);
     let now = Utc::now();
     let mut connection = pool
@@ -305,14 +305,61 @@ pub(super) async fn places(
         now,
         true,
     );
-    let places = std::sync::Arc::new(list.places.clone());
+    let places = std::sync::Arc::new(Placed::of(snapshot, list.places.iter().copied()));
     PLACES.put(key, request, snapshot.valid_until(now), places.clone());
     Ok(places)
 }
 
-impl super::recommendation_cache::Weight for Vec<Place> {
+/// The rows of a snapshot by their [`Place`] for one profile. A list asks for
+/// several of the groups on every request, so they are made once.
+pub(crate) struct Placed {
+    /// Without [`Place::General`], the place of every row not named here.
+    groups: HashMap<Place, Vec<Uuid>>,
+    /// The rows with a stored verdict against them that the list keeps for
+    /// this viewer: by what the row itself states, which the SQL predicate
+    /// over the verdicts ([`youth_fit::demoted_sql`]) does not read.
+    pub kept: Vec<Uuid>,
+}
+
+impl Placed {
+    /// `places`: one for each row of `snapshot`, in its order.
+    pub(super) fn of(
+        snapshot: &super::recommendation_cache::Snapshot,
+        places: impl Iterator<Item = Place>,
+    ) -> Self {
+        let mut placed = Self {
+            groups: HashMap::new(),
+            kept: Vec::new(),
+        };
+        for (cached, place) in snapshot.rows.iter().zip(places) {
+            let id = cached.row.program.id;
+            if place != Place::General {
+                placed.groups.entry(place).or_default().push(id);
+            }
+            if !place.hidden() && cached.row.has_demoting_verdict() {
+                placed.kept.push(id);
+            }
+        }
+        placed
+    }
+
+    /// The rows whose place is `wanted`, which [`Place::General`] is not.
+    pub(super) fn rows<'a>(
+        &'a self,
+        wanted: impl Fn(Place) -> bool + 'a,
+    ) -> impl Iterator<Item = Uuid> + 'a {
+        debug_assert!(!wanted(Place::General));
+        self.groups
+            .iter()
+            .filter(move |(place, _)| wanted(**place))
+            .flat_map(|(_, ids)| ids.iter().copied())
+    }
+}
+
+impl super::recommendation_cache::Weight for Placed {
     fn weight(&self) -> usize {
-        self.len()
+        let ids = self.groups.values().map(Vec::len).sum::<usize>() + self.kept.len();
+        ids * std::mem::size_of::<Uuid>()
     }
 }
 
@@ -1538,6 +1585,14 @@ impl GateColumns {
 impl CatalogueRow {
     pub(crate) fn facts(&self, applicant: Option<ReviewEffect>) -> RowFacts<'_> {
         self.gate.facts(&self.program, applicant)
+    }
+
+    /// Whether the stored verdict is against the row.
+    fn has_demoting_verdict(&self) -> bool {
+        self.gate.youth_fit.as_deref().is_some_and(|verdict| {
+            youth_fit::Tier::parse(verdict, self.gate.youth_fit_target.as_deref())
+                .is_some_and(|tier| tier.verdict.demoted())
+        })
     }
 }
 
