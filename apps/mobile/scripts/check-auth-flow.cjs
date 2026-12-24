@@ -160,7 +160,8 @@ test("start-up removes the guest draft an older build left on the device", async
   const guest = load("lib/guest.ts");
   await guest.purgeLegacyGuestData();
   assert.equal(memory.has("mazimi-onboarding-v1"), false);
-  assert.deepEqual(calls, [["remove", "mazimi-onboarding-v1"]]);
+  // And the received pushes up to 1.0.1 kept there and never showed.
+  assert.deepEqual(calls, [["remove", "mazimi-onboarding-v1"], ["remove", "wello_pending_notifications"]]);
   // A storage failure never blocks start-up.
   storage.removeItem = async () => { throw new Error("disk"); };
   await guest.purgeLegacyGuestData();
@@ -348,7 +349,8 @@ test("region picker: the hint names only the levels a sido has; 세종 skips the
   const field = loader({
     react: { default: {}, __esModule: true, useState: v => [v, () => {}] },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "Fragment" },
-    "react-native": { Modal: "Modal", Pressable: "Pressable", ScrollView: "ScrollView", StyleSheet: { create: x => x, absoluteFillObject: {} }, TextInput: "TextInput", useWindowDimensions: () => ({ height: 800 }), View: "View" },
+    "./Modal": { default: "Modal", __esModule: true },
+    "react-native": { Pressable: "Pressable", ScrollView: "ScrollView", StyleSheet: { create: x => x, absoluteFillObject: {} }, TextInput: "TextInput", useWindowDimensions: () => ({ height: 800 }), View: "View" },
     "@expo/vector-icons": { Ionicons: "Ionicons" },
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ bottom: 0 }) },
     "./Text": { default: "Text", __esModule: true },

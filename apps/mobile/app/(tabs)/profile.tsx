@@ -13,7 +13,8 @@ import { api, type NotificationPreferences } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 import { useVaultDocuments } from "@/lib/vault";
 import LockedSection from "@/components/LockedSection";
-import { enablePush } from "@/lib/notifications";
+import { checkPushAfterTurningOn } from "@/lib/pushNotice";
+import { replanReminders } from "@/lib/vaultReminders";
 import { AI_TRAINING_SETTING, settingsDecision } from "@/lib/aiTrainingConsent";
 import AiTrainingConsentDialog, { aiTrainingConsentKey } from "@/components/AiTrainingConsentDialog";
 import { districtName, findRegion, hasDistrictChoice } from "@/constants/regions";
@@ -70,9 +71,9 @@ export default function ProfileScreen() {
     {user ? <View style={s.section}><Text style={s.heading}>내 정보</Text>{row("내 정보 수정", edit, residence || undefined, false, false)}{row("계정 관리", () => router.push("/account-settings"), undefined, false, false)}</View>
       : null}
     {/* 166:1401 설정: the alert toggles and AI 비서 학습 데이터 활용 (no line), members only.
-        새 혜택 알림 is not offered: nothing sends it (migration 20261208000003). */}
+        새 혜택 알림 (migration 20261208000003) and 내 정보 변경 알림 are not offered: nothing sends them. */}
     {user && <View style={s.section}><Text style={s.heading}>설정</Text>
-      {([{ key: "deadline", label: "마감 임박 알림" }, { key: "profile_update", label: "내 정보 변경 알림" }] as const).map(item => <View key={item.key} style={[s.row, s.toggleRow]}><Text style={s.label}>{item.label}</Text><FigmaToggle accessibilityLabel={item.label} value={preferences.data?.[item.key] ?? false} disabled={!preferences.data || update.isPending} onValueChange={value => { if (value) void enablePush().then(granted => { if (!granted) notify("알림 권한이 꺼져 있어요", "기기 설정에서 마지미 알림을 허용해야 푸시 알림을 받을 수 있어요."); }); if (preferences.data) update.mutate({ ...preferences.data, [item.key]: value } as NotificationPreferences); }} /></View>)}
+      {([{ key: "deadline", label: "마감 임박 알림" }] as const).map(item => <View key={item.key} style={[s.row, s.toggleRow]}><Text style={s.label}>{item.label}</Text><FigmaToggle accessibilityLabel={item.label} value={preferences.data?.[item.key] ?? false} disabled={!preferences.data || update.isPending} onValueChange={value => { if (preferences.data) update.mutate({ ...preferences.data, [item.key]: value } as NotificationPreferences, { onSuccess: () => { if (value) void checkPushAfterTurningOn(); replanReminders(user.id, null); } }); }} /></View>)}
       <View style={[s.row, s.toggleRow]}><Text style={s.label}>{AI_TRAINING_SETTING}</Text><FigmaToggle accessibilityLabel={AI_TRAINING_SETTING} value={consent.data?.training ?? false} disabled={!consent.data?.available || saveConsent.isPending} onValueChange={value => value ? setAskConsent(true) : saveConsent.mutate(settingsDecision(false))} /></View>
     </View>}
     {/* 166:1394 고객 센터: FAQ. 문의하기 waits for a real support channel (help: none runs today). */}

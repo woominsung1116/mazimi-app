@@ -11,6 +11,17 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 pub const TOOLSET_VERSION: &str = "agent-tools-v3";
+
+/// Whether the worker sends 먼저 알려 주기 messages. The API reads the same
+/// switch, so no client offers a setting that sends nothing.
+pub fn proactive_enabled() -> bool {
+    std::env::var("ASSISTANT_AGENT_PROACTIVE_ENABLED").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "true" | "1" | "yes" | "on"
+        )
+    })
+}
 /// Steps one plan may hold. The 신청 준비 journey is seven (check, checklist,
 /// vault match, form card, signature card, official page card, alert).
 pub const MAX_PLAN_STEPS: usize = 8;

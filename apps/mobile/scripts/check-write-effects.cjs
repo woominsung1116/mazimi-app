@@ -182,3 +182,12 @@ test('the confirm handler and the direct writes go through the map, not their ow
     for (const write of writes) assert.ok(src.includes(`invalidateAfterWrite(client,${write}`), `${file}: ${write} through the map`);
   }
 });
+
+test('a confirmed write also tells the listeners outside the query cache (this device\'s reminders)', async () => {
+  const heard = [], listener = (write, programId) => heard.push([write, programId]);
+  W.writeListeners.add(listener);
+  await settle(seeded(), confirmation('record_application_status'));
+  await settle(seeded(), confirmation('set_alert', { status: 'rejected' }));
+  W.writeListeners.delete(listener);
+  assert.deepEqual(heard, [['record_application_status', PROGRAM]]);
+});

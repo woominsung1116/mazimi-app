@@ -1,5 +1,6 @@
 import React, { useRef, useState } from "react";
-import { ActivityIndicator, Image, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View, type ImageSourcePropType, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import { ActivityIndicator, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View, type ImageSourcePropType, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import Modal from "./Modal";
 import { usePathname, useRouter } from "expo-router";
 import { noteDetailEntry, sourceOfPath } from "@/lib/analytics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";

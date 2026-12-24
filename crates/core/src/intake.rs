@@ -712,6 +712,17 @@ impl StoredTimeline {
         }
     }
 
+    /// The intake this timeline gives for `now`: two timelines read at one
+    /// instant differ only where the notice, or our reading of it, changed.
+    pub fn at(&self, now: DateTime<Utc>) -> Option<Intake> {
+        self.read()?.at(now)
+    }
+
+    /// The first instant it covers.
+    pub fn from(&self) -> Option<DateTime<Utc>> {
+        self.from_at.first().copied()
+    }
+
     fn read(&self) -> Option<Timeline> {
         let entries = (0..self.from_at.len()).map(|i| {
             Some((

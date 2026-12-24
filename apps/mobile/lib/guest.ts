@@ -8,9 +8,12 @@ import { requireLogin } from "./navigation";
 /** v1.0.0까지 비회원 조건을 기기에 남기던 저장 키. 이제는 읽지 않고 지우기만 한다 */
 export const LEGACY_GUEST_DRAFT_KEY = "mazimi-onboarding-v1";
 
-/** 예전 빌드가 남긴 기기 초안을 지운다. 앱 시작 때 한 번 부르고, 실패해도 앱 시작을 막지 않는다 */
+/** v1.0.1까지 받은 푸시를 쌓아 두던 저장 키. 보여 준 적이 없어 지우기만 한다 */
+export const LEGACY_PUSH_LIST_KEY = "wello_pending_notifications";
+
+/** 예전 빌드가 남긴 기기 초안과 푸시 목록을 지운다. 앱 시작 때 한 번 부르고, 실패해도 앱 시작을 막지 않는다 */
 export async function purgeLegacyGuestData(): Promise<void> {
-  try { await AsyncStorage.removeItem(LEGACY_GUEST_DRAFT_KEY); } catch { /* 다음 시작 때 다시 지운다 */ }
+  try { await AsyncStorage.removeItem(LEGACY_GUEST_DRAFT_KEY); await AsyncStorage.removeItem(LEGACY_PUSH_LIST_KEY); } catch { /* 다음 시작 때 다시 지운다 */ }
 }
 
 /** 로그인 화면. return=1이면 로그인을 마치고 지금 화면으로 돌아온다 */

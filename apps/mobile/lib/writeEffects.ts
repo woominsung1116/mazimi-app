@@ -58,12 +58,16 @@ export function writeQueryKeys(write: WriteKind, scope: Scope): (readonly unknow
   return (WRITE_EFFECTS[write] ?? []).flatMap(keyOf => { const key = keyOf(scope); return key ? [key] : []; });
 }
 
+/** Called on every confirmed write, for what is no query: the reminders scheduled on this device (components/PushRouting.tsx). */
+export const writeListeners = new Set<(write: WriteKind, programId: string | null) => void>();
+
 /**
  * After a write the server confirmed: active screens refetch, the rest refetch when shown.
  * `waitFor` picks the refetches the caller needs before it moves on (default: all);
  * the others start at once and finish in the background.
  */
 export async function invalidateAfterWrite(client: Invalidator, write: WriteKind, scope: Scope, waitFor: (key: readonly unknown[]) => boolean = () => true): Promise<void> {
+  writeListeners.forEach(listener => listener(write, scope.programId ?? null));
   const started = writeQueryKeys(write, scope).map(queryKey => ({ queryKey, done: client.invalidateQueries({ queryKey }) }));
   await Promise.all(started.filter(s => waitFor(s.queryKey)).map(s => s.done));
 }

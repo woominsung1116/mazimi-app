@@ -38,7 +38,6 @@ import {
   FlatList,
   Image,
   KeyboardAvoidingView,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -47,6 +46,7 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
+import Modal from "@/components/Modal";
 import { openExternal } from "@/lib/openExternalUrl";
 import Text from "@/components/Text";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";

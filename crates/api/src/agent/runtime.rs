@@ -68,6 +68,9 @@ pub struct AgentConfig {
     /// rules' answer, or a not-understood reply (the tuned planner refused 3
     /// of 16 honest goals naming fraud terms on dev).
     pub planner_refusals: bool,
+    /// `ASSISTANT_AGENT_PROACTIVE_ENABLED` (default off), the worker's switch:
+    /// whether anything sends 먼저 알려 주기 messages.
+    pub proactive: bool,
 }
 
 /// The agent-tools-v3 tools a deployment offers. Off: the fast path routes
@@ -311,6 +314,7 @@ impl AgentConfig {
             tool_timeout: TOOL_TIMEOUT,
             tools: ToolFlags::from_env(),
             planner_refusals: env_flag("ASSISTANT_AGENT_PLANNER_REFUSALS"),
+            proactive: mazimi_core::agent::proactive_enabled(),
         }
     }
 
@@ -333,6 +337,7 @@ impl AgentConfig {
             tool_timeout: TOOL_TIMEOUT,
             tools: ToolFlags::default(),
             planner_refusals: false,
+            proactive: false,
         }
     }
 }

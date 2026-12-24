@@ -7,6 +7,7 @@ import Text from '@/components/Text';
 import { LinkLabel, EmptyState, ScreenHeader, ui } from '@/components/FigmaUI';
 import { api } from '@/lib/api';
 import { invalidateAfterWrite } from '@/lib/writeEffects';
+import { checkPushAfterTurningOn } from '@/lib/pushNotice';
 import { eligibilityLabels, profileFieldList, safeOfficialUrl, type AssistantTopic, type BenefitGuidance, type GroundedAnswer, type GroundedPassage } from '@/lib/assistantTypes';
 import { finalSummary, followUpSuggestions, highlightSegments, verdictBadge } from '@/lib/grounding';
 import { streamBenefitAnswer } from '@/lib/answerStream';
@@ -86,7 +87,8 @@ function Guidance({ userId, programId }: { userId: string; programId: string }) 
       if (useAuthStore.getState().user?.id !== userId) return;
       client.setQueryData(['alert-preference', userId, programId], { program_id: programId, enabled });
       void invalidateAfterWrite(client, 'set_alert', { userId, programId });
-      setMessage(enabled ? '이 혜택의 알림 구독을 켰어요. 기기의 알림 권한도 확인해 주세요.' : '이 혜택의 알림 구독을 껐어요.');
+      setMessage(enabled ? '이 혜택의 알림 구독을 켰어요.' : '이 혜택의 알림 구독을 껐어요.');
+      if (enabled) void checkPushAfterTurningOn();
     }, onError: (error: Error) => setMessage(error.message),
   });
   const data = query.data;
