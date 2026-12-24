@@ -32,7 +32,7 @@ fn stale_sql() -> String {
         "SELECT p.id FROM programs p LEFT JOIN program_intakes i ON i.program_id = p.id
          WHERE {PUBLISHED_SQL}
            AND ($2::uuid IS NULL OR p.id > $2)
-           AND (i.program_id IS NULL OR i.rules_version <> $1 OR p.updated_at >= i.computed_at
+           AND (i.program_id IS NULL OR i.rules_version <> $1 OR p.updated_at <> i.computed_at
                 OR i.computed_until < $3
                 OR (i.src_status, i.src_start_at, i.src_end_at, i.src_deadline_at, i.src_valid_until)
                    IS DISTINCT FROM (p.program_status::text, p.application_start_at,
@@ -130,11 +130,6 @@ pub async fn refresh(pool: &PgPool, now: DateTime<Utc>) -> Result<usize> {
             .execute(&mut *tx)
             .await
             .context("intake lock failed")?;
-        // The database's clock, taken before the read: a row written while
-        // the batch is computed is read again next time.
-        let read_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&mut *tx)
-            .await?;
         let stale: Vec<Uuid> = sqlx::query_scalar(&stale_sql)
             .bind(RULES_VERSION)
             .bind(after)
@@ -177,7 +172,7 @@ pub async fn refresh(pool: &PgPool, now: DateTime<Utc>) -> Result<usize> {
             })
             .collect();
         let count = timelines.len();
-        write(&mut tx, timelines, now, read_at).await?;
+        write(&mut tx, timelines, now).await?;
         tx.commit().await?;
         written += count;
     }
@@ -202,15 +197,13 @@ fn stored(p: &Program, evidence: Evidence, now: DateTime<Utc>) -> Value {
         "src_end_at": p.application_end_at,
         "src_deadline_at": p.deadline_at,
         "src_valid_until": p.benefit_valid_until,
+        // The version of the row that was read, not a clock: a write that
+        // began before the read and committed after it has an older time.
+        "computed_at": p.updated_at,
     })
 }
 
-async fn write(
-    db: &mut PgConnection,
-    rows: Vec<Value>,
-    now: DateTime<Utc>,
-    read_at: DateTime<Utc>,
-) -> Result<()> {
+async fn write(db: &mut PgConnection, rows: Vec<Value>, now: DateTime<Utc>) -> Result<()> {
     // A programme deleted since the read is skipped by the join, not an error.
     sqlx::query(
         "INSERT INTO program_intakes
@@ -219,11 +212,12 @@ async fn write(
             rules_version, computed_until, computed_at)
          SELECT x.program_id, x.from_at, x.phases, x.opens_at, x.closes_at, x.bases, x.rolling,
                 x.src_status, x.src_start_at, x.src_end_at, x.src_deadline_at, x.src_valid_until,
-                $2, $3, $4
+                $2, $3, x.computed_at
          FROM jsonb_to_recordset($1) AS x(program_id uuid, from_at timestamptz[], phases text[],
               opens_at timestamptz[], closes_at timestamptz[], bases text[], rolling boolean[],
               src_status text, src_start_at timestamptz, src_end_at timestamptz,
-              src_deadline_at timestamptz, src_valid_until timestamptz)
+              src_deadline_at timestamptz, src_valid_until timestamptz,
+              computed_at timestamptz)
          JOIN programs p ON p.id = x.program_id
          ORDER BY x.program_id
          ON CONFLICT (program_id) DO UPDATE SET
@@ -237,7 +231,6 @@ async fn write(
     .bind(Value::Array(rows))
     .bind(RULES_VERSION)
     .bind(now + Duration::days(HORIZON_DAYS as i64))
-    .bind(read_at)
     .execute(db)
     .await
     .context("intake upsert failed")?;
@@ -270,12 +263,7 @@ mod tests {
         Option<DateTime<Utc>>,
     );
 
-    async fn pool() -> PgPool {
-        let url = std::env::var("TEST_DATABASE_URL")
-            .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
-        PgPool::connect(&url).await.unwrap()
-    }
-
+    // Each test has a database of its own: a refresh reads every row.
     async fn insert(pool: &PgPool, status: &str, summary: &str, days: Option<(i64, i64)>) -> Uuid {
         let at = |days: i64| Utc::now() + Duration::days(days);
         sqlx::query_scalar(
@@ -315,9 +303,8 @@ mod tests {
     /// The view closes a row by its text, opens and closes by the clock
     /// without a refresh, and reads the row's own columns again as soon as
     /// they change.
-    #[tokio::test]
-    async fn the_view_follows_the_clock_and_the_row() {
-        let pool = pool().await;
+    #[sqlx::test(migrations = "../../infra/migrations")]
+    async fn the_view_follows_the_clock_and_the_row(pool: PgPool) {
         let closed = insert(
             &pool,
             "active",
@@ -377,9 +364,8 @@ mod tests {
 
     /// Over the new year a business year stays and an intake of its own ends,
     /// read by the worker or not; expiry agrees with the view.
-    #[tokio::test]
-    async fn a_business_year_is_held_and_expiry_agrees() {
-        let pool = pool().await;
+    #[sqlx::test(migrations = "../../infra/migrations")]
+    async fn a_business_year_is_held_and_expiry_agrees(pool: PgPool) {
         // The SQL function and the rule in core answer alike.
         let year = ("2026-01-01", "2026-12-31");
         let march = ("2026-03-01", "2026-12-31");
@@ -494,9 +480,8 @@ mod tests {
     }
 
     /// Only a row written since is read again.
-    #[tokio::test]
-    async fn only_changed_rows_are_read_again() {
-        let pool = pool().await;
+    #[sqlx::test(migrations = "../../infra/migrations")]
+    async fn only_changed_rows_are_read_again(pool: PgPool) {
         let id = insert(&pool, "active", "", None).await;
         let computed = || async {
             sqlx::query_scalar::<_, DateTime<Utc>>(
@@ -523,14 +508,28 @@ mod tests {
         assert_eq!(phase, "closed");
     }
 
-    /// 예비창업패키지 (2026-12-24): 온통청년's dated row is over and retired,
-    /// 보조금24's says "공고 확인". The copy closes with it, in one region it
-    /// does not, and a new dated round opens it again without its own change.
+    /// A text written before a refresh reads and committed after it is read
+    /// by the next one.
+    #[sqlx::test(migrations = "../../infra/migrations")]
+    async fn a_text_written_during_a_refresh_is_read_by_the_next(pool: PgPool) {
+        let id = insert(&pool, "active", "", None).await;
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("UPDATE programs SET summary = '모집기간: 2025.5.4. ~ 2025.5.20.', updated_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        refresh(&pool, Utc::now()).await.unwrap();
+        writer.commit().await.unwrap();
+        refresh(&pool, Utc::now()).await.unwrap();
+        assert_eq!(shown(&pool, id).await.unwrap().0, "closed");
+    }
+
     /// The worker starts two refreshes at once: neither fails, and each row
     /// is written by one of them.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn two_refreshes_at_once_share_the_rows() {
-        let pool = pool().await;
+    #[sqlx::test(migrations = "../../infra/migrations")]
+    async fn two_refreshes_at_once_share_the_rows(pool: PgPool) {
+        // The migrations' own rows.
         refresh(&pool, Utc::now()).await.unwrap();
         let ids: Vec<Uuid> = sqlx::query_scalar(
             "INSERT INTO programs(program_type,source_type,source_id,title,program_status,
@@ -560,9 +559,11 @@ mod tests {
         assert_eq!((one.unwrap() + two.unwrap(), left), (ids.len(), 0));
     }
 
-    #[tokio::test]
-    async fn a_dated_round_of_one_copy_closes_and_opens_the_silent_one() {
-        let pool = pool().await;
+    /// 예비창업패키지 (2026-12-24): 온통청년's dated row is over and retired,
+    /// 보조금24's says "공고 확인". The copy closes with it, in one region it
+    /// does not, and a new dated round opens it again without its own change.
+    #[sqlx::test(migrations = "../../infra/migrations")]
+    async fn a_dated_round_of_one_copy_closes_and_opens_the_silent_one(pool: PgPool) {
         let title = format!("창업패키지 {}", Uuid::new_v4().simple());
         let insert = |source: &'static str, regions: &'static str, days: Option<(i64, i64)>| {
             let (pool, title) = (pool.clone(), title.clone());
@@ -610,9 +611,8 @@ mod tests {
     /// A copy marked only 상시 stays closed with the dated copy's round until
     /// the year ends and is unknown after it, also when it is read from
     /// nothing in the new year. It never turns open again.
-    #[tokio::test]
-    async fn a_standing_badge_stays_doubted_after_new_year() {
-        let pool = pool().await;
+    #[sqlx::test(migrations = "../../infra/migrations")]
+    async fn a_standing_badge_stays_doubted_after_new_year(pool: PgPool) {
         let title = format!("상시 표기 {}", Uuid::new_v4().simple());
         let mut ids = vec![];
         for (source, status, end) in [
@@ -661,11 +661,6 @@ mod tests {
             phases.push(phase);
         }
         delete(&pool, &ids).await;
-        // Timelines that start ahead of the real clock are read again.
-        sqlx::query("DELETE FROM program_intakes WHERE from_at[1] > now()")
-            .execute(&pool)
-            .await
-            .unwrap();
         assert_eq!(phases, ["closed", "unknown", "unknown", "unknown"]);
     }
 
