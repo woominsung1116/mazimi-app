@@ -67,7 +67,8 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // stated one again, no longer widened by 6) and the routes for people
         // who work, study, are active in or will move to the area. A birth
         // range carries its cohort_year.
-        "youth_center" => 11,
+        // v12: an open band from 34 or later is an entry error, not an age.
+        "youth_center" => 12,
         // v3 preserves application guidance already present in official APIs.
         // v5 reads explicit dated windows out of the 신청기한 text.
         // v6 maps supportConditions (ages, target groups, applicant types),
@@ -7186,6 +7187,60 @@ mod normalization_golden_tests {
         assert_eq!(parse_youth_age(Some("19")), Some(19));
     }
 
+    /// 16 Incheon rows were entered as 34–99: the youth upper bound typed as
+    /// the minimum (db60197a, 천원의 아침밥 for university students).
+    #[test]
+    fn a_youth_band_that_starts_where_youth_ends_states_no_age() {
+        let norm = |min: &str, max: &str, text: &str| {
+            let raw = serde_json::json!({"plcyNm": "x", "sprtTrgtAgeLmtYn": "Y",
+                "sprtTrgtMinAge": min, "sprtTrgtMaxAge": max, "addAplyQlfcCndCn": text});
+            normalize("youth_center", "p", &raw, &HashSet::new())
+        };
+        let entry_error = norm("34", "99", "인천시 관내 소재 대학의 재학생");
+        assert_eq!((entry_error.min_age, entry_error.max_age), (None, None));
+        assert!(entry_error.eligibility_text.is_none());
+
+        // The row's own text is all that is left. cf70e979, 5562fd85: it
+        // also admits people by something else than their age.
+        for (text, band) in [
+            (
+                "◉ 소득기준\r\n - (청년) 신청일 기준 만18세~39세이하로 연소득 5천만원 이하\r\n - (청년 외) 연소득 6천만원 이하(기혼자는 부부합산임)\r\n - (신혼부부) 신청일 기준 혼인신고일 7년이내인 부부, 부부합산 연소득 7천5백만원 이하",
+                (Some(18), Some(39)),
+            ),
+            (
+                "-  청년: 무주택자인 미혼 청년(대학생, 대학 또는 고등학교 졸업하거나 중퇴 후 2년 이내인 취업준비생, 19세 이상 39세 이하)\r\n ․ 1순위: 수급자, 한부모가족, 자립준비청년 등\r\n-  신혼: 무주택 세대구성원으로서 (예비)신혼부부, 6세 이하 자녀가 있는 혼인가구 등",
+                (Some(19), Some(39)),
+            ),
+        ] {
+            let row = norm("34", "99", text);
+            assert_eq!((row.min_age, row.max_age), band);
+            let age = row.eligibility_text.and_then(|t| t.age).expect("stated");
+            assert_eq!(age.coded, None);
+            assert_eq!(
+                age.stated,
+                [mazimi_core::eligibility_text::AgeBand {
+                    min: band.0,
+                    max: band.1
+                }]
+            );
+            assert!(age.other_routes, "{text}");
+        }
+
+        // Real bands: 34–39 (ae89b350), 35–39, 40–49, 30–45, 1–99, 19–99.
+        for (min, max) in [
+            (34, 39),
+            (35, 39),
+            (40, 49),
+            (30, 45),
+            (1, 99),
+            (19, 99),
+            (33, 99),
+        ] {
+            let row = norm(&min.to_string(), &max.to_string(), "");
+            assert_eq!((row.min_age, row.max_age), (Some(min), Some(max)));
+        }
+    }
+
     #[test]
     fn financial_support_is_not_confused_with_education_or_item_lending() {
         for title in [
@@ -7799,6 +7854,12 @@ fn normalize_youth_center(
 
     let min_age = parse_youth_age(p["sprtTrgtMinAge"].as_str());
     let max_age = parse_youth_age(p["sprtTrgtMaxAge"].as_str());
+    let age_entry_error = starts_where_youth_ends(min_age, max_age);
+    let (min_age, max_age) = if age_entry_error {
+        (None, None)
+    } else {
+        (min_age, max_age)
+    };
 
     // aplyYmd: "YYYYMMDD ~ YYYYMMDD", one line per round. The one window
     // parser of 보조금24 reads it (audit M5); free text ("예산소진시까지",
@@ -7892,8 +7953,15 @@ fn normalize_youth_center(
         &texts_of(p, &["addAplyQlfcCndCn", "ptcpPrpTrgtCn", "plcyExplnCn"]),
         &mut norm,
     );
-    apply_eligibility_text(&texts_of(p, YOUTH_TEXT_FIELDS), &mut norm);
+    apply_eligibility_text(&texts_of(p, YOUTH_TEXT_FIELDS), !age_entry_error, &mut norm);
     norm
+}
+
+/// A youth-policy band from the statutory youth upper bound (34, 청년기본법)
+/// or later with no upper end: the bound was entered as the minimum. It
+/// contradicts its source and states no age.
+fn starts_where_youth_ends(min: Option<i32>, max: Option<i32>) -> bool {
+    min.is_some_and(|min| min >= 34) && max.is_none_or(|max| max >= 99)
 }
 
 /// The 온통청년 fields that say who may apply; the policy content repeats the
@@ -8189,7 +8257,7 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
     };
     let texts = texts_of(p, &["지원대상", "선정기준"]);
     apply_age_statements(&texts, &mut norm);
-    apply_eligibility_text(&texts, &mut norm);
+    apply_eligibility_text(&texts, true, &mut norm);
     norm
 }
 
@@ -8255,7 +8323,7 @@ fn normalize_scholarship(p: &serde_json::Value) -> NormalizedProgram {
     };
     let texts = texts_of(p, &["특정자격 상세내용", "자격제한 상세내용"]);
     apply_age_statements(&texts, &mut norm);
-    apply_eligibility_text(&texts, &mut norm);
+    apply_eligibility_text(&texts, true, &mut norm);
     norm
 }
 
@@ -8653,17 +8721,18 @@ fn apply_age_statements(texts: &[&str], norm: &mut NormalizedProgram) {
 /// What the notice texts state about who may apply that the codes do not
 /// hold or contradict ([`crate::eligibility_text`]), with the age band to
 /// serve. After [`apply_age_statements`]: a band that a birth range replaced
-/// is gone by then.
-fn apply_eligibility_text(texts: &[&str], norm: &mut NormalizedProgram) {
+/// is gone by then. `code_states_age` is false when the source's band is no
+/// statement about age.
+fn apply_eligibility_text(texts: &[&str], code_states_age: bool, norm: &mut NormalizedProgram) {
     use mazimi_core::eligibility_text::AgeBand;
     let own: Vec<&str> = [Some(norm.title.as_str()), norm.provider_name.as_deref()]
         .into_iter()
         .flatten()
         .collect();
-    let coded = AgeBand {
+    let coded = code_states_age.then_some(AgeBand {
         min: norm.min_age,
         max: norm.max_age,
-    };
+    });
     let (facts, served) = crate::eligibility_text::read(texts, &own, coded, &norm.regions);
     (norm.min_age, norm.max_age) = (served.min, served.max);
     norm.eligibility_text = facts;

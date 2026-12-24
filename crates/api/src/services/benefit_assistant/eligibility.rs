@@ -2033,6 +2033,38 @@ mod tests {
         }
     }
 
+    /// 인천 보증료 지원 (cf70e979), entered as 34–99 with 만18세~39세이하 in its
+    /// text: the text alone admits, and refuses nobody.
+    #[test]
+    fn an_age_only_the_text_states_admits_and_never_refuses() {
+        use crate::services::recommendations::{self, GateColumns, Listing, ReviewContext};
+        let hard = rule(Some(
+            json!({"field": "region_code", "op": "eq", "value": "incheon"}),
+        ));
+        let now = chrono::Utc::now();
+        let year = mazimi_core::seoul_year(now);
+        let mut p = program("policy", Some(vec!["incheon"]), None, (Some(18), Some(39)));
+        p.normalized_payload = Some(json!({"eligibility_text": {"age": {"coded": null,
+            "stated": [{"min": 18, "max": 39}], "other_routes": true, "quote": "만18세~39세이하"}}}));
+        for (age, expected) in [(25, RuleVerdict::Pass), (50, RuleVerdict::Unknown)] {
+            let profile = saved(&input(year - age, "incheon", None, None));
+            let listing = Listing::of(&recommendations::decide(
+                &p,
+                None,
+                &list_input(&profile),
+                None,
+                hard.as_ref(),
+                &GateColumns::default().facts(&p, None),
+                ReviewContext::none(now),
+            ));
+            assert!(!matches!(listing, Listing::Hidden(_)), "{age}: {listing:?}");
+            let mut card =
+                assess_with_overrides(&p, None, Some(&profile), None, hard.as_ref(), &[], None);
+            card.apply_list_decision(Some(listing));
+            assert_eq!(card.status, expected, "{age}");
+        }
+    }
+
     /// A programme for soldiers alone (production row 9080f97f): the list and
     /// the card read the same service answer, and no answer decides nothing.
     #[test]
