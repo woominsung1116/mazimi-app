@@ -113,7 +113,8 @@ pub(crate) struct Snapshot {
     /// of the ranking keep the order a full read gave.
     pub rows: Vec<Arc<SnapshotRow>>,
     pub index: HashMap<Uuid, usize>,
-    /// The rows another source also publishes, by programme ([`copies`]).
+    /// The rows another source also publishes, by programme
+    /// ([`mazimi_core::copies::find`]).
     pub copies: HashMap<Uuid, usize>,
     pub rules: HashMap<Uuid, Arc<EligibilityRule>>,
     pub reviews: HashMap<Uuid, Arc<ReviewFacts>>,
@@ -383,74 +384,14 @@ async fn rebuild(
         .enumerate()
         .map(|(i, r)| (r.row.program.id, i))
         .collect();
-    snapshot.copies = copies(snapshot.rows.iter().map(|r| &r.row));
+    snapshot.copies = mazimi_core::copies::find(
+        &snapshot
+            .rows
+            .iter()
+            .map(|r| mazimi_core::copies::Row::of(&r.row.program, r.row.university_id.as_deref()))
+            .collect::<Vec<_>>(),
+    );
     Ok(snapshot)
-}
-
-/// The rows that are one programme published by several sources, each with
-/// its programme's number: those a reviewer recorded as copies
-/// ([`mazimi_core::intake_rounds::programme`]) and, for the rest, those that
-/// state one identity themselves:
-/// the same name (letters and digits; a variant in brackets is part of it),
-/// the same provider and the whole country. A source with two such rows
-/// publishes two programmes under one name, so nothing says which of them
-/// the other source's row is: all stay apart. A regional row stays apart
-/// too: same-named programmes of two areas are two programmes. This decides
-/// one list only; no row is retired and no user data moves (the worker's
-/// merge, `SERVICE_PAIR_MERGE_ENABLED`, does both).
-fn copies<'a>(rows: impl Iterator<Item = &'a CatalogueRow>) -> HashMap<Uuid, usize> {
-    let letters = |text: &str| -> String { text.chars().filter(|c| c.is_alphanumeric()).collect() };
-    let mut named: HashMap<(String, String), Vec<&CatalogueRow>> = HashMap::new();
-    let mut reviewed: HashMap<usize, Vec<Uuid>> = HashMap::new();
-    for row in rows {
-        let program = &row.program;
-        if let Some(programme) = mazimi_core::intake_rounds::programme(program) {
-            reviewed.entry(programme).or_default().push(row.program.id);
-        }
-        let nationwide = program
-            .regions
-            .as_ref()
-            .is_some_and(|r| r.is_empty() || r.len() >= mazimi_core::structural::SIDO_COUNT)
-            && program.region_districts.as_ref().is_none_or(Vec::is_empty);
-        // The legal form is no part of a foundation's name.
-        let provider = letters(
-            &program
-                .provider_name
-                .as_deref()
-                .unwrap_or_default()
-                .replace("(재)", "")
-                .replace("재단법인", ""),
-        );
-        let title = letters(&program.title);
-        if nationwide && row.university_id.is_none() && !provider.is_empty() && !title.is_empty() {
-            named.entry((title, provider)).or_default().push(row);
-        }
-    }
-    let mut programmes: HashMap<Uuid, usize> = HashMap::new();
-    let mut count = 0;
-    for ids in reviewed.into_values().filter(|ids| ids.len() > 1) {
-        programmes.extend(ids.into_iter().map(|id| (id, count)));
-        count += 1;
-    }
-    for rows in named.into_values() {
-        let sources: std::collections::HashSet<&str> = rows
-            .iter()
-            .map(|r| r.program.source_type.as_str())
-            .collect();
-        if rows.len() < 2 || sources.len() < rows.len() {
-            continue;
-        }
-        // A third source's row under one of the reviewed names.
-        let known = rows
-            .iter()
-            .find_map(|r| programmes.get(&r.program.id).copied());
-        let programme = known.unwrap_or(count);
-        count += usize::from(known.is_none());
-        for row in rows {
-            programmes.entry(row.program.id).or_insert(programme);
-        }
-    }
-    programmes
 }
 
 /// The longest a cached list is served.

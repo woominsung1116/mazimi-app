@@ -28,6 +28,10 @@ pub struct Round {
     opens_at: DateTime<Utc>,
     pub closes_at: DateTime<Utc>,
     holds_until: Option<DateTime<Utc>>,
+    /// The official page `holds_until` was read from, when it is not `notice`.
+    /// A date it calls tentative only holds the row; it is never shown.
+    #[serde(default)]
+    pub holds_notice: Option<Notice>,
     /// The dates in words, for the programme's schedule note.
     pub period: String,
     /// The official page the dates were read from.
@@ -36,9 +40,13 @@ pub struct Round {
 
 impl Round {
     fn covers(&self, program: &Program, id: &str) -> bool {
+        self.lists(&program.source_type, id)
+    }
+
+    fn lists(&self, source_type: &str, id: &str) -> bool {
         self.programs
             .iter()
-            .any(|(source, row)| *source == program.source_type && row == id)
+            .any(|(source, row)| source == source_type && row == id)
     }
 
     /// Whether the notice ends the programme, not one intake of it.
@@ -103,12 +111,12 @@ pub fn lapsed(program: &Program, now: DateTime<Utc>) -> Option<&'static Round> {
         .max_by_key(|round| round.closes_at)
 }
 
-/// The programme `program` is a collected copy of, as a reviewer recorded it
-/// ([`Round`] lists every copy), whatever the date: a number the copies
-/// share.
-pub fn programme(program: &Program) -> Option<usize> {
-    let id = program.source_id.as_deref()?;
-    ROUNDS.iter().position(|round| round.covers(program, id))
+/// The programme a source's row is a collected copy of, as a reviewer
+/// recorded it ([`Round`] lists every copy), whatever the date: a number the
+/// copies share.
+pub fn programme(source_type: &str, source_id: Option<&str>) -> Option<usize> {
+    let id = source_id?;
+    ROUNDS.iter().position(|round| round.lists(source_type, id))
 }
 
 /// Every moment a round changes a row: a list computed before one does not
@@ -130,9 +138,11 @@ mod tests {
                 .holds_until
                 .is_none_or(|until| round.closes_at < until));
             assert!(!round.period.is_empty() && !round.programs.is_empty());
-            let host = round.notice.url.split('/').nth(2).unwrap();
-            assert!(host.ends_with(".go.kr"), "{host}");
-            assert!(crate::source_policy::canonicalize_public_https_url(&round.notice.url).is_ok());
+            for notice in [&round.notice].into_iter().chain(&round.holds_notice) {
+                let host = notice.url.split('/').nth(2).unwrap();
+                assert!(host.ends_with(".go.kr"), "{host}");
+                assert!(crate::source_policy::canonicalize_public_https_url(&notice.url).is_ok());
+            }
         }
         let mut program = crate::structural::test_program("policy");
         program.source_type = "national_welfare".into();
@@ -146,12 +156,17 @@ mod tests {
         // The same id under another source is another row.
         program.source_type = "gov_benefits".into();
         assert!(for_program(&program, at("2026-12-23T00:00:00Z")).is_none());
-        assert_eq!(programme(&program), None);
+        assert_eq!(
+            programme(&program.source_type, program.source_id.as_deref()),
+            None
+        );
         // The copies of one programme share its number.
         program.source_id = Some("GES000000120".into());
-        let copy = programme(&program);
+        let copy = programme(&program.source_type, program.source_id.as_deref());
         program.source_type = "national_welfare".into();
         program.source_id = Some("national_welfare_WLF00001060".into());
-        assert!(copy.is_some() && copy == programme(&program));
+        assert!(
+            copy.is_some() && copy == programme(&program.source_type, program.source_id.as_deref())
+        );
     }
 }

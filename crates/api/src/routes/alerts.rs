@@ -88,14 +88,14 @@ struct AlertSubscriptionRow {
 }
 
 /// The deadline the alert worker reads: the effective one of
-/// `current_programs`.
+/// `catalogue_programs` (a closed row has no alert ahead).
 pub(crate) async fn deadline<'e, E: sqlx::PgExecutor<'e>>(
     executor: E,
     program: Uuid,
 ) -> Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
     sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
         "SELECT LEAST(deadline_at, application_end_at, benefit_valid_until)
-         FROM current_programs WHERE id = $1",
+         FROM catalogue_programs WHERE id = $1",
     )
     .bind(program)
     .fetch_optional(executor)
@@ -143,13 +143,13 @@ pub async fn list_alerts(
             {deadline} AS deadline_date
         FROM alert_deliveries ad
         JOIN programs p ON p.id = ad.program_id
-        -- The dates every screen shows (current_programs), else the row's own.
+        -- The dates every screen shows (catalogue_programs), else the row's own.
         CROSS JOIN LATERAL (
             SELECT deadline_at, application_end_at, benefit_valid_until
-              FROM current_programs WHERE id = p.id
+              FROM catalogue_programs WHERE id = p.id
             UNION ALL
             SELECT p.deadline_at, p.application_end_at, p.benefit_valid_until
-             WHERE NOT EXISTS (SELECT 1 FROM current_programs WHERE id = p.id)
+             WHERE NOT EXISTS (SELECT 1 FROM catalogue_programs WHERE id = p.id)
         ) shown
         WHERE ad.user_id = $1 AND ad.in_app_visible AND NOT {withheld}
         ORDER BY ad.alert_date DESC, ad.created_at DESC

@@ -36,7 +36,7 @@ use serde::Deserialize;
 use std::sync::LazyLock;
 
 /// Bump when the reading changes: every stored timeline is computed again.
-pub const RULES_VERSION: &str = "intake-1";
+pub const RULES_VERSION: &str = "intake-2";
 
 /// The `raw_payload` keys [`Evidence::of`] reads, for a query that does not
 /// fetch whole payloads. `detail` is reduced to its `신청방법`.
@@ -168,6 +168,11 @@ impl Intake {
         }
     }
 
+    /// Open only because the source marks the row 상시.
+    fn is_badge_only(&self) -> bool {
+        self.phase == Phase::Open && self.rolling && self.basis == Some(Basis::ProviderBadge)
+    }
+
     /// Taking applications now, or not known to be closed: what a list of
     /// open programmes may hold.
     pub fn may_be_open(&self) -> bool {
@@ -244,6 +249,8 @@ pub struct Evidence {
     /// The end of the business period of an always-open row.
     business_end: Option<NaiveDate>,
     rounds: Vec<&'static Round>,
+    /// The other sources' rows of the same programme ([`crate::copies`]).
+    copies: Vec<Evidence>,
 }
 
 impl Evidence {
@@ -284,11 +291,53 @@ impl Evidence {
             labelled,
             business_end: raw.and_then(business_end),
             rounds: intake_rounds::covering(p).collect(),
+            copies: Vec::new(),
         }
     }
 
-    /// The intake at `now`.
+    /// The evidence of a row and of the other rows of its programme.
+    pub fn with_copies(self, copies: Vec<Evidence>) -> Self {
+        Self { copies, ..self }
+    }
+
+    /// The intake at `now`. A row that says nothing itself, or only that its
+    /// source marks it 상시, is closed while a copy's dated intake of this
+    /// year is over and no copy has another. Only a dated intake counts:
+    /// 온통청년 marks 구직급여 and 국민내일배움카드 closed, which never close.
     pub fn at(&self, now: DateTime<Utc>) -> Intake {
+        let own = self.own_at(now);
+        let silent = !self.business && (own == Intake::UNKNOWN || own.is_badge_only());
+        if !silent || self.copies.is_empty() {
+            return own;
+        }
+        let copies: Vec<Intake> = self.copies.iter().map(|copy| copy.own_at(now)).collect();
+        let another = copies.iter().any(|intake| {
+            intake.basis != Some(Basis::ProviderBadge)
+                && matches!(
+                    intake.phase,
+                    Phase::Open | Phase::Upcoming | Phase::OffSeason
+                )
+        });
+        let over = copies
+            .into_iter()
+            .zip(&self.copies)
+            .filter(|(intake, copy)| intake.phase == Phase::Closed && !copy.business)
+            .filter_map(|(intake, _)| Some((intake.closes_at?, intake)))
+            .max_by_key(|(closes, _)| *closes);
+        match over {
+            Some((closes, intake)) if !another => {
+                if crate::deadline_date(closes).year() == seoul_date(now).year() {
+                    intake
+                } else {
+                    // The next cycle: 상시 was not true of the last one.
+                    Intake::UNKNOWN
+                }
+            }
+            _ => own,
+        }
+    }
+
+    fn own_at(&self, now: DateTime<Utc>) -> Intake {
         let today = seoul_date(now);
         if self.closed {
             return Intake::new(Phase::Closed, Basis::ProviderBadge).dated(self.start, self.end);
@@ -312,7 +361,17 @@ impl Evidence {
         if self.start.is_some() || self.end.is_some() {
             return self.stored_at(now, today);
         }
-        self.stated_at(today)
+        let intake = self.stated_at(today);
+        // A reviewer read dated rounds: a bare 상시 mark is not evidence that
+        // the next one is open.
+        let dated_rounds = self
+            .rounds
+            .iter()
+            .any(|round| !round.ended() && round.closes_at <= now);
+        if dated_rounds && intake.is_badge_only() {
+            return Intake::UNKNOWN;
+        }
+        intake
     }
 
     /// The reviewed round that decides at `now`: none once the source states
@@ -430,6 +489,12 @@ impl Evidence {
             .into_iter()
             .chain(self.end)
             .chain(self.rounds.iter().flat_map(|round| round.moments()))
+            .chain(
+                self.copies
+                    .iter()
+                    .flat_map(|copy| [copy.start, copy.end])
+                    .flatten(),
+            )
     }
 
     /// The intake now and every change in the next `days`, in order: the
@@ -1065,5 +1130,80 @@ mod tests {
         };
         let month = Evidence::of(&p("2026년 3월 ~ 2027년 2월")).at(at(TODAY));
         assert_eq!((month.phase, month.closes_at), (Phase::Open, None));
+    }
+
+    /// 청년내일저축계좌: 인천's row is only marked 상시. The reviewed round
+    /// closes it, and after the round lapses the mark opens nothing.
+    #[test]
+    fn a_reviewed_round_outlasts_the_mark_of_an_always_open_row() {
+        let p = row(json!({
+            "source_id": "20260406005400212495", "title": "청년내일저축계좌",
+            "program_status": "always_open", "raw_payload": {"bizPrdEtcCn": "20265. 1. ~ 12."},
+        }));
+        assert_eq!(phase(&p, "2026-05-10T03:00:00Z"), Phase::Open);
+        assert_eq!(phase(&p, TODAY), Phase::Closed);
+        assert_eq!(phase(&p, BEFORE), Phase::Closed);
+        assert_eq!(phase(&p, AFTER), Phase::Unknown);
+    }
+
+    /// 청년월세: the plan for 2027 takes applications from March, tentatively.
+    #[test]
+    fn the_monthly_rent_round_holds_until_march_and_shows_no_opening() {
+        let p = row(json!({"source_id": "20261030005400214649", "program_status": "always_open"}));
+        for now in [AFTER, "2027-02-28T14:59:00Z"] {
+            let intake = Evidence::of(&p).at(at(now));
+            assert_eq!(intake.phase, Phase::Closed, "{now}");
+            assert!(intake.opens_at.is_none_or(|opens| opens < at(TODAY)));
+        }
+        assert_eq!(phase(&p, "2027-02-28T15:00:00Z"), Phase::Unknown);
+    }
+
+    /// 예비창업패키지: 보조금24 says "공고 확인", 온통청년 the days.
+    #[test]
+    fn a_dated_closure_reaches_a_silent_copy_only() {
+        let gov = |deadline: &str| {
+            Evidence::of(&row(json!({
+                "source_type": "gov_benefits", "title": "예비창업패키지",
+                "raw_payload": {"신청기한": deadline},
+            })))
+        };
+        let youth = |fields: Value| Evidence::of(&row(fields));
+        let over = || {
+            youth(json!({
+                "program_status": "closed", "is_active": false,
+                "application_start_at": "2026-03-05T15:00:00Z",
+                "application_end_at": "2026-03-26T14:59:59Z",
+            }))
+        };
+        let phase = |own: Evidence, copies: Vec<Evidence>, now: &str| {
+            own.with_copies(copies).at(at(now)).phase
+        };
+        let closed = gov("공고 확인").with_copies(vec![over()]).at(at(TODAY));
+        assert_eq!(closed.phase, Phase::Closed);
+        assert_eq!(closed.closes_at, Some(at("2026-03-26T14:59:59Z")));
+        assert_eq!(phase(gov("공고 확인"), vec![over()], AFTER), Phase::Unknown);
+        // The row speaks for itself.
+        assert_eq!(phase(gov("상시신청"), vec![over()], TODAY), Phase::Open);
+        // Another copy has a later round.
+        let next = || {
+            youth(json!({
+                "application_start_at": "2026-12-01T00:00:00Z",
+                "application_end_at": "2027-01-10T14:59:59Z",
+            }))
+        };
+        assert_eq!(
+            phase(gov("공고 확인"), vec![over(), next()], TODAY),
+            Phase::Unknown
+        );
+        // 구직급여: 온통청년 marks it closed without a date; a business year
+        // is no intake either.
+        let marked = youth(json!({"program_status": "closed"}));
+        assert_eq!(phase(gov("공고 확인"), vec![marked], TODAY), Phase::Unknown);
+        let year = youth(json!({
+            "program_status": "closed",
+            "application_start_at": "2024-12-31T15:00:00Z",
+            "application_end_at": "2025-12-31T14:59:59Z",
+        }));
+        assert_eq!(phase(gov("공고 확인"), vec![year], TODAY), Phase::Unknown);
     }
 }

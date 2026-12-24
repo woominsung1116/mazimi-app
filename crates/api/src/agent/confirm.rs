@@ -794,7 +794,7 @@ async fn apply(
             // itself admits only a published programme (review M9).
             sqlx::query(
                 "INSERT INTO user_bookmarks (user_id, program_id) \
-                 SELECT $1, id FROM current_programs WHERE id = $2 \
+                 SELECT $1, id FROM catalogue_programs WHERE id = $2 \
                  ON CONFLICT (user_id, program_id) DO NOTHING",
             )
             .bind(user)

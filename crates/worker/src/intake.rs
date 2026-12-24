@@ -7,13 +7,15 @@
 //! run: the view picks the entry of `now()`.
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, Utc};
 use mazimi_core::{
+    copies,
     intake::{Evidence, RAW_KEYS, RULES_VERSION},
     models::Program,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 const BATCH: i64 = 500;
@@ -24,15 +26,33 @@ const RENEW_DAYS: i64 = 30;
 /// Longest text field read, in characters: a stated period is near the top.
 const FIELD_CHARS: usize = 4000;
 
-/// The rows to read, by id, as [`Program`]s with the fields
-/// [`Evidence::of`] uses.
+/// Programmes to read again, at most [`BATCH`] after `$2`.
 fn stale_sql() -> String {
+    format!(
+        "SELECT p.id FROM programs p LEFT JOIN program_intakes i ON i.program_id = p.id
+         WHERE {PUBLISHED_SQL}
+           AND ($2::uuid IS NULL OR p.id > $2)
+           AND (i.program_id IS NULL OR i.rules_version <> $1 OR p.updated_at >= i.computed_at
+                OR i.computed_until < $3
+                OR (i.src_status, i.src_start_at, i.src_end_at, i.src_deadline_at, i.src_valid_until)
+                   IS DISTINCT FROM (p.program_status::text, p.application_start_at,
+                       p.application_end_at, p.deadline_at, p.benefit_valid_until))
+         ORDER BY p.id LIMIT {BATCH}"
+    )
+}
+
+/// The rows a timeline is stored for.
+const PUBLISHED_SQL: &str = "p.is_active AND p.program_type <> 'corporate_benefit' \
+     AND p.program_status NOT IN ('closed', 'review_required')";
+
+/// The rows `$1` as [`Program`]s with the fields [`Evidence::of`] uses.
+fn rows_sql() -> String {
     let raw: Vec<String> = RAW_KEYS
         .iter()
         .map(|key| format!("'{key}', left(p.raw_payload->>'{key}', {FIELD_CHARS})"))
         .collect();
     format!(
-        "SELECT p.id, jsonb_strip_nulls(jsonb_build_object(
+        "SELECT p.id, {PUBLISHED_SQL}, jsonb_strip_nulls(jsonb_build_object(
              'id', p.id, 'program_type', p.program_type, 'source_type', p.source_type,
              'source_id', p.source_id, 'title', p.title, 'provider_name', p.provider_name,
              'summary', left(p.summary, {FIELD_CHARS}),
@@ -44,23 +64,59 @@ fn stale_sql() -> String {
              'created_at', p.created_at, 'updated_at', p.updated_at,
              'raw_payload', jsonb_build_object({raw}, 'detail', jsonb_build_object(
                  '신청방법', left(p.raw_payload->'detail'->>'신청방법', {FIELD_CHARS})))))
-         FROM programs p LEFT JOIN program_intakes i ON i.program_id = p.id
-         WHERE p.is_active AND p.program_type <> 'corporate_benefit'
-           AND p.program_status NOT IN ('closed', 'review_required')
-           AND ($2::uuid IS NULL OR p.id > $2)
-           AND (i.program_id IS NULL OR i.rules_version <> $1 OR p.updated_at >= i.computed_at
-                OR i.computed_until < $3
-                OR (i.src_status, i.src_start_at, i.src_end_at, i.src_deadline_at, i.src_valid_until)
-                   IS DISTINCT FROM (p.program_status::text, p.application_start_at,
-                       p.application_end_at, p.deadline_at, p.benefit_valid_until))
-         ORDER BY p.id LIMIT {BATCH}",
+         FROM programs p WHERE p.id = ANY($1)",
         raw = raw.join(", ")
     )
 }
 
-/// Reads every stale row once. Returns how many were written.
+/// The copies of each programme ([`copies::find`]) among the published rows
+/// and, where a source publishes none under that name and provider, its row
+/// whose dated intake ended last this year: 온통청년 retires a round's row
+/// with the round, and that end is what a silent copy must not deny.
+async fn programmes(pool: &PgPool, now: DateTime<Utc>) -> Result<HashMap<Uuid, Vec<Uuid>>> {
+    let year = mazimi_core::seoul_date(now).year();
+    let rows: Vec<copies::Row> = sqlx::query_as(&format!(
+        "WITH own AS (
+             SELECT p.id, p.source_type, p.source_id, p.title, p.provider_name, p.regions,
+                    p.region_districts, p.university_id
+               FROM programs p WHERE {PUBLISHED_SQL})
+         SELECT * FROM own
+         UNION ALL
+         (SELECT DISTINCT ON (p.source_type, p.title, p.provider_name, p.regions)
+                 p.id, p.source_type, p.source_id, p.title, p.provider_name, p.regions,
+                 p.region_districts, p.university_id
+            FROM programs p
+           WHERE p.program_type <> 'corporate_benefit' AND p.program_status = 'closed'
+             AND p.retirement_reason = 'expired'
+             AND p.application_end_at >= make_timestamptz($1, 1, 1, 0, 0, 0, 'Asia/Seoul')
+             AND p.application_end_at <= $2
+             AND NOT EXISTS (SELECT 1 FROM own WHERE own.source_type = p.source_type
+                   AND own.title = p.title
+                   AND own.provider_name IS NOT DISTINCT FROM p.provider_name)
+           ORDER BY p.source_type, p.title, p.provider_name, p.regions,
+                    p.application_end_at DESC, p.id)"
+    ))
+    .bind(year)
+    .bind(now)
+    .fetch_all(pool)
+    .await
+    .context("intake copies query failed")?;
+    let mut members: HashMap<usize, Vec<Uuid>> = HashMap::new();
+    let found = copies::find(&rows);
+    for (id, programme) in &found {
+        members.entry(*programme).or_default().push(*id);
+    }
+    Ok(found
+        .iter()
+        .map(|(id, programme)| (*id, members[programme].clone()))
+        .collect())
+}
+
+/// Reads every stale row, and the other rows of its programme, once.
+/// Returns how many were written.
 pub async fn refresh(pool: &PgPool, now: DateTime<Utc>) -> Result<usize> {
-    let sql = stale_sql();
+    let (stale_sql, rows_sql) = (stale_sql(), rows_sql());
+    let mut programmes_of: Option<HashMap<Uuid, Vec<Uuid>>> = None;
     let mut after: Option<Uuid> = None;
     let mut written = 0;
     loop {
@@ -69,33 +125,55 @@ pub async fn refresh(pool: &PgPool, now: DateTime<Utc>) -> Result<usize> {
         let read_at: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(pool)
             .await?;
-        let rows: Vec<(Uuid, Value)> = sqlx::query_as(&sql)
+        let stale: Vec<Uuid> = sqlx::query_scalar(&stale_sql)
             .bind(RULES_VERSION)
             .bind(after)
             .bind(now + Duration::days(RENEW_DAYS))
             .fetch_all(pool)
             .await
-            .context("intake inputs query failed")?;
-        let Some((last, _)) = rows.last() else {
+            .context("stale intakes query failed")?;
+        let Some(last) = stale.last() else {
             return Ok(written);
         };
         after = Some(*last);
-        let timelines = rows
-            .into_iter()
-            .map(|(_, row)| {
-                let program: Program =
-                    serde_json::from_value(row).context("intake row is not a programme")?;
-                Ok(stored(&program, now))
+        let copies = match &mut programmes_of {
+            Some(known) => known,
+            none => none.insert(programmes(pool, now).await?),
+        };
+        let ids: HashSet<Uuid> = stale
+            .iter()
+            .flat_map(|id| copies.get(id).into_iter().flatten().chain([id]))
+            .copied()
+            .collect();
+        let rows: Vec<(Uuid, bool, Value)> = sqlx::query_as(&rows_sql)
+            .bind(ids.into_iter().collect::<Vec<_>>())
+            .fetch_all(pool)
+            .await
+            .context("intake inputs query failed")?;
+        let mut read = HashMap::new();
+        for (id, published, row) in rows {
+            let program: Program =
+                serde_json::from_value(row).context("intake row is not a programme")?;
+            read.insert(id, (published, Evidence::of(&program), program));
+        }
+        let timelines: Vec<Value> = read
+            .iter()
+            .filter(|(_, (published, ..))| *published)
+            .map(|(id, (_, own, program))| {
+                let others = copies.get(id).into_iter().flatten();
+                let others = others.filter(|other| *other != id);
+                let others = others.filter_map(|other| Some(read.get(other)?.1.clone()));
+                stored(program, own.clone().with_copies(others.collect()), now)
             })
-            .collect::<Result<Vec<Value>>>()?;
+            .collect();
         written += timelines.len();
         write(pool, timelines, now, read_at).await?;
     }
 }
 
 /// One `program_intakes` row.
-fn stored(p: &Program, now: DateTime<Utc>) -> Value {
-    let entries = Evidence::of(p).timeline(now, HORIZON_DAYS).0;
+fn stored(p: &Program, evidence: Evidence, now: DateTime<Utc>) -> Value {
+    let entries = evidence.timeline(now, HORIZON_DAYS).0;
     let list = |value: &dyn Fn(&mazimi_core::intake::Intake) -> Value| -> Value {
         entries.iter().map(|(_, intake)| value(intake)).collect()
     };
@@ -205,7 +283,7 @@ mod tests {
     async fn shown(pool: &PgPool, id: Uuid) -> Option<Shown> {
         sqlx::query_as(
             "SELECT intake_phase, program_status, application_start_at, application_end_at, deadline_at
-             FROM current_programs WHERE id = $1",
+             FROM catalogue_programs WHERE id = $1",
         )
         .bind(id)
         .fetch_optional(pool)
@@ -237,6 +315,13 @@ mod tests {
         let dated = insert(&pool, "active", "", Some((10, 20))).await;
         refresh(&pool, Utc::now()).await.unwrap();
         let by_text = shown(&pool, closed).await.unwrap();
+        // The open catalogue, which every older reader uses, has no closed row.
+        let listed: Vec<Uuid> =
+            sqlx::query_scalar("SELECT id FROM current_programs WHERE id = ANY($1)")
+                .bind(vec![closed, dated])
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         let upcoming = shown(&pool, dated).await.unwrap();
         // Fifteen days later, by moving the stored timeline back.
         sqlx::query(
@@ -265,6 +350,7 @@ mod tests {
             ("closed", "closed")
         );
         assert_eq!(by_text.3, Some("2025-05-20T14:59:59Z".parse().unwrap()));
+        assert_eq!(listed, [dated]);
         assert_eq!(
             (upcoming.0.as_str(), upcoming.1.as_str()),
             ("upcoming", "upcoming")
@@ -400,5 +486,93 @@ mod tests {
         delete(&pool, &[id]).await;
         assert_eq!(first, unchanged);
         assert_eq!(phase, "closed");
+    }
+
+    /// 예비창업패키지 (2026-12-24): 온통청년's dated row is over and retired,
+    /// 보조금24's says "공고 확인". The copy closes with it, in one region it
+    /// does not, and a new dated round opens it again without its own change.
+    #[tokio::test]
+    async fn a_dated_round_of_one_copy_closes_and_opens_the_silent_one() {
+        let pool = pool().await;
+        let title = format!("창업패키지 {}", Uuid::new_v4().simple());
+        let insert = |source: &'static str, regions: &'static str, days: Option<(i64, i64)>| {
+            let (pool, title) = (pool.clone(), title.clone());
+            async move {
+                let over = days.is_some_and(|(_, end)| end < 0);
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO programs(program_type,source_type,source_id,title,provider_name,
+                         program_status,is_active,retirement_reason,regions,
+                         application_start_at,application_end_at,raw_payload)
+                     VALUES ('policy',$1,'intake-' || gen_random_uuid(),$2,'중소벤처기업부',
+                         CASE WHEN $3 THEN 'closed' ELSE 'active' END, NOT $3,
+                         CASE WHEN $3 THEN 'expired' END, $4::text[],
+                         now() + $5 * interval '1 day', now() + $6 * interval '1 day', '{}')
+                     RETURNING id",
+                )
+                .bind(source)
+                .bind(title)
+                .bind(over)
+                .bind(regions)
+                .bind(days.map(|d| d.0 as f64))
+                .bind(days.map(|d| d.1 as f64))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let silent = insert("gov_benefits", "{}", None).await;
+        let regional = insert("local_welfare", "{busan}", None).await;
+        // Yesterday is last year on the first of January: then nothing flows.
+        let over = insert("youth_center", "{}", Some((-20, -1))).await;
+        let same_year = mazimi_core::seoul_date(Utc::now() - Duration::days(1)).year()
+            == mazimi_core::seoul_date(Utc::now()).year();
+        refresh(&pool, Utc::now()).await.unwrap();
+        let after_round = shown(&pool, silent).await.unwrap().0;
+        let elsewhere = shown(&pool, regional).await.unwrap().0;
+        let next = insert("youth_center", "{}", Some((-1, 30))).await;
+        refresh(&pool, Utc::now()).await.unwrap();
+        let reopened = shown(&pool, silent).await.unwrap().0;
+        delete(&pool, &[silent, regional, over, next]).await;
+        assert_eq!(after_round, if same_year { "closed" } else { "unknown" });
+        assert_eq!(elsewhere, "unknown");
+        assert_eq!(reopened, "unknown");
+    }
+
+    /// The views give effective dates; `programs` holds what the source gave,
+    /// which the intake is read from. No statement may copy one to the other.
+    #[test]
+    fn no_statement_stores_a_views_dates_in_programs() {
+        let mut files = vec![std::path::PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/.."
+        ))];
+        let mut found = 0;
+        while let Some(path) = files.pop() {
+            if path.is_dir() {
+                files.extend(std::fs::read_dir(path).unwrap().map(|e| e.unwrap().path()));
+                continue;
+            }
+            if path.extension().is_none_or(|x| x != "rs" && x != "sql") {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            for (at, _) in text.match_indices("UPDATE programs") {
+                let statement = text[at..].split('"').next().unwrap();
+                if !statement.contains("current_programs")
+                    && !statement.contains("catalogue_programs")
+                {
+                    continue;
+                }
+                found += 1;
+                let set = statement.split(" FROM ").next().unwrap();
+                for column in ["application_", "deadline_at", "benefit_valid_until"] {
+                    assert!(!set.contains(column), "{}: {statement}", path.display());
+                }
+            }
+        }
+        assert!(
+            found > 0,
+            "the opening step of data_maintenance reads the view"
+        );
     }
 }

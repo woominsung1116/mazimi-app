@@ -90,7 +90,7 @@ fn not_found() -> ResponseError {
 /// Same visibility as GET /programs/{id}.
 async fn visible_program(pool: &PgPool, id: Uuid) -> Result<Program, ResponseError> {
     sqlx::query_as::<_, Program>(&format!(
-        "SELECT {PROGRAM_COLUMNS}, intake FROM current_programs WHERE id = $1"
+        "SELECT {PROGRAM_COLUMNS}, intake FROM catalogue_programs WHERE id = $1"
     ))
     .bind(id)
     .fetch_optional(pool)

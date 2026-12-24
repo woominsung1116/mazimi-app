@@ -74,6 +74,7 @@ fn sale_exclusions_do_not_hide_a_real_membership() {
         assert!(!is_flash_sale(benefit));
     }
 }
+pub mod copies;
 pub mod database;
 pub mod display_text;
 pub mod districts;

@@ -484,7 +484,7 @@ pub async fn corporate_category_counts(
     // filled yet (NULL) has no chip but is in 전체, as in the list.
     let sql = format!(
         "SELECT programs.browse_category AS code, COUNT(*) AS n \
-         FROM current_programs programs {where_clause} AND {tab} \
+         FROM catalogue_programs programs {where_clause} AND {tab} \
          GROUP BY 1",
         where_clause = filter.where_clause,
         tab = categories::corporate_tab_sql("programs"),
@@ -543,7 +543,7 @@ macro_rules! bind_all {
 pub(crate) use bind_all;
 
 /// The validated filters of a catalogue list as one `WHERE` clause over
-/// `current_programs programs` and its binds. `$1` is the search text when
+/// `catalogue_programs programs` and its binds. `$1` is the search text when
 /// there is one (the relevance sort reads it).
 pub(crate) struct ListFilter {
     pub(crate) where_clause: String,
@@ -620,7 +620,7 @@ fn title_match_sql(param: &str, alias: &str) -> String {
     )
 }
 
-/// Rows of `current_programs` whose shown deadline is not over.
+/// Rows of `catalogue_programs` whose shown deadline is not over.
 const UNEXPIRED_SQL: &str = "(LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now())";
 
 /// `status` values the catalogue filters on.
@@ -939,7 +939,7 @@ pub async fn list_programs(
 
     // ── Count query (only for a page past the end; a page with rows reads
     // the total in its own scan) ─────────────────────────────────────────────
-    let count_sql = format!("SELECT COUNT(*) FROM current_programs programs {where_clause}");
+    let count_sql = format!("SELECT COUNT(*) FROM catalogue_programs programs {where_clause}");
 
     // ── Items query ──────────────────────────────────────────────────────────
     // Limit/offset use the next two positional params after all filters.
@@ -963,11 +963,11 @@ pub async fn list_programs(
         "WITH page AS MATERIALIZED ( \
             SELECT programs.id AS page_id, count(*) OVER () AS total_rows, \
                    row_number() OVER (ORDER BY {demoted_last}{order_clause}) AS page_order \
-              FROM current_programs programs {where_clause} \
+              FROM catalogue_programs programs {where_clause} \
              ORDER BY page_order LIMIT ${limit_param} OFFSET ${offset_param} \
          ) \
          SELECT {list_columns}, {YOUTH_FIT_SQL} AS youth_fit, {category_columns}, page.total_rows \
-           FROM page JOIN current_programs programs ON programs.id = page.page_id \
+           FROM page JOIN catalogue_programs programs ON programs.id = page.page_id \
           ORDER BY page.page_order"
     );
 
@@ -1036,7 +1036,7 @@ pub async fn get_program(
         let pool = pool.clone();
         async move {
             sqlx::query_as::<_, Program>(&format!(
-                "SELECT {PROGRAM_COLUMNS}, intake FROM current_programs WHERE id = $1"
+                "SELECT {PROGRAM_COLUMNS}, intake FROM catalogue_programs WHERE id = $1"
             ))
             .bind(id)
             .fetch_optional(&pool)

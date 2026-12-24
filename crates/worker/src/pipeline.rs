@@ -10128,11 +10128,12 @@ fn service_entry(row: ServiceRow, bundled: &HashSet<String>) -> Option<ServiceEn
 
 /// The 온통청년 and 보조금24 rows a welfare record may be retired behind
 /// (alias `p`): visible ones, and retired duplicates whose chain ends at a
-/// visible row (a 복지로 copy of an 온통청년 row that is itself a copy of a
+/// visible row (`catalogue_programs`: a copy behind a row its text closed
+/// must not come back as open; a 복지로 copy of an 온통청년 row that is itself a copy of a
 /// 보조금24 row goes behind the 보조금24 row; see `DedupCaches::root`).
-const WELFARE_TARGET_SQL: &str = "(p.id IN (SELECT id FROM current_programs) \
+const WELFARE_TARGET_SQL: &str = "(p.id IN (SELECT id FROM catalogue_programs) \
      OR (NOT p.is_active AND p.retirement_reason = 'duplicate' \
-         AND program_duplicate_root(p.id) IN (SELECT id FROM current_programs)))";
+         AND program_duplicate_root(p.id) IN (SELECT id FROM catalogue_programs)))";
 
 /// A row of the record's own source that makes a title match ambiguous
 /// (alias `alias`): visible, or retired as a duplicate by any run (with or
@@ -10149,12 +10150,12 @@ fn peer_sql(alias: &str) -> String {
 }
 
 /// The rows of a source a record may be matched against (alias `alias`):
-/// visible ones (`current_programs`), and rows the source `$2` retired as
+/// visible ones (`catalogue_programs`), and rows the source `$2` retired as
 /// duplicates of its own records while they are otherwise open, so the
 /// record keeps seeing the copy it keeps out.
 fn duplicate_candidate_sql(alias: &str) -> String {
     format!(
-        "({a}.id IN (SELECT id FROM current_programs) \
+        "({a}.id IN (SELECT id FROM catalogue_programs) \
           OR ({a}.retirement_reason = 'duplicate' \
               AND {a}.normalized_payload->>'duplicate_by' = $2 \
               AND {a}.program_status NOT IN ('closed', 'review_required') \

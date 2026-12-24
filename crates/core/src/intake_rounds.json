@@ -25,9 +25,23 @@
     ],
     "opens_at": "2026-03-30T09:00:00+09:00",
     "closes_at": "2026-05-29T16:00:00+09:00",
-    "holds_until": "2027-01-01T00:00:00+09:00",
+    "holds_until": "2027-03-01T00:00:00+09:00",
+    "holds_notice": {"label": "한국장학재단 2027 청년월세 지원사업(안): 신규 신청 2027년 3월부터(잠정)", "url": "https://www.kosaf.go.kr/ko/notice.do?mode=view&seqNo=21496"},
     "period": "2026년 신규 신청은 5월 29일 오후 4시 마감",
     "notice": {"label": "복지로 2026년 청년월세 지원 신청 안내", "url": "https://m.bokjiro.go.kr/ssis-tem/cms/mob/customer/notice/1309500_1155.html"}
+  },
+  {
+    "programs": [
+      ["national_welfare", "national_welfare_WLF00000060"],
+      ["youth_center", "20261004005400113879"],
+      ["youth_center", "20260406005400212495"],
+      ["youth_center", "20260410005400212670"]
+    ],
+    "opens_at": "2026-05-04T00:00:00+09:00",
+    "closes_at": "2026-05-21T00:00:00+09:00",
+    "holds_until": "2027-01-01T00:00:00+09:00",
+    "period": "2026년 신규 신청은 5월 20일 마감",
+    "notice": {"label": "복지로 2026년 자산형성지원사업(청년내일저축계좌) 신청 안내", "url": "https://www.bokjiro.go.kr/ssis-tbu/cms/pc/customer/notice/1309680_1141.html"}
   },
   {
     "programs": [["gov_benefits", "B55370100044"], ["national_welfare", "national_welfare_WLF00006266"]],

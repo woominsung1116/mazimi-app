@@ -10,26 +10,36 @@
 -- view answers with the stored columns until the worker has read the row
 -- again (every five minutes).
 --
--- current_programs keeps its columns and their order, and gives the
--- effective program_status, application_start_at, application_end_at and
--- deadline_at. Two columns are appended: intake_phase and intake (the
--- timeline, for readers that hold rows across a change, with the source's own
--- dates for fingerprints made before this migration). Two memberships change:
---   * a business year that has ended (1 January to 31 December, or the
---     source's own business period to 31 December) is no closed intake: the
---     row stays as 'unknown' until the first of May after it;
---   * a row whose text, badge or reviewed round closed it stays, as it did,
---     now with program_status 'closed'.
+-- Two views read it:
+--   * catalogue_programs (new): every published row, one whose text, badge or
+--     reviewed round closed it included (intake_phase and program_status
+--     'closed'). For the readers that also answer for a closed row: the
+--     detail page, a search by name, saved rows, the duplicate targets.
+--   * current_programs: the same without the closed rows. Its columns keep
+--     their names, types and order; program_status, application_start_at,
+--     application_end_at and deadline_at are the effective ones. Appended:
+--     intake_phase, and intake (the timeline, for readers that hold rows
+--     across a change, with the source's own dates for fingerprints made
+--     before this migration).
+-- A business year that has ended (1 January to 31 December, or the source's
+-- own business period to 31 December) is no closed intake: the row stays in
+-- both as 'unknown' until the first of May after it.
 --
--- Derived data, no user data. Additive: an old API or worker reads the same
--- columns. The table starts empty and the view then answers as before, apart
--- from the held business years.
+-- Never write a date or status read from a view back to programs: the row's
+-- own columns are what the intake is read from.
 --
--- Rollback (do not run automatically): recreate current_programs as in
--- 20261209800001_withheld_program_sources.sql (DROP VIEW first, the two
--- columns go) and expire_all_programs as in 20261008000001_source_lifecycle.sql,
--- after deploying the previous API and worker images; then DROP TABLE
--- program_intakes and DROP FUNCTION intake_is_held.
+-- Derived data, no user data. The previous API and worker read the same
+-- columns of current_programs and can list no closed row as open. The table
+-- starts empty and the views then answer as before, apart from the held
+-- business years. An entry nobody renews (the worker was rolled back) stops
+-- counting at computed_until.
+--
+-- Rollback of the schema (do not run automatically; not needed to roll back
+-- the images): DROP VIEW current_programs, catalogue_programs; recreate
+-- current_programs as in 20261209800001_withheld_program_sources.sql with
+-- its grants, and expire_all_programs as in
+-- 20261008000001_source_lifecycle.sql; then DROP TABLE program_intakes and
+-- DROP FUNCTION intake_is_held.
 
 CREATE TABLE IF NOT EXISTS program_intakes (
     program_id        UUID          PRIMARY KEY REFERENCES programs(id) ON DELETE CASCADE,
@@ -106,7 +116,7 @@ CREATE OR REPLACE FUNCTION intake_is_held(
                  ($3 - interval '1 second') AT TIME ZONE 'Asia/Seoul' AS last) w
 $$;
 
-CREATE OR REPLACE VIEW current_programs WITH (security_invoker=true) AS
+CREATE OR REPLACE VIEW catalogue_programs WITH (security_invoker=true) AS
 SELECT p.id, p.program_type, p.source_type, p.source_id, p.title, p.summary,
        p.provider_name, p.official_url,
        (CASE WHEN i.phase IS NULL THEN p.program_status::text
@@ -156,7 +166,7 @@ SELECT p.id, p.program_type, p.source_type, p.source_id, p.title, p.summary,
 FROM programs p
 CROSS JOIN LATERAL (
     SELECT LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) AS deadline) s
-LEFT JOIN program_intakes pi ON pi.program_id = p.id
+LEFT JOIN program_intakes pi ON pi.program_id = p.id AND pi.computed_until > now()
     AND p.program_type <> 'corporate_benefit'
     AND pi.src_status = p.program_status
     AND pi.src_start_at IS NOT DISTINCT FROM p.application_start_at
@@ -179,6 +189,23 @@ WHERE p.is_active AND p.program_status NOT IN ('closed','review_required')
     WHERE i.program_id=p.id AND i.publisher_enabled AND NOT i.publication_suspended AND i.valid_until>now()
       AND f.is_active AND f.authorized_until>now() AND d.is_active AND d.verification_status='verified' AND b.is_active));
 
+CREATE OR REPLACE VIEW current_programs WITH (security_invoker=true) AS
+SELECT * FROM catalogue_programs WHERE intake_phase <> 'closed';
+
+-- As current_programs (20260923000012_private_database_access.sql).
+REVOKE ALL ON TABLE catalogue_programs FROM PUBLIC;
+DO $grants$
+DECLARE
+  client_role text;
+BEGIN
+  FOREACH client_role IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = client_role) THEN
+      EXECUTE format('REVOKE ALL ON TABLE catalogue_programs FROM %I', client_role);
+    END IF;
+  END LOOP;
+END
+$grants$;
+
 -- The six-hourly closure of ended rows: by the same state. A row the worker
 -- has read closes when its intake is closed; an unread one when its date is
 -- over and no business period is held.
@@ -192,7 +219,8 @@ BEGIN
       AND NOT COALESCE(
           (SELECT pi.phases[width_bucket(now(), pi.from_at)] <> 'closed'
              FROM program_intakes pi
-            WHERE pi.program_id = p.id AND p.program_type <> 'corporate_benefit'
+            WHERE pi.program_id = p.id AND pi.computed_until > now()
+              AND p.program_type <> 'corporate_benefit'
               AND pi.src_status = p.program_status
               AND pi.src_start_at IS NOT DISTINCT FROM p.application_start_at
               AND pi.src_end_at IS NOT DISTINCT FROM p.application_end_at

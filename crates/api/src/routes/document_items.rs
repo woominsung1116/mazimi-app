@@ -135,7 +135,7 @@ pub async fn create(
         .map_err(crate::errors::internal_error)?;
     if let Some(program) = body.program_id {
         let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM current_programs WHERE id = $1)")
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM catalogue_programs WHERE id = $1)")
                 .bind(program)
                 .fetch_one(&mut *tx)
                 .await

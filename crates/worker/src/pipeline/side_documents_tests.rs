@@ -274,7 +274,7 @@ async fn government_batch_only_refreshes_unchanged_intact_rows() {
 }
 
 #[tokio::test]
-async fn government_batch_only_advances_current_classifications_from_v10() {
+async fn an_older_government_row_takes_the_full_path_and_its_classification() {
     for (title, kind, old, new) in [
         (
             "지역 대학 장학금",
@@ -324,10 +324,8 @@ async fn government_batch_only_advances_current_classifications_from_v10() {
             content_hash: String::new(),
         };
         let done = unchanged_government::refresh(&fx.pool, run, &[&record]).await;
-        assert_eq!(done.contains(&fx.source_id), old == new, "{title}");
-        if old != new {
-            assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
-        }
+        assert!(done.is_empty(), "{title}");
+        assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
         let row: (i32, i32, String, String, String) = sqlx::query_as(
             "SELECT s.normalizer_version,p.normalizer_version,p.program_type,p.benefit_category,
                     p.normalized_payload->>'program_type'
@@ -339,10 +337,10 @@ async fn government_batch_only_advances_current_classifications_from_v10() {
     }
 }
 
-/// v13 closes no row for "신청불필요": such a row takes the full path and
-/// opens again, a row that is still closed only advances its version.
+/// v13 closes no row for "신청불필요". Rows of v12 that differ in nothing but
+/// the status all take the full path; one opens again, the other stays closed.
 #[tokio::test]
-async fn government_batch_advances_only_an_unchanged_closure_from_v12() {
+async fn v12_rows_that_differ_only_in_status_take_the_full_path() {
     for (deadline, still_closed) in [("신청불필요", false), ("신규신청불가", true)] {
         let mut fx = Fixture::new().await;
         let mut body = list_row(&fx.source_id, "출산 축하 용품 지원");
@@ -382,10 +380,8 @@ async fn government_batch_advances_only_an_unchanged_closure_from_v12() {
             content_hash: String::new(),
         };
         let done = unchanged_government::refresh(&fx.pool, run, &[&record]).await;
-        assert_eq!(done.contains(&fx.source_id), still_closed, "{deadline}");
-        if !still_closed {
-            assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
-        }
+        assert!(done.is_empty(), "{deadline}");
+        assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
         let row: (i32, String) = sqlx::query_as(
             "SELECT normalizer_version, program_status FROM programs
              WHERE source_type='gov_benefits' AND source_id=$1",

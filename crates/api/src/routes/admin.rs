@@ -350,7 +350,7 @@ pub async fn list_admin_programs(
                        WHERE h.resolved_at IS NULL AND h.hold_reason<>'publisher_optout'
                          AND m.verification_state IN ('change_detected','unreachable','review_due')
                      ) THEN 'review'
-                     WHEN p.id NOT IN (SELECT id FROM current_programs) THEN 'hidden'
+                     WHEN p.id NOT IN (SELECT id FROM catalogue_programs) THEN 'hidden'
                      WHEN p.application_start_at>now() OR p.program_status='upcoming' THEN 'upcoming'
                      ELSE 'published'
                    END AS lifecycle

@@ -71,6 +71,7 @@ use sqlx::Acquire;
 /// also refuses.
 pub const DETAIL_TABLE_CLASSES: &[(&str, &str)] = &[
     ("current_programs", "programme"),
+    ("catalogue_programs", "programme"),
     ("programs", "programme"),
     ("brands", "identity"),
     ("program_brands", "identity"),
@@ -3464,15 +3465,13 @@ mod detail_table_tests {
         .filter(|e| e.path().extension().is_some_and(|x| x == "sql"))
         .filter_map(|e| {
             let sql = std::fs::read_to_string(e.path()).ok()?;
-            let at = sql
-                .rfind("CREATE OR REPLACE VIEW current_programs")
-                .or_else(|| sql.rfind("CREATE VIEW current_programs"))?;
+            let at = sql.rfind("CREATE OR REPLACE VIEW catalogue_programs")?;
             let view = &sql[at..];
             let view = view[..view.find(';').unwrap_or(view.len())].to_owned();
             Some((e.file_name().to_string_lossy().to_string(), view))
         })
         .max_by(|a, b| a.0.cmp(&b.0))
-        .expect("a migration defines current_programs");
+        .expect("a migration defines catalogue_programs");
         assert!(view.contains("FROM programs"), "{view}");
         read.extend(tables(&view));
         let classified: BTreeSet<String> = DETAIL_TABLE_CLASSES

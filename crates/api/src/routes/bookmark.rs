@@ -37,7 +37,7 @@ pub async fn toggle_bookmark(
 
 /// Set one user's bookmark of a programme and return the state the row is
 /// in afterwards. A new bookmark needs a published programme
-/// (`current_programs`), else 404; removing one is allowed for any id, so a
+/// (`catalogue_programs`, what the detail page serves), else 404; removing one is allowed for any id, so a
 /// saved row that was unpublished can still be unsaved.
 async fn write(
     pool: &PgPool,
@@ -50,7 +50,7 @@ async fn write(
         // apply), limited to published programmes.
         sqlx::query(
             "INSERT INTO user_bookmarks (user_id, program_id) \
-             SELECT $1, id FROM current_programs WHERE id = $2 \
+             SELECT $1, id FROM catalogue_programs WHERE id = $2 \
              ON CONFLICT (user_id, program_id) DO NOTHING",
         )
         .bind(user_id)

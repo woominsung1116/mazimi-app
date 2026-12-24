@@ -1054,7 +1054,7 @@ pub(crate) async fn decide_on(
         return Ok(None);
     }
     let Some(gate) = sqlx::query_as::<_, GateColumns>(&format!(
-        "SELECT {AUDIENCE_COLUMNS}, {YOUTH_FIT_COLUMNS} FROM current_programs WHERE id = $1"
+        "SELECT {AUDIENCE_COLUMNS}, {YOUTH_FIT_COLUMNS} FROM catalogue_programs current_programs WHERE id = $1"
     ))
     .bind(prog.id)
     .fetch_optional(&mut *connection)
