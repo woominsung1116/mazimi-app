@@ -421,6 +421,7 @@ async fn refresh(
     let (at, since) = (Utc::now(), Instant::now());
     let corrections = STATE.corrections.load(Relaxed);
     let mut connection = pool.acquire().await?;
+    let waited = since.elapsed();
     let writes: i64 = sqlx::query_scalar(WRITES_SQL)
         .bind(INPUTS)
         .fetch_one(&mut *connection)
@@ -435,10 +436,23 @@ async fn refresh(
         {
             STATE.used.store(false, Relaxed);
             *STATE.current.write().expect("snapshot lock") = Some((snapshot, since));
+            tracing::debug!(
+                waited_ms = waited.as_millis() as u64,
+                took_ms = since.elapsed().as_millis() as u64,
+                "nothing was written to the catalogue"
+            );
             return Ok(());
         }
     }
-    check(&mut connection, config).await?;
+    let before = current().map(|(snapshot, _)| snapshot);
+    let snapshot = check(&mut connection, config).await?;
+    tracing::info!(
+        waited_ms = waited.as_millis() as u64,
+        took_ms = since.elapsed().as_millis() as u64,
+        rebuilt = before.is_none_or(|before| !Arc::ptr_eq(&before, &snapshot)),
+        rows = snapshot.rows.len(),
+        "catalogue snapshot checked"
+    );
     *last = Some(Checked {
         writes,
         corrections,

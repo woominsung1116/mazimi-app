@@ -271,10 +271,13 @@ impl SearchShare {
             Client::Member(_) => WAITING_PER_MEMBER,
             Client::Address(_) => WAITING_PER_ADDRESS,
         };
-        self.0
-            .enter(client, &text, most, SEARCH_WAIT)
-            .await
-            .ok_or_else(|| crate::errors::busy("no turn for another search"))
+        let asked = Instant::now();
+        let turn = self.0.enter(client, &text, most, SEARCH_WAIT).await;
+        tracing::debug!(
+            waited_ms = asked.elapsed().as_millis() as u64,
+            "search turn"
+        );
+        turn.ok_or_else(|| crate::errors::busy("no turn for another search"))
     }
 }
 

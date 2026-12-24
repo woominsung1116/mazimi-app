@@ -1317,6 +1317,7 @@ async fn read_candidates(
     shared_where: &str,
     binds: &[Bind],
 ) -> sqlx::Result<Vec<Candidate>> {
+    let started = std::time::Instant::now();
     let (week, order) = browse_order(sort);
     let week = week.map_or("0::bigint".to_owned(), |week| {
         format!("dense_rank() OVER (ORDER BY {week})")
@@ -1332,7 +1333,13 @@ async fn read_candidates(
         mazimi_core::structural::SIDO_COUNT - 1,
     );
     let q = sqlx::query_as::<_, Candidate>(&sql).persistent(false);
-    bind_all!(q, binds).fetch_all(pool).await
+    let rows = bind_all!(q, binds).fetch_all(pool).await?;
+    tracing::debug!(
+        took_ms = started.elapsed().as_millis() as u64,
+        rows = rows.len(),
+        "list candidates read"
+    );
+    Ok(rows)
 }
 
 /// One page of a member's list to browse and its total: chosen from the
