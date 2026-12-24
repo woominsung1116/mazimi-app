@@ -4,7 +4,8 @@
 //! - `test`: one message on every configured channel; fails when there is no
 //!   channel or one does not work
 //! - `open <key> <error|warning> <message>`: opens incident `host:<key>` and
-//!   sends it; without a database the message goes straight to the channels
+//!   sends it; without a database the message goes straight to the channels.
+//!   Fails when a channel is set and none took it, so the host tries again
 //! - `close <key>`
 //! - `backup ok|failed|off`: a backup was made; the state of its off-host copy
 
@@ -79,11 +80,12 @@ where
 }
 
 async fn open(key: &str, severity: Severity, message: &str) -> Result<()> {
+    let fingerprint = &format!("host:{key}");
     let recorded = with_database(|pool| async move {
         operations::record_event(
             &pool,
             &EventCommand {
-                fingerprint: &format!("host:{key}"),
+                fingerprint,
                 severity,
                 component: "host",
                 event_type: "host_report",
@@ -98,9 +100,9 @@ async fn open(key: &str, severity: Severity, message: &str) -> Result<()> {
     })
     .await;
     let Err(error) = recorded else {
-        // Recorded: the worker sends what this pass does not.
-        let _ = tokio::time::timeout(SEND_LIMIT, send_pending()).await;
-        return Ok(());
+        return tokio::time::timeout(SEND_LIMIT, send_pending(fingerprint))
+            .await
+            .context("the alarm channels did not answer in time")?;
     };
     eprintln!(
         "the incident could not be stored: {}",
@@ -119,10 +121,27 @@ async fn open(key: &str, severity: Severity, message: &str) -> Result<()> {
     Ok(())
 }
 
-async fn send_pending() -> Result<()> {
+/// The worker sends the incident later if this pass cannot, but the worker may
+/// be what is down. So the incident itself is asked whether it went out; a
+/// channel that refused it a moment ago is not tried again on every call.
+async fn send_pending(fingerprint: &str) -> Result<()> {
     let pool = runtime::connect_job_pool().await?;
-    operations::dispatch_pending_from_env(&pool).await?;
-    operations::dispatch_email_pending_from_env(&pool).await?;
+    let webhook = operations::dispatch_pending_from_env(&pool).await;
+    let email = operations::dispatch_email_pending_from_env(&pool).await;
+    let (told, tried): (bool, bool) = sqlx::query_as(
+        "SELECT delivered_at IS NOT NULL OR email_delivered_at IS NOT NULL,
+                delivery_attempt_count > 0 OR email_delivery_attempt_count > 0
+         FROM operational_events WHERE fingerprint = $1",
+    )
+    .bind(fingerprint)
+    .fetch_one(&pool)
+    .await?;
+    if told {
+        return Ok(());
+    }
+    webhook?;
+    email?;
+    anyhow::ensure!(!tried, "no alarm channel took the message");
     Ok(())
 }
 
@@ -150,5 +169,43 @@ fn print_results(results: &[(&'static str, Result<()>)]) {
             Ok(()) => eprintln!("{channel}: sent"),
             Err(error) => eprintln!("{channel}: FAILED: {error:#}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_alarm_no_channel_takes_is_a_failure_every_time() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
+        std::env::set_var("DATABASE_URL", &url);
+        std::env::remove_var("OPS_ALERT_EMAIL_TO");
+        std::env::remove_var("OPS_ALERT_WEBHOOK_URL");
+        let pool = sqlx::PgPool::connect(&url)
+            .await
+            .expect("isolated test database is required");
+        let clear = || async {
+            sqlx::query("DELETE FROM operational_events")
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        clear().await;
+        // No channel: the incident list is all there is.
+        open("test-alarm", Severity::Error, "멈춤").await.unwrap();
+        // Nothing listens there. The second call finds the channel's retry
+        // time still ahead, and is not good news either.
+        std::env::set_var("OPS_ALERT_WEBHOOK_URL", "https://127.0.0.1:9/");
+        for _ in 0..2 {
+            open("test-alarm", Severity::Error, "멈춤").await.unwrap_err();
+        }
+        sqlx::query("UPDATE operational_events SET delivered_at = now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        open("test-alarm", Severity::Error, "멈춤").await.unwrap();
+        clear().await;
     }
 }
