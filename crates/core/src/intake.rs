@@ -36,7 +36,7 @@ use serde::Deserialize;
 use std::sync::LazyLock;
 
 /// Bump when the reading changes: every stored timeline is computed again.
-pub const RULES_VERSION: &str = "intake-6";
+pub const RULES_VERSION: &str = "intake-7";
 
 /// The `raw_payload` keys [`Evidence::of`] reads, for a query that does not
 /// fetch whole payloads. `detail` is reduced to its `신청방법`.
@@ -307,7 +307,7 @@ impl Evidence {
             mentioned,
             business_end: raw.and_then(business_end),
             said: if p.program_status == "always_open" {
-                raw.map(said).unwrap_or_default()
+                raw.map(|raw| said(raw, edited(p))).unwrap_or_default()
             } else {
                 Said::default()
             },
@@ -884,7 +884,7 @@ impl Said {
     }
 }
 
-fn said(raw: &serde_json::Value) -> Said {
+fn said(raw: &serde_json::Value, written: Option<NaiveDate>) -> Said {
     // "신청기간 : …", "(모집일정) …", "공지된 신청기간 내", to the end of the line.
     static LABEL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
@@ -907,10 +907,12 @@ fn said(raw: &serde_json::Value) -> Said {
     // "2027년 예정", "2028년 도입 목표", "27년 상반기 모집 예정": no other
     // number between the year and the plan.
     static PLANNED: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^[^0-9]*20[0-9]{2}(?:\s*[년.]\s*[0-9]{1,2}\s*[월.])?[^0-9]*(?:예정|목표)")
+        Regex::new(r"^[^0-9]*(20[0-9]{2})(?:\s*[년.]\s*[0-9]{1,2}\s*[월.])?[^0-9]*(?:예정|목표)")
             .expect("static pattern")
     });
-    // A plan about something else: "2025년~계속(지원대상 확대 예정)".
+    // A plan about something else: "2025년~계속(지원대상 확대 예정)". Only
+    // where the year had begun when the source wrote it: "2027년 상시 모집
+    // 예정" is a start, and today's year would turn it open by itself.
     static RUNNING: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"계속|상시|연중|수시|(?:확대|마감|종료|소진).*(?:예정|목표)")
             .expect("static pattern")
@@ -924,7 +926,12 @@ fn said(raw: &serde_json::Value) -> Said {
     static SHORT_YEAR: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(^|[^0-9])(2[0-9]년)").expect("static pattern"));
     let year = |when: &str| SHORT_YEAR.replace_all(when, "${1}20$2").into_owned();
-    let planned = |text: &str| PLANNED.is_match(&year(text)) && !RUNNING.is_match(text);
+    let planned = |text: &str| {
+        PLANNED.captures(&year(text)).is_some_and(|captures| {
+            let begun = written.is_some_and(|on| captures[1].parse().is_ok_and(|y| on.year() >= y));
+            !(begun && RUNNING.is_match(text))
+        })
+    };
     let field = |key: &str| raw.get(key).and_then(|value| value.as_str());
     let mut out = Said::default();
     let mut event = None;
@@ -1499,7 +1506,14 @@ mod tests {
     ];
 
     fn marked(key: &str, text: &str) -> Program {
-        row(json!({"program_status": "always_open", "raw_payload": {key: text}}))
+        written(key, text, Some("2026-10-02 10:00:00"))
+    }
+
+    fn written(key: &str, text: &str, on: Option<&str>) -> Program {
+        row(json!({
+            "program_status": "always_open",
+            "raw_payload": {key: text, "lastMdfcnDt": on},
+        }))
     }
 
     /// The row's text takes the mark away and closes nothing.
@@ -1540,6 +1554,33 @@ mod tests {
         ] {
             let intake = Evidence::of(&marked(key, text)).at(at(now));
             assert_eq!(intake, Intake::UNKNOWN, "{text}");
+        }
+        // Whatever it plans, before its year and in it.
+        for text in [
+            "2027년 상시 모집 예정",
+            "2027년 수시 모집 예정",
+            "2027년부터 연중 운영 예정",
+            "2027년부터 계속사업 추진 예정",
+            "2027년 확대 시행 예정",
+        ] {
+            for now in [TODAY, "2027-01-05T03:00:00Z", "2027-06-10T03:00:00Z"] {
+                let intake = Evidence::of(&marked("bizPrdEtcCn", text)).at(at(now));
+                assert_eq!(intake, Intake::UNKNOWN, "{text} {now}");
+            }
+        }
+        // The year had begun when the text was written; undated, it is not known.
+        let running = "2026년 상시 모집(조기 마감 예정)";
+        for (on, phase) in [
+            (Some("2026-01-20 10:36:22"), Phase::Open),
+            (Some("2025-12-20 10:36:22"), Phase::Unknown),
+            (None, Phase::Unknown),
+        ] {
+            let intake = Evidence::of(&written("bizPrdEtcCn", running, on)).at(at(TODAY));
+            assert_eq!(
+                (intake.phase, intake.rolling),
+                (phase, phase == Phase::Open),
+                "{on:?}"
+            );
         }
     }
 
@@ -1613,7 +1654,7 @@ mod tests {
                 ));
             }
         }
-        assert_eq!((RULES_VERSION, print), ("intake-6", 8940679353608470205));
+        assert_eq!((RULES_VERSION, print), ("intake-7", 1850553210644429939));
     }
 
     #[test]

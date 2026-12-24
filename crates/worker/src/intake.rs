@@ -14,7 +14,7 @@ use mazimi_core::{
     models::Program,
 };
 use serde_json::{json, Value};
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
@@ -25,7 +25,7 @@ const HORIZON_DAYS: u64 = 60;
 const RENEW_DAYS: i64 = 30;
 /// Longest wait for another run's batch, and longest pause of a batch before
 /// the database ends it and frees the lock.
-const LOCK_WAIT: &str = "30s";
+pub(crate) const LOCK_WAIT: &str = "30s";
 const IDLE_LIMIT: &str = "60s";
 /// Longest text field read, in characters: a stated period is near the top.
 const FIELD_CHARS: usize = 4000;
@@ -118,6 +118,25 @@ async fn programmes(db: &mut PgConnection, now: DateTime<Utc>) -> Result<HashMap
         .collect())
 }
 
+/// A transaction that takes the lock on `program_intakes`, with its limits
+/// (as SET LOCAL: for this transaction only).
+pub(crate) async fn begin(
+    pool: &PgPool,
+    lock_wait: &str,
+) -> Result<Transaction<'static, Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "SELECT set_config('lock_timeout', $1, true),
+                set_config('idle_in_transaction_session_timeout', $2, true)",
+    )
+    .bind(lock_wait)
+    .bind(IDLE_LIMIT)
+    .execute(&mut *tx)
+    .await
+    .context("intake timeouts failed")?;
+    Ok(tx)
+}
+
 /// Reads every stale row, and the other rows of its programme, once.
 /// Returns how many were written.
 ///
@@ -137,17 +156,7 @@ async fn refresh_within(pool: &PgPool, now: DateTime<Utc>, lock_wait: &str) -> R
     let mut after: Option<Uuid> = None;
     let mut written = 0;
     loop {
-        let mut tx = pool.begin().await?;
-        // As SET LOCAL: for this batch only.
-        sqlx::query(
-            "SELECT set_config('lock_timeout', $1, true),
-                    set_config('idle_in_transaction_session_timeout', $2, true)",
-        )
-        .bind(lock_wait)
-        .bind(IDLE_LIMIT)
-        .execute(&mut *tx)
-        .await
-        .context("intake timeouts failed")?;
+        let mut tx = begin(pool, lock_wait).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('program_intakes'))")
             .execute(&mut *tx)
             .await
