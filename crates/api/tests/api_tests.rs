@@ -2315,6 +2315,12 @@ async fn get_alert_preference_reflects_subscription_state() {
     assert!(!alerts_on().await);
     assert_eq!(set(true).await, 404);
     assert_eq!(set(false).await, 200);
+    // The application snapshot goes with the user and would keep the programme.
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM programs WHERE id = $1")
         .bind(program_id)
         .execute(&pool)
