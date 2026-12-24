@@ -7339,6 +7339,39 @@ mod normalization_golden_tests {
         }
     }
 
+    /// One real record of each kind the consistency gate ([`crate::gate`])
+    /// changes, through the normaliser: a call into the gate that is lost
+    /// fails here. `expect`: values of the stored form, `null` for none;
+    /// `check`: the finding; `children_from`: the number the rule asks for.
+    #[test]
+    fn the_gate_is_part_of_the_normaliser() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/gate_cases.json")).unwrap();
+        for case in &cases {
+            let item = case["item"].as_str().unwrap();
+            let norm = normalize(
+                case["source"].as_str().unwrap(),
+                "case",
+                &case["raw"],
+                &HashSet::new(),
+            );
+            let children = norm
+                .source_rule_conditions
+                .iter()
+                .find(|rule| rule["field"] == "children_count" && rule["value"] != 1)
+                .map_or(serde_json::Value::Null, |rule| rule["value"].clone());
+            let checks: Vec<_> = norm.gate.iter().map(|f| f.check.to_string()).collect();
+            let stored = serde_json::to_value(&norm).unwrap();
+            for (field, expected) in case["expect"].as_object().unwrap() {
+                match field.as_str() {
+                    "check" => assert!(checks.iter().any(|c| expected == c), "{item}: {checks:?}"),
+                    "children_from" => assert_eq!(&children, expected, "{item}"),
+                    _ => assert_eq!(&stored[field], expected, "{item}: {field}"),
+                }
+            }
+        }
+    }
+
     #[test]
     fn guide_texts_are_capped_for_every_source() {
         let long = "가".repeat(MAX_GUIDE_TEXT_CHARS + 10);
