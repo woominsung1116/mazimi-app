@@ -336,7 +336,7 @@ pub async fn check_eligibility(
         .iter()
         .map(|c| {
             evidence.extend(c.evidence.iter().map(|e| ids.cite(program, e)));
-            json!({"label": c.label, "status": c.status, "detail": c.detail, "bundle": c.bundle})
+            json!({"label": c.label, "status": c.status, "detail": c.detail(), "bundle": c.bundle})
         })
         .collect();
     Ok(Outcome {

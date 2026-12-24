@@ -184,7 +184,7 @@ export default function ProgramDetailPage() {
         {criteria.length > 0 && <section className="mb-6 rounded-xl bg-white p-5">
           <h2 className="mb-2 font-semibold">자격 조건</h2>
           <ul className="list-disc space-y-2 pl-5 text-sm text-gray-600">
-            {criteria.map((item, i) => <li key={i}>{item}</li>)}
+            {criteria.map((item, i) => <li key={i} className="whitespace-pre-line">{item}</li>)}
           </ul>
         </section>}
         {screening.length > 0 && <section className="mb-6 rounded-xl bg-white p-5">

@@ -471,7 +471,7 @@ fn with_particle(word: &str) -> &'static str {
     }
 }
 
-fn batchim(word: &str) -> bool {
+pub(crate) fn batchim(word: &str) -> bool {
     word.chars()
         .last()
         .filter(|c| ('\u{AC00}'..='\u{D7A3}').contains(c))
@@ -520,7 +520,7 @@ fn condition_phrase(label: &str, region: Option<&str>) -> Option<String> {
         ("취업 상태", "취업 상태"),
     ];
     match label {
-        "필수 조건" | "공고 조건" => None,
+        "공고에 적힌 조건" | "공고 조건" => None,
         "지역" | "거주 지역" => {
             Some(region.map_or_else(|| "거주 지역".to_owned(), |r| format!("{r} 거주")))
         }
@@ -1139,7 +1139,7 @@ mod tests {
             ToolName::CheckEligibility,
             json!({"program_id": a, "missing_fields": ["income_median_band"], "checks": [
                 {"label": "지역", "status": "pass"}, {"label": "나이", "status": "pass"},
-                {"label": "필수 조건", "status": "unknown", "bundle": true}]}),
+                {"label": "공고에 적힌 조건", "status": "unknown", "bundle": true}]}),
         );
         let checks: HashMap<Uuid, &ToolResult> = [(a, &check)].into_iter().collect();
         let answer = search_lines(&[&s], &checks, "").join("\n");
@@ -1148,13 +1148,13 @@ mod tests {
             "{answer}"
         );
         assert!(
-            !answer.contains("필수 조건") && !answer.contains("확인 필요:"),
+            !answer.contains("공고에 적힌 조건") && !answer.contains("확인 필요:"),
             "{answer}"
         );
         // Nothing specific left: the row is its name and deadline.
         let bare = result(
             ToolName::CheckEligibility,
-            json!({"program_id": a, "checks": [{"label": "필수 조건", "status": "unknown", "bundle": true}]}),
+            json!({"program_id": a, "checks": [{"label": "공고에 적힌 조건", "status": "unknown", "bundle": true}]}),
         );
         let checks: HashMap<Uuid, &ToolResult> = [(a, &bare)].into_iter().collect();
         let answer = search_lines(&[&s], &checks, "").join("\n");
