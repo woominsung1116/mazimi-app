@@ -144,7 +144,7 @@ fn kind(text: &str) -> Stated {
 }
 
 /// Whether a line under another takes something away: one of its clauses
-/// does and none before it states a condition of its own.
+/// does and no other states a condition of its own.
 fn takes_away(item: &OutlineItem) -> bool {
     let main = PARENTHESES.replace_all(&item.text, "");
     // "A / B 제외", "A는 가능. B는 불가": the line says both.
@@ -157,8 +157,9 @@ fn takes_away(item: &OutlineItem) -> bool {
     };
     let clauses: Vec<&str> = main.split(',').map(str::trim).collect();
     clauses.iter().position(|c| ends(c)).is_some_and(|at| {
-        let before = &clauses[..at];
-        item.note || before.iter().all(|c| kind(c) == Stated::Other)
+        let states = |c: &&str| !ends(c) && kind(c) != Stated::Other;
+        // Before it a remark may list whom it leaves out ("A, 단체 등 제외").
+        !clauses[at..].iter().any(states) && (item.note || !clauses[..at].iter().any(states))
     })
 }
 
@@ -456,6 +457,9 @@ mod tests {
             "필수 자격\n· 무주택 대상자\n  ※ 현역군인, 상근예비역 등 / 직업군인, 사회복무요원 제외\n\
              제외 대상\n※ 2년 미만 단기 임대차는 제외, 예산 소진 시 지원이 종료될 수 있음,\n※ 다른 기관, 부서 등에서 지원을 받은 경우 지급 제외"
         );
+        // A line that also requires something stays.
+        let both = "신청자\n - 2년 미만은 제외, 무주택자일 것\n ※ 단기 계약은 제외, 무주택자일 것";
+        assert!(!added(both).0.contains("제외 대상"), "{}", added(both).0);
     }
 
     /// The exclusion and income fields name their lines, unless the line
