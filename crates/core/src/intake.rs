@@ -36,7 +36,7 @@ use serde::Deserialize;
 use std::sync::LazyLock;
 
 /// Bump when the reading changes: every stored timeline is computed again.
-pub const RULES_VERSION: &str = "intake-3";
+pub const RULES_VERSION: &str = "intake-5";
 
 /// The `raw_payload` keys [`Evidence::of`] reads, for a query that does not
 /// fetch whole payloads. `detail` is reduced to its `신청방법`.
@@ -261,6 +261,8 @@ pub struct Evidence {
     mentioned: Vec<StatedWindow>,
     /// The end of the business period of an always-open row.
     business_end: Option<NaiveDate>,
+    /// What the text of an always-open row says of its intake's time.
+    said: Said,
     rounds: Vec<&'static Round>,
     /// The other sources' rows of the same programme ([`crate::copies`]).
     copies: Vec<Evidence>,
@@ -304,6 +306,11 @@ impl Evidence {
             labelled,
             mentioned,
             business_end: raw.and_then(business_end),
+            said: if p.program_status == "always_open" {
+                raw.map(said).unwrap_or_default()
+            } else {
+                Said::default()
+            },
             rounds: intake_rounds::covering(p).collect(),
             copies: Vec::new(),
         }
@@ -492,7 +499,13 @@ impl Evidence {
                 {
                     return text(Phase::Open, *open, today);
                 }
-                if self.always && self.business_end.is_none_or(|end| end >= today) {
+                if self.always
+                    && self.business_end.is_none_or(|end| end >= today)
+                    && !self.said.against_always(today)
+                {
+                    if let Some(round) = self.said.round(today) {
+                        return text(Phase::Open, round, today);
+                    }
                     return Intake {
                         rolling: true,
                         ..Intake::new(Phase::Open, Basis::ProviderBadge)
@@ -588,6 +601,12 @@ pub struct SourceDates {
     pub deadline: Option<DateTime<Utc>>,
     pub valid_until: Option<DateTime<Utc>>,
 }
+
+/// The stored timeline of a row read from `programs` (alias `p`), for
+/// [`Program::apply_intake`]. The row's own evidence cannot replace it: a
+/// silent row may be closed by its copies.
+pub const STORED_SQL: &str =
+    "(SELECT stored.intake FROM catalogue_programs stored WHERE stored.id = p.id) AS intake";
 
 /// `current_programs.intake`: the stored timeline, one array per field, and
 /// the dates the view's own replaced.
@@ -690,7 +709,8 @@ impl Program {
     }
 
     /// Put the intake at `now` in the fields clients read, as
-    /// `current_programs` does, on a published row read from `programs`.
+    /// `current_programs` does, on a published row read from `programs` with
+    /// [`STORED_SQL`].
     pub fn apply_intake(&mut self, now: DateTime<Utc>) {
         let published = OPEN_PROGRAM_STATUSES.contains(&self.program_status.as_str())
             || self.program_status == "upcoming";
@@ -802,6 +822,146 @@ fn business_end(raw: &serde_json::Value) -> Option<NaiveDate> {
         } => end,
         _ => None,
     }
+}
+
+/// What the text of a row says of when it takes applications, where nothing
+/// but its source's 상시 code calls it open. Weak evidence, as
+/// [`business_end`]: it takes the 상시 away and never closes the row.
+#[derive(Clone, Default)]
+struct Said {
+    windows: Vec<StatedWindow>,
+    /// The time is given elsewhere: by a notice, or for each part.
+    elsewhere: bool,
+    /// There is no intake: "2026년 신규 모집 없음", "미정", "2027년 예정".
+    /// A planned start is one until the text changes, not until its year.
+    none: bool,
+    standing: bool,
+    /// The last day of its events.
+    event: Option<NaiveDate>,
+    /// The year the business period begins in.
+    begins: Option<i32>,
+}
+
+impl Said {
+    /// The times it states that may be now.
+    fn now(&self, today: NaiveDate) -> impl Iterator<Item = StatedWindow> + '_ {
+        self.windows
+            .iter()
+            .copied()
+            .filter(move |window| match window.on(today) {
+                WindowState::Open => true,
+                WindowState::Unknown => {
+                    !matches!(window, StatedWindow::Dated { end: Some(end), .. } if *end < today)
+                }
+                WindowState::Past | WindowState::OffSeason => false,
+            })
+    }
+
+    /// The round that is open now, where every time it states is one: months
+    /// or an end, not a whole year.
+    fn round(&self, today: NaiveDate) -> Option<StatedWindow> {
+        let bounded = |window: &StatedWindow| match window {
+            StatedWindow::Season(_) => true,
+            StatedWindow::Dated {
+                start,
+                end: Some(end),
+                ..
+            } => !stated_window::whole_years(*start, *end),
+            _ => false,
+        };
+        let round = self.now(today).next()?;
+        (!self.standing && self.now(today).all(|window| bounded(&window))).then_some(round)
+    }
+
+    /// No time it states is now.
+    fn against_always(&self, today: NaiveDate) -> bool {
+        let told = self.elsewhere || !self.windows.is_empty();
+        self.none
+            || self.begins.is_some_and(|year| year > today.year())
+            || (!self.standing
+                && self.now(today).next().is_none()
+                && (told || self.event.is_some_and(|day| day < today)))
+    }
+}
+
+fn said(raw: &serde_json::Value) -> Said {
+    // "신청기간 : …", "(모집일정) …", "공지된 신청기간 내", to the end of the line.
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?P<told>공[지고]된\s*)?(?:신청|접수|모집|선발|공모)\s?(?:기간|기한|시기|일정)(?P<when>[^\n○ㅇ❍□※•]*)",
+        )
+        .expect("static pattern")
+    });
+    // The last day of an event: "일 시 : 2026. 10. 02.(금) 13:00",
+    // "일시 : 2026. 3. 4. ~ 2027. 12. 31.".
+    static EVENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"일\s*시\s*[:：]\s*(?P<year>20[0-9]{2})\s*[.년-]\s*(?P<month>[0-9]{1,2})\s*[.월-]\s*(?P<day>[0-9]{1,2})(?:[^~\n]{0,20}~\s*(?:(?P<to_year>20[0-9]{2})\s*[.년-]\s*)?(?P<to_month>[0-9]{1,2})\s*[.월-]\s*(?P<to_day>[0-9]{1,2}))?",
+        )
+        .expect("static pattern")
+    });
+    static ELSEWHERE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"공고|공지|상이|다르|달라").expect("static pattern"));
+    static NONE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"모집\s*없음").expect("static pattern"));
+    // "2027년 예정", "2028년 도입 목표", "27년 상반기 모집 예정": no other
+    // number between the year and the plan.
+    static PLANNED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[^0-9]*20[0-9]{2}(?:\s*[년.]\s*[0-9]{1,2}\s*[월.])?[^0-9]*(?:예정|목표)")
+            .expect("static pattern")
+    });
+    static UNDECIDED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?:미정|(?:정책\s*)?검토(?:\s*중)?)\s*$").expect("static pattern")
+    });
+    static INTAKE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"신청|접수|모집|선발|공고").expect("static pattern"));
+    // "27년 상반기": in a period the number before 년 is a year.
+    static SHORT_YEAR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(^|[^0-9])(2[0-9]년)").expect("static pattern"));
+    let year = |when: &str| SHORT_YEAR.replace_all(when, "${1}20$2").into_owned();
+    let field = |key: &str| raw.get(key).and_then(|value| value.as_str());
+    let mut out = Said::default();
+    let mut event = None;
+    let mut intake = |when: &str, told: bool| {
+        let when = stated_window::without_denied(when);
+        let when = when.as_str();
+        out.standing |= stated_window::standing(when);
+        out.elsewhere |= told || ELSEWHERE.is_match(when);
+        out.none |= NONE.is_match(when) || PLANNED.is_match(&year(when));
+        let window = stated_window::read(&year(when));
+        if window != StatedWindow::Unknown {
+            out.windows.push(window);
+        }
+    };
+    for text in ["plcyAplyMthdCn", "plcySprtCn", "plcyExplnCn", "etcMttrCn"]
+        .into_iter()
+        .filter_map(field)
+    {
+        for captures in LABEL.captures_iter(text) {
+            intake(&captures["when"], captures.name("told").is_some());
+        }
+        for captures in EVENT.captures_iter(text) {
+            let part = |name: &str| captures.name(name)?.as_str().parse::<u32>().ok();
+            let day = |year: Option<u32>, month: &str, day: &str| {
+                NaiveDate::from_ymd_opt(year? as i32, part(month)?, part(day)?)
+            };
+            let first = day(part("year"), "month", "day");
+            let last = day(part("to_year").or(part("year")), "to_month", "to_day");
+            event = event.max(first).max(last);
+        }
+    }
+    out.event = event;
+    // The business period speaks of the intake in its words only, or when
+    // the business is still to begin.
+    if let Some(period) = field("bizPrdEtcCn") {
+        if INTAKE.is_match(period) {
+            intake(period, false);
+        } else {
+            out.none |= UNDECIDED.is_match(period) || PLANNED.is_match(&year(period));
+            out.begins = stated_window::first_year(&year(period));
+        }
+    }
+    out
 }
 
 /// The periods the row's text labels as its intake's, outside the period
@@ -1254,6 +1414,197 @@ mod tests {
 
     /// Rows of 2026-12-24 whose source marks them 상시 while their own text
     /// labels a period that is over: neither open at any time nor closed.
+    /// Texts of rows 온통청년 marks 상시 (2026-12-24) that say otherwise.
+    const AGAINST_THE_MARK: &[(&str, &str)] = &[
+        (
+            "plcyExplnCn",
+            "❍ 일  시 : 2026. 10. 02.(금) 13:00 ~ 17:00 ※ 개막식 14:00",
+        ),
+        ("bizPrdEtcCn", "27년 이후 사업 추진 예정"),
+        ("bizPrdEtcCn", "2028년 도입 목표"),
+        (
+            "plcyAplyMthdCn",
+            "대회 트랙별 신청기간이 상이함으로 홈페이지에서 확인 필요",
+        ),
+        (
+            "plcyAplyMthdCn",
+            "3. 온라인 신청 공지사항에 공지된 신청기간 내 신청",
+        ),
+        ("etcMttrCn", "(모집일정) 27년 상반기 모집 예정"),
+        ("bizPrdEtcCn", "2026년 6월, 11월 총 2회 모집"),
+        (
+            "bizPrdEtcCn",
+            "매년 반기별로 2회 파견 인턴 선발(4-5월경, 10-11월경)",
+        ),
+        ("bizPrdEtcCn", "모집공고 참고"),
+        (
+            "plcyAplyMthdCn",
+            "교육기관 및 교육과정별로 신청 기간이 달라, 홈페이지에서 확인하여 신청",
+        ),
+        ("bizPrdEtcCn", "2026년 신규 모집 없음"),
+        ("bizPrdEtcCn", "연중(기수별 개별 공고)"),
+        ("bizPrdEtcCn", "2027년 예정"),
+        ("bizPrdEtcCn", "2027~ (예정)"),
+        ("bizPrdEtcCn", "미정"),
+        ("bizPrdEtcCn", "검토 중"),
+        ("bizPrdEtcCn", "정책검토"),
+    ];
+    /// The mark stands: a business period, an event to come, no time said.
+    const BESIDE_THE_MARK: &[(&str, &str)] = &[
+        ("bizPrdEtcCn", "2026. 1. ~ 12."),
+        ("bizPrdEtcCn", "2018년~계속"),
+        ("bizPrdEtcCn", "3월~11월 교육 진행"),
+        ("bizPrdEtcCn", "2025년~2029년"),
+        ("bizPrdEtcCn", "'20.6월~'25.7월(1단계) / '26~'30(2단계)"),
+        ("bizPrdEtcCn", "2026. 12. 31.까지"),
+        ("bizPrdEtcCn", "상시 모집"),
+        ("bizPrdEtcCn", "수시 모집(프로그램별 상이)"),
+        ("bizPrdEtcCn", "2026. 2. 24. ~ 선착순 모집"),
+        ("bizPrdEtcCn", "프로그램별 상이"),
+        ("plcyExplnCn", "일시 : 2027. 1. 16.(토) 14:00"),
+        (
+            "plcyExplnCn",
+            "- 신청기간 : 연중 (예식일 기준 3개월 전까지 신청 가능)",
+        ),
+        (
+            "plcyExplnCn",
+            "□ 신청시기 : 소유권이전등기를 하기 전에 신청",
+        ),
+        ("plcyExplnCn", "만기 일시지급"),
+        ("plcyExplnCn", "일시 : 2026. 3. 4. ~ 2027. 12. 31."),
+        ("bizPrdEtcCn", "별도 모집 없음(자동 가입)"),
+        ("bizPrdEtcCn", "상시(별도 모집 없음)"),
+        ("bizPrdEtcCn", "연중 신청(별도 공고 없음)"),
+        ("bizPrdEtcCn", "계속 예정"),
+        ("bizPrdEtcCn", "2025년~2029년(연장 예정)"),
+        (
+            "bizPrdEtcCn",
+            "정기 세무조사 사전 통지서를 받고 조사착수 예정일 5일 전까지",
+        ),
+        (
+            "bizPrdEtcCn",
+            "재직자 및 채용예정자 프로그램 일정에 따라 훈련",
+        ),
+    ];
+
+    fn marked(key: &str, text: &str) -> Program {
+        row(json!({"program_status": "always_open", "raw_payload": {key: text}}))
+    }
+
+    /// The row's text takes the mark away and closes nothing.
+    #[test]
+    fn the_sources_mark_yields_to_the_rows_own_text() {
+        for (key, text) in AGAINST_THE_MARK {
+            let intake = Evidence::of(&marked(key, text)).at(at(TODAY));
+            assert_eq!(intake, Intake::UNKNOWN, "{text}");
+        }
+        for (key, text) in BESIDE_THE_MARK {
+            let intake = Evidence::of(&marked(key, text)).at(at(TODAY));
+            assert_eq!(
+                (intake.phase, intake.rolling),
+                (Phase::Open, true),
+                "{text}"
+            );
+        }
+    }
+
+    /// A planned start is no intake once its year begins: the clock alone
+    /// does not bring the mark back.
+    #[test]
+    fn a_planned_start_stays_unknown_when_its_year_begins() {
+        for (key, text, now) in [
+            ("bizPrdEtcCn", "2027년 예정", "2027-01-05T03:00:00Z"),
+            ("bizPrdEtcCn", "2027~ (예정)", "2027-01-05T03:00:00Z"),
+            (
+                "bizPrdEtcCn",
+                "27년 이후 사업 추진 예정",
+                "2027-01-05T03:00:00Z",
+            ),
+            ("bizPrdEtcCn", "2028년 도입 목표", "2028-01-05T03:00:00Z"),
+            (
+                "etcMttrCn",
+                "(모집일정) 27년 상반기 모집 예정",
+                "2027-01-05T03:00:00Z",
+            ),
+        ] {
+            let intake = Evidence::of(&marked(key, text)).at(at(now));
+            assert_eq!(intake, Intake::UNKNOWN, "{text}");
+        }
+    }
+
+    /// In the months it names a marked row is open for a round, not 상시.
+    #[test]
+    fn a_marked_row_is_open_in_its_round_and_not_always() {
+        let shown = |key: &str, text: &str, now: &str| {
+            let intake = Evidence::of(&marked(key, text)).at(at(now));
+            (intake.phase, intake.rolling, intake.closes_at)
+        };
+        let june = "2027-06-10T03:00:00Z";
+        let rounds = "2026년 6월, 11월 총 2회 모집";
+        assert_eq!(
+            shown("bizPrdEtcCn", rounds, "2026-06-10T03:00:00Z"),
+            (Phase::Open, false, None)
+        );
+        assert_eq!(
+            shown("plcyExplnCn", "신청기간 : 매년 6월", june),
+            (Phase::Open, false, None)
+        );
+        assert_eq!(
+            shown("plcyExplnCn", "신청기간 : 2027. 6. 1. ~ 2027. 6. 20.", june),
+            (Phase::Open, false, Some(at("2027-06-20T14:59:59Z")))
+        );
+        for text in [
+            "신청기간 : 연중",
+            "신청기간 : 2027. 1. ~ 12.",
+            "모집기간 : 2027. 5. 14. ~ 충원 시 까지",
+        ] {
+            assert_eq!(
+                shown("plcyExplnCn", text, june),
+                (Phase::Open, true, None),
+                "{text}"
+            );
+        }
+    }
+
+    /// Stored timelines are read again only under another [`RULES_VERSION`].
+    /// The answers over the catalogue's sentences, the marked rows and the
+    /// reviewed rounds are folded into one number: when it changes, raise the version with it.
+    #[test]
+    fn another_reading_has_another_version() {
+        let mut print = 0xcbf2_9ce4_8422_2325_u64;
+        let mut add = |text: &str| {
+            for byte in text.bytes() {
+                print = (print ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+            }
+        };
+        add(include_str!("intake_rounds.json"));
+        add(include_str!("scholarship_rounds.json"));
+        for line in include_str!("../tests/fixtures/stated_periods.tsv").lines() {
+            let text = line.split_once('\t').unwrap().1;
+            for row in [
+                json!({"source_type": "gov_benefits", "raw_payload": {"신청기한": text}}),
+                json!({"program_status": "always_open", "raw_payload": {"bizPrdEtcCn": text}}),
+                json!({"program_status": "always_open", "raw_payload": {
+                    "plcyExplnCn": format!("신청기간: {text}")}}),
+            ]
+            .map(row)
+            {
+                for now in [TODAY, "2027-03-02T03:00:00Z", "2027-08-02T03:00:00Z"] {
+                    add(&format!("{:?}", Evidence::of(&row).at(at(now))));
+                }
+            }
+        }
+        for (key, text) in AGAINST_THE_MARK.iter().chain(BESIDE_THE_MARK) {
+            for now in [TODAY, "2027-01-05T03:00:00Z", "2027-03-02T03:00:00Z"] {
+                add(&format!(
+                    "{:?}",
+                    Evidence::of(&marked(key, text)).at(at(now))
+                ));
+            }
+        }
+        assert_eq!((RULES_VERSION, print), ("intake-5", 10755249773183744675));
+    }
+
     #[test]
     fn always_against_the_rows_own_ended_period_is_unknown() {
         let gov = |text: &str| {

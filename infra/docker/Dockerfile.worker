@@ -27,6 +27,7 @@ COPY --from=builder /app/target/release/worker /usr/local/bin/worker
 COPY --from=builder /app/target/release/seed-official-candidates /usr/local/bin/seed-official-candidates
 COPY --from=builder /app/target/release/revalidate-benefits /usr/local/bin/revalidate-benefits
 COPY --from=builder /app/target/release/renormalize-snapshots /usr/local/bin/renormalize-snapshots
+COPY --from=builder /app/target/release/youth-fit-refresh /usr/local/bin/youth-fit-refresh
 COPY --from=builder /app/target/release/enrich-benefit-candidates /usr/local/bin/enrich-benefit-candidates
 COPY --from=builder /app/target/release/import-applicant-reviews /usr/local/bin/import-applicant-reviews
 COPY --from=builder /app/target/release/import-condition-reviews /usr/local/bin/import-condition-reviews

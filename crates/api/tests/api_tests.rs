@@ -2409,6 +2409,106 @@ async fn a_closed_intake_stays_findable_and_a_business_year_has_no_deadline() {
     assert!(!cards.to_string().contains(reason), "{cards}");
 }
 
+/// 예비창업패키지 (2026-12-24): a copy that says nothing itself is closed by
+/// another source's ended round. The saved list and the applications list
+/// say so as its page does.
+#[tokio::test]
+async fn saved_and_applied_programmes_show_the_state_of_their_page() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let (silent, over) = (Uuid::new_v4(), Uuid::new_v4());
+    let title = format!("창업패키지 {}", silent.simple());
+    for (id, source, end) in [
+        (silent, "gov_benefits", None),
+        (
+            over,
+            "youth_center",
+            Some(chrono::Utc::now() - chrono::Duration::days(1)),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO programs(id,program_type,source_type,source_id,title,provider_name,program_status,
+                 is_active,retirement_reason,regions,application_end_at,raw_payload)
+             VALUES($1,'policy',$2,$1::text,$3,'중소벤처기업부',
+                 CASE WHEN $4::timestamptz IS NULL THEN 'active' ELSE 'closed' END, $4 IS NULL,
+                 CASE WHEN $4 IS NOT NULL THEN 'expired' END,'{}',$4,'{\"신청기한\":\"공고 확인\"}')",
+        )
+        .bind(id)
+        .bind(source)
+        .bind(&title)
+        .bind(end)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    mazimi_worker::intake::refresh(&pool, chrono::Utc::now())
+        .await
+        .unwrap();
+    let client = Client::new();
+    let (user, token, _) = create_test_user(&base).await;
+    let saved = client
+        .put(format!("{base}/api/v1/programs/{silent}/bookmark"))
+        .bearer_auth(&token)
+        .json(&json!({"bookmarked": true}))
+        .send()
+        .await
+        .unwrap();
+    assert!(saved.status().is_success(), "{}", saved.status());
+    let applied = client
+        .post(format!("{base}/api/v1/programs/{silent}/state"))
+        .bearer_auth(&token)
+        .json(&json!({"state": "interested"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(applied.status().is_success(), "{}", applied.status());
+    let get = |path: String| {
+        let request = client
+            .get(format!("{base}/api/v1/{path}"))
+            .bearer_auth(&token);
+        async move { request.send().await.unwrap().json::<Value>().await.unwrap() }
+    };
+    let page = get(format!("programs/{silent}")).await;
+    let saved = get("my/saved".into()).await;
+    let applied = get("my/applications".into()).await;
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM programs WHERE id = ANY($1)")
+        .bind(vec![silent, over])
+        .execute(&pool)
+        .await
+        .unwrap();
+    // On the first of January the copy's round is last year's: then unknown.
+    if page["program_status"] != "closed" {
+        assert_eq!(
+            chrono::Datelike::ordinal(&mazimi_core::seoul_date(chrono::Utc::now())),
+            1
+        );
+    }
+    let day = |date: &Value| {
+        let at: Option<chrono::DateTime<chrono::Utc>> =
+            serde_json::from_value(date.clone()).unwrap();
+        at.map(mazimi_core::deadline_date)
+    };
+    let saved = &saved["items"][0];
+    assert_eq!(saved["program_status"], page["program_status"], "{saved}");
+    assert_eq!(saved["available"], true);
+    assert_eq!(
+        day(&saved["application_end_at"]),
+        day(&page["application_end_at"])
+    );
+    let applied = &applied["items"][0];
+    assert_eq!(applied["deadline"], page["deadline_date"], "{applied}");
+}
+
 #[tokio::test]
 async fn get_alert_preference_404_for_unknown_program() {
     let base = start_test_server().await;

@@ -10,7 +10,7 @@
 use super::application_destination;
 use super::application_policy::ApplicationPolicy;
 use super::application_workflow;
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::NaiveDate;
 use mazimi_core::application_procedure::{
     self as procedure, Progress, StageView, Step, Submission,
 };
@@ -106,10 +106,8 @@ fn registrable(url: &str) -> Option<String> {
     mazimi_core::source_policy::registrable_domain(&parsed.domain)
 }
 
-fn kst_date(at: DateTime<Utc>) -> String {
-    at.with_timezone(&FixedOffset::east_opt(9 * 3600).unwrap())
-        .format("%Y.%m.%d")
-        .to_string()
+fn shown(day: NaiveDate) -> String {
+    day.format("%Y.%m.%d").to_string()
 }
 
 /// The application window: the stored dates, else 보조금24's own 신청기한 text.
@@ -117,14 +115,16 @@ fn period(program: &Program) -> Option<(String, &'static str)> {
     if let Some(round) = mazimi_core::scholarship::for_program(program) {
         return Some((round.period.clone(), "reviewed_period"));
     }
+    let start = program.application_start_at.map(mazimi_core::seoul_date);
+    // An intake that closes at midnight ends on the day before.
     let end = program.application_end_at.or(program.deadline_at);
-    match (program.application_start_at, end) {
+    match (start, end.map(mazimi_core::deadline_date)) {
         (Some(start), Some(end)) => Some((
-            format!("{} ~ {}", kst_date(start), kst_date(end)),
+            format!("{} ~ {}", shown(start), shown(end)),
             "application_period",
         )),
-        (None, Some(end)) => Some((format!("~ {}", kst_date(end)), "application_period")),
-        (Some(start), None) => Some((format!("{} ~", kst_date(start)), "application_period")),
+        (None, Some(end)) => Some((format!("~ {}", shown(end)), "application_period")),
+        (Some(start), None) => Some((format!("{} ~", shown(start)), "application_period")),
         (None, None) => raw(program, &["신청기한"]).map(|t| (t.to_owned(), "신청기한")),
     }
 }
@@ -463,7 +463,7 @@ pub(crate) mod tests {
     use serde_json::json;
 
     pub(crate) fn program(source_type: &str, fields: Value) -> Program {
-        let now = Utc::now();
+        let now = chrono::Utc::now();
         let mut base = json!({
             "id": Uuid::nil(), "program_type": "policy", "source_type": source_type,
             "title": "t", "program_status": "active", "is_active": true,
@@ -540,6 +540,27 @@ pub(crate) mod tests {
         // "기타 온라인신청" is a channel code, not a procedure: no 심사, no 지급.
         assert!(d.steps.is_empty());
         assert_eq!(d.organization, None);
+    }
+
+    /// An intake that closes at midnight ends on the day before, as the
+    /// deadline field says (청년내일저축계좌: 5월 20일 마감).
+    #[test]
+    fn a_period_that_closes_at_midnight_ends_the_day_before() {
+        let mut p = gijang();
+        for (start, end, shown) in [
+            (
+                Some("2026-05-03T15:00:00Z"),
+                "2026-05-20T15:00:00Z",
+                "2026.05.04 ~ 2026.05.20",
+            ),
+            (None, "2023-12-31T15:00:00Z", "~ 2023.12.31"),
+            (None, "2026-10-16T09:30:00Z", "~ 2026.10.16"),
+        ] {
+            p.application_start_at = start.map(|at| at.parse().unwrap());
+            p.application_end_at = Some(end.parse().unwrap());
+            let d = derived(&p);
+            assert_eq!(line(&d, "신청 기간").unwrap().value.as_deref(), Some(shown));
+        }
     }
 
     /// The online line links only the page's own destination: a site the

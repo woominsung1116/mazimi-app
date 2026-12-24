@@ -416,8 +416,9 @@ pub async fn list_applications(
     // Programme facts of the cards, read once for every row.
     let ids: Vec<Uuid> = rows.iter().map(|row| row.0).collect();
     let mut programs = sqlx::query_as::<_, ListedProgram>(&format!(
-        "SELECT {}, field_category FROM programs WHERE id = ANY($1)",
-        super::programs::PROGRAM_COLUMNS
+        "SELECT {}, field_category, {} FROM programs p WHERE id = ANY($1)",
+        super::programs::PROGRAM_COLUMNS,
+        mazimi_core::intake::STORED_SQL
     ))
     .bind(&ids)
     .fetch_all(&pool)

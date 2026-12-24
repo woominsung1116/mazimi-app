@@ -178,8 +178,17 @@ pattern!(
     r"(?:로부터|이후|후|날부터)[^0-9]{0,3}[0-9]+(?:일|개월|년)"
 );
 
-/// Open whatever months are named with it.
-const ALWAYS: &[&str] = &["상시", "수시", "연중"];
+// Open whatever months are named beside it, where [`standing`] finds it.
+pattern!(
+    ALWAYS,
+    r"(?:상시|수시|연\s?중)(?:\s*(?:상시|수시|연\s?중))*(?:\s?(?:무휴|내내|언제나)|로)?"
+);
+// Taking applications, or the end of the word: "상시신청", "연중 추가 접수",
+// "수시(…)". Not "공고문 수시 참고", "연중계획", "연중 모집공고", "상시신청 불가".
+pattern!(
+    TAKEN,
+    r"^\s*(?:추가\s*)?(?:신청|접수|모집|가입|청구|이용|채용|지원|실시|운영|가능)(?P<other>공고|대상|계획|\s*(?:불가|중단))?"
+);
 /// Open when no month is named.
 const REPEATED: &[&str] = &["매월", "매달", "분기별", "소진"];
 /// The date before it is a start.
@@ -201,6 +210,21 @@ const PLANNED: &[&str] = &["예정", "예상"];
 const YEARLY: &[&str] = &["매년", "해마다", "매학기"];
 fn has(text: &str, words: &[&str]) -> bool {
     words.iter().any(|word| text.contains(word))
+}
+
+fn has_end(text: &str, ends: &[&str]) -> bool {
+    ends.iter().any(|end| text.ends_with(end))
+}
+
+/// `text` with full-width forms ("（", "：", "２") as their ASCII ones.
+fn half_width(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+            '\u{3000}' => ' ',
+            _ => c,
+        })
+        .collect()
 }
 
 fn number(captures: &Captures, group: usize) -> Option<u32> {
@@ -764,8 +788,9 @@ fn push(out: &mut Scan, period: Option<Period>, ranged: bool) {
     out.periods.push(period);
 }
 
-/// The window of a text that names years, `year` the latest.
-fn dated(text: &str, found: &Scan, year: i32) -> StatedWindow {
+/// The window of a text that names years, `year` the latest; `always` as
+/// [`standing`] says.
+fn dated(text: &str, found: &Scan, year: i32, always: bool) -> StatedWindow {
     let fine: Vec<&Interval> = found.intervals.iter().filter(|i| !i.from.coarse).collect();
     let intervals: Vec<&Interval> = found
         .intervals
@@ -809,7 +834,7 @@ fn dated(text: &str, found: &Scan, year: i32) -> StatedWindow {
         after = After::Running;
     }
     if after == After::Over {
-        if has(text, ALWAYS) && !found.closed_range {
+        if always && !found.closed_range {
             after = After::Running;
         } else if !settled(found, end) {
             after = After::Unsure;
@@ -833,25 +858,122 @@ fn dated(text: &str, found: &Scan, year: i32) -> StatedWindow {
     }
 }
 
+/// Whether `text` says in a word of its own that applications are taken at
+/// any time, and gives that word no months and no separate notice: not
+/// "접수시기", "수시: 1월~2월", "상시신청(매년 2~11월)", "4월부터 11월까지 상시".
+pub(crate) fn standing(text: &str) -> bool {
+    let text = without_denied(&half_width(text));
+    let text = text.as_str();
+    let hangul = |c: char| ('가'..='힣').contains(&c);
+    let months = |text: &str| {
+        let squashed: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        !scan(&squashed).periods.is_empty()
+    };
+    // Months of a payment are not the intake's, and a notice to read is no
+    // notice to wait for ("공고문 참조").
+    pattern!(BY_NOTICE, r"공고(?:[^문]|$)");
+    pattern!(PAYMENT, r"^[^신접모]*지급[^신접모]*$");
+    let bounds = |text: &str| (months(text) && !PAYMENT.is_match(text)) || BY_NOTICE.is_match(text);
+    // The bracket `text` starts with, others within it, and what follows it.
+    let bracket = |text: &str| -> Option<(String, String)> {
+        let inner = text.strip_prefix(['(', '['])?;
+        let mut depth = 1;
+        let end = inner.char_indices().find_map(|(at, c)| {
+            depth += match c {
+                '(' | '[' => 1,
+                ')' | ']' => -1,
+                _ => 0,
+            };
+            (depth == 0).then_some(at)
+        });
+        let end = end.unwrap_or(inner.len());
+        let after = inner.get(end + 1..).unwrap_or("");
+        Some((inner[..end].to_owned(), after.to_owned()))
+    };
+    ALWAYS.find_iter(text).any(|word| {
+        let before = text[..word.start()].trim_end();
+        let joined = before.len() == word.start() && before.ends_with(hangul);
+        if joined && !before.ends_with("까지") {
+            return false;
+        }
+        let after = &text[word.end()..];
+        let taken = TAKEN.captures(after);
+        if taken.as_ref().is_some_and(|c| c.name("other").is_some()) {
+            return false;
+        }
+        let rest = taken.as_ref().map_or(after, |c| &after[c[0].len()..]);
+        let rest = rest.trim_start();
+        let beside = bracket(rest);
+        // "수시(추가자금)배정": the noun follows the bracket.
+        let noun = beside.as_ref().map_or(rest, |(_, after)| after);
+        if taken.is_none() && noun.starts_with(hangul) && !TAKEN.is_match(noun) {
+            return false;
+        }
+        let said = beside.map(|(inside, _)| inside).or_else(|| {
+            // "수시: 1월~2월", "수시 1월~2월".
+            let digit = |c: char| c.is_ascii_digit();
+            let after = rest
+                .strip_prefix(':')
+                .or(rest.starts_with(digit).then_some(rest))?;
+            Some(after.split([',', '/', '○']).next()?.to_owned())
+        });
+        // "4월부터 (11월 말까지) 상시", "3월~11월 상시": the range before it.
+        let range = before.trim_end_matches([')', ']']);
+        let range = range.rsplit(['(', '[', ',', '/', '○']).next();
+        let range = range.filter(|range| has_end(range, &["까지", "부터", "월", "일"]));
+        !said.is_some_and(|said| bounds(&said)) && !range.is_some_and(months)
+    })
+}
+
+/// `text` without "별도 모집 없음" and the like: that nothing further is
+/// announced is no word against the intake.
+pub(crate) fn without_denied(text: &str) -> String {
+    pattern!(DENIED, r"별도의?\s*(?:모집|공고|공지|신청)\s*없음");
+    DENIED.replace_all(text, "").into_owned()
+}
+
+/// The earliest year `text` names.
+pub(crate) fn first_year(text: &str) -> Option<i32> {
+    let squashed: String = half_width(text)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    scan(&squashed).years.into_iter().min()
+}
+
 /// Whether `text` says applications are taken at any time ("상시신청",
 /// "연중"), and names no period.
 pub fn always(text: &str) -> bool {
-    has(text, ALWAYS) && read(text) == StatedWindow::Open
+    standing(text) && read(text) == StatedWindow::Open
 }
 
 /// What `text` states. See the module documentation.
 pub fn read(text: &str) -> StatedWindow {
-    let squashed: String = text
+    let always = standing(text);
+    let squashed: String = half_width(text)
         .chars()
         .filter(|c| !c.is_whitespace())
         .map(|c| match c {
-            '∼' | '～' | '〜' | '–' | '—' | '―' | '→' => '~',
+            '∼' | '〜' | '–' | '—' | '―' | '→' => '~',
             _ => c,
         })
         .collect();
     let text = WEEKDAY.replace_all(&squashed, "");
     let text = DASHED_RANGE.replace_all(&text, "$1~$2");
-    let found = scan(&text);
+    let mut found = scan(&text);
+    // "12월~1월에 공고하여 매년 상반기 신청": the notice's months are not the
+    // intake's when the text goes on to name that.
+    pattern!(
+        NOTICED,
+        r"[0-9]{1,2}(?:월?(?:초|말)?[~,·-][0-9]{1,2})*월(?:초|말|중|경)*에?(?:사업|모집)?공고(?:하여|하고|후)"
+    );
+    let without = NOTICED.replace_all(&text, "");
+    if without != text {
+        let after = scan(&without);
+        if !after.periods.is_empty() {
+            found = after;
+        }
+    }
     // Counted from the applicant's own event: a date beside it says which
     // events count, unless it is a period of its own.
     let since_event = SINCE_EVENT.is_match(&text);
@@ -859,9 +981,9 @@ pub fn read(text: &str) -> StatedWindow {
         return StatedWindow::Open;
     }
     if let Some(year) = found.years.iter().copied().max() {
-        return dated(&text, &found, year);
+        return dated(&text, &found, year, always);
     }
-    if has(&text, ALWAYS) {
+    if always {
         return StatedWindow::Open;
     }
     let mut mask = found.mask;
@@ -972,6 +1094,89 @@ mod tests {
             ("정확한 신청기간은 041-660-2374로 문의바랍니다.", Unknown),
         ] {
             assert_eq!(read(text).on(today), state, "{text}: {:?}", read(text));
+        }
+    }
+
+    /// Stored 신청기한: 상시, 수시 and 연중 count as words of their own that
+    /// say when applications are taken, and not when the text bounds them.
+    #[test]
+    fn a_standing_word_is_a_word_about_the_intake() {
+        for text in [
+            "상시신청",
+            "수시",
+            "연 중",
+            "연중수시",
+            "연중신청가능",
+            "연중접수기관에 문의",
+            "연중(수시) → 시군청 복지 부서로 직접문의",
+            "수시채용",
+            "연중수시 [입영(소집)통지서 수령일~입영(소집)일로부터 6개월이 되는 날이 속한 달 말일까지 신청가능]",
+            "상시 청구(사고발생일로부터 3년 이내 청구 가능)",
+            "분만전까지 상시신청",
+            "사업비 소진시까지상시신청",
+            "시군 공고 후 상시신청",
+            "상시신청이나 예산 조기 소진시 지원불가",
+            "상시신청(단, 매월1일~15일 신청시, 당월 말일 지급 예정)",
+            "연초 사업신청 기간 내 접수, 사업 추진 상황에 따라 연중 추가 접수 가능",
+            "단체 : 2 ~ 3월 / 개인 : 연중",
+            "인플루엔자(10월~익년 4월), 대상포진 및 백일해(연중)",
+            "집중신청기간: 매년 12월~1월 초 / 상시신청 가능",
+            "○ 정기접수: 매년 3월 초 및 9월 초 , ○ 수시접수: 정기접수 기간 이외 기간",
+            "정기신청(3월 중) 및 수시신청(신규 선정배치 시)",
+            "매년 12월 접수(연중 대기자 상시신청)",
+            "연중무휴 접수",
+            "연중내내",
+            "연중 언제나",
+            "상시로 신청",
+            "상시신청（공고문 참조）",
+            "공고일로부터 상시",
+            "상시신청(1월, 7월 지급)",
+        ] {
+            assert!(always(text), "{text}: {:?}", read(text));
+        }
+        let season = |from, to| StatedWindow::Season(months(from, to));
+        for (text, window) in [
+            // Inside another word, or not about taking applications.
+            ("국가공무원 시험 원서접수시", StatedWindow::Unknown),
+            ("공고문에 접수시기 안내(매년 1월~2월)", season(1, 2)),
+            (
+                "장학금별 접수시기 상이(홈페이지 공지사항 내 공고문 수시 참고)",
+                StatedWindow::Unknown,
+            ),
+            (
+                "공모시(공모시기는 연중계획에 따름)",
+                StatedWindow::Unknown,
+            ),
+            (
+                "건강보험공단에서 대상자 수시 지원대상자 선정",
+                StatedWindow::Unknown,
+            ),
+            // Bounded by months or by a separate notice.
+            ("수시: 매년 1월중 ~ 2월초", season(1, 2)),
+            ("상시신청(매년2~11월)", season(2, 11)),
+            ("수시 또는 정기 접수(4~9월 중 2회)", season(4, 9)),
+            (
+                "1~2차 집중신청 기간 운영후에  4월 부터  (초: 11월 말까지 / 중고: 10월 말까지) 상시 신청 운영",
+                season(4, 11),
+            ),
+            ("수시：1월～2월", season(1, 2)),
+            ("상시신청（매년 2～11월）", season(2, 11)),
+            ("수시 1월~2월", season(1, 2)),
+            ("3월~11월 상시", season(3, 11)),
+            ("상시신청 불가", StatedWindow::Unknown),
+            ("상시접수 중단", StatedWindow::Unknown),
+            // The months of the notice, not of the intake.
+            (
+                "전년 12월~1월에 사업 공고하여 매년 상반기 신청(1회) 및 정기배정, 수시(포기자금, 추가자금 등)배정",
+                season(1, 6),
+            ),
+            ("매년 1월 공고 후 신청", season(1, 1)),
+            ("연중 모집공고에 따름", StatedWindow::Unknown),
+            ("연중 공고기한 내 신청가능", StatedWindow::Unknown),
+            ("수시(공급물량 공고시)", StatedWindow::Unknown),
+        ] {
+            assert!(!always(text), "{text}");
+            assert_eq!(read(text), window, "{text}");
         }
     }
 

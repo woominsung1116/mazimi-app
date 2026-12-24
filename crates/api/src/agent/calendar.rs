@@ -135,7 +135,7 @@ pub fn propose_before(
         CalendarDate::Deadline => program
             .application_end_at
             .or(program.deadline_at)
-            .map(super::official_page::kst_date),
+            .map(mazimi_core::deadline_date),
         CalendarDate::ApplicationStart => program
             .application_start_at
             .map(super::official_page::kst_date),
@@ -236,14 +236,17 @@ pub async fn resolve(
     kind: CalendarDate,
     days_before: u8,
 ) -> Result<Proposal, ToolError> {
-    let row: Option<Program> = sqlx::query_as("SELECT * FROM programs WHERE id=$1")
-        .bind(program)
-        .fetch_optional(&mut *connection)
-        .await
-        .map_err(|error| {
-            tracing::warn!(error = %error, "calendar date query failed");
-            tool_error("tool_failed", "현재 상태를 확인하지 못했어요.")
-        })?;
+    let row: Option<Program> = sqlx::query_as(&format!(
+        "SELECT p.*, {} FROM programs p WHERE id=$1",
+        mazimi_core::intake::STORED_SQL
+    ))
+    .bind(program)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| {
+        tracing::warn!(error = %error, "calendar date query failed");
+        tool_error("tool_failed", "현재 상태를 확인하지 못했어요.")
+    })?;
     let mut program = row.filter(|p| p.is_active).ok_or_else(|| {
         tool_error(
             "program_unavailable",
