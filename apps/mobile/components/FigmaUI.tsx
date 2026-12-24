@@ -5,6 +5,7 @@ import { noteDetailEntry, sourceOfPath } from "@/lib/analytics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "./Text";
 import Tappable from "./Tappable";
+import WebTitle from "./WebTitle";
 import { LinearGradient } from "expo-linear-gradient";
 import { colors, fig } from "@/constants/theme";
 import { useQuery } from "@tanstack/react-query";
@@ -75,6 +76,7 @@ export function ScreenHeader({ title, back = false, action, tabs = false, left =
   const insets = useSafeAreaInsets();
   const goBack = onBack ?? (() => router.canGoBack() ? router.back() : router.replace("/(tabs)"));
   if (left) return <View style={{ backgroundColor: C.white, paddingTop: insets.top }}>
+    <WebTitle title={title} />
     <View style={[ui.header, ui.headerLeft]}>
       <Tappable accessibilityRole="button" accessibilityLabel="뒤로 가기" hitSlop={{ top: 10, bottom: 10, left: 14, right: 14 }} onPress={goBack} style={ui.headerChevron}><FigmaIcon name="arrow" size={16} color={C.deepGreen} rotate={180} /></Tappable>
       <Text style={ui.headerTitleLeft} numberOfLines={1}>{title}</Text>
@@ -83,6 +85,7 @@ export function ScreenHeader({ title, back = false, action, tabs = false, left =
   </View>;
   const line = tabs ? null : back ? fig.component.headerLine.back : fig.component.headerLine.logo;
   return <View style={{ backgroundColor: C.white, paddingTop: insets.top }}>
+    {title && <WebTitle title={title} />}
     <View style={[ui.header, line ? { borderBottomWidth: 1, borderBottomColor: line } : null]}>
       {back && <Tappable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={goBack} style={[ui.iconButton, { marginLeft: -12, marginRight: 4 }]}><FigmaIcon name="back" size={24} color={C.secondary} /></Tappable>}
       {title ? <Text style={[ui.headerTitle, back && { position: "absolute", left: 60, right: 60, textAlign: "center" }]}>{title}</Text> : <Image source={figmaAssets.logo} style={{ width: 68, height: 20 }} accessibilityLabel="마지미" />}

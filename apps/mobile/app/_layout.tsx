@@ -20,6 +20,7 @@ import { useConsentStore } from "../store/consent";
 import { consentGate, readTermsConsent } from "@/lib/termsConsent";
 import BrandBackdrop from "@/components/BrandBackdrop";
 import PushRouting from "@/components/PushRouting";
+import WebTitle from "@/components/WebTitle";
 import { SessionErrorBanner, useSessionProblem } from "@/components/SessionProblem";
 import { trackWebPath } from "@/lib/navigation";
 import { purgeLegacyGuestData } from "@/lib/guest";
@@ -273,11 +274,17 @@ export default function RootLayout() {
     if (ready && needsConsent && !BEFORE_CONSENT.has(pathname)) router.replace("/consent");
   }, [ready, needsConsent, pathname, router]);
 
+  // A link to a benefit opens that benefit, also on the first launch: whoever follows it browses as a guest.
+  useEffect(() => {
+    if (isLoaded && !started && /^\/programs\/[^/]+$/.test(pathname)) void useConsentStore.getState().markStarted();
+  }, [isLoaded, started, pathname]);
+
   // Avoid a false "not agreed" flash while the AsyncStorage read resolves —
   // render nothing but the background until we actually know the state.
   if (!isLoaded || (!fontsLoaded && !fontError)) {
     return (
       <GlobalErrorBoundary>
+        <WebTitle />
         <View style={consentLoadingStyles.root}>
           <StatusBar style="light" />
           <BrandBackdrop splash />
@@ -289,6 +296,7 @@ export default function RootLayout() {
   return (
     <GlobalErrorBoundary>
       <QueryClientProvider client={queryClient}>
+        <WebTitle />
         <StatusBar style={pathname === "/login" || pathname === "/consent" ? "light" : "dark"} backgroundColor={pathname === "/login" || pathname === "/consent" ? colors.loginBackground : colors.background} />
         <SessionRestore />
         {gate === "pass" && <PushRouting />}
@@ -322,6 +330,11 @@ export default function RootLayout() {
             {/* 연타나 반복 진입으로 같은 화면이 여러 장 쌓이지 않게 한다 */}
             <Stack.Screen name="login" options={{ headerShown: false }} dangerouslySingular />
             <Stack.Screen name="help" options={{ headerShown: false }} />
+            <Stack.Screen
+              name="programs/[id]"
+              options={{ headerShown: false }}
+              dangerouslySingular={(_, params) => typeof params.id === "string" ? params.id : undefined}
+            />
           </Stack.Protected>
 
           <Stack.Protected guard={!needsConsent && started}>
@@ -360,11 +373,6 @@ export default function RootLayout() {
             <Stack.Screen name="similar-benefits" options={{ headerShown: false }} />
             <Stack.Screen name="recommendations" options={{ headerShown: false }} />
             <Stack.Screen name="briefing" options={{ headerShown: false }} />
-            <Stack.Screen
-              name="programs/[id]"
-              options={{ headerShown: false }}
-              dangerouslySingular={(_, params) => typeof params.id === "string" ? params.id : undefined}
-            />
             <Stack.Screen
               name="compare"
               options={{ title: "혜택 비교", headerShown: false }}

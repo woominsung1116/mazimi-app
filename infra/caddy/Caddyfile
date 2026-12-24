@@ -63,7 +63,15 @@ www.{$DOMAIN:localhost} {
     }
     handle {
         root * /srv/mobile
-        try_files {path} {path}.html {path}/index.html /index.html
+        # A path with an id has no file of its own; the entry page opens it.
+        @id path_regexp ^/(programs|application)/[^/]+/?$
+        rewrite @id /index.html
+        uri strip_suffix /
+        try_files {path} {path}.html {path}/index.html /+not-found.html
+        @unknown path /+not-found.html
+        file_server @unknown {
+            status 404
+        }
         file_server
     }
     encode gzip

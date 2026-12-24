@@ -15,6 +15,7 @@ import { useVaultDocuments } from '@/lib/vault';
 import { useConfirmDialog } from '@/components/ConfirmDialog';
 import UndoToast, { useUndoToast } from '@/components/UndoToast';
 import { useLoginPrompt } from '@/components/LoginPromptDialog';
+import WebTitle from '@/components/WebTitle';
 import { ALREADY_SAVED_TOAST, SAVED_UNKNOWN_TOAST, saveDecision, useMemberAction } from '@/components/MemberAction';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -118,6 +119,7 @@ export default function ProgramDetail() {
   function application() { router.push(`/apply-assistant?programId=${id}`); }
   // The hero is a light category tile now (2026-10-31), not the photo of 34065:10919: the icons keep their on-white colours.
   const topBar = (title?: string) => <View style={[styles.topBar, { paddingTop: insets.top + 8 }, pastHero && styles.topBarSolid]}>
+    {title && <WebTitle title={title} />}
     <Tappable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => goBack(router)} style={styles.topButton}><FigmaIcon name="back" size={20} color={fig.color.primaryBright} /></Tappable>
     <Text numberOfLines={1} accessibilityElementsHidden={!pastHero} importantForAccessibility={pastHero ? 'auto' : 'no-hide-descendants'} style={[styles.topTitle, !pastHero && { opacity: 0 }]}>{title ?? ''}</Text>
     {p ? <Tappable accessibilityRole="button" accessibilityLabel={isSaved ? '관심 혜택 해제' : '관심 혜택 저장'} accessibilityState={{ selected: !!isSaved }} disabled={bookmark.isPending} loading={member.waiting === 'save'} onPress={() => member.run('save', () => login.prompt(GUEST_SAVE_REASON), !isSaved)} style={styles.topButton}><FigmaIcon name="bookmarkMono" size={20} color={shownSaved ? fig.color.primary : fig.color.grayC8} /></Tappable> : <View style={{ width: 44 }} />}
