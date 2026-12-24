@@ -672,6 +672,36 @@ async fn one_half_of_a_moved_window_can_be_lifted() {
     }
 }
 
+/// The daily step moved the row to a later round than the notice's record
+/// names: its end no longer fits, and the answer says why.
+#[tokio::test]
+async fn a_lifted_half_that_does_not_fit_is_refused_with_its_reason() {
+    let console = Console::new().await;
+    let record = Collected::new(&console, "다음 회차로 넘어간 지원").await;
+    let id = record.id;
+    let seen = console.detail(id).await;
+    let edit = json!({"application_end_at": "2099-07-31T14:59:59Z"});
+    assert_eq!(console.save(id, &seen, edit).await.0, 200);
+    sqlx::query("UPDATE programs SET application_start_at = '2099-07-01' WHERE id = $1")
+        .bind(id)
+        .execute(&console.pool)
+        .await
+        .unwrap();
+    let source = seen["application_end_at"].clone();
+    let (status, body) = console
+        .settle(id, "application_end_at", "use_source", source)
+        .await;
+    assert_eq!(status, 400, "{body}");
+    assert!(
+        body.to_string()
+            .contains("원본 값이 지금 신청 기간과 맞지 않아요."),
+        "{body}"
+    );
+    let after = console.detail(id).await;
+    assert_eq!(after["application_end_at"], "2099-07-31T14:59:59Z");
+    record.delete(&console).await;
+}
+
 /// A later step replaced the notice's own address with a wrong one. Putting
 /// it back is a decision, although the source's record says the same.
 #[tokio::test]
@@ -849,6 +879,15 @@ async fn a_review_stays_until_its_cause_is_gone() {
     assert_eq!(recheck("corrected_field_changed").await, 409);
     assert_eq!(recheck("corrected_row_merged").await, 409);
     retire(None).await.unwrap();
+    let merged: String = sqlx::query_scalar(
+        "SELECT status FROM program_data_quality_issues
+          WHERE program_id = $1 AND issue_code = 'corrected_row_merged'",
+    )
+    .bind(id)
+    .fetch_one(&console.pool)
+    .await
+    .unwrap();
+    assert_eq!(merged, "resolved", "the copy is back");
     assert_eq!(recheck("corrected_row_merged").await, 200);
     let (status, _) = console.settle(id, "max_age", "keep", json!(45)).await;
     assert_eq!(status, 200);
