@@ -596,8 +596,8 @@ async fn a_corrected_half_gives_way_to_a_source_pair_it_does_not_fit() {
         correction(&named, "max_age").unwrap()["corrected_by"],
         login
     );
-    let edit = named["changes"].as_array().unwrap().iter();
-    let edit = edit.filter(|c| c["action"] == "edit").next_back().unwrap();
+    let mut edits = named["changes"].as_array().unwrap().iter();
+    let edit = edits.find(|c| c["action"] == "edit").unwrap();
     assert_eq!(edit["changed_by"], login);
 
     // It cannot return as it is; the source's value ends it.
