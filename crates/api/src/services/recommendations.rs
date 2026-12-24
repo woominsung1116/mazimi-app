@@ -305,7 +305,9 @@ pub(super) async fn places(
         now,
         true,
     );
-    let places = std::sync::Arc::new(Placed::of(snapshot, list.places.iter().copied()));
+    let mut placed = Placed::of(snapshot, list.places.iter().copied());
+    placed.answers = answers(&input);
+    let places = std::sync::Arc::new(placed);
     PLACES.put(key, request, snapshot.valid_until(now), places.clone());
     Ok(places)
 }
@@ -319,6 +321,37 @@ pub(crate) struct Placed {
     /// this viewer: by what the row itself states, which the SQL predicate
     /// over the verdicts ([`youth_fit::demoted_sql`]) does not read.
     pub kept: Vec<Uuid>,
+    /// The rows at [`Place::ForMost`], the most worth to anyone first.
+    pub for_most: Vec<Uuid>,
+    /// How many questions about themselves the viewer answered.
+    pub answers: usize,
+}
+
+/// How many of the questions beyond age and residence the profile answers.
+fn answers(input: &ProfileInput) -> usize {
+    [
+        input.school_name.is_some(),
+        input.enrollment_status.is_some(),
+        input.employment_status.is_some(),
+        input.housing_type.is_some(),
+        input.household_size.is_some(),
+        input.homeless_household.is_some(),
+        input.marital_status.is_some(),
+        input.children_count.is_some(),
+        input
+            .income_median_band
+            .as_deref()
+            .is_some_and(|band| band != rule_engine::INCOME_MEDIAN_UNKNOWN),
+        input.gender.is_some(),
+        input.military_status.is_some(),
+        input.has_disability.is_some(),
+        input.is_multicultural_family.is_some(),
+        input.is_low_income_household.is_some(),
+        input.veteran_family.is_some(),
+    ]
+    .into_iter()
+    .filter(|answered| *answered)
+    .count()
 }
 
 impl Placed {
@@ -330,7 +363,10 @@ impl Placed {
         let mut placed = Self {
             groups: HashMap::new(),
             kept: Vec::new(),
+            for_most: Vec::new(),
+            answers: 0,
         };
+        let mut for_most: Vec<(f64, Uuid)> = Vec::new();
         for (cached, place) in snapshot.rows.iter().zip(places) {
             let id = cached.row.program.id;
             if place != Place::General {
@@ -339,7 +375,17 @@ impl Placed {
             if !place.hidden() && cached.row.has_demoting_verdict() {
                 placed.kept.push(id);
             }
+            if place == Place::ForMost {
+                // Not by field: which fields count more is set for the young.
+                let value = RowValue {
+                    field: None,
+                    ..RowValue::of(&cached.row)
+                };
+                for_most.push((ranking_score(0.0, &value), id));
+            }
         }
+        for_most.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        placed.for_most = for_most.into_iter().map(|(_, id)| id).collect();
         placed
     }
 
@@ -358,7 +404,9 @@ impl Placed {
 
 impl super::recommendation_cache::Weight for Placed {
     fn weight(&self) -> usize {
-        let ids = self.groups.values().map(Vec::len).sum::<usize>() + self.kept.len();
+        let ids = self.groups.values().map(Vec::len).sum::<usize>()
+            + self.kept.len()
+            + self.for_most.len();
         ids * std::mem::size_of::<Uuid>()
     }
 }
@@ -620,10 +668,12 @@ fn evaluate_snapshot(
             && input.children_count.is_some_and(|children| children > 0)
             && applicant != Some(ReviewEffect::Demote)
             && for_children_only(cached, &decision);
-        places.push(if for_their_child {
-            Place::General
-        } else {
-            place
+        places.push(match place {
+            _ if for_their_child => Place::General,
+            Place::ForMost if !(open && row.is_for_most(input, &audience_profile)) => {
+                Place::MeetsBroadly
+            }
+            place => place,
         });
         if !open {
             decision = Err(ExclusionReason::NotOpen);
@@ -1494,7 +1544,20 @@ pub(crate) struct CatalogueRow {
     /// never served.
     pub provision_kind: Option<String>,
     pub provision_monthly: Option<i32>,
+    /// The source's own flags name everybody ([`NAMES_EVERYBODY_SQL`]).
+    pub names_everybody: bool,
+    /// They name high school pupils, and university students.
+    pub names_pupils: bool,
+    pub names_students: bool,
 }
+
+/// Whether the source marks a row for people at work, for people looking for
+/// it, and for people and households without any listed circumstance
+/// ("해당사항없음"). A row with "해당사항없음" alone says nothing about who
+/// applies: "건설노동자 단체보험" has it.
+const NAMES_EVERYBODY_SQL: &str = "COALESCE(source_type = 'gov_benefits' \
+    AND raw_payload->'supportConditions' @> \
+        '{\"JA0322\":\"Y\",\"JA0410\":\"Y\",\"JA0326\":\"Y\",\"JA0327\":\"Y\"}', false)";
 
 /// The columns of a [`CatalogueRow`], read from `current_programs`: the
 /// decision columns, the youth_center age and window fields the evidence
@@ -1505,7 +1568,10 @@ pub(crate) fn catalogue_columns() -> &'static str {
     static COLUMNS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COLUMNS.get_or_init(|| {
         format!(
-            "{decision}, {raw} AS raw_payload, university_id, {AUDIENCE_COLUMNS},              {YOUTH_FIT_COLUMNS}, {categories}, {reach} AS reach, {PROVISION_COLUMNS}",
+            "{decision}, {raw} AS raw_payload, university_id, {AUDIENCE_COLUMNS},              {YOUTH_FIT_COLUMNS}, {categories}, {reach} AS reach, {PROVISION_COLUMNS}, \
+             {NAMES_EVERYBODY_SQL} AS names_everybody, \
+             COALESCE(raw_payload->'supportConditions'->>'JA0319' = 'Y', false) AS names_pupils, \
+             COALESCE(raw_payload->'supportConditions'->>'JA0320' = 'Y', false) AS names_students",
             reach = mazimi_core::usefulness::reach_sql("current_programs.id"),
             decision = decision_columns(),
             raw = super::evidence::LIST_RAW_PAYLOAD_SQL,
@@ -1591,6 +1657,38 @@ impl GateColumns {
 impl CatalogueRow {
     pub(crate) fn facts(&self, applicant: Option<ReviewEffect>) -> RowFacts<'_> {
         self.gate.facts(&self.program, applicant)
+    }
+
+    /// Whether the row is a nationwide programme for nearly everybody: its
+    /// source marks people in and out of work, and people of no listed
+    /// circumstance, as its applicants, for a pupil or a student them too; it
+    /// leaves out at most the highest incomes and the user's is not known to
+    /// be one; and nine in ten rows of that source are read less.
+    fn is_for_most(&self, input: &ProfileInput, profile: &AudienceProfile) -> bool {
+        use mazimi_core::income::{condition, IncomeCondition};
+        let income = match condition(&self.program) {
+            None => true,
+            Some(IncomeCondition::MedianBands(bands)) => {
+                // All of "0-50" to "101-200", and no answer above them.
+                let [.., (highest, _, _)] = rule_engine::INCOME_MEDIAN_BANDS;
+                bands.len() >= 4 && input.income_median_band.as_deref() != Some(highest)
+            }
+            Some(_) => false,
+        };
+        let named = if profile.age.is_some_and(|age| age < ADULT_AGE) {
+            self.names_pupils
+        } else {
+            self.names_students
+                || !matches!(
+                    input.enrollment_status.as_deref(),
+                    Some("enrolled" | "on_leave" | "research_student")
+                )
+        };
+        income
+            && named
+            && self.names_everybody
+            && self.program.regions.as_ref().is_none_or(Vec::is_empty)
+            && self.reach.is_some_and(|percentile| percentile >= 90)
     }
 
     /// Whether the stored verdict is against the row.
@@ -2170,6 +2268,14 @@ fn place_among(stated: &[(ConditionKey, RuleVerdict)], prog: &Program) -> Place 
         prog.max_age.unwrap_or(OLDEST).min(OLDEST) - prog.min_age.unwrap_or(0) <= AGE_GROUP_YEARS;
     let others = met(|field| !matches!(field, "age" | "region"));
     match others + usize::from(age && age_group) {
+        // An income code is read by the caller, which knows its bounds.
+        0 if age
+            && stated
+                .iter()
+                .all(|(key, verdict)| *verdict == RuleVerdict::Pass || field(key) == "income") =>
+        {
+            Place::ForMost
+        }
         0 if age => Place::MeetsBroadly,
         0 => Place::General,
         1 => Place::Meets,

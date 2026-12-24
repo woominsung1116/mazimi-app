@@ -572,6 +572,10 @@ pub enum Place {
     MeetsSeveral,
     /// The answers meet one condition besides residence.
     Meets,
+    /// A nationwide programme, open now, that is for nearly everybody by its
+    /// own source and whose every stated condition the answers meet. Mixed
+    /// with the rows that fit closely, not after them.
+    ForMost,
     /// The one condition met is an age band most adults are in ("만 18~65세").
     MeetsBroadly,
     #[default]

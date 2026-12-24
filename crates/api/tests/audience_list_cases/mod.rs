@@ -556,3 +556,127 @@ async fn rows_for_the_old_and_for_children_follow_the_persons_age() {
         .await
         .unwrap();
 }
+
+/// A nationwide programme whose own source names everybody (K-패스,
+/// 내일배움카드) stands among the first rows of a member who meets it, though
+/// it never closes; one whose source says no more than "해당사항없음"
+/// (건설노동자 단체보험), or leaves the member's own circumstance out, keeps
+/// its place after the dated rows. The other rows keep their order.
+#[tokio::test]
+async fn a_programme_for_nearly_everybody_is_mixed_in_near_the_top() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("most{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let everybody = json!({"JA0322": "Y", "JA0410": "Y", "JA0326": "Y", "JA0327": "Y",
+                           "JA0319": "Y", "JA0320": "Y"});
+    let no_students = json!({"JA0322": "Y", "JA0410": "Y", "JA0326": "Y", "JA0327": "Y"});
+    let nothing_said = json!({"JA0322": "Y", "JA0410": "Y"});
+    let mut rows = Vec::new();
+    for (title, flags, max_age, closes_in) in [
+        ("교통비 환급", Some(&everybody), None, None),
+        ("직업훈련 카드", Some(&no_students), Some(75), None),
+        ("단체보험 가입 지원", Some(&nothing_said), Some(64), None),
+        ("청년 월세 지원", None, Some(39), Some(3)),
+        ("청년 면접 수당", None, Some(39), Some(4)),
+        ("청년 이사비 지원", None, Some(39), Some(5)),
+        ("청년 응시료 지원", None, Some(39), Some(6)),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,summary,program_status,is_active, \
+                 regions,min_age,max_age,deadline_at,raw_payload) \
+             VALUES('policy','gov_benefits',$1,$2,$2,'active',true,'{}',19,$3,now() + $4 * interval '1 day', \
+                 jsonb_build_object('사용자구분','개인','supportConditions',$5::jsonb)) RETURNING id",
+        )
+        .bind(format!("{tag}-{title}"))
+        .bind(format!("{title} {tag}"))
+        .bind(max_age)
+        .bind(closes_in)
+        .bind(flags)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO program_reach(program_id,percentile) VALUES($1,$2) ON CONFLICT (program_id) DO UPDATE SET percentile = $2")
+            .bind(id)
+            .bind(if title == "직업훈련 카드" { 90_i16 } else { 100 })
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO program_brands(program_id,brand_id,relationship_type,is_primary) VALUES($1,$2,'redeemable_at',true)")
+            .bind(id)
+            .bind(brand)
+            .execute(&pool)
+            .await
+            .unwrap();
+        rows.push(id);
+    }
+    let [fares, training, insurance, rent, interview, moving, test_fee] = rows[..] else {
+        unreachable!()
+    };
+    let (user, token, _) = create_test_user(&base).await;
+    for (enrollment, sort, want) in [
+        (
+            "graduated",
+            "deadline",
+            vec![
+                rent, fares, interview, training, moving, test_fee, insurance,
+            ],
+        ),
+        (
+            "enrolled",
+            "deadline",
+            vec![rent, fares, interview, moving, test_fee],
+        ),
+        // "마감 임박" stays a list of dates.
+        (
+            "graduated",
+            "deadline&closing_within=7",
+            vec![rent, interview, moving, test_fee],
+        ),
+    ] {
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, enrollment_status = $3 WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - 27)
+        .bind(enrollment)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let body: Value = Client::new()
+            .get(format!(
+                "{base}/api/v1/programs?brand_id={brand}&sort={sort}"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let listed: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(listed[..want.len()], want, "{enrollment}, {sort}: {body}");
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}

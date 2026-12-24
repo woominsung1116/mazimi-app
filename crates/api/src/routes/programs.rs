@@ -14,7 +14,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::services::catalogue_search::{self, Search};
-use crate::services::standing::{Asked, Standing};
+use crate::services::standing::{Asked, Mix, Standing};
 
 // ── Query parameters ────────────────────────────────────────────────────────
 
@@ -562,8 +562,21 @@ pub(crate) struct ListFilter {
     order: ListOrder,
     /// What only the order reads, bound after `binds`.
     order_binds: Vec<Bind>,
+    /// The rows for nearly everybody mixed into a list to browse.
+    mix: Option<MixSql>,
     /// SQL list: the copy of a programme with the lowest value is listed.
     copy_rank: String,
+}
+
+/// [`Mix`] over the parameters of a list.
+struct MixSql {
+    /// The parameter with the rows, in their own order.
+    rows: usize,
+    first: i64,
+    every: i64,
+    /// SQL: the row is one left to check or one the viewer fails, which stay
+    /// after all others.
+    behind: String,
 }
 
 /// How a list orders its rows; every field is SQL.
@@ -1085,6 +1098,7 @@ pub(crate) fn list_filter(
         format!("programs.id = ANY(${p})")
     };
     let fails = of(Place::Fails);
+    let mut behind = String::new();
     let order = match search.zip(order) {
         Some((search, named)) => {
             let outside = of(Place::Outside);
@@ -1105,9 +1119,11 @@ pub(crate) fn list_filter(
         }
         None => {
             let late = format!(
-                "(CASE WHEN {fails} THEN 2 WHEN {} OR {open_tier} THEN 1 ELSE 0 END) ASC",
+                "(CASE WHEN {fails} THEN 2 WHEN {} OR {open_tier} THEN 1 ELSE 0 END)",
                 of(Place::Open)
             );
+            behind = format!("{late} > 0");
+            let late = format!("{late} ASC");
             let late = match (unresolved_last, standing.viewer) {
                 (false, _) => late,
                 // A region left open is one more thing to check.
@@ -1115,12 +1131,17 @@ pub(crate) fn list_filter(
                 (true, None) => format!("{UNRESOLVED_REGION_SQL} ASC, {late}"),
             };
             let place = match standing.viewer {
-                Some(_) => format!(
-                    "(CASE WHEN {} THEN 0 WHEN {} THEN 1 WHEN {} THEN 2 ELSE 3 END) ASC, ",
-                    of(Place::MeetsSeveral),
-                    of(Place::Meets),
-                    of(Place::MeetsBroadly)
-                ),
+                Some(_) => {
+                    let (several, one) = (of(Place::MeetsSeveral), of(Place::Meets));
+                    let broadly =
+                        among(Bind::Uuids(standing.rows(|row| {
+                            matches!(row, Place::ForMost | Place::MeetsBroadly)
+                        })));
+                    format!(
+                        "(CASE WHEN {several} THEN 0 WHEN {one} THEN 1 \
+                          WHEN programs.id = ANY(${broadly}) THEN 2 ELSE 3 END) ASC, "
+                    )
+                }
                 // Nobody asked a guest anything.
                 None => String::new(),
             };
@@ -1135,6 +1156,19 @@ pub(crate) fn list_filter(
         "{OPEN_STATE_SQL}, ({fails}), COALESCE(normalized_payload->>'scope_note' = '{}', false)",
         mazimi_core::structural::NOTE_NATIONAL_AREA_CONDITION
     );
+    // "마감 임박" lists what closes soon, by its date alone.
+    let mix = standing
+        .mix()
+        .filter(|_| !behind.is_empty() && params.closing_within.is_none())
+        .map(|Mix { rows, first, every }| {
+            order_binds.push(Bind::Uuids(rows));
+            MixSql {
+                rows: binds.len() + order_binds.len(),
+                first,
+                every,
+                behind,
+            }
+        });
     let copy_rank = if region.is_some() {
         copy_rank
     } else {
@@ -1148,6 +1182,7 @@ pub(crate) fn list_filter(
         binds,
         order,
         order_binds,
+        mix,
         copy_rank,
     })
 }
@@ -1272,17 +1307,49 @@ async fn list_page(
     // Rank IDs in the same snapshot and fetch wide text/JSON columns only
     // for this page. Every sort ends in the unique ID so pagination and the
     // final output share exactly the same order, including ties.
+    // The rows for nearly everybody, numbered among themselves, take their
+    // places between the others; none of those is moved past another.
+    let (ranked, place, mixed, mix_join) = match &filter.mix {
+        None => (
+            "matched",
+            format!("row_number() OVER (ORDER BY {order}) AS page_order"),
+            String::new(),
+            String::new(),
+        ),
+        Some(MixSql {
+            rows,
+            first,
+            every,
+            behind,
+        }) => (
+            "ranked",
+            format!(
+                "row_number() OVER (PARTITION BY mix.n IS NULL ORDER BY mix.n, {order}) AS n, \
+                 mix.n IS NOT NULL AS for_most, ({behind}) AS behind"
+            ),
+            format!(
+                ", matched AS MATERIALIZED ( \
+                    SELECT page_id, programme, copy_rank, row_number() OVER (ORDER BY behind, \
+                           CASE WHEN for_most THEN {first} + (n - 1) * {every} + 0.5 ELSE n END) \
+                           AS page_order FROM ranked)"
+            ),
+            format!(
+                "LEFT JOIN unnest(${rows}::uuid[]) WITH ORDINALITY mix(program_id, n) \
+                 ON mix.program_id = programs.id"
+            ),
+        ),
+    };
     let items_sql = format!(
-        "WITH matched AS MATERIALIZED ( \
+        "WITH {ranked} AS MATERIALIZED ( \
             SELECT programs.id AS page_id, copy.programme, \
                    copies.copy_rank, \
-                   row_number() OVER (ORDER BY {order}) AS page_order \
+                   {place} \
               FROM catalogue_programs programs {COPIES_JOIN} \
               LEFT JOIN LATERAL ( \
                    SELECT ROW({OPEN_STATE_SQL} = {CLOSED}, NOT {own}, {copy_rank}) AS copy_rank \
                     WHERE copy.programme IS NOT NULL OFFSET 0) copies ON true \
-              {texts} {where_clause} \
-         ), page AS MATERIALIZED ( \
+              {texts} {mix_join} {where_clause} \
+         ){mixed}, page AS MATERIALIZED ( \
             SELECT page_id, page_order, count(*) OVER () AS total_rows FROM matched \
              WHERE programme IS NULL OR NOT EXISTS ( \
                    SELECT 1 FROM matched other WHERE other.programme = matched.programme \
