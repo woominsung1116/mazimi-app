@@ -6,7 +6,7 @@
 | --- | --- |
 | iOS 1.0.1 (14) | [TestFlight 내부 테스트](https://appstoreconnect.apple.com/apps/6819505468/testflight/ios) 진행 중 · [빌드](https://expo.dev/accounts/mazimi/projects/majimi/builds/419761f8-39bf-440c-a3d9-abf17fd3c70a) |
 | Android 1.0.1 (15) | [팀 설치용 APK](https://expo.dev/accounts/mazimi/projects/majimi/builds/4121420a-e794-4c10-91fd-d8231c5e5f98) 서명, 가상 기기 설치와 홈 로딩 확인 |
-| OTA 업데이트 | 2026-12-20에 커밋 `92f9205f`를 production 채널에 게시(그룹 `bbb409da`). 관심 혜택, 알림, 신청 이력과 신청 상세의 불러오는 중 화면, 설문 참여 기록과 즐겨찾기한 브랜드를 넣은 개인정보처리방침, 운영자 정보를 바꾼 약관이 들어 있고, 앱 버전 1.0.1 빌드가 모두 받음. 실제 기기 확인 전 |
+| OTA 업데이트 | 2026-12-25 05시 44분에 커밋 `e767611`을 production 채널에 게시(그룹 `2468ae90`). iOS에서 화면이 멈추던 문제와 온보딩을 마칠 때 열린 화면을 닫는 방식을 고쳤고, 앱 버전 1.0.1 빌드가 모두 받음. 되돌릴 때는 2026-12-20에 게시한 그룹 `bbb409da`(커밋 `92f9205f`)를 다시 게시. 실제 기기 확인 전 |
 | App Store | 2026년 12월 21일 00시 18분(한국 시각) iOS 1.0.1 빌드 14를 재제출해 [App Store Connect](https://appstoreconnect.apple.com/apps/6819505468/appstore)에서 심사 대기 중(`WAITING_FOR_REVIEW`)임을 확인했습니다. 승인되면 대한민국에서만 무료로 자동 출시됩니다. iPhone 6.1형·6.5형·6.9형에 팀 이미지 7장씩 등록했습니다. |
 | Google Play | 휴대전화 스크린샷 6장, 아이콘과 그래픽 준비. 기존 iOS 우선 출시 순서 유지 |
 | 웹 | [고객 지원](https://mazimi.168.138.36.235.sslip.io/support.html), [개인정보 처리방침](https://mazimi.168.138.36.235.sslip.io/privacy.html), [계정 삭제 안내](https://mazimi.168.138.36.235.sslip.io/delete-account.html) 공개 접근 확인 |
