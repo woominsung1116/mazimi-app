@@ -648,7 +648,6 @@ pub fn assess_with_overrides(
     // Everything that decides the check, each with the groups it means: the
     // text's groups, what must be held, and the classifier's own group.
     let mut reserved: Vec<(String, Vec<Group>)> = Vec::new();
-    let mut guess = None;
     let outside_service = audience.outside_service(&audience_profile);
     if outside_service {
         reserved.push((wording::service(&audience.service), Vec::new()));
@@ -666,14 +665,15 @@ pub fn assess_with_overrides(
             reserved.push((format!("{held} 조건"), Vec::new()));
         }
         if let Some((tier, group)) = tier.and_then(|t| Some((t, audience::tier_group(t)?))) {
-            // Beside groups the text names, only where they alone would not
-            // give this answer.
+            // Beside groups the text names, only for another group and where
+            // they alone would not give this answer.
             let of_text = audience::membership(&audience, None, &audience_profile);
             let first = |m: &audience::Membership| m.checks().first().map(|c| c.status);
-            let lists = !audience.groups.is_empty() || !audience.open_groups.is_empty();
-            let explained = lists && first(&of_text) == first(&membership);
-            guess = tier.verdict.label().filter(|_| !explained);
-            reserved.extend(guess.map(|label| (label.to_owned(), vec![group])));
+            let mut lists = audience.groups.iter().chain(&audience.open_groups);
+            let explained = lists.clone().next().is_some() && first(&of_text) == first(&membership)
+                || lists.any(|g| *g == group);
+            let label = tier.verdict.label().filter(|_| !explained);
+            reserved.extend(label.map(|label| (label.to_owned(), vec![group])));
         }
     }
     for check in membership.checks() {
@@ -834,38 +834,25 @@ pub fn assess_with_overrides(
                 },
             );
         }
-        // A list of groups and a rule part that admit one within the other
-        // are one condition: the narrower one, with the answers to it.
+        // A list and a rule part that name the same groups are one condition,
+        // in the rule's more exact words. Where one names a group the other
+        // lacks both stay: either may be incomplete.
         let parts = required_parts(&node);
         for (text, groups) in reserved.iter().filter(|(_, groups)| !groups.is_empty()) {
-            let answers = |kept: &dyn Fn(Group) -> bool| -> Vec<String> {
-                let kept = groups.iter().filter(|g| kept(**g));
-                kept.filter_map(|g| wording::group_answer(*g, profile?))
-                    .collect()
-            };
             for part in &parts {
                 let codes = wording::target_codes(part);
-                let has = |kind: &str| codes.iter().any(|code| code == kind);
-                let known = |code: &String| {
-                    let kind = |g: &Group| wording::kinds(*g).contains(&code.as_str());
-                    groups.iter().any(kind)
-                };
-                let covers = |g: &Group| {
-                    let kinds = wording::kinds(*g);
-                    !kinds.is_empty() && kinds.iter().all(|kind| has(kind))
-                };
-                let only_groups = codes.len() >= wording::leaves(part).len();
-                let rule = wording::condition(part);
-                let (wide, narrow, kept) = if only_groups && codes.iter().all(known) {
-                    let named = |g: Group| wording::kinds(g).iter().any(|kind| has(kind));
-                    (text, &rule, answers(&named))
-                } else if only_groups && groups.iter().all(covers) && guess != Some(text) {
-                    (&rule, text, answers(&|_| true))
-                } else {
-                    continue;
-                };
-                for row in checks.iter_mut().filter(|c| c.kind == Kind::Audience) {
-                    row.words.say_once(wide, narrow, &kept);
+                let names = |g: &Group, code: &String| wording::kinds(*g).contains(&code.as_str());
+                if codes.len() >= wording::leaves(part).len()
+                    && codes
+                        .iter()
+                        .all(|code| groups.iter().any(|g| names(g, code)))
+                    && groups
+                        .iter()
+                        .all(|g| codes.iter().any(|code| names(g, code)))
+                {
+                    for row in checks.iter_mut().filter(|c| c.kind == Kind::Audience) {
+                        row.words.say_once(text, &wording::condition(part));
+                    }
                 }
             }
         }
@@ -874,21 +861,6 @@ pub fn assess_with_overrides(
         }
     } else {
         add(&mut checks, stated_row(Kind::HardRule, program));
-    }
-    // The classifier's guess at a group that a list still shown names.
-    if let Some((label, group)) = reserved.last().filter(|(text, _)| guess == Some(text)) {
-        let answers = group
-            .iter()
-            .filter_map(|g| wording::group_answer(*g, profile?));
-        let kept: Vec<String> = answers.collect();
-        for (list, _) in reserved
-            .iter()
-            .filter(|(_, groups)| groups.contains(&group[0]))
-        {
-            for row in checks.iter_mut().filter(|c| c.kind == Kind::Audience) {
-                row.words.say_once(label, list, &kept);
-            }
-        }
     }
     // A coded income condition is named and never decided, as on the
     // recommendation card ([`mazimi_core::income`]).
@@ -2661,10 +2633,10 @@ mod tests {
         assert!(shown.contains("내 정보: 군 복무 해당 없음"), "{shown}");
     }
 
-    /// One group is one line: of the text's list, the rule's list and the
-    /// classifier's guess, the narrowest says it, with the answers to it.
+    /// Two lists of the same groups are one line; a group only one of them
+    /// names is never left out (production rows f5975767, fb2ca2c1, 37fd4683).
     #[test]
-    fn the_target_row_names_a_group_once() {
+    fn the_target_row_merges_only_the_same_groups() {
         use mazimi_core::youth_fit::Tier;
         let mut profile = saved(&input(2000, "busan", None, None));
         profile.has_disability = Some(false);
@@ -2678,29 +2650,40 @@ mod tests {
                 assess_with_overrides(&p, None, Some(&profile), None, hard.as_ref(), &[], tier);
             row(&card, "지원 대상").1
         };
-        let both = "노인 및 장애인 이동 지원";
-        // The text admits more groups than the rule, or fewer.
-        let detail = shown(both, None, &["disabled"]);
-        assert!(detail.starts_with("장애인\n"), "{detail}");
-        assert!(!detail.contains("어르신"), "{detail}");
-        assert!(!detail.contains("2000년생"), "{detail}");
-        let detail = shown("장애인 의료비 지원", None, &["disabled", "veteran"]);
-        assert!(detail.starts_with("장애인\n"), "{detail}");
-        assert!(!detail.contains("다음 중 하나"), "{detail}");
+        let same = shown("장애인 의료비 지원", None, &["disabled"]);
+        assert!(same.starts_with("장애인\n내 정보: 장애 없음\n"), "{same}");
+        for (title, codes, lines) in [
+            (
+                "노인 및 장애인 이동 지원",
+                ["disabled"].as_slice(),
+                "어르신, 장애인\n장애인\n",
+            ),
+            (
+                "장애인가정 출산지원금",
+                &["childbirth_adoption"],
+                "장애인, 임신·출산 가정\n출산·입양 가정\n",
+            ),
+            (
+                "장애인 요금 감면",
+                &["disabled", "veteran"],
+                "장애인\n장애인, 보훈 대상자·가족\n",
+            ),
+            (
+                "장애인 의료비 지원",
+                &["patient"],
+                "장애인\n질병이 있는 분\n",
+            ),
+        ] {
+            let detail = shown(title, None, codes);
+            assert!(detail.starts_with(lines), "{detail}");
+        }
         // The classifier names a group the text names.
         let tier = Tier::parse("disability_only", None);
-        let detail = shown(both, tier, &["patient"]);
-        assert!(!detail.contains("수 있음"), "{detail}");
-        assert!(detail.contains("어르신, 장애인"), "{detail}");
-        // ... unless the rule's narrower words leave that group out.
-        let detail = shown("다문화가정 및 장애인 지원", tier, &["multicultural"]);
+        let detail = shown("노인 및 장애인 이동 지원", tier, &["patient"]);
         assert!(
-            detail.starts_with("장애인 대상일 수 있음\n다문화가족\n"),
+            detail.starts_with("어르신, 장애인\n질병이 있는 분\n"),
             "{detail}"
         );
-        // Different groups stay two conditions.
-        let detail = shown("장애인 의료비 지원", None, &["patient"]);
-        assert!(detail.starts_with("장애인\n질병이 있는 분\n"), "{detail}");
     }
 
     /// The reference day is named only where a year could change the answer,

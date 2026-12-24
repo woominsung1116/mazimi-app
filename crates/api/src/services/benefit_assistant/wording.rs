@@ -141,17 +141,16 @@ impl Words {
         self.notice |= other.notice;
     }
 
-    /// Leave out the condition `wide` where `narrow` says all that both say.
-    /// Of its answers those in `kept` answer the narrow one too.
-    pub fn say_once(&mut self, wide: &str, narrow: &str, kept: &[String]) {
-        if wide == narrow || !self.condition.iter().any(|c| c.text == narrow) {
+    /// Leave out the condition `text` where `exact` says the same: the
+    /// answers to one answer the other.
+    pub fn say_once(&mut self, text: &str, exact: &str) {
+        if text == exact || !self.condition.iter().any(|c| c.text == exact) {
             return;
         }
-        if let Some(at) = self.condition.iter().position(|c| c.text == wide) {
-            let mut answers = self.condition.remove(at).mine;
-            answers.retain(|answer| kept.contains(answer));
-            if let Some(narrow) = self.condition.iter_mut().find(|c| c.text == narrow) {
-                union(&mut narrow.mine, answers);
+        if let Some(at) = self.condition.iter().position(|c| c.text == text) {
+            let answers = self.condition.remove(at).mine;
+            if let Some(exact) = self.condition.iter_mut().find(|c| c.text == exact) {
+                union(&mut exact.mine, answers);
             }
         }
     }
@@ -520,7 +519,7 @@ fn target_group(code: &str) -> &'static str {
         "worker" => "근로자",
         "job_seeker" => "구직자",
         "disabled" => "장애인",
-        "veteran" => "보훈 대상자",
+        "veteran" => "보훈 대상자·가족",
         "patient" => "질병이 있는 분",
         "multicultural" => "다문화가족",
         "north_korean_defector" => "북한이탈주민",
