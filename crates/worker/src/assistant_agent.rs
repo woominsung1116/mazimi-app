@@ -567,7 +567,7 @@ fn subject_particle(word: &str) -> &'static str {
         .chars()
         .last()
         .filter(|c| ('\u{AC00}'..='\u{D7A3}').contains(c))
-        .is_some_and(|c| (c as u32 - 0xAC00) % 28 != 0);
+        .is_some_and(|c| !(c as u32 - 0xAC00).is_multiple_of(28));
     if consonant {
         "이"
     } else {

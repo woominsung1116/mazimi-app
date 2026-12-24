@@ -42,7 +42,7 @@ pub mod tools;
 pub use runtime::{AgentConfig, AgentRuntime, ToolFlags};
 
 use chrono::{DateTime, Utc};
-use mazimi_core::agent::{Permission, ToolName};
+use mazimi_core::agent::{Permission, RunStatus, ToolName};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
