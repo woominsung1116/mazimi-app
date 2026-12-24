@@ -3,14 +3,25 @@
 //!
 //! A [`Snapshot`] holds every `current_programs` row with what the list reads
 //! about it (decision columns, the audience class, the youth_fit tier, the
-//! latest rule, condition and applicant reviews, code overrides). Its
-//! *generation* is a digest the database computes over exactly those inputs,
-//! row by row ([`ROW_HASH_SQL`]): a sync that rewrites identical values or
-//! only a view counter changes nothing, an ingestion, review or rule change
-//! changes the digest. A request reads the 32-byte digest (at most once per
-//! [`CacheConfig::check_interval`]); only a changed digest reads the changed
-//! rows' columns. A snapshot older than [`CacheConfig::max_age`] is rebuilt
-//! whole, which bounds anything the digest does not cover (evidence).
+//! latest rule, condition and applicant reviews, code overrides), each with a
+//! hash the database computes over exactly those inputs ([`ROW_HASH_SQL`]): a
+//! sync that rewrites identical values or only a view counter changes no
+//! hash, an ingestion, review or rule change does.
+//!
+//! Requests never read the catalogue. They are served from the last snapshot;
+//! one background task ([`spawn`]) compares the hashes and reads the rows that
+//! differ. It looks when a request finds the snapshot unchecked for
+//! [`CacheConfig::check_interval`], at the next opening or closing, after an
+//! admin correction ([`corrected`]) and at least every [`HEARTBEAT`]. Before
+//! the first snapshot a request is answered 503 at once.
+//!
+//! How old may a list be? What depends on the clock (opening, closing, ages)
+//! or on the member (profile, saved rows) is decided per request, and a row
+//! that is no longer current is taken out of the served page before it is
+//! sent (`recommendations::preview_page`). What is left is a new row or a
+//! changed condition of an open one: the check interval plus the time of one
+//! check while people use the lists, [`HEARTBEAT`] for the first request
+//! after a quiet period. While checks fail the last snapshot stays.
 //!
 //! Members' results are cached per (profile, scope, request, generation,
 //! Seoul day) until the earliest moment a row of the snapshot opens or
@@ -19,8 +30,9 @@
 //! generation. The cache is bounded by entries and by an estimated byte
 //! budget and evicts the least recently used list first.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -38,12 +50,13 @@ use super::recommendations::CatalogueRow;
 /// them changes what a list shows, only how fresh a cached read may be.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CacheConfig {
-    /// `RECOMMENDATION_CACHE_CHECK_SECS` (default 30; 0 checks the digest on
-    /// every request): how long a snapshot is served before its digest is
-    /// read again.
+    /// `RECOMMENDATION_CACHE_CHECK_SECS` (default 30): how long a snapshot is
+    /// served before a request asks for a check. 0 (tests) checks in every
+    /// request, which then waits for it; nothing runs in the background.
     pub check_interval: Duration,
-    /// `RECOMMENDATION_CACHE_MAX_AGE_SECS` (default 1800): a snapshot is
-    /// rebuilt whole after this long, whatever the digest says.
+    /// `RECOMMENDATION_CACHE_MAX_AGE_SECS` (default 1800): a snapshot in use
+    /// is read whole after this long, which bounds what the hashes do not
+    /// cover (evidence).
     pub max_age: Duration,
     /// `RECOMMENDATION_RESULT_CACHE_ENTRIES` (default 500; 0 turns the result
     /// cache off): cached lists kept at once.
@@ -62,7 +75,7 @@ impl CacheConfig {
                 .unwrap_or(default)
         };
         // Tests share one database across cases that insert rows between
-        // calls: every call reads the digest.
+        // calls: every call reads the hashes.
         let check_default = if cfg!(test) { 0 } else { 30 };
         Self {
             check_interval: Duration::from_secs(secs(
@@ -119,8 +132,6 @@ pub(crate) struct Hydration {
 
 /// The catalogue at one generation.
 pub(crate) struct Snapshot {
-    /// The digest of every row hash ([`DIGEST_SQL`]).
-    pub digest: String,
     /// Increases with every rebuild in this process: the result cache key.
     pub generation: u64,
     /// Rows in catalogue order (earliest deadline first, then id), so ties
@@ -170,16 +181,61 @@ impl Snapshot {
 }
 
 struct State {
+    /// The last snapshot and when it was last found to be the catalogue.
     current: RwLock<Option<(Arc<Snapshot>, Instant)>>,
-    refresh: tokio::sync::Mutex<()>,
-    generation: std::sync::atomic::AtomicU64,
+    /// One check at a time.
+    checking: tokio::sync::Mutex<()>,
+    generation: AtomicU64,
+    /// Wakes the background task.
+    wanted: tokio::sync::Notify,
+    /// Counts [`corrected`] calls: a check that began before one is no answer
+    /// to it.
+    corrections: AtomicU64,
+    /// Whether a request read the snapshot since the last check.
+    used: AtomicBool,
 }
 
 static STATE: LazyLock<State> = LazyLock::new(|| State {
     current: RwLock::new(None),
-    refresh: tokio::sync::Mutex::new(()),
-    generation: std::sync::atomic::AtomicU64::new(0),
+    checking: tokio::sync::Mutex::new(()),
+    generation: AtomicU64::new(0),
+    wanted: tokio::sync::Notify::new(),
+    corrections: AtomicU64::new(0),
+    used: AtomicBool::new(false),
 });
+
+fn current() -> Option<(Arc<Snapshot>, Instant)> {
+    STATE.current.read().expect("snapshot lock").clone()
+}
+
+/// The longest time between two checks nobody asked for.
+const HEARTBEAT: Duration = Duration::from_secs(600);
+
+/// The tables [`ROW_HASH_SQL`] reads. A test compares them with the plan of
+/// the check.
+const INPUTS: &[&str] = &[
+    "benefit_feed_items",
+    "benefit_feeds",
+    "benefit_source_domains",
+    "brands",
+    "eligibility_rules",
+    "program_applicant_reviews",
+    "program_benefit_signals",
+    "program_brands",
+    "program_condition_reviews",
+    "program_intakes",
+    "program_reach",
+    "program_youth_fit",
+    "programs",
+    "withheld_program_sources",
+];
+
+/// Row writes to [`INPUTS`] so far, from the statistics PostgreSQL keeps: the
+/// hashes of 16,000 rows take the production database about nine seconds,
+/// this a few milliseconds. The count follows a commit within seconds and
+/// also counts writes that change nothing, so an equal count means no change.
+const WRITES_SQL: &str = "SELECT COALESCE(sum(n_tup_ins + n_tup_upd + n_tup_del), 0)::bigint \
+     FROM pg_stat_user_tables WHERE schemaname = 'public' AND relname = ANY($1)";
 
 /// Every input of one catalogue row, hashed by the database (no row text
 /// leaves it): the list's columns ([`super::recommendations::catalogue_columns`])
@@ -203,81 +259,206 @@ fn catalogue_cte() -> String {
     )
 }
 
-/// The generation digest: one row, 32 hex letters.
-fn digest_sql() -> String {
+/// The rows that differ from the ones known by id (`$1`) and hash (`$2`):
+/// their hash now, NULL for a row that is gone. The known hashes go to the
+/// database, so an unchanged catalogue sends nothing back (egress).
+fn changes_sql() -> String {
     format!(
-        "{cte} SELECT COALESCE(md5(string_agg(cat.id::text || {ROW_HASH_SQL}, ',' ORDER BY cat.id)), '') FROM cat",
+        "{cte}, hashed AS MATERIALIZED (SELECT cat.id, {ROW_HASH_SQL} AS hash FROM cat) \
+         SELECT COALESCE(hashed.id, known.id), hashed.hash FROM hashed \
+           FULL JOIN unnest($1::uuid[], $2::text[]) AS known(id, hash) ON known.id = hashed.id \
+          WHERE hashed.hash IS DISTINCT FROM known.hash",
         cte = catalogue_cte()
     )
 }
 
-/// The snapshot for this request, refreshed on `connection` when its
-/// digest is due a check and changed.
+/// The snapshot for this request: the last one, whatever its age. The
+/// background task is told when it is due a check. Before the first one the
+/// answer is 503. `connection` is read only with a check interval of 0.
 pub(crate) async fn snapshot(
     connection: &mut sqlx::PgConnection,
-) -> Result<Arc<Snapshot>, sqlx::Error> {
+) -> Result<Arc<Snapshot>, (axum::http::StatusCode, axum::Json<serde_json::Value>)> {
     let config = CacheConfig::current();
-    if let Some(fresh) = fresh(config) {
-        return Ok(fresh);
+    STATE.used.store(true, Relaxed);
+    if config.check_interval.is_zero() {
+        let _checking = STATE.checking.lock().await;
+        return check(connection, config)
+            .await
+            .map_err(crate::errors::internal_error);
     }
-    let _refresh = STATE.refresh.lock().await;
-    if let Some(fresh) = fresh(config) {
-        return Ok(fresh);
-    }
-    let previous = STATE
-        .current
-        .read()
-        .expect("snapshot lock")
-        .as_ref()
-        .map(|(s, _)| s.clone())
-        .filter(|s| s.built.elapsed() < config.max_age);
-    let digest: String = sqlx::query_scalar(&digest_sql())
-        .fetch_one(&mut *connection)
-        .await?;
-    if let Some(same) = previous.as_ref().filter(|p| p.digest == digest) {
-        *STATE.current.write().expect("snapshot lock") = Some((same.clone(), Instant::now()));
-        return Ok(same.clone());
-    }
-    let snapshot = Arc::new(rebuild(connection, previous.as_deref(), digest).await?);
-    *STATE.current.write().expect("snapshot lock") = Some((snapshot.clone(), Instant::now()));
+    let Some((snapshot, checked)) = current() else {
+        return Err(crate::errors::busy(
+            "the first catalogue snapshot is not read yet",
+        ));
+    };
+    want_check(checked);
     Ok(snapshot)
 }
 
-/// The last snapshot, without waiting for a check: one that is due runs
-/// behind the request. For the lists to browse, which are right without it
-/// but for the viewer's own answers and must not wait for a rebuild. Before
-/// the first snapshot of the process it waits up to `wait` for that one
-/// (holding no connection), then gives `None`.
+/// Tell the background task when the snapshot is due a check.
+fn want_check(checked: Instant) {
+    if checked.elapsed() >= CacheConfig::current().check_interval {
+        STATE.wanted.notify_one();
+    }
+}
+
+/// The last snapshot, for the lists to browse, which are right without it but
+/// for the viewer's own answers. Before the first one of the process it waits
+/// up to `wait` for the background task (holding no connection), then gives
+/// `None`: a public list never answers 503 for want of a snapshot.
 pub(crate) async fn at_hand(pool: &sqlx::PgPool, wait: Duration) -> Option<Arc<Snapshot>> {
-    /// Held by the one check behind the requests.
-    static BEHIND: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Arc::default);
+    if CacheConfig::current().check_interval.is_zero() {
+        let mut connection = pool.acquire().await.ok()?;
+        return snapshot(&mut connection).await.ok();
+    }
+    let started = Instant::now();
+    loop {
+        if let Some((snapshot, checked)) = current() {
+            STATE.used.store(true, Relaxed);
+            want_check(checked);
+            return Some(snapshot);
+        }
+        if started.elapsed() >= wait || gave_up() {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// An admin changed the catalogue, or a request met a row that is gone: check
+/// now.
+pub(crate) fn corrected() {
+    STATE.corrections.fetch_add(1, Relaxed);
+    STATE.wanted.notify_one();
+}
+
+/// What the background task knew at its last full check.
+struct Checked {
+    writes: i64,
+    corrections: u64,
+    at: DateTime<Utc>,
+    since: Instant,
+}
+
+/// Keep the snapshot up to date until `pool` closes.
+pub(crate) fn spawn(pool: sqlx::PgPool) {
     let config = CacheConfig::current();
-    if let Some(fresh) = fresh(config) {
-        return Some(fresh);
-    }
-    let read = |pool: sqlx::PgPool| async move {
-        let mut connection = pool.acquire().await?;
-        snapshot(&mut connection).await
-    };
-    let warn = |error: sqlx::Error| tracing::warn!(%error, "catalogue snapshot check failed");
     if config.check_interval.is_zero() {
-        return read(pool.clone()).await.map_err(warn).ok();
+        return;
     }
-    if let Ok(only) = BEHIND.clone().try_lock_owned() {
-        let pool = pool.clone();
-        tokio::spawn(async move {
-            let _only = only;
-            let _ = read(pool).await.map_err(warn);
-        });
+    BEGAN.get_or_init(Instant::now);
+    tokio::spawn(async move {
+        let mut last: Option<Checked> = None;
+        let mut failures = 0u32;
+        loop {
+            if let Err(error) = refresh(&pool, config, &mut last).await {
+                if matches!(error, sqlx::Error::PoolClosed) {
+                    return;
+                }
+                failures += 1;
+                tracing::error!(
+                    error = %error,
+                    failures,
+                    unchecked_secs = current().map(|(_, checked)| checked.elapsed().as_secs()),
+                    "recommendation catalogue check failed; the last snapshot stays in use"
+                );
+                tokio::time::sleep(Duration::from_secs(5 << (failures - 1).min(3))).await;
+                continue;
+            }
+            failures = 0;
+            let now = Utc::now();
+            let boundary = current()
+                .and_then(|(snapshot, _)| snapshot.next_boundary(now))
+                // The database's clock decides: a moment later by ours.
+                .and_then(|at| (at - now + chrono::TimeDelta::seconds(2)).to_std().ok())
+                .unwrap_or(HEARTBEAT);
+            let rest = tokio::time::sleep(boundary.min(HEARTBEAT));
+            tokio::pin!(rest);
+            loop {
+                tokio::select! {
+                    () = &mut rest => break,
+                    () = STATE.wanted.notified() => {
+                        let due = current()
+                            .is_none_or(|(_, checked)| checked.elapsed() >= config.check_interval);
+                        let corrections = STATE.corrections.load(Relaxed);
+                        if due || last.as_ref().is_none_or(|l| l.corrections != corrections) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// One round of the background task: nothing to do while no input was
+/// written, no row opened or closed and nobody corrected anything.
+async fn refresh(
+    pool: &sqlx::PgPool,
+    config: &CacheConfig,
+    last: &mut Option<Checked>,
+) -> Result<(), sqlx::Error> {
+    let _checking = STATE.checking.lock().await;
+    // Read before the check: what happens during it is seen by the next one.
+    let (at, since) = (Utc::now(), Instant::now());
+    let corrections = STATE.corrections.load(Relaxed);
+    let mut connection = pool.acquire().await?;
+    let writes: i64 = sqlx::query_scalar(WRITES_SQL)
+        .bind(INPUTS)
+        .fetch_one(&mut *connection)
+        .await?;
+    if let (Some(last), Some((snapshot, _))) = (last.as_ref(), current()) {
+        let expired = snapshot.built.elapsed() >= config.max_age && STATE.used.load(Relaxed);
+        if last.writes == writes
+            && last.corrections == corrections
+            && last.since.elapsed() < HEARTBEAT
+            && snapshot.next_boundary(last.at).is_none_or(|b| b > at)
+            && !expired
+        {
+            STATE.used.store(false, Relaxed);
+            *STATE.current.write().expect("snapshot lock") = Some((snapshot, since));
+            return Ok(());
+        }
     }
-    let last = || {
-        let current = STATE.current.read().expect("snapshot lock");
-        current.as_ref().map(|(snapshot, _)| snapshot.clone())
+    check(&mut connection, config).await?;
+    *last = Some(Checked {
+        writes,
+        corrections,
+        at,
+        since,
+    });
+    Ok(())
+}
+
+/// Compare the catalogue with the last snapshot and read what differs. A row
+/// written between the two reads is stored under its old hash, so the next
+/// check reads it again.
+async fn check(
+    connection: &mut sqlx::PgConnection,
+    config: &CacheConfig,
+) -> Result<Arc<Snapshot>, sqlx::Error> {
+    let started = Instant::now();
+    // An unused snapshot is not read whole again: that is 30 MB of egress.
+    let used = STATE.used.swap(false, Relaxed);
+    let previous = current()
+        .map(|(snapshot, _)| snapshot)
+        .filter(|s| !used || s.built.elapsed() < config.max_age);
+    let (ids, hashes): (Vec<Uuid>, Vec<&str>) = previous
+        .iter()
+        .flat_map(|p| &p.rows)
+        .map(|row| (row.row.program.id, row.hash.as_str()))
+        .unzip();
+    let changes: Vec<(Uuid, Option<String>)> = sqlx::query_as(&changes_sql())
+        .bind(&ids)
+        .bind(&hashes)
+        .fetch_all(&mut *connection)
+        .await?;
+    let snapshot = match previous {
+        Some(same) if changes.is_empty() => same,
+        previous => Arc::new(rebuild(connection, previous.as_deref(), changes).await?),
     };
-    if last().is_none() && !wait.is_zero() && !gave_up() {
-        let _ = tokio::time::timeout(wait, BEHIND.lock()).await;
-    }
-    last()
+    *STATE.current.write().expect("snapshot lock") = Some((snapshot.clone(), started));
+    Ok(snapshot)
 }
 
 /// How long a new process may take for its first snapshot before it counts as
@@ -286,27 +467,13 @@ pub(crate) async fn at_hand(pool: &sqlx::PgPool, wait: Duration) -> Option<Arc<S
 /// deploy never fails on a slow catalogue.
 const FIRST_SNAPSHOT_LIMIT: Duration = Duration::from_secs(45);
 
-/// When [`warm`] began; unset where every request reads the snapshot.
+/// When [`spawn`] began; unset where every request reads the snapshot.
 static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-
-/// Read the first snapshot before the first request asks for it, again after
-/// a failure until there is one.
-pub(crate) fn warm(pool: sqlx::PgPool) {
-    if CacheConfig::current().check_interval.is_zero() {
-        return;
-    }
-    BEGAN.get_or_init(Instant::now);
-    tokio::spawn(async move {
-        while !pool.is_closed() && at_hand(&pool, FIRST_SNAPSHOT_LIMIT).await.is_none() {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
-}
 
 /// Whether the lists can be served by the viewer's own answers, or have
 /// waited for it long enough.
 pub(crate) fn serves_lists() -> bool {
-    BEGAN.get().is_none() || STATE.current.read().expect("snapshot lock").is_some() || gave_up()
+    BEGAN.get().is_none() || current().is_some() || gave_up()
 }
 
 fn gave_up() -> bool {
@@ -331,37 +498,16 @@ pub(crate) async fn rows_for_groups(pool: &sqlx::PgPool) -> Result<Vec<SnapshotR
         .collect())
 }
 
-/// The current snapshot when its digest was checked within the interval.
-fn fresh(config: &CacheConfig) -> Option<Arc<Snapshot>> {
-    let current = STATE.current.read().expect("snapshot lock");
-    let (snapshot, checked) = current.as_ref()?;
-    (!config.check_interval.is_zero()
-        && checked.elapsed() < config.check_interval
-        && snapshot.built.elapsed() < config.max_age)
-        .then(|| snapshot.clone())
-}
-
-/// A snapshot at `digest`: rows whose hash is unchanged are kept from
-/// `previous`, the others (and every row without `previous`) are read.
+/// The rows of `previous` that did not change, with the changed ones read
+/// (every row without `previous`).
 async fn rebuild(
     connection: &mut sqlx::PgConnection,
     previous: Option<&Snapshot>,
-    digest: String,
+    changes: Vec<(Uuid, Option<String>)>,
 ) -> Result<Snapshot, sqlx::Error> {
-    let hashes: Vec<(Uuid, String)> = sqlx::query_as(&format!(
-        "{cte} SELECT cat.id, {ROW_HASH_SQL} FROM cat",
-        cte = catalogue_cte()
-    ))
-    .fetch_all(&mut *connection)
-    .await?;
-    let kept = |id: &Uuid, hash: &str| {
-        previous
-            .and_then(|p| p.index.get(id).map(|&i| &p.rows[i]))
-            .filter(|row| row.hash == hash)
-    };
-    let changed: Vec<Uuid> = hashes
+    let changed: Vec<Uuid> = changes
         .iter()
-        .filter(|(id, hash)| kept(id, hash).is_none())
+        .filter(|(_, hash)| hash.is_some())
         .map(|(id, _)| *id)
         .collect();
     let mut fetched: HashMap<Uuid, CatalogueRow> = if changed.is_empty() {
@@ -402,13 +548,9 @@ async fn rebuild(
     };
 
     let mut snapshot = Snapshot {
-        digest,
-        generation: STATE
-            .generation
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            + 1,
-        rows: Vec::with_capacity(hashes.len()),
-        index: HashMap::with_capacity(hashes.len()),
+        generation: STATE.generation.fetch_add(1, Relaxed) + 1,
+        rows: Vec::new(),
+        index: HashMap::new(),
         copies: HashMap::new(),
         rules: HashMap::new(),
         reviews: HashMap::new(),
@@ -417,9 +559,14 @@ async fn rebuild(
         hydration: Mutex::new(HashMap::new()),
         built: previous.map_or_else(Instant::now, |p| p.built),
     };
-    for (id, hash) in hashes {
-        if let Some(row) = kept(&id, &hash) {
-            let previous = previous.expect("kept rows come from it");
+    if let Some(previous) = previous {
+        let touched: HashSet<Uuid> = changes.iter().map(|(id, _)| *id).collect();
+        let hydrated = previous.hydration.lock().expect("hydration lock");
+        for row in &previous.rows {
+            let id = row.row.program.id;
+            if touched.contains(&id) {
+                continue;
+            }
             if let Some(rule) = previous.rules.get(&id) {
                 snapshot.rules.insert(id, rule.clone());
             }
@@ -432,7 +579,7 @@ async fn rebuild(
             if let Some(effect) = previous.applicant.get(&id) {
                 snapshot.applicant.insert(id, *effect);
             }
-            if let Some(h) = previous.hydration.lock().expect("hydration lock").get(&id) {
+            if let Some(h) = hydrated.get(&id) {
                 snapshot
                     .hydration
                     .get_mut()
@@ -440,10 +587,11 @@ async fn rebuild(
                     .insert(id, h.clone());
             }
             snapshot.rows.push(row.clone());
-            continue;
         }
-        // Gone between the two reads (closed meanwhile): the next digest
-        // check reads the catalogue again.
+    }
+    for (id, hash) in changes {
+        let Some(hash) = hash else { continue };
+        // Gone between the two reads (closed meanwhile).
         let Some(row) = fetched.remove(&id) else {
             continue;
         };
@@ -647,6 +795,37 @@ impl<T: Weight> ResultCache<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A table the check reads and [`INPUTS`] does not name would change
+    /// unseen until the next [`HEARTBEAT`].
+    #[tokio::test]
+    async fn the_write_count_covers_every_table_the_check_reads() {
+        fn relations(plan: &serde_json::Value, found: &mut std::collections::BTreeSet<String>) {
+            match plan {
+                serde_json::Value::Object(node) => {
+                    if let Some(name) = node.get("Relation Name").and_then(|v| v.as_str()) {
+                        found.insert(name.to_owned());
+                    }
+                    node.values().for_each(|v| relations(v, found));
+                }
+                serde_json::Value::Array(list) => list.iter().for_each(|v| relations(v, found)),
+                _ => {}
+            }
+        }
+        let url = std::env::var("TEST_DATABASE_URL")
+            .expect("isolated test database required (TEST_DATABASE_URL)");
+        let pool = sqlx::PgPool::connect(&url).await.unwrap();
+        let plan: serde_json::Value =
+            sqlx::query_scalar(&format!("EXPLAIN (FORMAT JSON) {}", changes_sql()))
+                .bind(Vec::<Uuid>::new())
+                .bind(Vec::<String>::new())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let mut found = std::collections::BTreeSet::new();
+        relations(&plan, &mut found);
+        assert_eq!(found.iter().map(String::as_str).collect::<Vec<_>>(), INPUTS);
+    }
 
     struct Sized(usize);
     impl Weight for Sized {

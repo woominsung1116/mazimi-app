@@ -34,3 +34,14 @@ pub fn internal_error(e: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
         Json(json!({ "error": GENERIC_ERROR_MESSAGE })),
     )
 }
+
+/// `503 Service Unavailable` for work this server does not take on now. The
+/// response carries `Retry-After` (`error_sanitization_middleware`); `reason`
+/// is for the log.
+pub fn busy(reason: &str) -> (StatusCode, Json<Value>) {
+    tracing::warn!(reason, "request answered 503");
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({ "error": GENERIC_ERROR_MESSAGE })),
+    )
+}

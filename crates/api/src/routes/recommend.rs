@@ -103,14 +103,12 @@ pub async fn statuses(
 ) -> Result<(HeaderMap, Json<serde_json::Value>), Error> {
     let ids = parse_ids(&query.ids)?;
     let input = saved_input(&pool, auth_user).await?;
-    let mut tx = pool.begin().await.map_err(crate::errors::internal_error)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
+    let mut connection = pool
+        .acquire()
         .await
         .map_err(crate::errors::internal_error)?;
     let (statuses, section_enabled) =
-        crate::services::recommendations::condition_statuses(&mut tx, input, &ids).await?;
-    tx.commit().await.map_err(crate::errors::internal_error)?;
+        crate::services::recommendations::condition_statuses(&mut connection, input, &ids).await?;
     let items: Vec<serde_json::Value> = statuses
         .into_iter()
         .map(|(id, status, verified)| {

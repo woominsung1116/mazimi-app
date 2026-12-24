@@ -320,9 +320,9 @@ fn build_app_with_options(
     apple: routes::auth::AppleConfig,
     policy_dates: PolicyDates,
 ) -> Router {
+    services::recommendation_cache::spawn(pool.clone());
     // Off unless ASSISTANT_SEARCH_RERANK_ENABLED (and the classifier loads).
     services::relevance::spawn_when_ready(pool.clone(), agent.clone());
-    services::recommendation_cache::warm(pool.clone());
     if agent.config.enabled {
         agent::run::spawn_stale_sweep(pool.clone());
     }
@@ -687,6 +687,7 @@ fn build_app_with_options(
             "/api/v1/admin/sync",
             get(routes::admin::sync_status).post(routes::admin::trigger_sync),
         )
+        .route_layer(middleware::from_fn(admin_correction_middleware))
         // Inside auth_middleware, so the caller is already known.
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1165,6 +1166,17 @@ async fn admin_access_log_middleware(
     response
 }
 
+/// A successful write to an admin route may have changed a programme: what is
+/// kept in memory of the catalogue is checked at once.
+async fn admin_correction_middleware(req: axum::extract::Request, next: Next) -> Response {
+    let read_only = req.method().is_safe();
+    let response = next.run(req).await;
+    if !read_only && response.status().is_success() {
+        services::recommendation_cache::corrected();
+    }
+    response
+}
+
 // ── Security headers middleware ──
 //
 // Adds defensive HTTP headers to every outbound response:
@@ -1255,6 +1267,10 @@ fn client_rejection_json(response: Response) -> Response {
     )
 }
 
+/// What a 503 tells the client to wait. The app does not read it: it tries a
+/// failed read twice more, after one and two seconds.
+const RETRY_AFTER_SECS: HeaderValue = HeaderValue::from_static("2");
+
 async fn error_sanitization_middleware(
     State(state): State<AppState>,
     req: Request<axum::body::Body>,
@@ -1262,7 +1278,13 @@ async fn error_sanitization_middleware(
 ) -> Response {
     use axum::body::Body;
 
-    let response = client_rejection_json(next.run(req).await);
+    let mut response = client_rejection_json(next.run(req).await);
+    if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+        response
+            .headers_mut()
+            .entry(header::RETRY_AFTER)
+            .or_insert(RETRY_AFTER_SECS);
+    }
 
     // Local dev: preserve full error details
     if state.app_env == "local" {
@@ -1288,9 +1310,13 @@ async fn error_sanitization_middleware(
     })
     .to_string();
 
-    Response::builder()
+    let mut sanitized = Response::builder()
         .status(status)
-        .header("content-type", "application/json")
+        .header("content-type", "application/json");
+    if let Some(after) = response.headers().get(header::RETRY_AFTER) {
+        sanitized = sanitized.header(header::RETRY_AFTER, after);
+    }
+    sanitized
         .body(Body::from(generic_body))
         .unwrap_or_else(|_| {
             Response::builder()
