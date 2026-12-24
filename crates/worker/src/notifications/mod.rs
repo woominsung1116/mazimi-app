@@ -46,6 +46,82 @@ pub struct NotificationPayload {
     pub template_vars: HashMap<String, String>,
 }
 
+/// What became of one message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// A channel accepted it for at least one receiver.
+    Accepted,
+    /// The user has no receiver on an active channel.
+    NoChannel,
+    /// No channel took it, so sending it again duplicates nothing.
+    NotAccepted,
+    /// Refused for good, or sent with no answer: it may have arrived, so it
+    /// is not sent again.
+    Failed,
+}
+
+/// Where a message goes. The worker's is [`NotificationDispatcher`].
+pub trait Notifier: Send + Sync {
+    fn deliver(
+        &self,
+        payload: &NotificationPayload,
+    ) -> impl std::future::Future<Output = Delivery> + Send;
+}
+
+/// The provider certainly did not take the message: the connection was never
+/// made, or it answered 429 or 5xx, which it asks callers to retry.
+#[derive(Debug)]
+struct NotTaken(String);
+
+impl std::fmt::Display for NotTaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotTaken {}
+
+/// A failed request as [`NotTaken`] when no connection was made.
+fn request_error(provider: &str, error: reqwest::Error) -> anyhow::Error {
+    let connect = error.is_connect();
+    let message = format!("{provider} HTTP request failed: {}", error.without_url());
+    if connect {
+        NotTaken(message).into()
+    } else {
+        anyhow::anyhow!(message)
+    }
+}
+
+/// An error status as [`NotTaken`] when the provider asks for a retry.
+fn status_error(provider: &str, status: reqwest::StatusCode) -> anyhow::Error {
+    let message = format!("{provider} HTTP error: status={status}");
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+        NotTaken(message).into()
+    } else {
+        anyhow::anyhow!(message)
+    }
+}
+
+fn failure(error: &anyhow::Error) -> Delivery {
+    if error.downcast_ref::<NotTaken>().is_some() {
+        Delivery::NotAccepted
+    } else {
+        Delivery::Failed
+    }
+}
+
+/// One outcome for several receivers. Anything accepted ends it (a second
+/// send would reach that receiver twice); anything unconfirmed forbids a
+/// retry; otherwise a retry is safe.
+pub fn combine(outcomes: &[Delivery]) -> Delivery {
+    for outcome in [Delivery::Accepted, Delivery::Failed, Delivery::NotAccepted] {
+        if outcomes.contains(&outcome) {
+            return outcome;
+        }
+    }
+    Delivery::NoChannel
+}
+
 /// Read provider responses with a decompressed size bound. Raw response bodies
 /// may reflect recipient data and must never be included in errors or logs.
 async fn read_provider_response(mut response: reqwest::Response, provider: &str) -> Result<String> {
@@ -119,29 +195,33 @@ impl NotificationDispatcher {
         Self { kakao, expo, pool }
     }
 
-    /// 가용한 모든 채널에 발송을 시도한다.
+    /// 가용한 모든 채널에 발송을 시도하고 결과를 하나로 합친다 ([`combine`]).
     ///
     /// - 채널별 실패 → warn 로그 후 계속
     /// - 수신 정보 없음 → debug 로그만
-    /// - 항상 `Ok(())` 반환 (알림 실패가 워커 전체를 멈추지 않음)
     /// - Expo 전송 성공 시 티켓 ID를 DB에 INSERT한다.
-    pub async fn send(&self, payload: &NotificationPayload) -> Result<()> {
-        let mut attempted = 0u32;
+    async fn send(&self, payload: &NotificationPayload) -> Delivery {
+        let mut outcomes = Vec::new();
 
         // ── 카카오 알림톡 ──
         if let (Some(kakao), Some(_)) = (&self.kakao, &payload.phone) {
-            attempted += 1;
             match kakao.send(payload).await {
-                Ok(()) => tracing::info!(
-                    user_id = %payload.user_id,
-                    template_code = %payload.template_code,
-                    "kakao alimtalk sent"
-                ),
-                Err(e) => tracing::warn!(
-                    user_id = %payload.user_id,
-                    error = %e,
-                    "kakao alimtalk send failed, continuing"
-                ),
+                Ok(()) => {
+                    outcomes.push(Delivery::Accepted);
+                    tracing::info!(
+                        user_id = %payload.user_id,
+                        template_code = %payload.template_code,
+                        "kakao alimtalk sent"
+                    );
+                }
+                Err(e) => {
+                    outcomes.push(failure(&e));
+                    tracing::warn!(
+                        user_id = %payload.user_id,
+                        error = %e,
+                        "kakao alimtalk send failed, continuing"
+                    );
+                }
             }
         }
 
@@ -149,7 +229,6 @@ impl NotificationDispatcher {
         // messages per call and returns tickets in input order).
         if let Some(expo) = &self.expo {
             if !payload.expo_tokens.is_empty() {
-                attempted += payload.expo_tokens.len() as u32;
                 let messages: Vec<_> = payload
                     .expo_tokens
                     .iter()
@@ -165,6 +244,8 @@ impl NotificationDispatcher {
                 match expo.send_batch(&messages).await {
                     Ok(tickets) => {
                         if tickets.len() != messages.len() {
+                            // Which device is missing is not known.
+                            outcomes.push(Delivery::Failed);
                             tracing::warn!(
                                 user_id = %payload.user_id,
                                 sent = messages.len(),
@@ -173,19 +254,23 @@ impl NotificationDispatcher {
                             );
                         }
                         for (token, ticket) in payload.expo_tokens.iter().zip(tickets) {
+                            outcomes.push(ticket.delivery());
                             self.record_expo_ticket(payload, token, ticket).await;
                         }
                     }
-                    Err(e) => tracing::warn!(
-                        user_id = %payload.user_id,
-                        error   = %e,
-                        "expo push batch send failed, continuing"
-                    ),
+                    Err(e) => {
+                        outcomes.push(failure(&e));
+                        tracing::warn!(
+                            user_id = %payload.user_id,
+                            error   = %e,
+                            "expo push batch send failed, continuing"
+                        );
+                    }
                 }
             }
         }
 
-        if attempted == 0 {
+        if outcomes.is_empty() {
             tracing::debug!(
                 user_id    = %payload.user_id,
                 has_phone  = payload.phone.is_some(),
@@ -196,7 +281,7 @@ impl NotificationDispatcher {
             );
         }
 
-        Ok(())
+        combine(&outcomes)
     }
 
     /// 티켓 1건을 처리한다: 성공 티켓은 영수증 조회용으로 저장하고,
@@ -403,5 +488,38 @@ impl NotificationDispatcher {
     #[allow(dead_code)]
     pub fn has_any_channel(&self) -> bool {
         self.kakao.is_some() || self.expo.is_some()
+    }
+}
+
+impl Notifier for NotificationDispatcher {
+    async fn deliver(&self, payload: &NotificationPayload) -> Delivery {
+        self.send(payload).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_message_no_provider_took_is_sent_again() {
+        use reqwest::StatusCode;
+        for (status, outcome) in [
+            (StatusCode::TOO_MANY_REQUESTS, Delivery::NotAccepted),
+            (StatusCode::SERVICE_UNAVAILABLE, Delivery::NotAccepted),
+            (StatusCode::BAD_REQUEST, Delivery::Failed),
+        ] {
+            assert_eq!(failure(&status_error("expo push", status)), outcome);
+        }
+        // An answer that cannot be read may follow a delivered message.
+        assert_eq!(
+            failure(&anyhow::anyhow!("response parse failed")),
+            Delivery::Failed
+        );
+        use Delivery::{Accepted, Failed, NoChannel, NotAccepted};
+        assert_eq!(combine(&[]), NoChannel);
+        assert_eq!(combine(&[NoChannel, NotAccepted]), NotAccepted);
+        assert_eq!(combine(&[NotAccepted, Accepted, Failed]), Accepted);
+        assert_eq!(combine(&[NotAccepted, Failed]), Failed);
     }
 }

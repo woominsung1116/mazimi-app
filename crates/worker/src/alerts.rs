@@ -2,52 +2,245 @@
 //!
 //! 동작 원칙:
 //! - alert_subscriptions(enabled=true)가 있는 유저 × 해당 마감 프로그램 조합만 처리
-//! - (user_id, program_id, alert_type, alert_date) UNIQUE → 중복 발송 자동 방지
-//! - 하루 2회 제한: 오늘 이미 2건 이상 발송된 유저는 skip (D-1은 마지막 기회라 예외)
-//! - 발송 시간대: 09:00~20:59 KST 밖에서는 생성·발송 모두 다음 시간으로 미룸
-//! - 알림 채널(카카오/FCM) 실패는 워크플로를 중단하지 않음
+//! - (user_id, program_id, alert_type, alert_date) UNIQUE → 앱 안 알림은 프로그램마다 한 줄
+//! - 푸시는 유저·하루당 하나로 묶는다: 마감이 여러 개여도 빠지는 프로그램이 없다.
+//!   하루 메시지 수 제한은 그날 새로 구독한 프로그램에만 닿는다 (D-1은 예외)
+//! - 푸시 상태는 alert_deliveries.push_state에 남긴다. 어느 채널도 받지 않은 것이
+//!   확실한 메시지만 다음 시간에 다시 보내고, 받았을 수도 있는 메시지는 다시 보내지 않는다
+//! - 발송 시간대: 09:00~20:59 KST 밖에서는 생성·발송 모두 하지 않는다
+//! - 재시도 때도 구독·신청 상태·알림 설정을 다시 읽는다
 
 use anyhow::Result;
 use chrono::{DateTime, Duration, FixedOffset, NaiveDate, Timelike, Utc};
 use sqlx::{FromRow, PgPool};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
-use crate::notifications::{NotificationDispatcher, NotificationPayload};
+use crate::notifications::{Delivery, NotificationPayload, Notifier};
 
-/// 하루 최대 알림 발송 횟수
-const DAILY_ALERT_LIMIT: i64 = 2;
+/// 유저 한 명이 하루에 받는 최대 메시지 수
+const DAILY_MESSAGE_LIMIT: i64 = 2;
+
+/// 한 알림을 보내 보는 최대 횟수 (매시간 한 번)
+const MAX_PUSH_ATTEMPTS: i16 = 3;
+
+/// A claim older than this lost its worker before the outcome was recorded.
+const CLAIM_MINUTES: i32 = 30;
 
 /// KST 발송 허용 시간대 (시 단위, 양끝 포함). 자정 직후의 일괄 발송은 사용자가
 /// 구독한 정보라도 야간 광고성 전송 제한(정보통신망법 §50③, 21~08시)과 충돌하므로
 /// 09:00~20:59 KST에만 생성·발송한다. 매시간 cron은 이 창 밖에서는 아무 일도 하지 않는다.
 const DELIVERY_WINDOW_HOURS_KST: std::ops::RangeInclusive<u32> = 9..=20;
 
-/// deadline_at / application_end_at 기준으로 D-7, D-3, D-1 알림을 생성·발송한다.
-/// 매시간 호출되지만 UNIQUE 제약으로 같은 날 중복 실행 시 안전하다.
-pub async fn generate_deadline_alerts(
+/// What one run did, in messages.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct AlertRun {
+    pub sent: usize,
+    /// No channel took it: tried again next hour.
+    pub retrying: usize,
+    /// Never to be sent: refused, unconfirmed, or out of attempts.
+    pub gave_up: usize,
+}
+
+/// D-7, D-3, D-1 알림을 기록하고 유저별로 묶어 발송한다. 매시간 호출된다.
+pub async fn generate_deadline_alerts<N: Notifier>(
     pool: &PgPool,
-    notifier: &NotificationDispatcher,
-) -> Result<()> {
-    let now = Utc::now();
+    notifier: &N,
+) -> Result<AlertRun> {
+    run_at(pool, notifier, &Utc::now).await
+}
+
+async fn run_at<N: Notifier>(
+    pool: &PgPool,
+    notifier: &N,
+    clock: &(dyn Fn() -> DateTime<Utc> + Sync),
+) -> Result<AlertRun> {
+    let mut run = AlertRun::default();
+    let now = clock();
     if !within_delivery_window(now) {
         tracing::debug!("outside the KST delivery window; deadline alerts deferred");
-        return Ok(());
+        return Ok(run);
     }
     let today = seoul_date(now);
+    run.gave_up += close_stale(pool, today, now).await?;
 
+    // The soonest deadline first: it leads the message.
+    let mut users: BTreeMap<Uuid, Vec<(i64, AlertCandidate)>> = BTreeMap::new();
     for days_left in [1i64, 3, 7] {
-        let target_date = today + Duration::days(days_left);
-        let alert_type = format!("d{}", days_left);
-
-        run_for_type(pool, notifier, today, target_date, &alert_type, days_left).await?;
+        let candidates: Vec<AlertCandidate> = sqlx::query_as(DEADLINE_CANDIDATES_SQL)
+            .bind(today + Duration::days(days_left))
+            .fetch_all(pool)
+            .await?;
+        for candidate in candidates {
+            users
+                .entry(candidate.user_id)
+                .or_default()
+                .push((days_left, candidate));
+        }
     }
+    for (user_id, due) in users {
+        // A long run must not reach into the night.
+        if !within_delivery_window(clock()) {
+            break;
+        }
+        let Some((message_id, claimed)) = claim(pool, user_id, today, clock(), due).await? else {
+            continue;
+        };
+        let mut outcomes = Vec::new();
+        for payload in payloads(&claimed) {
+            outcomes.push(notifier.deliver(&payload).await);
+        }
+        let outcome = crate::notifications::combine(&outcomes);
+        let state = settle(pool, message_id, outcome, clock()).await?;
+        match state {
+            Some("sent") => run.sent += 1,
+            Some("pending") => run.retrying += 1,
+            Some("failed") => run.gave_up += 1,
+            _ => {}
+        }
+        tracing::info!(%user_id, programs = claimed.len(), ?outcome, state, "deadline message");
+    }
+    tracing::info!(?run, "deadline alert run complete");
+    Ok(run)
+}
 
-    Ok(())
+/// Ends what can no longer be sent: an unsent alert of an earlier day, and a
+/// claim whose worker stopped before recording the outcome (it may have been
+/// delivered). Returns the number of messages given up.
+async fn close_stale(pool: &PgPool, today: NaiveDate, now: DateTime<Utc>) -> Result<usize> {
+    let closed: Vec<Option<Uuid>> = sqlx::query_scalar(
+        "UPDATE alert_deliveries SET push_state='failed', push_updated_at=$2 \
+          WHERE (push_state='pending' AND alert_date < $1) \
+             OR (push_state='sending' AND push_updated_at < $2 - make_interval(mins => $3)) \
+         RETURNING push_message_id",
+    )
+    .bind(today)
+    .bind(now)
+    .bind(CLAIM_MINUTES)
+    .fetch_all(pool)
+    .await?;
+    // An alert held back by the daily limit has no message.
+    let messages: std::collections::BTreeSet<Uuid> = closed.into_iter().flatten().collect();
+    Ok(messages.len())
+}
+
+/// Records the user's alerts of today and claims the unsent ones as one
+/// message, in one transaction under the user's lock: overlapping runs never
+/// claim an alert twice. `None` when there is nothing to send.
+async fn claim(
+    pool: &PgPool,
+    user_id: Uuid,
+    today: NaiveDate,
+    now: DateTime<Utc>,
+    due: Vec<(i64, AlertCandidate)>,
+) -> Result<Option<(Uuid, Vec<(i64, AlertCandidate)>)>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await?;
+    for (days_left, candidate) in &due {
+        sqlx::query(
+            "INSERT INTO alert_deliveries \
+                 (id, user_id, program_id, alert_type, alert_date, in_app_visible, push_state, push_updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7) \
+             ON CONFLICT (user_id, program_id, alert_type, alert_date) DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(user_id)
+        .bind(candidate.program_id)
+        .bind(format!("d{days_left}"))
+        .bind(today)
+        .bind(candidate.in_app_visible)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let open: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT program_id, alert_type FROM alert_deliveries \
+          WHERE user_id=$1 AND alert_date=$2 AND push_state='pending'",
+    )
+    .bind(user_id)
+    .bind(today)
+    .fetch_all(&mut *tx)
+    .await?;
+    // Only what is still due: an alert whose programme was applied to since
+    // the first try is not in `due` any more.
+    let claimed: Vec<(i64, AlertCandidate)> = due
+        .into_iter()
+        .filter(|(days_left, c)| open.contains(&(c.program_id, format!("d{days_left}"))))
+        .collect();
+    let messages_today: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT push_message_id) FROM alert_deliveries \
+          WHERE user_id=$1 AND alert_date=$2 AND push_state IN ('sending','sent')",
+    )
+    .bind(user_id)
+    .bind(today)
+    .fetch_one(&mut *tx)
+    .await?;
+    let soonest = claimed.first().map(|(days_left, _)| *days_left);
+    if soonest.is_none_or(|days_left| daily_limit_reached(messages_today, days_left)) {
+        tx.commit().await?;
+        return Ok(None);
+    }
+    let message_id = Uuid::new_v4();
+    let (programs, kinds): (Vec<Uuid>, Vec<String>) = claimed
+        .iter()
+        .map(|(days_left, c)| (c.program_id, format!("d{days_left}")))
+        .unzip();
+    sqlx::query(
+        "UPDATE alert_deliveries a \
+            SET push_state='sending', push_attempts=push_attempts+1, push_message_id=$3, push_updated_at=$4 \
+           FROM unnest($5::uuid[], $6::text[]) AS t(program_id, alert_type) \
+          WHERE a.user_id=$1 AND a.alert_date=$2 AND a.push_state='pending' \
+            AND a.program_id=t.program_id AND a.alert_type=t.alert_type",
+    )
+    .bind(user_id)
+    .bind(today)
+    .bind(message_id)
+    .bind(now)
+    .bind(programs)
+    .bind(kinds)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Some((message_id, claimed)))
+}
+
+/// Records the outcome of a claimed message and returns its new state: only
+/// one no channel took goes back to `pending`, up to [`MAX_PUSH_ATTEMPTS`].
+async fn settle(
+    pool: &PgPool,
+    message_id: Uuid,
+    outcome: Delivery,
+    now: DateTime<Utc>,
+) -> Result<Option<&'static str>> {
+    let state = match outcome {
+        Delivery::Accepted => "sent",
+        Delivery::NoChannel => "no_channel",
+        Delivery::NotAccepted => "pending",
+        Delivery::Failed => "failed",
+    };
+    let states: Vec<String> = sqlx::query_scalar(
+        "UPDATE alert_deliveries \
+            SET push_state=CASE WHEN $2='pending' AND push_attempts >= $3 THEN 'failed' ELSE $2 END, \
+                push_updated_at=$4 \
+          WHERE push_message_id=$1 AND push_state='sending' RETURNING push_state",
+    )
+    .bind(message_id)
+    .bind(state)
+    .bind(MAX_PUSH_ATTEMPTS)
+    .bind(now)
+    .fetch_all(pool)
+    .await?;
+    // Alerts first due in a later hour may still have tries left.
+    Ok(["pending", "sent", "failed", "no_channel"]
+        .into_iter()
+        .find(|state| states.iter().any(|s| s == state)))
 }
 
 /// alert_subscriptions 조회 결과 행.
-#[derive(Debug, FromRow)]
+#[derive(Debug, Clone, FromRow)]
 struct AlertCandidate {
     user_id: Uuid,
     program_id: Uuid,
@@ -94,123 +287,77 @@ const DEADLINE_CANDIDATES_SQL: &str = r#"
               ) = $1
         "#;
 
-/// 단일 alert_type(d7/d3/d1)에 대한 알림 생성·발송 처리.
-async fn run_for_type(
-    pool: &PgPool,
-    notifier: &NotificationDispatcher,
-    today: chrono::NaiveDate,
-    target_date: chrono::NaiveDate,
-    alert_type: &str,
-    days_left: i64,
-) -> Result<()> {
-    // alert_subscriptions(enabled=true) × 마감일이 target_date인 프로그램 × 유저 정보
-    let candidates: Vec<AlertCandidate> = sqlx::query_as(DEADLINE_CANDIDATES_SQL)
-        .bind(target_date)
-        .fetch_all(pool)
-        .await?;
-
-    if candidates.is_empty() {
-        tracing::debug!(alert_type, "no candidates for deadline alert");
-        return Ok(());
+/// 마감 표현 문자열 (예: "7일 후", "내일")
+fn deadline_label(days_left: i64) -> String {
+    match days_left {
+        1 => "내일".to_string(),
+        n => format!("{n}일 후"),
     }
+}
 
-    tracing::info!(
-        alert_type,
-        candidate_count = candidates.len(),
-        "processing deadline alert candidates"
-    );
-
-    let mut queued = 0u32;
-    let mut skipped_limit = 0u32;
-    let mut skipped_dup = 0u32;
-
-    for candidate in candidates {
-        // Serialize the count and insertion per user, including overlapping jobs.
-        let mut tx = pool.begin().await?;
-        sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
-            .bind(candidate.user_id)
-            .execute(&mut *tx)
-            .await?;
-        // ── 하루 2회 제한 체크 ──
-        let today_count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM alert_deliveries WHERE user_id = $1 AND alert_date = $2",
-        )
-        .bind(candidate.user_id)
-        .bind(today)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| {
-            tracing::warn!(
-                user_id = %candidate.user_id,
-                error = %e,
-                "Failed to check daily alert count"
-            );
-            e
-        })?;
-
-        if daily_limit_reached(today_count, days_left) {
-            skipped_limit += 1;
-            tracing::debug!(
-                user_id     = %candidate.user_id,
-                today_count,
-                "daily alert limit reached, skipping"
-            );
-            continue;
-        }
-
-        // ── INSERT … ON CONFLICT DO NOTHING → 중복 발송 방지 ──
-        let result = sqlx::query(
-            "INSERT INTO alert_deliveries \
-                 (id, user_id, program_id, alert_type, alert_date, in_app_visible) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
-             ON CONFLICT (user_id, program_id, alert_type, alert_date) DO NOTHING",
-        )
-        .bind(Uuid::new_v4())
-        .bind(candidate.user_id)
-        .bind(candidate.program_id)
-        .bind(alert_type)
-        .bind(today)
-        .bind(candidate.in_app_visible)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-
-        if result.rows_affected() == 0 {
-            skipped_dup += 1;
-            continue;
-        }
-
-        queued += 1;
-        tracing::info!(
-            user_id    = %candidate.user_id,
-            program_id = %candidate.program_id,
-            alert_type,
-            "deadline alert queued"
-        );
-
-        // ── 알림 발송 ──
-        let payload = build_payload(&candidate, days_left);
-        if let Err(e) = notifier.send(&payload).await {
-            // 발송 실패는 warn만 남기고 계속 (DB 기록은 이미 완료)
-            tracing::warn!(
-                user_id    = %candidate.user_id,
-                program_id = %candidate.program_id,
-                alert_type,
-                error = %e,
-                "notification dispatch failed (alert already recorded in DB)"
-            );
-        }
+/// "'제목'", or "'제목' 외 2건" for several.
+fn quoted(programs: &[&AlertCandidate]) -> String {
+    let first = programs.first().map_or("", |c| c.title.as_str());
+    match programs.len() {
+        0 | 1 => format!("'{first}'"),
+        n => format!("'{first}' 외 {}건", n - 1),
     }
+}
 
-    tracing::info!(
-        alert_type,
-        queued,
-        skipped_limit,
-        skipped_dup,
-        "deadline alert run complete"
-    );
-
-    Ok(())
+/// The payloads of one message: one push for everything due, and one 카카오
+/// 알림톡 per deadline day, since its registered template names one day.
+fn payloads(claimed: &[(i64, AlertCandidate)]) -> Vec<NotificationPayload> {
+    if let [(days_left, only)] = claimed {
+        return vec![build_payload(only, *days_left)];
+    }
+    let mut days: BTreeMap<i64, Vec<&AlertCandidate>> = BTreeMap::new();
+    for (days_left, candidate) in claimed {
+        days.entry(*days_left).or_default().push(candidate);
+    }
+    let Some((&soonest, lead)) = days
+        .iter()
+        .next()
+        .and_then(|(day, programs)| Some((day, programs.first()?)))
+    else {
+        return Vec::new();
+    };
+    let (title, due) = if days.len() == 1 {
+        let label = deadline_label(soonest);
+        (
+            format!("마지미 마감 알림 ({label})"),
+            format!("{label} 마감! {}", quoted(&days[&soonest])),
+        )
+    } else {
+        let parts: Vec<String> = days
+            .iter()
+            .map(|(day, programs)| format!("{} 마감 {}", deadline_label(*day), quoted(programs)))
+            .collect();
+        ("마지미 마감 알림".to_string(), parts.join(", "))
+    };
+    let mut out = vec![NotificationPayload {
+        phone: None,
+        title,
+        body: format!("{due}에 지원하지 않으면 혜택을 놓칠 수 있어요."),
+        // The tap opens the soonest one; the rest are in the app's notices.
+        ..build_payload(lead, soonest)
+    }];
+    for (day, programs) in &days {
+        let Some(first) = programs.first().filter(|c| c.phone.is_some()) else {
+            continue;
+        };
+        let mut kakao = build_payload(first, *day);
+        kakao.expo_tokens.clear();
+        if programs.len() > 1 {
+            let name = format!("{} 외 {}건", first.title, programs.len() - 1);
+            kakao
+                .template_vars
+                .insert("#{프로그램명}".to_string(), name);
+            // One amount would read as the sum of several programmes.
+            kakao.template_vars.remove("#{혜택금액}");
+        }
+        out.push(kakao);
+    }
+    out
 }
 
 /// `AlertCandidate`로부터 `NotificationPayload`를 조립한다.
@@ -219,11 +366,7 @@ fn build_payload(c: &AlertCandidate, days_left: i64) -> NotificationPayload {
     // 카카오 템플릿 코드: DEADLINE_D7 / DEADLINE_D3 / DEADLINE_D1
     let template_code = format!("DEADLINE_D{}", days_left);
 
-    // 마감 표현 문자열 (예: "7일 후", "내일")
-    let deadline_label = match days_left {
-        1 => "내일".to_string(),
-        n => format!("{}일 후", n),
-    };
+    let deadline_label = deadline_label(days_left);
 
     // 혜택 금액 문자열 (없으면 빈 문자열)
     let benefit_str = c
@@ -294,9 +437,9 @@ fn within_delivery_window(now: DateTime<Utc>) -> bool {
     DELIVERY_WINDOW_HOURS_KST.contains(&now.with_timezone(&seoul_offset()).hour())
 }
 
-/// D-1 is the last chance to act, so it bypasses the daily cap; D-3/D-7 wait.
-fn daily_limit_reached(today_count: i64, days_left: i64) -> bool {
-    days_left != 1 && today_count >= DAILY_ALERT_LIMIT
+/// D-1 is the last chance to act, so a message with one bypasses the daily cap.
+fn daily_limit_reached(messages_today: i64, soonest: i64) -> bool {
+    soonest != 1 && messages_today >= DAILY_MESSAGE_LIMIT
 }
 
 #[cfg(test)]
@@ -324,11 +467,11 @@ mod tests {
 
     #[test]
     fn last_chance_alert_is_exempt_from_the_daily_cap() {
-        assert!(daily_limit_reached(DAILY_ALERT_LIMIT, 3));
-        assert!(daily_limit_reached(DAILY_ALERT_LIMIT, 7));
-        assert!(!daily_limit_reached(DAILY_ALERT_LIMIT - 1, 3));
-        assert!(!daily_limit_reached(DAILY_ALERT_LIMIT, 1));
-        assert!(!daily_limit_reached(DAILY_ALERT_LIMIT + 5, 1));
+        assert!(daily_limit_reached(DAILY_MESSAGE_LIMIT, 3));
+        assert!(daily_limit_reached(DAILY_MESSAGE_LIMIT, 7));
+        assert!(!daily_limit_reached(DAILY_MESSAGE_LIMIT - 1, 3));
+        assert!(!daily_limit_reached(DAILY_MESSAGE_LIMIT, 1));
+        assert!(!daily_limit_reached(DAILY_MESSAGE_LIMIT + 5, 1));
     }
 
     #[test]
@@ -544,5 +687,299 @@ mod tests {
         assert!(!rows.iter().any(|r| r.user_id == user_id));
         tx.rollback().await.unwrap();
         pool.close().await;
+    }
+
+    /// Records what it is given and answers from a script; the last answer
+    /// repeats. Nothing leaves the process.
+    struct FakeNotifier {
+        answers: std::sync::Mutex<Vec<Delivery>>,
+        sent: std::sync::Mutex<Vec<NotificationPayload>>,
+    }
+
+    impl FakeNotifier {
+        fn answering(answers: &[Delivery]) -> Self {
+            Self {
+                answers: std::sync::Mutex::new(answers.to_vec()),
+                sent: Default::default(),
+            }
+        }
+
+        /// The messages of one user (other tests share the database).
+        fn to(&self, user: Uuid) -> Vec<NotificationPayload> {
+            let sent = self.sent.lock().unwrap();
+            sent.iter().filter(|p| p.user_id == user).cloned().collect()
+        }
+    }
+
+    impl Notifier for FakeNotifier {
+        async fn deliver(&self, payload: &NotificationPayload) -> Delivery {
+            self.sent.lock().unwrap().push(payload.clone());
+            let mut answers = self.answers.lock().unwrap();
+            if answers.len() > 1 {
+                answers.remove(0)
+            } else {
+                answers[0]
+            }
+        }
+    }
+
+    static DATABASE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct Fixture {
+        pool: PgPool,
+        user: Uuid,
+        programs: Vec<Uuid>,
+        /// 09:00 KST of a day far from any other fixture.
+        nine: DateTime<Utc>,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let database_url = std::env::var("TEST_DATABASE_URL")
+                .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(3)
+                .connect(&database_url)
+                .await
+                .expect("isolated test database is required");
+            let user = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id) VALUES($1)")
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO push_tokens(user_id,token,platform) VALUES($1,$2,'android')")
+                .bind(user)
+                .bind(format!("ExpoPushToken[{}]", user.simple()))
+                .execute(&pool)
+                .await
+                .unwrap();
+            let day = seoul_date(Utc::now()) + Duration::days(4000);
+            let nine = day
+                .and_hms_opt(9, 0, 0)
+                .unwrap()
+                .and_local_timezone(seoul_offset())
+                .unwrap()
+                .with_timezone(&Utc);
+            Self {
+                pool,
+                user,
+                programs: Vec::new(),
+                nine,
+            }
+        }
+
+        /// A subscribed programme that closes `days` after the fixture's day.
+        async fn due_in(&mut self, days: i64, title: &str) -> Uuid {
+            let id = Uuid::new_v4();
+            sqlx::query("INSERT INTO programs(id,program_type,source_type,title,deadline_at) VALUES($1,'welfare','manual',$2,$3)")
+                .bind(id)
+                .bind(title)
+                .bind(self.nine + Duration::days(days))
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO alert_subscriptions(user_id,program_id) VALUES($1,$2)")
+                .bind(self.user)
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            self.programs.push(id);
+            id
+        }
+
+        async fn run(&self, notifier: &FakeNotifier, hours: i64) -> AlertRun {
+            let now = self.nine + Duration::hours(hours);
+            run_at(&self.pool, notifier, &move || now).await.unwrap()
+        }
+
+        async fn states(&self) -> Vec<(String, i16)> {
+            sqlx::query_as("SELECT push_state, push_attempts FROM alert_deliveries WHERE user_id=$1 ORDER BY push_state, push_attempts")
+                .bind(self.user)
+                .fetch_all(&self.pool)
+                .await
+                .unwrap()
+        }
+
+        async fn finish(self) {
+            sqlx::query("DELETE FROM users WHERE id=$1")
+                .bind(self.user)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM programs WHERE id=ANY($1)")
+                .bind(&self.programs)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+            self.pool.close().await;
+        }
+    }
+
+    /// Audit A3: 254 of 329 dated programmes end on one day; a user with
+    /// four of them due was told of two. Now one message names them all.
+    #[tokio::test]
+    async fn deadlines_that_share_a_day_go_out_in_one_message() {
+        let _guard = DATABASE.lock().await;
+        let mut fx = Fixture::new().await;
+        for title in ["가 지원", "나 지원", "다 지원"] {
+            fx.due_in(7, title).await;
+        }
+        let soonest = fx.due_in(3, "라 지원").await;
+        let notifier = FakeNotifier::answering(&[Delivery::Accepted]);
+        let run = fx.run(&notifier, 0).await;
+        assert_eq!((run.sent, run.gave_up), (1, 0));
+        let sent = notifier.to(fx.user);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].program_id, Some(soonest));
+        assert!(sent[0]
+            .body
+            .starts_with("3일 후 마감 '라 지원', 7일 후 마감 '"));
+        assert!(sent[0].body.contains("' 외 2건에 지원하지 않으면"));
+        assert_eq!(fx.states().await, vec![("sent".to_string(), 1); 4]);
+        // The hourly rerun sends nothing again.
+        fx.run(&notifier, 1).await;
+        assert_eq!(notifier.to(fx.user).len(), 1);
+        // A programme subscribed to later that day still gets its notice,
+        // and a second message; a third waits, unless it closes tomorrow.
+        fx.due_in(7, "마 지원").await;
+        fx.run(&notifier, 2).await;
+        assert_eq!(notifier.to(fx.user).len(), 2);
+        fx.due_in(7, "바 지원").await;
+        fx.run(&notifier, 3).await;
+        assert_eq!(notifier.to(fx.user).len(), 2);
+        assert_eq!(fx.states().await.len(), 6);
+        fx.due_in(1, "사 지원").await;
+        fx.run(&notifier, 4).await;
+        let sent = notifier.to(fx.user);
+        assert_eq!(sent.len(), 3);
+        assert!(sent[2]
+            .body
+            .contains("내일 마감 '사 지원', 7일 후 마감 '바 지원'"));
+        fx.finish().await;
+    }
+
+    /// Audit A4: a push no provider took is tried again the next hour, at
+    /// most three times, and never once it may have arrived.
+    #[tokio::test]
+    async fn only_an_untaken_push_is_retried_and_only_in_the_daytime() {
+        let _guard = DATABASE.lock().await;
+        let mut fx = Fixture::new().await;
+        fx.due_in(3, "재시도 지원").await;
+        let notifier = FakeNotifier::answering(&[Delivery::NotAccepted, Delivery::Accepted]);
+        assert_eq!(fx.run(&notifier, 0).await.retrying, 1);
+        assert_eq!(fx.states().await, [("pending".to_string(), 1)]);
+        // 21:00 KST and 08:00 KST: nothing leaves.
+        fx.run(&notifier, 12).await;
+        fx.run(&notifier, -1).await;
+        assert_eq!(notifier.to(fx.user).len(), 1);
+        assert_eq!(fx.run(&notifier, 1).await.sent, 1);
+        fx.run(&notifier, 2).await;
+        assert_eq!(notifier.to(fx.user).len(), 2);
+        assert_eq!(fx.states().await, [("sent".to_string(), 2)]);
+        fx.finish().await;
+
+        let mut fx = Fixture::new().await;
+        fx.due_in(3, "거절 지원").await;
+        let notifier = FakeNotifier::answering(&[Delivery::NotAccepted]);
+        for hour in 0..5 {
+            fx.run(&notifier, hour).await;
+        }
+        assert_eq!(notifier.to(fx.user).len(), 3);
+        assert_eq!(fx.states().await, [("failed".to_string(), 3)]);
+        fx.finish().await;
+
+        let mut fx = Fixture::new().await;
+        fx.due_in(3, "미확인 지원").await;
+        let notifier = FakeNotifier::answering(&[Delivery::Failed]);
+        assert_eq!(fx.run(&notifier, 0).await.gave_up, 1);
+        fx.run(&notifier, 1).await;
+        assert_eq!(notifier.to(fx.user).len(), 1);
+        fx.finish().await;
+    }
+
+    /// Between a refusal and the retry the user may apply, or a worker may
+    /// stop with the outcome unrecorded. Neither sends again.
+    #[tokio::test]
+    async fn a_retry_reads_the_users_state_again() {
+        let _guard = DATABASE.lock().await;
+        let mut fx = Fixture::new().await;
+        let applied = fx.due_in(3, "신청한 지원").await;
+        let notifier = FakeNotifier::answering(&[Delivery::NotAccepted, Delivery::Accepted]);
+        fx.run(&notifier, 0).await;
+        sqlx::query(
+            "INSERT INTO user_program_states(user_id,program_id,state) VALUES($1,$2,'applied')",
+        )
+        .bind(fx.user)
+        .bind(applied)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        fx.run(&notifier, 1).await;
+        assert_eq!(notifier.to(fx.user).len(), 1);
+        // The next day the unsent alert is closed.
+        fx.run(&notifier, 24).await;
+        assert_eq!(fx.states().await, [("failed".to_string(), 1)]);
+
+        fx.due_in(3, "중단된 지원").await;
+        fx.run(&notifier, 0).await;
+        assert_eq!(notifier.to(fx.user).len(), 2);
+        sqlx::query("UPDATE alert_deliveries SET push_state='sending' WHERE user_id=$1 AND push_state='sent'")
+            .bind(fx.user)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        fx.run(&notifier, 1).await;
+        assert_eq!(notifier.to(fx.user).len(), 2);
+        assert!(fx.states().await.iter().all(|(state, _)| state == "failed"));
+        // A row an earlier worker wrote has no state and is never sent.
+        sqlx::query("UPDATE alert_deliveries SET push_state=NULL WHERE user_id=$1")
+            .bind(fx.user)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        fx.run(&notifier, 2).await;
+        assert_eq!(notifier.to(fx.user).len(), 2);
+        fx.finish().await;
+    }
+
+    #[test]
+    fn a_grouped_message_keeps_the_copy_and_one_kakao_template_per_day() {
+        let candidate = |title: &str| AlertCandidate {
+            user_id: Uuid::nil(),
+            program_id: Uuid::new_v4(),
+            phone: Some("01000000000".into()),
+            in_app_visible: true,
+            expo_tokens: vec!["ExpoPushToken[fixture]".into()],
+            title: title.into(),
+            benefit_amount_monthly: Some(300_000),
+            effective_deadline: Some("2026-12-31T14:59:59Z".parse().unwrap()),
+        };
+        let one = payloads(&[(7, candidate("가"))]);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].body, build_payload(&candidate("가"), 7).body);
+        let same_day = payloads(&[(7, candidate("가")), (7, candidate("나"))]);
+        assert_eq!(same_day[0].title, "마지미 마감 알림 (7일 후)");
+        assert_eq!(
+            same_day[0].body,
+            "7일 후 마감! '가' 외 1건에 지원하지 않으면 혜택을 놓칠 수 있어요."
+        );
+        assert_eq!(same_day[0].phone, None);
+        assert_eq!(same_day.len(), 2);
+        assert!(same_day[1].expo_tokens.is_empty());
+        assert_eq!(same_day[1].template_code, "DEADLINE_D7");
+        assert_eq!(same_day[1].template_vars["#{프로그램명}"], "가 외 1건");
+        assert!(!same_day[1].template_vars.contains_key("#{혜택금액}"));
+        let mixed = payloads(&[(1, candidate("가")), (3, candidate("나"))]);
+        assert_eq!(
+            mixed[0].body,
+            "내일 마감 '가', 3일 후 마감 '나'에 지원하지 않으면 혜택을 놓칠 수 있어요."
+        );
+        let codes: Vec<&str> = mixed[1..]
+            .iter()
+            .map(|p| p.template_code.as_str())
+            .collect();
+        assert_eq!(codes, ["DEADLINE_D1", "DEADLINE_D3"]);
     }
 }
