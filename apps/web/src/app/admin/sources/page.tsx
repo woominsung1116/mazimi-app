@@ -13,6 +13,7 @@ import {
   SourceReviewResolution,
 } from "@/lib/api";
 import CandidateApprovalForm from "./CandidateApprovalForm";
+import ExpiringApprovals from "./ExpiringApprovals";
 
 type QueueStatus = ReviewQueueStatus;
 type QueueFilter = "all" | QueueStatus;
@@ -360,6 +361,7 @@ export default function SourceReviewPage() {
           새로고침
         </button>
       </div>
+      <ExpiringApprovals />
       <div className="flex flex-wrap gap-2">
         {filters.map(status => (
           <button key={status} type="button" aria-pressed={filter === status}

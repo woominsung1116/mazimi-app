@@ -167,6 +167,23 @@ impl ServiceError {
     }
 }
 
+/// Approved sites whose approval has expired or expires within the days, the
+/// soonest first. Same sites as the worker's notice (`domain_approvals`).
+pub async fn expiring_approvals(
+    pool: &PgPool,
+    within_days: i32,
+) -> Result<Vec<SourceDomainResponse>, ServiceError> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT {SOURCE_DOMAIN_RETURNING} FROM benefit_source_domains
+         WHERE is_active AND crawl_allowed
+           AND approval_expires_at <= now() + make_interval(days => $1)
+         ORDER BY approval_expires_at, domain LIMIT 1000"
+    ))
+    .bind(within_days)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// Registers domain identity without granting direct collection permission.
 ///
 /// When the domain is an official brand domain, the linked discovery target

@@ -4564,6 +4564,45 @@ async fn corporate_benefit_requires_evidence_and_human_review() {
         json!(admin_id.to_string())
     );
 
+    // The approval (30 days) is listed for an early review, and stays listed
+    // after it has run out.
+    let listed = |days: i32| {
+        let request = client
+            .get(format!(
+                "{base}/api/v1/admin/benefit-source-domains?within_days={days}"
+            ))
+            .bearer_auth(&admin_token);
+        async move {
+            let response = request.send().await.expect("approval list request failed");
+            assert_eq!(response.status(), 200);
+            let body: Value = response.json().await.expect("approval list json");
+            body["items"]
+                .as_array()
+                .expect("items")
+                .iter()
+                .any(|item| item["id"] == json!(domain_id))
+        }
+    };
+    assert!(!listed(7).await);
+    assert!(listed(31).await);
+    sqlx::query("UPDATE benefit_source_domains SET approval_expires_at = now() - interval '1 day', compliance_reviewed_at = now() - interval '31 days' WHERE id = $1")
+        .bind(domain_id)
+        .execute(&pool)
+        .await
+        .expect("expire approval");
+    assert!(listed(0).await);
+    sqlx::query("UPDATE benefit_source_domains SET approval_expires_at = now() + interval '30 days', compliance_reviewed_at = now() WHERE id = $1")
+        .bind(domain_id)
+        .execute(&pool)
+        .await
+        .expect("renew approval");
+    let anonymous = client
+        .get(format!("{base}/api/v1/admin/benefit-source-domains"))
+        .send()
+        .await
+        .expect("anonymous approval list request failed");
+    assert_eq!(anonymous.status(), 401);
+
     let restricted_bypass = sqlx::query(
         "UPDATE benefit_source_domains
          SET terms_review_outcome = 'restricted'

@@ -1,5 +1,6 @@
 //! Domain crawl approvals: automatic renewal on unchanged evidence, and
-//! expiry notices 30 and 7 days ahead.
+//! expiry notices 30 and 7 days ahead that stay open until every approval in
+//! them, an expired one included, is renewed or revoked.
 //!
 //! Renewal is off by default (`DOMAIN_APPROVAL_AUTO_RENEW=true` turns it on)
 //! and deliberately narrow:
@@ -94,6 +95,8 @@ pub struct ApprovalSummary {
     pub not_renewed: Vec<(String, &'static str)>,
     pub expiring_30d: i64,
     pub expiring_7d: i64,
+    /// Approved sites whose approval has run out: nothing reads them.
+    pub expired: i64,
 }
 
 /// `DOMAIN_APPROVAL_RENEW_WITHIN_DAYS` (default 30, 1..=60): how early a
@@ -288,31 +291,33 @@ async fn notices(pool: &PgPool, summary: &mut ApprovalSummary) -> Result<()> {
         (30, Severity::Warning, "domain_approval_expiry:30d"),
         (7, Severity::Error, "domain_approval_expiry:7d"),
     ] {
-        let (count, earliest, domains): (i64, Option<DateTime<Utc>>, Option<Vec<String>>) =
-            sqlx::query_as(
-                "SELECT count(*), min(approval_expires_at),
+        type Notice = (i64, i64, Option<DateTime<Utc>>, Option<Vec<String>>);
+        let (expiring, expired, earliest, domains): Notice = sqlx::query_as(
+            "SELECT count(*) FILTER (WHERE approval_expires_at > now()),
+                        count(*) FILTER (WHERE approval_expires_at <= now()),
+                        min(approval_expires_at),
                         (array_agg(domain ORDER BY approval_expires_at, domain))[1:20]
                  FROM benefit_source_domains
                  WHERE is_active AND crawl_allowed AND compliance_status = 'approved'
-                   AND approval_expires_at > now()
                    AND approval_expires_at <= now() + make_interval(days => $1)",
-            )
-            .bind(days)
-            .fetch_one(pool)
-            .await?;
+        )
+        .bind(days)
+        .fetch_one(pool)
+        .await?;
         if days == 30 {
-            summary.expiring_30d = count;
+            summary.expiring_30d = expiring;
+            summary.expired = expired;
         } else {
-            summary.expiring_7d = count;
+            summary.expiring_7d = expiring;
         }
-        if count > 0 {
+        if expiring + expired > 0 {
             let not_renewed: Value = summary
                 .not_renewed
                 .iter()
                 .map(|(domain, reason)| json!({"domain": domain, "reason": reason}))
                 .collect();
             let message = format!(
-                "도메인 수집 승인 {count}건이 {days}일 안에 만료됩니다. 만료되면 신청 자료 확인이 멈춥니다."
+                "도메인 수집 승인: 이미 만료 {expired}건, {days}일 안 만료 {expiring}건. 만료된 사이트는 신청 자료와 페이지 확인이 멈춥니다. 관리 화면의 출처 검토에서 확인하세요."
             );
             operations::record_event(
                 pool,
@@ -326,7 +331,8 @@ async fn notices(pool: &PgPool, summary: &mut ApprovalSummary) -> Result<()> {
                     message: &message,
                     details: json!({
                         "within_days": days,
-                        "count": count,
+                        "count": expiring,
+                        "expired": expired,
                         "earliest_expires_at": earliest,
                         "domains": domains.unwrap_or_default(),
                         "not_renewed": not_renewed,
@@ -339,7 +345,7 @@ async fn notices(pool: &PgPool, summary: &mut ApprovalSummary) -> Result<()> {
                 pool,
                 fingerprint,
                 None,
-                Some("no approval expires inside the window"),
+                Some("no approval is expired or expires inside the window"),
             )
             .await?;
         }
@@ -579,6 +585,25 @@ mod tests {
         assert_eq!((status.as_str(), severity.as_str()), ("open", "error"));
         let listed: Vec<String> = serde_json::from_value(details["domains"].clone()).unwrap();
         assert!(listed.contains(&agreement) && !listed.contains(&blocked));
+
+        // Before: on the day the approvals ran out the count fell to zero and
+        // both notices closed as resolved, just when the reading had stopped.
+        sqlx::query("UPDATE benefit_source_domains SET approval_expires_at = now() - interval '1 hour', compliance_reviewed_at = now() - interval '91 days' WHERE id = ANY($1)")
+            .bind(ids.to_vec())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let summary = run(&pool, None, |_: String, _: Vec<String>, _: String| async {
+            anyhow::bail!("not called")
+        })
+        .await
+        .unwrap();
+        assert!(summary.expired >= 5, "{}", summary.expired);
+        for fingerprint in ["domain_approval_expiry:30d", "domain_approval_expiry:7d"] {
+            let (status, _, details) = notice(fingerprint).await;
+            assert_eq!(status, "open", "{fingerprint}");
+            assert_eq!(details["expired"], json!(summary.expired));
+        }
 
         sqlx::query("DELETE FROM benefit_source_domains WHERE id = ANY($1)")
             .bind(ids.to_vec())
