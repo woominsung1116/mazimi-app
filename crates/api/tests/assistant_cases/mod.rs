@@ -385,7 +385,11 @@ async fn assistant_progress_alerts_and_briefing_are_scoped_and_revision_aware() 
     .unwrap();
     let revised = guidance(&base, &token, id).await;
     assert_eq!(revised["preparation"]["progress_reset"], true);
-    assert_eq!(revised["preparation"]["completed_tasks"], json!([]));
+    // The user looks again; what was ticked stays ticked.
+    assert_eq!(
+        revised["preparation"]["completed_tasks"],
+        json!(["eligibility"])
+    );
     assert_ne!(
         revised["preparation"]["revision"],
         original["preparation"]["revision"]

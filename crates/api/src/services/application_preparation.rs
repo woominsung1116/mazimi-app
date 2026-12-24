@@ -15,6 +15,10 @@ pub struct Task {
     pub title: String,
     pub detail: String,
     pub kind: &'static str,
+    /// The title a paper is listed under. Not hashed into the revision and
+    /// not sent.
+    #[serde(skip)]
+    pub group: Option<String>,
 }
 /// An HTTPS link quoted in the notice's application-method text. It is a
 /// pointer the user may open, never proof of a working form or submit authority.
@@ -270,9 +274,10 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
             .unwrap_or("공식 공고의 대상·소득·중복 수혜 조건을 확인해 주세요.")
             .into(),
         kind: "eligibility",
+        group: None,
     }];
     if policy.workflow.no_application_required {
-        tasks.push(Task { id:"access_conditions".into(),title:"혜택 이용 조건 확인".into(),detail:"별도 신청이 필요하지 않다는 안내를 확인하고, 실제 이용 대상과 이용 절차를 확인해 주세요.".into(),kind:"information_check" });
+        tasks.push(Task { id:"access_conditions".into(),title:"혜택 이용 조건 확인".into(),detail:"별도 신청이 필요하지 않다는 안내를 확인하고, 실제 이용 대상과 이용 절차를 확인해 주세요.".into(),kind:"information_check",group:None});
     } else {
         // A conditional paper stays: its name says for whom.
         let papers: Vec<_> = documents.items.iter().filter(|d| d.to_prepare()).collect();
@@ -285,6 +290,7 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
                     .clone()
                     .unwrap_or_else(|| "공고에 요구된 발급일과 제출 형식을 확인해 주세요.".into()),
                 kind: "document",
+                group: doc.group.clone(),
             });
         }
         if papers.is_empty() {
@@ -296,9 +302,9 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
                 "공고상 별도 제출 서류 없음".into()
             } else {
                 documents.text.clone().unwrap_or_else(||"확인된 서류 목록이 아직 없어요. 공식 신청처에서 제출 대상과 서류를 확인해 주세요.".into())
-            },kind:if none {"information_check"} else {"documents_unknown"}});
+            },kind:if none {"information_check"} else {"documents_unknown"},group:None});
         }
-        tasks.push(Task{id:"information".into(),title:"신청 정보 준비".into(),detail:"저장된 프로필을 확인하고, 실명·생년월일·상세 주소는 공식 신청서에 정확히 입력해 주세요.".into(),kind:"information"});
+        tasks.push(Task{id:"information".into(),title:"신청 정보 준비".into(),detail:"저장된 프로필을 확인하고, 실명·생년월일·상세 주소는 공식 신청서에 정확히 입력해 주세요.".into(),kind:"information",group:None});
         tasks.push(Task {
             id: "official_process".into(),
             title: "공식 신청 절차 확인".into(),
@@ -308,17 +314,18 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
                 .filter(|s| !s.trim().is_empty() && s.trim() != "직접입력")
                 .unwrap_or_else(|| OFFICIAL_PROCESS.into()),
             kind: "handoff",
+            group: None,
         });
         if matches!(
             p.program_type.as_str(),
             "loan" | "finance" | "savings" | "financial" | "financial_product"
         ) || p.source_type == "fss_financial"
         {
-            tasks.push(Task{id:"financial_terms".into(),title:"금융 상품 조건 확인".into(),detail:"금리·상환·수수료와 약정 내용을 확인해 주세요. 심사 동의와 계약 체결은 금융기관에서 직접 진행해요.".into(),kind:"user_confirmation"});
+            tasks.push(Task{id:"financial_terms".into(),title:"금융 상품 조건 확인".into(),detail:"금리·상환·수수료와 약정 내용을 확인해 주세요. 심사 동의와 계약 체결은 금융기관에서 직접 진행해요.".into(),kind:"user_confirmation",group:None});
         }
     }
-    // Every identity input of what the user prepares is hashed; a change
-    // resets saved progress once. Version 7: resources and destinations are
+    // Every identity input of what the user prepares is hashed; a change asks
+    // the user to look again ([`Saved::carry`] keeps what was ticked). Version 7: resources and destinations are
     // identity only (entry id/url/access, template bytes, destination url),
     // taken from `identity_at`, so verification expiry, re-approval of the
     // same entry and label/explanation wording do not reset a checklist.
@@ -415,15 +422,100 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
     })
 }
 
+/// The letters and digits of a task name: spacing and punctuation differ
+/// between two readings of one notice.
+fn letters(name: &str) -> String {
+    name.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// A stored checklist, whatever list it was ticked on.
+#[derive(sqlx::FromRow)]
+struct Saved {
+    plan_revision: String,
+    completed_tasks: Vec<String>,
+    selected_channel: Option<String>,
+}
+
+impl Saved {
+    async fn load(
+        connection: &mut sqlx::PgConnection,
+        user_id: Uuid,
+        id: Uuid,
+    ) -> Result<Option<Self>, Error> {
+        sqlx::query_as(
+            "SELECT plan_revision,completed_tasks,selected_channel FROM application_preparations
+             WHERE user_id=$1 AND program_id=$2",
+        )
+        .bind(user_id)
+        .bind(id)
+        .fetch_optional(connection)
+        .await
+        .map_err(crate::errors::internal_error)
+    }
+
+    /// The ticks as tasks of the current list, and the ticks no current task
+    /// answers to. A tick belongs to the task of its id, or else to the
+    /// document of the same name but for spacing and punctuation, or else to
+    /// the documents listed under the title it names: such a title was one
+    /// task, with those documents in its text.
+    fn carry(&self, tasks: &[Task]) -> (Vec<String>, Vec<String>) {
+        let (mut done, mut unmatched) = (Vec::new(), Vec::new());
+        for tick in &self.completed_tasks {
+            let name = tick.strip_prefix("document:").map(letters);
+            let name = name.as_deref().filter(|name| !name.is_empty());
+            let matching = |test: &dyn Fn(&Task) -> bool| -> Vec<String> {
+                let found = tasks.iter().filter(|t| test(t));
+                found.map(|t| t.id.clone()).collect()
+            };
+            let mut found = matching(&|t| t.id == *tick);
+            if let Some(name) = name {
+                if found.is_empty() {
+                    found = matching(&|t| t.kind == "document" && letters(&t.title) == name);
+                }
+                if found.is_empty() {
+                    // "본인 신청: 공통" is the title "공통" inside another.
+                    found = matching(&|t| {
+                        t.group.as_deref().is_some_and(|group| {
+                            letters(group) == name
+                                || group
+                                    .rsplit_once(": ")
+                                    .is_some_and(|(_, last)| letters(last) == name)
+                        })
+                    });
+                }
+            }
+            if found.is_empty() {
+                unmatched.push(tick.clone());
+            }
+            done.append(&mut found);
+        }
+        done.sort();
+        done.dedup();
+        (done, unmatched)
+    }
+
+    fn channel(&self, policy: &application_policy::ApplicationPolicy) -> Option<String> {
+        self.selected_channel
+            .clone()
+            .filter(|saved| policy.workflow.channels.iter().any(|c| c.id == saved))
+    }
+}
+
+/// The most ticks one row holds (CHECK of `application_preparations`).
+const MAX_STORED_TICKS: usize = 100;
+
 pub(crate) async fn load_on(
     connection: &mut sqlx::PgConnection,
     user_id: Uuid,
     id: Uuid,
 ) -> Result<Plan, Error> {
     let mut plan = build_on(connection, id).await?;
-    if let Some((revision,completed,selected))=sqlx::query_as::<_,(String,Vec<String>,Option<String>)>("SELECT plan_revision,completed_tasks,selected_channel FROM application_preparations WHERE user_id=$1 AND program_id=$2")
-        .bind(user_id).bind(id).fetch_optional(&mut *connection).await.map_err(crate::errors::internal_error)? {
-        if revision==plan.revision { plan.completed_tasks=completed; plan.selected_channel=selected.or(plan.selected_channel); } else { plan.progress_reset=true; }
+    if let Some(saved) = Saved::load(connection, user_id, id).await? {
+        // Another list than the one ticked: the ticks stay, and the user is
+        // asked to look again.
+        plan.progress_reset = saved.plan_revision != plan.revision;
+        plan.completed_tasks = saved.carry(&plan.tasks).0;
+        plan.selected_channel = saved.channel(&plan.policy).or(plan.selected_channel);
     }
     plan.form_route = form_route(
         &plan.policy,
@@ -472,6 +564,7 @@ pub(crate) async fn save_on(
             Json(json!({"error":"유효하지 않은 준비 항목입니다."})),
         ));
     }
+    let saved = Saved::load(connection, user_id, id).await?;
     if let Some(selected) = &input.selected_channel {
         if !plan
             .policy
@@ -487,16 +580,22 @@ pub(crate) async fn save_on(
         }
         plan.selected_channel = Some(selected.clone());
     } else {
-        let saved: Option<String> = sqlx::query_scalar("SELECT selected_channel FROM application_preparations WHERE user_id=$1 AND program_id=$2 AND plan_revision=$3")
-            .bind(user_id).bind(id).bind(&plan.revision).fetch_optional(&mut *connection).await.map_err(crate::errors::internal_error)?.flatten();
+        let saved = saved.as_ref().and_then(|s| s.channel(&plan.policy));
         plan.selected_channel = saved.or(plan.selected_channel);
     }
     let mut completed = input.completed_tasks;
     completed.sort();
     completed.dedup();
+    // A tick no task answers to was never on the screen, so the user did not
+    // take it back: it stays stored, for a list that has the task again.
+    let mut stored = completed.clone();
+    if let Some(saved) = &saved {
+        stored.extend(saved.carry(&plan.tasks).1);
+        stored.truncate(MAX_STORED_TICKS);
+    }
     sqlx::query("INSERT INTO application_preparations(user_id,program_id,plan_revision,completed_tasks,selected_channel) VALUES($1,$2,$3,$4,$5)
          ON CONFLICT(user_id,program_id) DO UPDATE SET plan_revision=$3,completed_tasks=$4,selected_channel=$5,updated_at=now()")
-        .bind(user_id).bind(id).bind(&plan.revision).bind(&completed).bind(&plan.selected_channel).execute(&mut *connection).await.map_err(crate::errors::internal_error)?;
+        .bind(user_id).bind(id).bind(&plan.revision).bind(&stored).bind(&plan.selected_channel).execute(&mut *connection).await.map_err(crate::errors::internal_error)?;
     plan.completed_tasks = completed;
     plan.form_route = form_route(
         &plan.policy,
@@ -509,7 +608,50 @@ pub(crate) async fn save_on(
 
 #[cfg(test)]
 mod tests {
-    use super::official_links;
+    use super::{official_links, Saved, Task};
+
+    fn paper(name: &str, group: Option<&str>) -> Task {
+        Task {
+            id: format!("document:{name}"),
+            title: name.into(),
+            detail: String::new(),
+            kind: "document",
+            group: group.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn ticks_move_to_the_task_they_mean_and_the_rest_is_kept() {
+        let tasks = [
+            paper("신청서 1부", Some("공통")),
+            paper("통장사본", Some("공통")),
+            paper("위임장", Some("방문 신청: 대리인")),
+            paper("신분증 (사본)", None),
+        ];
+        let carry = |ticks: &[&str]| {
+            Saved {
+                plan_revision: "before".into(),
+                completed_tasks: ticks.iter().map(|t| format!("document:{t}")).collect(),
+                selected_channel: None,
+            }
+            .carry(&tasks)
+        };
+        let ids = |names: &[&str]| -> Vec<String> {
+            names.iter().map(|n| format!("document:{n}")).collect()
+        };
+        // The same task; one title for its papers; a title inside another.
+        assert_eq!(carry(&["통장사본"]), (ids(&["통장사본"]), vec![]));
+        assert_eq!(
+            carry(&["공통:"]),
+            (ids(&["신청서 1부", "통장사본"]), vec![])
+        );
+        assert_eq!(carry(&["대리인"]), (ids(&["위임장"]), vec![]));
+        // Spacing and punctuation do not make another paper; a word does.
+        assert_eq!(carry(&["신분증(사본)"]), (ids(&["신분증 (사본)"]), vec![]));
+        assert_eq!(carry(&["신분증"]), (vec![], ids(&["신분증"])));
+        // A name without letters means nothing.
+        assert_eq!(carry(&["-"]), (vec![], ids(&["-"])));
+    }
 
     #[test]
     fn official_links_keep_at_most_three_safe_https_urls_with_evidence() {
