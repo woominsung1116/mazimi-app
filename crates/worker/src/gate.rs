@@ -360,6 +360,9 @@ re!(
     r"(?m)(?:^|[^가-힣])부\s*(?:또는|혹은|나|/|·|,|ㆍ)\s*모(?:[^가-힣]|[가는의와나]|$)|(?:^|[^조친시강비한])부모(?:[^급e가-힣-]|[가는의와나로에를]|$)|보호자|아버지|아빠|남성|남자|남편|미혼부"
 );
 
+// "(남성 제외)", "배우자(남편)는 신청할 수 없음": named only to be left out.
+re!(LEFT_OUT, r"^[^.\n○※,]{0,14}(?:제외|불가|수\s?없|아님|않)");
+
 // "2자녀 이상", "두 자녀", "3명 이상의 자녀", "자녀가 3명", "셋째아 이상",
 // "다자녀(3명)".
 re!(
@@ -512,7 +515,7 @@ pub fn ages(
 ///   the benefit text when the target names none. None when a text names
 ///   several, the benefit starts below the target or a first child is served.
 /// - "women only" on a notice that names a father or either parent claims
-///   nothing.
+///   nothing, unless they are named to be left out.
 pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Finding> {
     let target = texts(payload, GOV_TARGET_FIELDS).join("\n");
     let benefit = payload["지원내용"].as_str().unwrap_or("");
@@ -549,7 +552,11 @@ pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Findin
         let summary = payload["서비스목적요약"].as_str().unwrap_or("");
         let named = [target.as_str(), benefit, summary]
             .into_iter()
-            .find_map(|text| NAMES_A_FATHER.find(text));
+            .find_map(|text| {
+                NAMES_A_FATHER
+                    .find_iter(text)
+                    .find(|man| !LEFT_OUT.is_match(&text[man.end()..]))
+            });
         if let Some(named) = named {
             conditions.target_gender = None;
             found.push(Finding::applied(
@@ -738,6 +745,7 @@ mod tests {
             "신청일 현재 관내 거주하는 부모",
             "영아의 보호자",
             "예비 엄마와 아빠",
+            "임신부 (남성 제외, 출생아의 부 또는 모는 가능)",
         ] {
             assert_eq!(gender(text), None, "{text}");
         }
@@ -746,6 +754,8 @@ mod tests {
             "한부모가족 여성",
             "조부모와 사는 임신부",
             "부모급여를 받는 산모",
+            "난임 여성 (남성 제외)",
+            "관내 임신부. 배우자(남편)는 신청할 수 없음",
         ] {
             assert_eq!(gender(text).as_deref(), Some("female"), "{text}");
         }
