@@ -765,21 +765,12 @@ fn validate_candidate_scope(candidate: &Candidate) -> Result<Url> {
     )
 }
 
-/// Said by [`build_pinned_client`] for a site nothing automated requests.
-pub(crate) const EXCLUDED_SITE: &str = "excluded site; request blocked";
-
-/// The client for one URL. Every page fetcher gets one here for every host
-/// it asks, redirect targets and robots.txt included, so this is where a
-/// site is excluded ([`mazimi_core::source_policy::never_requested`]).
 pub(crate) async fn build_pinned_client(
     url: &Url,
     user_agent: &str,
     timeout: Duration,
 ) -> Result<Client> {
     let host = url.host_str().ok_or_else(|| anyhow!("URL has no host"))?;
-    if mazimi_core::source_policy::never_requested(host) {
-        bail!(EXCLUDED_SITE);
-    }
     let addresses: Vec<SocketAddr> = lookup_host((host, 443))
         .await
         .context("DNS lookup failed")?
@@ -1853,17 +1844,6 @@ mod robots_census_probe {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The one gate of every page fetcher. The host does not exist: were the
-    /// gate gone, only a name lookup would leave this machine.
-    #[tokio::test]
-    async fn no_client_is_made_for_an_excluded_site() {
-        let url = Url::parse("https://no-such-host.gov.kr/portal").unwrap();
-        let error = build_pinned_client(&url, "test", Duration::from_secs(1))
-            .await
-            .unwrap_err();
-        assert_eq!(error.to_string(), EXCLUDED_SITE);
-    }
 
     #[test]
     fn retry_after_honors_seconds_and_http_dates() {

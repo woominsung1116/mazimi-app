@@ -11,6 +11,7 @@
 //! lasts a day (or the site's own Retry-After), each further one without an
 //! ordinary answer in between twice as long, up to a week.
 use crate::link_resolver::{check::origin_of, classify::is_login_url};
+use crate::operations::{record_event, resolve_event, EventCommand, Severity};
 use chrono::{DateTime, Duration, Utc};
 use mazimi_core::application_resources::is_generic_portal;
 use regex::Regex;
@@ -151,13 +152,13 @@ pub(crate) async fn pause(
     let until = stated.unwrap_or(now + Duration::days(pause_days(before)));
     // A row made here holds no robots.txt answer: dated 1970, so the robots
     // cache reads it as expired.
-    let written: Result<DateTime<Utc>, _> = sqlx::query_scalar(
+    let written: Result<(DateTime<Utc>, i32), _> = sqlx::query_as(
         "INSERT INTO link_check_hosts(origin,robots_status,fetched_at,paused_until,pause_reason,pause_count)
          VALUES($1,'unreachable',to_timestamp(0),$2,$3,1)
          ON CONFLICT(origin) DO UPDATE SET pause_reason=excluded.pause_reason,
            paused_until=GREATEST(link_check_hosts.paused_until,excluded.paused_until),
            pause_count=LEAST(link_check_hosts.pause_count+1,1000)
-         RETURNING paused_until",
+         RETURNING paused_until,pause_count",
     )
     .bind(&origin)
     .bind(until)
@@ -165,10 +166,31 @@ pub(crate) async fn pause(
     .fetch_one(pool)
     .await;
     tracing::warn!(%origin, reason, %until, "site refuses our visitor; paused");
-    written.unwrap_or_else(|error| {
+    let (until, pauses) = written.unwrap_or_else(|error| {
         log("site pause not recorded", error);
-        until
-    })
+        (until, before.saturating_add(1))
+    });
+    let subject: String = origin.chars().take(200).collect();
+    let event = EventCommand {
+        fingerprint: &fingerprint(&origin),
+        severity: Severity::Warning,
+        component: "source_access",
+        event_type: "site_refuses_visitor",
+        subject_type: Some("origin"),
+        subject_id: Some(&subject),
+        message: "A site refuses our visitor. No fetcher asks it until the pause is over.",
+        details: serde_json::json!({"reason": reason, "paused_until": until, "pauses_in_a_row": pauses}),
+    };
+    if let Err(error) = record_event(pool, &event).await {
+        tracing::warn!(error = %crate::error_safety::persisted_error(&error), "site refusal event not recorded");
+    }
+    until
+}
+
+/// One operator event per site, open until the site answers again.
+fn fingerprint(origin: &str) -> String {
+    let digest = mazimi_core::application_resources::digest(origin.as_bytes());
+    format!("site_refuses_visitor:{digest}")
 }
 
 /// What an ordinary-looking answer turned out to be.
@@ -194,6 +216,7 @@ pub(crate) async fn read(pool: &PgPool, requested: &Url, answer: &Answer) -> Opt
         log("last answer not read", error);
         None
     });
+    let paused_before = last.as_ref().is_some_and(|row| row.3 > 0);
     if let Some((Some(url), end, text, pauses)) = last {
         let previous = Answer { url, end, text };
         // After a pause the same page still refuses, whichever address gets it.
@@ -219,6 +242,12 @@ pub(crate) async fn read(pool: &PgPool, requested: &Url, answer: &Answer) -> Opt
     .await
     {
         log("last answer not recorded", error);
+    }
+    if paused_before {
+        let note = Some("the site gave an ordinary page again");
+        if let Err(error) = resolve_event(pool, &fingerprint(&origin), None, note).await {
+            tracing::warn!(error = %crate::error_safety::persisted_error(&error), "site refusal event not resolved");
+        }
     }
     None
 }

@@ -4,7 +4,8 @@
 //! its Crawl-delay), and the spacing doubles after each server error or
 //! timeout from that origin; after [`ORIGIN_FAILURE_LIMIT`] of them the
 //! origin is left alone for the rest of the run. A refusal pauses the site
-//! across runs ([`site_pause`]). Redirects are followed by
+//! across runs ([`site_pause`]), and a stored source review of the host is
+//! obeyed ([`check::turn`]). Redirects are followed by
 //! hand, each hop re-checked (public HTTPS, robots under
 //! [`robots_policy_for`]), and a redirect into a
 //! sign-in page is recorded, never followed: no login, no form submission.
@@ -39,7 +40,7 @@ pub enum Fetched {
     Blocked,
     /// No usable response: `dns`, `timeout`, `tls`, `refused`, `connect`,
     /// `unsafe`, `redirect_loop`, `robots_*`, `origin_backoff`,
-    /// `site_excluded`, `site_paused`, `refused_page`.
+    /// `not_approved`, `domain_busy`, `site_paused`, `refused_page`.
     Error { code: String },
 }
 
@@ -151,6 +152,9 @@ impl Session {
             }
             if !robots.allows(&url) {
                 return Fetched::Blocked;
+            }
+            if let Err(code) = check::turn(&self.pool, &url).await {
+                return error(code);
             }
             let http = match check::client(&url, &self.user_agent).await {
                 Ok(http) => http,

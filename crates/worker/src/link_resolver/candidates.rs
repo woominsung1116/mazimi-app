@@ -167,11 +167,7 @@ fn https_form(raw: &str) -> Option<String> {
     } else {
         return None;
     };
-    // 정부24 refuses automated visitors and every record already carries its
-    // own 정부24 page: no address there is made up to be checked.
-    normalize(&format!("https://{rest}")).filter(|url| {
-        registrable_domain(&super::classify::host_of(url)).as_deref() != Some("gov.kr")
-    })
+    normalize(&format!("https://{rest}"))
 }
 
 /// Back-office pages a registrar pasted instead of the public page.
@@ -605,7 +601,7 @@ mod tests {
             assert_eq!(e.candidates[0].field_rank, 0);
             assert_eq!(e.candidates[1].field, "상세조회URL");
         }
-        for nothing in ["전화문의", "http://www.gov.kr", "http://27.101.50.23/", ""] {
+        for nothing in ["전화문의", "http://27.101.50.23/", ""] {
             let detail = json!({"온라인신청사이트URL": nothing});
             let e = extract("gov_benefits", None, &raw, Some(&detail), &[]);
             assert_eq!(e.candidates.len(), 1, "{nothing}");

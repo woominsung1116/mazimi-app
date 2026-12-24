@@ -614,6 +614,21 @@ async fn a_refusal_page_pauses_the_site_and_is_nobodys_pass() {
     };
     let origin = format!("https://{host}");
     assert_eq!(days(pool.clone(), origin.clone()).await, 1);
+    // The operator sees it, until the site answers again.
+    let event = |pool: PgPool, origin: String| async move {
+        sqlx::query_as::<_, (String, i64)>(
+            "SELECT status,occurrence_count::bigint FROM operational_events
+             WHERE event_type='site_refuses_visitor' AND subject_id=$1",
+        )
+        .bind(origin)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        event(pool.clone(), origin.clone()).await,
+        [("open".to_string(), 1)]
+    );
 
     // The pause is over and the site still refuses: at once, and for longer.
     let over = "UPDATE link_check_hosts SET paused_until=now()-interval '1 minute' WHERE origin=$1";
@@ -636,6 +651,10 @@ async fn a_refusal_page_pauses_the_site_and_is_nobodys_pass() {
         read(3, "<body>2026년 청년 월세 지원 공고 안내입니다</body>")
             .await
             .is_none()
+    );
+    assert_eq!(
+        event(pool.clone(), origin.clone()).await,
+        [("resolved".to_string(), 2)]
     );
     let site = reqwest::Url::parse(&url(1)).unwrap();
     site_pause::pause(&pool, &site, "http_403", None).await;

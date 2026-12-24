@@ -93,12 +93,9 @@ impl Row {
     }
 }
 
-/// Never fetched: portal pages, sites nothing automated requests and links
-/// whose origin is rejected.
+/// Never fetched: portal pages and links whose origin is rejected.
 fn skipped(url: &str, origin: Origin) -> bool {
-    origin == Origin::Rejected
-        || classify::portal_kind(url).is_some()
-        || mazimi_core::source_policy::never_requested(&classify::host_of(url))
+    origin == Origin::Rejected || classify::portal_kind(url).is_some()
 }
 
 /// Approved source domains (the allowlist half of the origin rule).

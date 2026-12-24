@@ -115,6 +115,87 @@ pub(crate) async fn reserve_request_slot(
     }
 }
 
+/// What the stored source reviews say about one address.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Access {
+    /// Nobody has reviewed the host. Only a reader that needs no approval
+    /// (the link checks) may ask it, under robots.txt.
+    Unreviewed,
+    /// Reviewed, and this address is not covered by a valid approval:
+    /// rejected, expired, switched off, or another path.
+    Refused,
+    /// Approved: every request goes through the domain's shared slot.
+    Approved { id: Uuid, interval_ms: i64 },
+}
+
+/// The most specific reviewed domain row that covers the host decides.
+pub(crate) async fn access(pool: &PgPool, url: &Url) -> Result<Access, sqlx::Error> {
+    let host = url
+        .host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    type Row = (Uuid, String, bool, Vec<String>, i32, bool);
+    let row: Option<Row> = sqlx::query_as(&format!(
+        "SELECT id,domain,allow_subdomains,allowed_path_prefixes,min_request_interval_ms,
+                COALESCE({approved},false)
+         FROM benefit_source_domains d
+         WHERE {host}
+           AND (compliance_status<>'pending' OR verification_status='rejected'
+                OR robots_status='blocked' OR collection_mode='blocked')
+         ORDER BY length(domain) DESC LIMIT 1",
+        approved = crate::application_resources::fetch::APPROVED_SCOPE_SQL,
+        host = crate::application_resources::fetch::scope_host_sql("$1"),
+    ))
+    .bind(&host)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match row {
+        None => Access::Unreviewed,
+        Some((id, domain, subdomains, paths, interval, true))
+            if validate_scope(url.as_str(), &domain, subdomains, &paths).is_ok() =>
+        {
+            Access::Approved {
+                id,
+                interval_ms: i64::from(interval),
+            }
+        }
+        Some(_) => Access::Refused,
+    })
+}
+
+/// Whether a reader that needs no approval may send its next request.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Turn {
+    Go,
+    /// A stored review does not allow this address.
+    Refused,
+    /// The approved domain's interval, pause or daily limit says later.
+    Later,
+}
+
+/// Asks for one request to `url` on behalf of a reader that needs no
+/// approval: a stored review is obeyed and an approved domain's shared slot
+/// is used. Anything that cannot be read says later.
+pub(crate) async fn next_turn(pool: &PgPool, url: &Url, max_wait: Duration) -> Turn {
+    let turn = match access(pool, url).await {
+        Ok(Access::Unreviewed) => return Turn::Go,
+        Ok(Access::Refused) => return Turn::Refused,
+        Ok(Access::Approved { id, interval_ms }) => {
+            reserve_request_slot(pool, id, interval_ms, max_wait).await
+        }
+        Err(error) => Err(error.into()),
+    };
+    match turn {
+        Ok(SlotOutcome::Reserved) => Turn::Go,
+        Ok(SlotOutcome::Deferred(_)) => Turn::Later,
+        Err(error) => {
+            tracing::warn!(error = %crate::error_safety::persisted_error(&error), "source approval not read");
+            Turn::Later
+        }
+    }
+}
+
 /// Records an upstream rate limit (HTTP 429/503) as a domain-wide pause so
 /// every collector, not only the one that saw the header, backs off.
 pub(crate) async fn record_retry_after(
@@ -234,5 +315,113 @@ mod tests {
             .await
             .unwrap();
         pool.close().await;
+    }
+
+    /// The stored review of the exact host and path decides for a reader
+    /// that needs no approval; a host nobody reviewed is left to robots.txt.
+    #[tokio::test]
+    async fn a_stored_review_decides_for_every_reader() {
+        let Ok(database) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("TEST_DATABASE_URL unset; skipping database-backed access test");
+            return;
+        };
+        let pool = PgPool::connect(&database).await.unwrap();
+        let domain = format!("{}.example", Uuid::new_v4().simple());
+        let id = approved_domain(&pool, &domain, "/portal/benefit").await;
+        let url = |path: &str| Url::parse(&format!("https://{domain}{path}")).unwrap();
+        let approved = Access::Approved {
+            id,
+            interval_ms: 5_000,
+        };
+        assert_eq!(
+            access(&pool, &url("/portal/benefit/1")).await.unwrap(),
+            approved
+        );
+        assert_eq!(
+            access(&pool, &url("/portal/other")).await.unwrap(),
+            Access::Refused
+        );
+        // A subdomain the approval does not name is another host.
+        let other = Url::parse(&format!("https://www.{domain}/portal/benefit")).unwrap();
+        assert_eq!(access(&pool, &other).await.unwrap(), Access::Unreviewed);
+        assert_eq!(
+            next_turn(&pool, &url("/portal/other"), Duration::ZERO).await,
+            Turn::Refused
+        );
+        let page = url("/portal/benefit/1");
+        assert_eq!(next_turn(&pool, &page, Duration::ZERO).await, Turn::Go);
+        // The domain's own interval holds for this reader too.
+        assert_eq!(next_turn(&pool, &page, Duration::ZERO).await, Turn::Later);
+        for withdrawn in [
+            "crawl_allowed=false",
+            "crawl_allowed=false,compliance_status='rejected'",
+            "crawl_allowed=false,compliance_status='expired'",
+        ] {
+            sqlx::query(&format!(
+                "UPDATE benefit_source_domains SET {withdrawn} WHERE id=$1"
+            ))
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                access(&pool, &page).await.unwrap(),
+                Access::Refused,
+                "{withdrawn}"
+            );
+            assert_eq!(next_turn(&pool, &page, Duration::ZERO).await, Turn::Refused);
+            // The link check and the apply-link reader send nothing, not even
+            // for robots.txt, and keep nothing about the site.
+            let pacer = crate::link_resolver::check::Pacer::default();
+            assert_eq!(
+                crate::link_resolver::check::check(&pool, page.as_str(), "test", &pacer).await,
+                crate::link_resolver::classify::Observation::Error {
+                    code: "not_approved".into()
+                }
+            );
+            let reader = crate::application_resources::apply_entry::fetch::Session::new(
+                pool.clone(),
+                "test".into(),
+            );
+            assert_eq!(
+                reader.get(page.as_str()).await,
+                crate::application_resources::apply_entry::fetch::Fetched::Error {
+                    code: "not_approved".into()
+                }
+            );
+            let kept: bool =
+                sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM link_check_hosts WHERE origin=$1)")
+                    .bind(format!("https://{domain}"))
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert!(!kept);
+        }
+        sqlx::query("UPDATE benefit_source_domains SET compliance_status='pending' WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(access(&pool, &page).await.unwrap(), Access::Unreviewed);
+        remove(&pool, id).await;
+    }
+
+    pub(crate) async fn approved_domain(pool: &PgPool, domain: &str, path: &str) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO benefit_source_domains(id,organization_name,domain,source_role,crawl_allowed,verification_status,verification_reference,
+          compliance_status,approval_basis,approval_reference,terms_checked_at,terms_review_outcome,robots_status,robots_checked_at,robots_content_hash,
+          allowed_path_prefixes,robots_reviewed_path_prefixes,crawler_contact_url,compliance_reviewed_by,compliance_reviewed_at,approval_expires_at,collection_mode,min_request_interval_ms)
+          VALUES($1,'slot fixture',$2,'brand_official',true,'verified','fixture','approved','written_permission','fixture',now(),'explicit_permission','allowed',now(),repeat('a',32),
+          ARRAY[$3],ARRAY[$3],'https://mazimi.example/bot','fixture',now(),now()+interval '30 days','direct_public',5000)")
+            .bind(id).bind(domain).bind(path).execute(pool).await.unwrap();
+        id
+    }
+
+    pub(crate) async fn remove(pool: &PgPool, id: Uuid) {
+        sqlx::query("DELETE FROM benefit_source_domains WHERE id=$1")
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
     }
 }

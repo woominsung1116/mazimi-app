@@ -387,17 +387,8 @@ mod tests {
             .build()
             .unwrap();
         for issuer in CATALOG {
-            // 정부24 is never requested by a program: check its links by hand.
-            let requested = |url: &&str| {
-                !reqwest::Url::parse(url)
-                    .ok()
-                    .and_then(|u| {
-                        u.host_str()
-                            .map(mazimi_core::source_policy::never_requested)
-                    })
-                    .unwrap_or(true)
-            };
-            if let Some(url) = issuer.url.filter(requested) {
+            // 정부24 refuses automated visitors: check its links by hand.
+            if let Some(url) = issuer.url.filter(|url| !url.contains("gov.kr/")) {
                 let status = client.get(url).send().await.map(|r| r.status().as_u16());
                 assert_eq!(status.ok(), Some(200), "{url}");
             }

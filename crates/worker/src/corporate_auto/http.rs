@@ -14,9 +14,7 @@ use reqwest::{
 };
 use std::time::Duration;
 
-use crate::sources::benefit_pages::{
-    build_pinned_client, read_limited_body, retry_at, EXCLUDED_SITE,
-};
+use crate::sources::benefit_pages::{build_pinned_client, read_limited_body, retry_at};
 
 pub const MAX_PAGE_BYTES: usize = 1_048_576;
 pub const MAX_ROBOTS_BYTES: usize = 256 * 1024;
@@ -90,7 +88,7 @@ impl PageHttp for PinnedHttp {
             .await
             .map_err(|error| {
                 let message = error.to_string();
-                if message.contains("non-public") || message.contains(EXCLUDED_SITE) {
+                if message.contains("non-public") {
                     FetchError::Refused(message)
                 } else {
                     FetchError::Transient(message)
