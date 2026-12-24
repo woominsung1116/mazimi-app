@@ -7214,6 +7214,10 @@ pub struct NormalizedProgram {
     /// What the notice text adds to, or holds against, the codes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eligibility_text: Option<mazimi_core::eligibility_text::EligibilityText>,
+    /// What the consistency gate found ([`crate::gate`]): the source's value
+    /// beside what contradicts it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gate: Vec<crate::gate::Finding>,
     /// Hard-filter conditions compiled from source codes; written to
     /// `eligibility_rules` by [`sync_source_rule`], not stored here.
     #[serde(skip)]
@@ -8056,7 +8060,8 @@ fn normalize_youth_center(
     let keyword = p["plcyKywdNm"].as_str().unwrap_or("");
     let combined = format!("{} {} {} {}", title, lclsf, mclsf, keyword);
 
-    let scope = crate::regions::youth_scope(p);
+    let mut scope = crate::regions::youth_scope(p);
+    let gate = crate::gate::youth_place(p, &mut scope);
     let conditions = crate::eligibility_codes::youth_conditions(p);
     let mut rule_texts = texts_of(p, YOUTH_TEXT_FIELDS);
     rule_texts.push(&title);
@@ -8115,6 +8120,7 @@ fn normalize_youth_center(
             &rule_texts,
         ),
         youth_conditions: (conditions != Default::default()).then_some(conditions),
+        gate,
         ..Default::default()
     };
     apply_age_statements(

@@ -359,7 +359,7 @@ const ENTITY_PREFIXES: &[&str] = &[
 
 /// Province short names that open a local body's own name. Bare "광주" is
 /// listed so it collides with 경기도 광주시 and resolves to nothing.
-const SIDO_PREFIXES: &[(&str, &str)] = &[
+pub(crate) const SIDO_PREFIXES: &[(&str, &str)] = &[
     ("서울", "seoul"),
     ("부산", "busan"),
     ("대구", "daegu"),

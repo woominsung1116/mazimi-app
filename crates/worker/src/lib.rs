@@ -20,6 +20,7 @@ pub mod eligibility_text;
 pub mod enrichment;
 pub mod error_safety;
 pub mod form_auto;
+pub mod gate;
 pub mod intake;
 pub mod kakao_unlink;
 pub mod link_resolver;
