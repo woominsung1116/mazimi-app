@@ -51,6 +51,9 @@ mod youth_fit_cases;
 // catalogue mutation must not overlap the two-call reproducibility assertion.
 static PROGRAM_CATALOG_TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
+/// One test marks a migration as missing for a moment; no other may ask the
+/// shared database whether its schema is complete meanwhile.
+static SCHEMA_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
 async fn account_deletion_is_confirmed_scoped_and_invalidates_old_tokens() {
@@ -424,6 +427,7 @@ async fn health_returns_200_ok() {
 
 #[tokio::test]
 async fn readiness_requires_database_and_current_schema() {
+    let _guard = SCHEMA_TEST_LOCK.lock().await;
     let base = start_test_server().await;
     let client = Client::new();
 
@@ -442,6 +446,7 @@ async fn readiness_requires_database_and_current_schema() {
 
 #[tokio::test]
 async fn readiness_fails_when_an_older_migration_is_missing() {
+    let _guard = SCHEMA_TEST_LOCK.lock().await;
     let base = start_test_server().await;
     let pool = PgPoolOptions::new()
         .max_connections(1)

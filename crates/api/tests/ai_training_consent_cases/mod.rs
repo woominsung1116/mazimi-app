@@ -6,6 +6,10 @@ use super::*;
 /// export's connection setting), so none depends on today's date.
 const TRAINING_SINCE: &str = "2026-01-01T00:00:00Z";
 
+/// The text version is one value for the whole database. The test that raises
+/// it for a request writes; every other one that uses it reads.
+pub(super) static CONSENT_VERSION: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
 /// Connections on which the export reads runs from `from` on.
 async fn pool_from(from: &str) -> sqlx::PgPool {
     let options = DATABASE_URL
@@ -95,6 +99,7 @@ async fn history(pool: &sqlx::PgPool, user: Uuid) -> Vec<(String, i32, String)> 
 
 #[tokio::test]
 async fn consent_needs_a_token_and_only_touches_the_callers_account() {
+    let _version = CONSENT_VERSION.read().await;
     let base = start_test_server().await;
     let client = Client::new();
     let (_, token, _) = create_test_user(&base).await;
@@ -144,6 +149,7 @@ async fn consent_needs_a_token_and_only_touches_the_callers_account() {
 
 #[tokio::test]
 async fn choices_move_the_state_and_each_change_is_recorded() {
+    let _version = CONSENT_VERSION.read().await;
     let base = start_test_server().await;
     let client = Client::new();
     let pool = pool().await;
@@ -217,6 +223,7 @@ async fn choices_move_the_state_and_each_change_is_recorded() {
 
 #[tokio::test]
 async fn a_late_deferral_never_overrides_a_firmer_choice() {
+    let _version = CONSENT_VERSION.write().await;
     let base = start_test_server().await;
     let client = Client::new();
     let pool = pool().await;
@@ -273,6 +280,7 @@ async fn a_late_deferral_never_overrides_a_firmer_choice() {
 
 #[tokio::test]
 async fn concurrent_first_grants_all_answer_the_grant_and_record_it_once() {
+    let _version = CONSENT_VERSION.read().await;
     let base = start_test_server().await;
     let pool = pool().await;
     let (user, token, _) = create_test_user(&base).await;
@@ -298,6 +306,7 @@ async fn concurrent_first_grants_all_answer_the_grant_and_record_it_once() {
 
 #[tokio::test]
 async fn a_deferral_is_asked_again_after_three_months_not_before() {
+    let _version = CONSENT_VERSION.read().await;
     let base = start_test_server().await;
     let client = Client::new();
     let pool = pool().await;
@@ -332,6 +341,7 @@ async fn a_deferral_is_asked_again_after_three_months_not_before() {
 
 #[tokio::test]
 async fn the_history_is_append_only_and_leaves_with_the_account() {
+    let _version = CONSENT_VERSION.read().await;
     let base = start_test_server().await;
     let client = Client::new();
     let pool = pool().await;
@@ -394,6 +404,7 @@ async fn the_history_is_append_only_and_leaves_with_the_account() {
 /// kept.
 #[tokio::test]
 async fn nothing_is_asked_recorded_or_exported_before_the_policy_takes_effect() {
+    let _version = CONSENT_VERSION.read().await;
     let client = Client::new();
     let base = server_from(Utc::now() + Duration::days(1)).await;
     let pool = pool().await;
@@ -517,6 +528,7 @@ async fn trainable(pool: &sqlx::PgPool, runs: &[Uuid]) -> Vec<Uuid> {
 
 #[tokio::test]
 async fn only_runs_after_a_current_grant_reach_the_training_export() {
+    let _version = CONSENT_VERSION.read().await;
     let base = start_test_server().await;
     let pool = pool().await;
     let mut all = Vec::new();
@@ -654,6 +666,7 @@ fn training_files_live_only_in_the_operators_folder() {
 /// nothing on stdout.
 #[tokio::test]
 async fn the_script_keeps_only_pruned_export_pairs_on_the_laptop() {
+    let _version = CONSENT_VERSION.read().await;
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
     let base = start_test_server().await;
@@ -842,6 +855,7 @@ async fn the_script_keeps_only_pruned_export_pairs_on_the_laptop() {
 /// deleted; a file leaves 12 months after its export.
 #[tokio::test]
 async fn the_export_and_stored_files_hold_only_current_consents() {
+    let _version = CONSENT_VERSION.read().await;
     let base = start_test_server().await;
     let pool = pool().await;
     let (undecided, _, _) = create_test_user(&base).await;
@@ -976,6 +990,7 @@ const STATEMENTS: [(&str, &str); 15] = [
 
 #[tokio::test]
 async fn the_export_prints_only_what_the_detail_screen_lists() {
+    let _version = CONSENT_VERSION.read().await;
     let base = start_test_server().await;
     let pool = pool().await;
     let screen = include_str!("../../../../apps/mobile/app/ai-training-consent.tsx");

@@ -2683,6 +2683,7 @@ async fn delegation_prepares_only_the_owners_current_program_and_never_submits()
 
 #[tokio::test]
 async fn reporting_an_answer_is_owner_only_idempotent_and_excludes_training() {
+    let _version = ai_training_consent_cases::CONSENT_VERSION.read().await;
     let base = agent_server(None, AgentConfig::enabled()).await;
     let pool = pool().await;
     let (owner, token, _) = create_test_user(&base).await;

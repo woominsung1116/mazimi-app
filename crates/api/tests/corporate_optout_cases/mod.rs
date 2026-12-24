@@ -7,6 +7,8 @@ use super::*;
 /// unauthenticated request must not be able to hide a source.
 #[tokio::test]
 async fn publisher_optout_request_changes_nothing_until_domain_control_is_proven() {
+    // It publishes a programme for a while.
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
     std::env::set_var("PUBLISHER_OPTOUT_ENABLED", "true");
     let base = start_test_server().await;
     let pool = PgPoolOptions::new()
