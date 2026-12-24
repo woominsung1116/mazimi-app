@@ -30,6 +30,8 @@ source "$ENV_FILE"
 set +a
 
 [[ -n "${DATABASE_URL:-}" ]] || die "DATABASE_URL is not configured"
+# shellcheck source=scripts/compose-files.sh
+source "$REPO_ROOT/scripts/compose-files.sh"
 # shellcheck source=scripts/pg-client.sh
 source "$REPO_ROOT/scripts/pg-client.sh"
 command -v gzip >/dev/null 2>&1 || die "gzip is required"

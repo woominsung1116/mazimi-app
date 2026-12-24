@@ -107,20 +107,8 @@ set -a
 source "$ENV_FILE"
 set +a
 
-# A host using the internal planner must keep its private API network on
-# every rebuild. External planner URLs and hosts without the profile keep
-# their existing Compose configuration.
-if [[ "${ASSISTANT_AGENT_PLANNER_ENABLED:-false}" == true
-      && "${ASSISTANT_AGENT_PLANNER_URL:-}" == "http://planner:11434"
-      && -n "${PLANNER_OLLAMA_IMAGE:-}" ]]; then
-    COMPOSE="$COMPOSE -f $REPO_ROOT/infra/docker/compose.planner.yml"
-    log "Keeping the API on the internal planner network"
-fi
-
-if [[ "${MAZIMI_TEAM_SITE:-}" == "https://mazimi-qa.tail874359.ts.net" ]]; then
-    COMPOSE="$COMPOSE -f $REPO_ROOT/infra/docker/compose.team.yml"
-    log "Keeping the web service connected to the team test board"
-fi
+# shellcheck source=scripts/compose-files.sh
+source "$REPO_ROOT/scripts/compose-files.sh"
 
 DATABASE_MODE="${DATABASE_MODE:-auto}"
 case "$DATABASE_MODE" in
