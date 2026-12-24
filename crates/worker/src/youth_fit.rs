@@ -631,8 +631,8 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        assert_eq!(before.0, "off_target", "{before:?}");
-        assert_ne!(after.0, "off_target", "{after:?}");
+        assert_eq!(before.0, "child_only", "{before:?}");
+        assert_ne!(after.0, "child_only", "{after:?}");
     }
 
     /// Classifies new rows, skips unchanged ones, recomputes on a content or
