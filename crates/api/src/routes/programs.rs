@@ -704,7 +704,9 @@ struct Ranking<'a> {
     named: Option<usize>,
     /// Rows for a group the viewer is not in: after everything else.
     outside: &'a str,
-    /// Demoted rows and rows the viewer fails.
+    /// Rows the viewer fails: after every other match but one by name.
+    fails: &'a str,
+    /// Rows a list to browse leaves out for the viewer.
     demoted: &'a str,
     /// With a named place: whether the row is of exactly that 시·군·구, and
     /// the distance of its area from the place.
@@ -716,19 +718,23 @@ struct Ranking<'a> {
 
 /// The order of a search whose patterns are bound at `$1`, over the row and
 /// its `program_search_text` as `texts`: rows for a group the viewer is not
-/// in after everything; closed rows after
-/// all others, however well they match; under a region filter the rows whose
-/// region is open after those of it; rows of a named
-/// 시·군·구; how well the row matches (its whole title or a stored alias,
-/// the title, title and provider, the rest); rows demoted for the viewer
-/// after the others; the named 시·도 before the country; open intakes first;
-/// then the more useful row.
+/// in after everything; closed rows after all others, however well they
+/// match; rows the viewer fails after the others, but for one called by its
+/// name; under a region filter the rows whose region is open after those of
+/// it; rows of a named 시·군·구; the whole title or a stored alias; how well
+/// the row matches (the title, title and provider, the rest); rows demoted
+/// for the viewer after the others; the named 시·도 before the country; open
+/// intakes first; then the more useful row.
 fn search_order(ranking: &Ranking) -> String {
     // "국가장학금(Ⅰ, Ⅱ유형)" is called 국가장학금.
     let whole = format!("(texts.title_names && ${}::text[])", ranking.asked);
     let named = ranking.named.map_or(String::new(), |p| {
         format!("WHEN programs.id = ANY(${p}) THEN 0 ")
     });
+    let by_name = match ranking.named {
+        Some(p) => format!("({whole} OR programs.id = ANY(${p}))"),
+        None => whole.clone(),
+    };
     // Of one name the nationwide programme first, unless a place is asked.
     let national = if ranking.area.is_none() {
         format!(
@@ -740,8 +746,8 @@ fn search_order(ranking: &Ranking) -> String {
     };
     let key = |sql: Option<&str>| sql.map(|sql| format!("{sql} ASC, ")).unwrap_or_default();
     format!(
-        "({outside}) ASC, ({OPEN_STATE_SQL} = {CLOSED}) ASC, {unresolved}{here}CASE {named}{national}WHEN {whole} THEN 1 \
-              WHEN texts.title_text LIKE ALL($1::text[]) THEN 2 \
+        "({outside}) ASC, ({OPEN_STATE_SQL} = {CLOSED}) ASC, ({fails} AND NOT {by_name}) ASC, {unresolved}{here}CASE {named}{national}WHEN {whole} THEN 1 ELSE 2 END ASC, ({fails}) ASC, \
+         CASE WHEN texts.title_text LIKE ALL($1::text[]) THEN 2 \
               WHEN concat_ws(chr(10), lower(programs.provider_name), texts.title_text) LIKE ALL($1::text[]) THEN 3 ELSE 4 END ASC, \
          (SELECT count(*) FROM unnest($1::text[]) AS term WHERE texts.title_text NOT LIKE term) ASC, \
          ({demoted}) ASC, {area}{OPEN_STATE_SQL} ASC, {usefulness} DESC, \
@@ -749,6 +755,7 @@ fn search_order(ranking: &Ranking) -> String {
         outside = ranking.outside,
         unresolved = key(ranking.unresolved_last.then_some(UNRESOLVED_REGION_SQL)),
         here = key(ranking.here),
+        fails = ranking.fails,
         demoted = ranking.demoted,
         area = key(ranking.area),
         usefulness = &*USEFULNESS_SCORE,
@@ -869,14 +876,18 @@ pub(crate) fn list_filter(
     // Public endpoints must never expose drafts created with `publish=false`.
     // Admin listing has a separate authenticated route.
     //
-    // Without a `status` filter the catalogue lists exactly the programs the
-    // assistant, compare and preparation endpoints accept, so nothing shown
-    // here answers 404 there. `status=upcoming` asks a different question.
+    // Without a `status` filter the catalogue lists the programs the
+    // assistant, compare and preparation endpoints accept, and the announced
+    // ones `status=upcoming` lists: the filter's "전체" is all of its choices.
     // A search also finds a benefit that is closed or not open yet, last
     // and with that status: its detail page answers too.
     let mut conditions: Vec<String> = match (status, &search) {
         (Some(_), _) => vec![UNEXPIRED_SQL.to_string()],
-        (None, None) => vec![mazimi_core::currently_available_sql("", "now()")],
+        // "전체" of the 모집 상태 filter: what is open and what is announced.
+        (None, None) => vec![format!(
+            "(({}) OR (program_status = 'upcoming' AND {UNEXPIRED_SQL}))",
+            mazimi_core::currently_available_sql("", "now()")
+        )],
         (None, Some(_)) => vec![format!("(intake_phase = 'closed' OR {UNEXPIRED_SQL})")],
     };
     // A school's own offer is listed only by its school's 대학 tab
@@ -1084,13 +1095,15 @@ pub(crate) fn list_filter(
     let order = match search.zip(order) {
         Some((search, named)) => {
             let outside = of(Place::Outside);
+            let fails = format!("({fails} OR {})", of(Place::DemotedFails));
             let kept = among(Bind::Uuids(standing.kept()));
-            let demoted = format!("({demoted} AND NOT (programs.id = ANY(${kept}))) OR {fails}");
+            let demoted = format!("({demoted} AND NOT (programs.id = ANY(${kept})))");
             let asked = among(Bind::Texts(vec![plain(&search.whole), plain(&search.text)]));
             ListOrder::Search(search_order(&Ranking {
                 asked,
                 named,
                 outside: &outside,
+                fails: &fails,
                 demoted: &demoted,
                 here: here.as_deref(),
                 area: area.as_deref(),
@@ -1318,7 +1331,7 @@ pub async fn list_programs(
     State(pool): State<PgPool>,
     State(secret): State<crate::JwtSecret>,
     headers: HeaderMap,
-    Query(params): Query<ProgramQuery>,
+    Query(mut params): Query<ProgramQuery>,
 ) -> Result<(HeaderMap, Json<ProgramListResponse>), (StatusCode, Json<Value>)> {
     let page = params.page.unwrap_or(1).clamp(1, 1_000_000);
     let per_page = params.per_page.unwrap_or(20).clamp(1, 100);
@@ -1333,6 +1346,15 @@ pub async fn list_programs(
     .map_err(db_error)?;
     let standing = viewer_standing(&pool, &secret, &headers, &params, search.as_ref()).await;
     let viewer = standing.viewer;
+    // The home screen of the installed apps asks for what closes soon in the
+    // saved region and leaves the saved district out.
+    if params.closing_within.is_some() && params.district.is_none() {
+        params.district = standing
+            .home
+            .as_ref()
+            .filter(|(region, _)| params.region.as_deref() == Some(region))
+            .map(|(_, district)| district.clone());
+    }
     let list = |search: Option<Search>| {
         let (pool, params, standing) = (&pool, &params, &standing);
         async move {

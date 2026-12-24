@@ -560,7 +560,7 @@ fn evaluate_snapshot(
             &decision,
             &row.program,
             outside_group(cached, &audience_profile),
-            demoted(row, gate),
+            demoted_place(row, gate),
             row.facts(None)
                 .holder
                 .map(|holder| audience_profile.holdings.verdict(&holder))
@@ -2131,18 +2131,22 @@ fn place_of(
     decision: &Result<(f64, RecommendationItem), ExclusionReason>,
     prog: &Program,
     outside: bool,
-    demoted: bool,
+    demoted: Option<Place>,
     fails: bool,
 ) -> Place {
-    match decision {
+    let failed =
+        matches!(decision, Err(reason) if hidden_status(*reason) == ConditionStatus::Failed);
+    match (decision, demoted) {
         _ if outside => Place::Outside,
-        _ if demoted => Place::Demoted,
-        Ok((_, item)) => item.place,
+        (_, Some(_)) if failed => Place::DemotedFails,
+        (_, Some(place)) => place,
+        (Ok((_, item)), None) => item.place,
         // A band that ends in childhood is the child's, not the applicant's.
-        Err(ExclusionReason::Age) if prog.max_age.is_some_and(|max| max < ADULT_AGE) => Place::Open,
-        Err(reason) if hidden_status(*reason) == ConditionStatus::Failed => Place::Fails,
-        Err(_) if fails => Place::Fails,
-        Err(_) => Place::Open,
+        (Err(ExclusionReason::Age), None) if prog.max_age.is_some_and(|max| max < ADULT_AGE) => {
+            Place::Open
+        }
+        (Err(_), None) if failed || fails => Place::Fails,
+        (Err(_), None) => Place::Open,
     }
 }
 
@@ -2190,13 +2194,24 @@ pub(super) fn outside_group(
             .is_some_and(|min| profile.age.is_some_and(|age| age < min)))
 }
 
-/// Whether the stored verdict keeps a row out of the lists to browse
-/// ([`youth_fit::recommendation_exclusion`]).
-pub(super) fn demoted(row: &CatalogueRow, gate: youth_fit::GateProfile) -> bool {
+/// The place of a row that its stored verdict keeps out of the lists to
+/// browse ([`youth_fit::recommendation_exclusion`]). A stated age settles a
+/// row for the old, "no children" one for children; the other verdicts leave
+/// something nobody asked.
+pub(super) fn demoted_place(row: &CatalogueRow, gate: youth_fit::GateProfile) -> Option<Place> {
     let facts = row.facts(None);
-    facts.tier().is_some_and(|tier| {
-        youth_fit::recommendation_exclusion(tier.verdict, tier.target, gate, facts.ages(), &[])
-            .is_some()
+    let tier = facts.tier()?;
+    youth_fit::recommendation_exclusion(tier.verdict, tier.target, gate, facts.ages(), &[])?;
+    let settled = match tier.verdict {
+        youth_fit::Verdict::ChildOnly => {
+            gate.children_count == Some(0) && facts.ages().needs_a_child()
+        }
+        _ => tier.target == Some(youth_fit::Target::Elder) && gate.age.is_some(),
+    };
+    Some(if settled {
+        Place::DemotedFails
+    } else {
+        Place::Demoted
     })
 }
 

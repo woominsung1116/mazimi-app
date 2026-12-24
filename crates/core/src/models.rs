@@ -583,6 +583,8 @@ pub enum Place {
     Fails,
     /// The stored verdict keeps the row out of the lists to browse.
     Demoted,
+    /// Demoted, and the person's own answers say it is not theirs.
+    DemotedFails,
     /// Reserved for a group the person is known not to be in.
     Outside,
 }

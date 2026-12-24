@@ -47,6 +47,8 @@ pub(crate) struct Standing {
     /// The exemptions from the stored verdicts, for rows newer than the
     /// snapshot.
     pub gate: youth_fit::GateProfile,
+    /// The saved region and district.
+    pub home: Option<(String, String)>,
     /// `None`: not known (no snapshot yet), the stored verdicts alone
     /// decide.
     rows: Option<(Arc<Snapshot>, Arc<Vec<Place>>)>,
@@ -78,6 +80,9 @@ impl Standing {
             None => None,
         };
         let gate = profile.as_ref().map(gate_profile).unwrap_or_default();
+        let home = profile
+            .as_ref()
+            .and_then(|p| p.region_code.clone().zip(p.city_code.clone()));
         // Without a snapshot a guest's list is right but for its order; a
         // viewer's would show what their answers rule out.
         let wait = viewer.map_or(Duration::ZERO, |_| FIRST_SNAPSHOT_WAIT);
@@ -90,6 +95,7 @@ impl Standing {
                 return Self {
                     viewer,
                     gate,
+                    home,
                     rows: None,
                     ruled_out: match profile {
                         Some(profile) => ruled_out(pool, &answers(&profile)).await,
@@ -101,6 +107,7 @@ impl Standing {
         Self {
             viewer,
             gate,
+            home,
             rows,
             ruled_out: Vec::new(),
         }
@@ -190,8 +197,8 @@ async fn places(
             .map(|cached| {
                 if recommendations::outside_group(cached, &answers) {
                     Place::Outside
-                } else if recommendations::demoted(&cached.row, gate) {
-                    Place::Demoted
+                } else if let Some(place) = recommendations::demoted_place(&cached.row, gate) {
+                    place
                 } else if reserved(cached, &answers) {
                     Place::Open
                 } else {
