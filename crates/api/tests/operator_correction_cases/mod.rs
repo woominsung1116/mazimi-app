@@ -8,10 +8,14 @@ struct Console {
     admin: Uuid,
     token: String,
     pool: sqlx::PgPool,
+    // These tests write catalogue rows, and a replay of one record takes the
+    // earliest in the shared database: one test at a time.
+    _catalog: tokio::sync::MutexGuard<'static, ()>,
 }
 
 impl Console {
     async fn new() -> Self {
+        let _catalog = PROGRAM_CATALOG_TEST_LOCK.lock().await;
         let base = start_test_server().await;
         let (admin, token) = create_test_admin(&base).await;
         let pool = PgPoolOptions::new()
@@ -24,6 +28,7 @@ impl Console {
             admin,
             token,
             pool,
+            _catalog,
         }
     }
 
