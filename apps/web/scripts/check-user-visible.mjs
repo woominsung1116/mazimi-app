@@ -265,6 +265,7 @@ test("web detail cleans the summary like the app when the server sends no summar
   const read = relative => fs.readFileSync(path.resolve(web, "..", "..", relative), "utf8");
   assert.equal(read("apps/web/src/lib/displayText.ts"), read("apps/mobile/lib/displayText.ts"), "one normalizer, two byte-identical copies");
   const { normalizeDisplayText, displayLines } = load("displayText.ts");
+  assert.deepEqual(normalizeDisplayText("① 신청서, ② 이력서, ③ 통장사본").lines, ["신청서,", "이력서,", "통장사본"]);
   assert.deepEqual(normalizeDisplayText("○ 장학생 신청서○ 재학증명서※ 자세한 사항은 홈페이지 참고").lines, ["장학생 신청서", "재학증명서", "자세한 사항은 홈페이지 참고"]);
   assert.deepEqual(displayLines(null, null, "• 월 20만원  지원"), ["월 20만원 지원"]);
   assert.deepEqual(displayLines(["서버"], "a", "○ b"), ["서버"]);

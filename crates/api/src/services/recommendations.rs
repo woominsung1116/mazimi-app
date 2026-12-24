@@ -1020,8 +1020,9 @@ pub(crate) struct Decided {
 pub(crate) enum Listing {
     /// Hidden, for this reason.
     Hidden(ExclusionReason),
-    /// Listed as `pass`.
-    Pass,
+    /// Listed as `pass`; `verified` when a review read every condition of
+    /// the notice and each one passed.
+    Pass { verified: bool },
     /// Listed, not `pass`; `audience_open` when an audience check is the
     /// open one (an unanswered flag, an open list).
     Open { audience_open: bool },
@@ -1031,7 +1032,9 @@ impl Listing {
     pub(crate) fn of(decision: &Result<Decided, ExclusionReason>) -> Self {
         match decision {
             Err(reason) => Self::Hidden(*reason),
-            Ok(d) if d.item.eligibility_status == "pass" => Self::Pass,
+            Ok(d) if d.item.eligibility_status == "pass" => Self::Pass {
+                verified: d.item.verified,
+            },
             Ok(d) => Self::Open {
                 audience_open: d.audience_open,
             },
@@ -4500,7 +4503,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             control,
-            Some(Listing::Pass),
+            Some(Listing::Pass { verified: false }),
             "the same row passes a valid profile"
         );
         // The card reads `unknown` without a decision
@@ -4717,7 +4720,7 @@ mod tests {
             };
             let card_outcome = match card {
                 Listing::Hidden(_) => "hidden",
-                Listing::Pass => "pass",
+                Listing::Pass { .. } => "pass",
                 Listing::Open {
                     audience_open: true,
                 } => "open_audience",
@@ -4741,7 +4744,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                assert_eq!(card, Some(Listing::Pass), "member card");
+                assert!(matches!(card, Some(Listing::Pass { .. })), "member card");
                 let item = member_list.items.iter().find(|item| item.program_id == *id);
                 assert_eq!(
                     item.map(|i| i.eligibility_status.as_str()),

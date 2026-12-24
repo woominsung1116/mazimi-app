@@ -114,6 +114,14 @@ pub struct Audience {
 }
 
 impl Audience {
+    /// Whether the user's service answer is outside every stage of military
+    /// service the row is reserved for.
+    pub fn outside_service(&self, profile: &AudienceProfile) -> bool {
+        profile.military_status.is_some_and(|status| {
+            !self.service.is_empty() && !self.service.iter().any(|s| s.admits(status))
+        })
+    }
+
     /// Whether every reading of the user's age is outside `stated_ages`.
     pub fn outside_stated_ages(&self, profile: &AudienceProfile) -> bool {
         self.stated_ages
@@ -996,7 +1004,8 @@ fn group_membership(group: Group, profile: &AudienceProfile) -> RuleVerdict {
 
 /// The group a stored youth_fit tier reserves a row for, read with its
 /// stored target: one closed part of [`membership`]. `None` for a fit row.
-fn tier_group(tier: crate::youth_fit::Tier) -> Option<Group> {
+/// The group a stored youth_fit verdict reserves the row for.
+pub fn tier_group(tier: crate::youth_fit::Tier) -> Option<Group> {
     use crate::youth_fit::{Target, Verdict};
     let by_target = |target: Option<Target>| match target {
         Some(Target::FarmFishery) => Group::FarmFishery,
@@ -1081,19 +1090,17 @@ pub fn membership(
     // Known outside by the service answer: that settles the row. A service
     // answer that fits adds nothing, for length of service or rank is asked
     // too.
-    if let Some(status) = profile.military_status {
-        if !audience.service.is_empty() && !audience.service.iter().any(|s| s.admits(status)) {
-            return Membership {
-                checks: vec![StructuralCheck {
-                    kind: CheckKind::Audience,
-                    status: RuleVerdict::Fail,
-                    missing_field: None,
-                    unresolved_scope: false,
-                    exposure_only: false,
-                    exception: false,
-                }],
-            };
-        }
+    if audience.outside_service(profile) {
+        return Membership {
+            checks: vec![StructuralCheck {
+                kind: CheckKind::Audience,
+                status: RuleVerdict::Fail,
+                missing_field: None,
+                unresolved_scope: false,
+                exposure_only: false,
+                exception: false,
+            }],
+        };
     }
     // (group, closed): text groups close with the list. A tier is the
     // classifier's hedged reading ("…일 수 있음"), so it closes only on a

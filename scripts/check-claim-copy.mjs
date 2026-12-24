@@ -35,8 +35,13 @@ const CLIENT_ALLOW = [
   { file: "apps/web/src/lib/api.ts", text: "`${status.met}/${status.total} 충족`", reason: STATUS_LINE },
 ];
 // Server lines a claim pattern may match without being drawn ({ file, text,
-// reason }). Empty: the answer validator no longer holds a phrase blocklist.
-const SERVER_ALLOW = [];
+// reason }).
+const STATED_PATTERN = "A pattern that reads the notice's own words; never drawn.";
+const SERVER_ALLOW = [
+  { file: "crates/api/src/services/stated_conditions.rs", text: "(해당|충족|만족|갖춘)", reason: STATED_PATTERN },
+  { file: "crates/api/src/services/stated_conditions.rs", text: "(이하|미만|이상|충족|있음)", reason: STATED_PATTERN },
+  { file: "crates/api/src/services/stated_conditions.rs", text: "|충족|해당|필수|한함|", reason: STATED_PATTERN },
+];
 
 function* walk(target, ext) {
   if (fs.statSync(target).isFile()) { yield target; return; }
