@@ -26,11 +26,11 @@
 //!   - K6: 자활 programmes (low-income adults of any age).
 //!   - K7: individual 귀농·귀촌 and young-farmer benefits (귀농, 귀촌,
 //!     청년농, 후계농, 창업농) with no age floor above 39.
-//! - D1 (disability tier): the title names 장애인, or the only personal flag
-//!   is the disabled flag, and the target lists no other group young adults
+//! - D1 (disability tier): the title names 장애인, or the source's own
+//!   target ([`Reserved`]) is disabled people alone, and the target lists no other group young adults
 //!   belong to (한부모, families with children, pregnancy).
-//! - V1 (veteran tier): the title names 보훈, 국가유공자, 참전 and the like,
-//!   with the same other-group exception. Shown to veteran-family users.
+//! - V1 (veteran tier): 복지로 tags veterans alone, or the title names 보훈,
+//!   국가유공자, 참전 and the like, with the same other-group exception. Shown to veteran-family users.
 //! - S5: 진폐 (an occupational disease of retired miners).
 //! - Structured 보조금24 fields:
 //!   - S2: the personal `supportConditions` flags are only farm, fishery,
@@ -74,7 +74,9 @@ use sha2::{Digest, Sha256};
 /// folds full-width digits and signs (audit L8). v3: the veteran lexicon
 /// is the statutory category list (`audience::VETERAN_TERMS`, review R-M3).
 /// v4: 복지로 central rows are read for a youth signal by [`CENTRAL_TARGET_KEY`].
-pub const CLASSIFIER_VERSION: &str = "youth_fit_v4";
+/// v5: D1, V1 and S5 read one structured target ([`Reserved`]) for 보조금24
+/// and 복지로 alike.
+pub const CLASSIFIER_VERSION: &str = "youth_fit_v5";
 
 /// The version stored with each verdict: [`CLASSIFIER_VERSION`] plus a
 /// digest of every word list and threshold this module and
@@ -601,11 +603,64 @@ fn central_target(source_type: &str, raw: &Value) -> Option<String> {
         .flatten()
 }
 
+/// 복지로's local and central catalogues: groups come as tags, not flags.
+fn is_welfare(source_type: &str) -> bool {
+    matches!(source_type, "local_welfare" | "national_welfare")
+}
+
+const TAG_DISABLED: &str = "장애인";
+const TAG_VETERAN: &str = "보훈대상자";
+const TAG_LOW_INCOME: &str = "저소득";
+
+/// The groups a row is reserved for by its structured target alone:
+/// 보조금24's personal flags or 복지로's target tags.
+#[derive(Debug, Default)]
+struct Reserved {
+    /// Disabled people and nobody else.
+    disabled: bool,
+    /// Veterans and their families and nobody else.
+    veteran: bool,
+    /// Another group is named that young adults may belong to.
+    others: bool,
+}
+
+impl Reserved {
+    fn of(p: &ProgramFacts, f: &Fields, title: &str) -> Self {
+        if !is_welfare(p.source_type) {
+            // The veteran flag alone also marks discount lists that name
+            // 국가유공자 among many other groups: it reserves nothing.
+            let conditions = Conditions::of(p);
+            return Self {
+                disabled: conditions.restricted()
+                    && conditions.on().iter().all(|k| *k == DISABLED_FLAG),
+                ..Self::default()
+            };
+        }
+        let tags: Vec<&str> = f
+            .tags
+            .as_deref()
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        Self {
+            // 장애인 alone is also set on health insurance and mobility
+            // rows for everyone in need: the title has to say it too.
+            disabled: tags == [TAG_DISABLED] && title.contains("장애"),
+            veteran: tags == [TAG_VETERAN],
+            others: tags
+                .iter()
+                .any(|t| ![TAG_DISABLED, TAG_VETERAN, TAG_LOW_INCOME].contains(t)),
+        }
+    }
+}
+
 /// The text fields read from the raw payload.
 struct Fields {
     target: Option<String>,
     selection: Option<String>,
-    /// [`CENTRAL_TARGET_KEY`]: read by [`audience::classify`] only.
+    /// [`CENTRAL_TARGET_KEY`].
     central: Option<String>,
     kinds: Option<String>,
     service_field: Option<String>,
@@ -618,7 +673,7 @@ struct Fields {
 impl Fields {
     fn read(source_type: &str, raw: &Value) -> Self {
         let gov = source_type == "gov_benefits";
-        let welfare = matches!(source_type, "local_welfare" | "national_welfare");
+        let welfare = is_welfare(source_type);
         let youth = source_type == "youth_center";
         let pick = |on: bool, key: &str| if on { raw_text(raw, key) } else { None };
         Self {
@@ -736,6 +791,7 @@ pub fn classify(p: &ProgramFacts) -> Decision {
         return Decision::keep("K0");
     }
     let gov = p.source_type == "gov_benefits";
+    let welfare = is_welfare(p.source_type);
     let f = Fields::read(p.source_type, p.raw);
     let title = squash(p.title);
     let lead = squash(first_line(
@@ -808,16 +864,24 @@ pub fn classify(p: &ProgramFacts) -> Decision {
     {
         return Decision::keep("K7");
     }
-    if gov {
-        let on = conditions.on();
-        let disabled_flag_only = conditions.restricted() && on.iter().all(|k| *k == DISABLED_FLAG);
+    // Who the source reserves the row for, from its own codes or tags (one
+    // reading for every source), and the text that may name others too.
+    let reserved = Reserved::of(p, &f, &title);
+    if gov || welfare {
+        let raw_target = [
+            f.target.as_deref(),
+            f.selection.as_deref(),
+            f.central.as_deref(),
+            p.summary.filter(|_| welfare),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+        let target_all = squash(&raw_target);
         let titled = names_disability(&title);
-        let raw_target = [f.target.as_deref(), f.selection.as_deref()]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join("\n");
-        if (titled || disabled_flag_only)
+        if (titled || reserved.disabled)
+            && !reserved.others
             && !contains_any(&target_all, OTHER_GROUPS)
             && !names_general_people(&raw_target)
             && (titled || !recipients_listed_alone(&raw_target))
@@ -826,24 +890,30 @@ pub fn classify(p: &ProgramFacts) -> Decision {
                 Verdict::DisabilityOnly,
                 Target::Disability,
                 "D1",
-                if disabled_flag_only {
+                if !reserved.disabled {
+                    "title=장애인".to_owned()
+                } else if gov {
                     format!("flags={DISABLED_FLAG}")
                 } else {
-                    "title=장애인".to_owned()
+                    format!("tags={TAG_DISABLED}")
                 },
             );
         }
-        // Title words only: the veteran flag alone also marks discount
-        // lists that name 국가유공자 among many other groups.
-        if let Some(word) = VETERAN_WORDS.iter().find(|w| title.contains(*w)) {
-            if !contains_any(&target_all, OTHER_GROUPS) {
-                return Decision::demote(
-                    Verdict::VeteranOnly,
-                    Target::Veteran,
-                    "V1",
-                    format!("word={word}"),
-                );
-            }
+        let word = VETERAN_WORDS.iter().find(|w| title.contains(*w));
+        // A tag that names veterans alone settles it; a title word still
+        // yields to other groups in the text.
+        if reserved.veteran
+            || (word.is_some() && !reserved.others && !contains_any(&target_all, OTHER_GROUPS))
+        {
+            return Decision::demote(
+                Verdict::VeteranOnly,
+                Target::Veteran,
+                "V1",
+                match word {
+                    Some(word) => format!("word={word}"),
+                    None => format!("tags={TAG_VETERAN}"),
+                },
+            );
         }
         if contains_any(&format!("{title}{target_all}"), OCCUPATIONAL_DISEASE) {
             return Decision::demote(
@@ -853,6 +923,8 @@ pub fn classify(p: &ProgramFacts) -> Decision {
                 "word=진폐".to_owned(),
             );
         }
+    }
+    if gov {
         if let Some(decision) = structured(p, &f, &title, &lead, &target, &target_all) {
             return decision;
         }
@@ -1494,6 +1566,80 @@ mod tests {
             ..unanswered
         };
         assert!(membership(&audience, None, &kt).hides());
+    }
+
+    /// 복지로 rows carry the group as a tag: 055f42be, e3d21910, 9e58a733
+    /// were served as open to everyone (audit ING-4).
+    #[test]
+    fn welfare_tags_reserve_a_row_as_flags_do() {
+        let decide = |title: &str, summary: &str, tags: &str| {
+            let raw = json!({ "trgterIndvdlNmArray": tags });
+            let d = classify(&ProgramFacts {
+                source_type: "local_welfare",
+                title,
+                summary: Some(summary),
+                min_age: None,
+                max_age: None,
+                curated_youth: false,
+                raw: &raw,
+            });
+            (d.rule, d.verdict)
+        };
+        let fit = Verdict::Fit;
+        for (title, summary, tags, rule, verdict) in [
+            (
+                "참전유공자 사망위로금 지급",
+                "",
+                "보훈대상자",
+                "V1",
+                Verdict::VeteranOnly,
+            ),
+            (
+                "간호수당",
+                "국가유공자의 생활 안정",
+                "보훈대상자",
+                "V1",
+                Verdict::VeteranOnly,
+            ),
+            (
+                "장애수당 추가 지급",
+                "생활안정 도모",
+                "장애인",
+                "D1",
+                Verdict::DisabilityOnly,
+            ),
+            (
+                "저소득층 건강보험료 지원",
+                "저소득층 생활안정",
+                "장애인",
+                "none",
+                fit,
+            ),
+            (
+                "교통약자 특별교통수단 운영",
+                "교통약자의 이동권 보장",
+                "장애인",
+                "none",
+                fit,
+            ),
+            (
+                "장애인·한부모 세대 지원",
+                "",
+                "장애인,한부모·조손",
+                "none",
+                fit,
+            ),
+            (
+                "장애인 가족 지원",
+                "장애인과 한부모 가정",
+                "장애인",
+                "none",
+                fit,
+            ),
+            ("장애 청년 자립 지원", "", "장애인", "K1", fit),
+        ] {
+            assert_eq!(decide(title, summary, tags), (rule, verdict), "{title}");
+        }
     }
 
     /// 복지로's central catalogue names the applicant only in
