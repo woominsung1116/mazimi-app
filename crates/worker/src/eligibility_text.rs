@@ -39,6 +39,127 @@ fn quote(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+// ── the notice as a list ────────────────────────────────────────────────────
+
+re!(
+    MARKER,
+    r"^\s*(?:([○◯□■◇◆ㅇ•▶►❍◦●▪☞※*·‧ㆍ?–-])|(\(?\d{1,2}[.)]|\(?[가-하][.)])|([①-⑳]))\s*"
+);
+
+/// One line of a notice, with its place in the outline its bullets draw.
+struct Item<'a> {
+    text: &'a str,
+    note: bool,
+    parent: Option<usize>,
+}
+
+/// The lines of `text` as an outline: a bullet not used by an open level
+/// starts a level under the line before it, a bullet in use returns to it.
+fn items(text: &str) -> Vec<Item<'_>> {
+    let mut out: Vec<Item> = Vec::new();
+    let mut open: Vec<(String, usize)> = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let (kind, body) = match MARKER.captures(line) {
+            Some(c) => {
+                let kind = match (c.get(1), c.get(3)) {
+                    (Some(bullet), _) => bullet.as_str().to_owned(),
+                    (None, Some(_)) => "①".to_owned(),
+                    _ => "1.".to_owned(),
+                };
+                (kind, &line[c.get(0).expect("group 0").end()..])
+            }
+            None => (String::new(), line),
+        };
+        if let Some(level) = open.iter().position(|(k, _)| *k == kind) {
+            open.truncate(level);
+        }
+        out.push(Item {
+            text: body.trim(),
+            note: kind == "※",
+            parent: open.last().map(|(_, at)| *at),
+        });
+        open.push((kind, out.len() - 1));
+    }
+    out
+}
+
+/// One entry of the people a line lists.
+struct Entry<'a> {
+    text: &'a str,
+    /// Joined to the entry before it by 및.
+    and: bool,
+}
+
+/// The entries of the list `line` writes out. A separator inside brackets
+/// belongs to the entry it is in, and one after words that name nobody yet
+/// joins parts of one clause ("주소 및 거소를 둔 사람", "거주, 관내 학교
+/// 재학 중인 학생").
+fn entries(line: &str) -> Vec<Entry<'_>> {
+    let mut depth = 0i32;
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut skip = 0;
+    let mut and = false;
+    for (at, c) in line.char_indices() {
+        if at < skip {
+            continue;
+        }
+        match c {
+            '(' | '[' | '「' | '｢' | '『' => depth += 1,
+            ')' | ']' | '」' | '｣' | '』' => depth -= 1,
+            _ => {}
+        }
+        if depth > 0 {
+            continue;
+        }
+        let rest = &line[at..];
+        let word = ["또는 ", "혹은 ", "및 ", ",", "/"]
+            .iter()
+            .find(|w| rest.starts_with(**w) && (w.len() == 1 || line[..at].ends_with([' ', ')'])));
+        if let Some(word) = word.filter(|_| names_people(&line[from..at])) {
+            out.push(Entry {
+                text: line[from..at].trim(),
+                and,
+            });
+            and = word.starts_with('및');
+            skip = at + word.len();
+            from = skip;
+        }
+    }
+    out.push(Entry {
+        text: line[from..].trim(),
+        and,
+    });
+    out.retain(|e| !e.text.is_empty());
+    out
+}
+
+re!(EXCLUDES, r"제외|불가|않는\s?자");
+re!(BRACKETS, r"\([^()]*\)|\[[^\[\]]*\]");
+// What a Korean noun phrase for people ends in.
+re!(
+    PEOPLE,
+    r"(?:자|인|민|생|청년|사람|분|부부|가구|가족|가정|세대|부모|여성|남성|남녀|어르신|아동|어린이|유족|군경|회원|장병|농가|임신부|임산부|직원)(?:\s?(?:등|본인))?[\s.,;:]*$"
+);
+
+// Heads that only look like one. A bare 본인 continues the sentence before it
+// ("입학한 학생으로 공고일 현재 본인 또는 보호자가 …").
+re!(
+    NOT_PEOPLE,
+    r"(?:라인|승인|확인|법인|요인|원인|할인|이자|융자|투자|발생|위생|부분|신분|처분|(?:^|\s)본인)[\s.,;:]*$"
+);
+
+/// Whether the phrase names people: its head, brackets aside, is a noun for
+/// them.
+fn names_people(phrase: &str) -> bool {
+    let bare = BRACKETS.replace_all(phrase, "");
+    let bare = bare.trim();
+    let head = bare.strip_suffix("본인").map(str::trim_end);
+    !EXCLUDES.is_match(bare)
+        && (PEOPLE.is_match(bare) && !NOT_PEOPLE.is_match(bare)
+            || head.is_some_and(|h| PEOPLE.is_match(h) && !NOT_PEOPLE.is_match(h)))
+}
+
 // ── ages ────────────────────────────────────────────────────────────────────
 
 re!(
@@ -208,6 +329,7 @@ fn age_text(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
         if young && old && !inside {
             return Some(AgeText {
                 coded: None,
+                other_routes: names_people_beside_ages(texts),
                 quote: quoted(),
                 stated,
             });
@@ -223,7 +345,7 @@ fn age_text(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
     }
     // Bounds the text leaves open are the code's: store them closed, so the
     // reader needs no rule of its own.
-    let stated = stated
+    let stated: Vec<AgeBand> = stated
         .iter()
         .map(|b| {
             let ages = ages_of(b, &coded);
@@ -235,9 +357,43 @@ fn age_text(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
         .collect();
     Some(AgeText {
         coded: Some(coded),
+        other_routes: stated.len() > 1 && names_people_beside_ages(texts),
         stated,
         quote: quoted(),
     })
+}
+
+re!(ANY_AGE, r"\d\s?세");
+
+/// Whether a list that states an age band also has an entry that states none
+/// and names people: they are admitted by something else. A list of
+/// conditions, which names the age as one of them ("(연령 기준) …"), or a list
+/// of exclusions is not a list of people. What 및 joins to an entry with an
+/// age may share it ("만 75세 이상 수급자 및 차상위 대상자").
+fn names_people_beside_ages(texts: &[&str]) -> bool {
+    let other = |text: &str| !ANY_AGE.is_match(text) && names_people(text);
+    let mut beside = false;
+    for text in texts {
+        let items = items(text);
+        for item in &items {
+            let Some(band) = stated_bands(item.text).first().map(|b| b.quote) else {
+                continue;
+            };
+            let lead = &item.text[..item.text.find(band).unwrap_or(0)];
+            let parent = item.parent.map_or("", |p| items[p].text);
+            if AGE_LABEL.is_match(lead) || AGE_LABEL.is_match(parent) {
+                return false;
+            }
+            if EXCLUDES.is_match(parent) {
+                continue;
+            }
+            beside |= entries(item.text).iter().any(|e| !e.and && other(e.text))
+                || items
+                    .iter()
+                    .any(|i| i.parent == item.parent && !i.note && other(i.text));
+        }
+    }
+    beside
 }
 
 /// The band to serve in `min_age`/`max_age`, which every client shows and
@@ -273,6 +429,7 @@ re!(
     SERVICE_RAISES,
     r"(?:군\s?복무|병역|제대\s?군인|군필|의무\s?복무|복무\s?기간)[^.\n]{0,40}?(?:연장|가산|상향|연동|인정|포함|\d{2}\s?세\s?까지|산정[^.\n]{0,6}제외)"
 );
+re!(AGE_LABEL, r"연령|나이");
 re!(AGE_WORD, r"연령|나이|\d\s?세|출생");
 re!(
     OTHER_PERIOD,
@@ -342,21 +499,23 @@ const WORK: &str = "재직|근무|직장|사업장|사업체|근로|종사";
 const STUDY: &str = "재학|학교|대학|학생|학적|통학";
 const ACTIVE: &str = "활동|생활권|생활하";
 const OR: &str = "또는|혹은|이거나|하거나|있거나|두거나|거나";
-const SEP: &str = "[·‧ㆍ∙・/,]";
+const SEP: &str = "[·‧ㆍ∙・/]";
 
 static HOME_OR_ROUTE: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     let route = format!("(?:{WORK}|{STUDY}|{ACTIVE})");
     let clause = "[^.\\n;※○□❍]";
     [
-        // "거주‧활동", "거주/재직/재학", "거주 또는 직장"
+        // "거주‧활동", "거주/재직/재학", "거주 또는 직장", "거주, 근무, 활동".
+        // Not "거주, 관내 학교 재학": a comma before a phrase of its own
+        // lists what is asked for.
         format!(
-            r"거주\s?(?:지|자)?\s?(?:{SEP}|{OR})\s?(?:(?:관내|도내|시내|(?:{SIDO})(?:특별시|광역시|도|시)?)\s?(?:에서|에|내)?\s?(?:소재\s?)?)?{route}(?:\s?(?:{SEP}|{OR}|및)\s?{route})*"
+            r"거주\s?(?:지|자)?\s?(?:,\s?|(?:{SEP}|{OR})\s?(?:(?:관내|도내|시내|(?:{SIDO})(?:특별시|광역시|도|시)?)\s?(?:에서|에|내)?\s?(?:소재\s?)?)?){route}(?:\s?(?:{SEP}|,|{OR}|및)\s?{route})*"
         ),
         // "재직·거주", "활동 또는 거주"
         format!(r"(?:재직|재학|근무|활동)\s?중?\s?(?:{SEP}|{OR})\s?(?:{route}\s?(?:{SEP}|{OR})\s?)*거주"),
         // "주민등록을 두거나, 관내 기업에 재직중인"
         format!(
-            r"(?:거주|주소|주민\s?등록){clause}{{0,28}}(?:{OR}){clause}{{0,36}}(?:{route}|소재지){clause}{{0,14}}"
+            r"(?:거주|주소|주민\s?등록|[시도군구]\s?주민){clause}{{0,28}}(?:{OR}){clause}{{0,36}}(?:{route}|소재지){clause}{{0,14}}"
         ),
         // "관내 직장에 근무하거나 거주하는"
         format!(r"{route}{clause}{{0,16}}(?:{OR}){clause}{{0,12}}(?:거주|주소|주민\s?등록)"),
@@ -388,6 +547,16 @@ re!(
     NOT_A_ROUTE,
     r"제외|불가|아닌|않|모두|동시|있고|두고|하고|하며|이며|으로서|면서|확정일자|거리|가정의|부모|부\s?또는\s?모|모\s?또는\s?부|직계|자녀|보호자|양육|배우자|임산부|출생|사망|신생아|학부모|주소득|부소득|수급|생활보장|시설|농지|차량|축산|농업|어업|아동|유아|경력|기간|졸업|출신|최소\s?생활"
 );
+// "근무하고 있는", "활동하고자" join nothing.
+re!(
+    ONGOING,
+    r"(?:근무|재직|종사|재학|활동|생활)하고\s?(?:있|자)"
+);
+// Someone else's work or school, or one that is over.
+re!(
+    NOT_THE_APPLICANT_NOW,
+    r"부모|직계|자녀|보호자|양육|배우자|출생|사망|졸업|출신|경력|퇴사|퇴직|않|아닌"
+);
 re!(AFTER_ONLY_ROUTE, r"제외|불가|아닌|않|현장|환경|여건");
 re!(NOT_A_MOVE, r"제외|불가|않|아동|임산부|농업|어업");
 
@@ -409,6 +578,128 @@ fn relations(words: &str) -> Vec<Relation> {
     out
 }
 
+// "당진소재 재학생", "대전시 소재 대학교에 다니는 대학생", "관내 기업 재직자"
+static BELONGS_HERE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?:(관내|도내|시내|군내|구내)|([가-힣]{{2,7}}?)\s?(?:관내\s?)?(?:에\s?)?(?:소재|위치)|([가-힣]{{1,4}}(?:시|군|구|도)|{SIDO})(?:\s?관내|에\s?있는)?\s)[^\n]{{0,24}}?(?:{WORK}|{STUDY})"
+    ))
+    .expect("static pattern compiles")
+});
+re!(
+    FROM_ELSEWHERE,
+    r"(?:타\s?지역|타\s?시[·,]?\s?(?:도|군)|관외)\s?(?:에\s?)?거주[가-힣]{0,2}"
+);
+re!(PREFERRED, r"우대|우선|가점");
+// A heading that binds what it lists together.
+re!(
+    ALL_OF,
+    r"(?:모두|다|전부)\s?(?:충족|갖춘|갖추|해당|만족)|동시에"
+);
+// The words come from the name of an ordinance, not from who applies.
+re!(CITATION, r"조례|시행규칙|시행령|가이드라인|지침");
+// Schools no adult applicant attends, unless a university stands beside them.
+re!(
+    BELOW_UNIVERSITY,
+    r"초등|중학|고등|고교|고3|중고생|초중고|[초중]\s?[·ㆍ‧․・,/~]\s?[중고]|특수학교|유치원"
+);
+re!(CASE_OF, r"의?\s?경우[^\n]*$");
+
+// "서울시민(서울시 소재 직장인 포함)": who else may apply.
+re!(
+    INCLUDED,
+    r"\(((?:[^()]|\([^()]*\))*?(?:포함|가능))\s?[^()]{0,4}\)"
+);
+re!(
+    MAY_APPLY,
+    r"도?\s?(?:신청|이용|참여)?\s?(?:포함|가능)[\s.]*$"
+);
+
+/// Relations of the people a list names who belong to the area by work or
+/// study beside others who live there: "당진시 거주자 및 당진소재 재학생,
+/// 재직자", or one bullet for each. An address that is asked without naming
+/// people ("주민등록 요건"), or above, below or outside the list, binds
+/// everyone in it.
+fn listed_beside_residents<'a>(
+    text: &'a str,
+    own: &[&str],
+    regions: &[String],
+) -> Vec<(Relation, &'a str)> {
+    let items = items(text);
+    let lives = |text: &str| ANY_HOME.is_match(&FROM_ELSEWHERE.replace_all(text, ""));
+    let mut found: Vec<(usize, Relation, &str)> = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        let heading = item.parent.map_or("", |p| items[p].text);
+        if [item.text, heading]
+            .iter()
+            .any(|t| PREFERRED.is_match(t) || EXCLUDES.is_match(t) || ALL_OF.is_match(t))
+        {
+            continue;
+        }
+        let included = INCLUDED
+            .captures_iter(item.text)
+            .filter_map(|c| c.get(1).map(|m| m.as_str()));
+        for list in std::iter::once(item.text).chain(included) {
+            // The area an entry names holds for the entries that name none.
+            let mut here = false;
+            for entry in entries(list) {
+                let phrase = CASE_OF.replace(entry.text, "");
+                let phrase = MAY_APPLY.replace(&phrase, "").replace("대학병원", "병원");
+                if !names_people(&phrase)
+                    || lives(entry.text)
+                    || NOT_THE_APPLICANT_NOW.is_match(&phrase)
+                    || CITATION.is_match(&phrase)
+                {
+                    here = false;
+                    continue;
+                }
+                let area = BELONGS_HERE
+                    .captures(&phrase)
+                    .and_then(|c| c.get(1).or_else(|| c.get(2)).or_else(|| c.get(3)))
+                    .map(|m| m.as_str().trim());
+                here = area.map_or(here && belongs(&phrase), |area| {
+                    !area.ends_with('외') && names_own_area(area, own, regions)
+                });
+                let school_only = BELOW_UNIVERSITY.is_match(&phrase) && !phrase.contains("대학");
+                if here && !school_only {
+                    found.extend(
+                        relations(&phrase)
+                            .into_iter()
+                            .filter(|r| *r != Relation::Active)
+                            .map(|r| (at, r, entry.text)),
+                    );
+                }
+            }
+        }
+    }
+    let names_residents = |entry: &Entry| names_people(&CASE_OF.replace(entry.text, ""));
+    let homes = |text: &'a str| entries(text).into_iter().filter(|e| lives(e.text));
+    // "거주지 : …" is a condition whatever people it names.
+    let asks_address = |text: &str| {
+        text.split_once([':', '：'])
+            .is_some_and(|(label, _)| label.chars().count() < 10 && ANY_HOME.is_match(label))
+    };
+    let bound = items.iter().enumerate().any(|(at, item)| {
+        lives(item.text)
+            && (asks_address(item.text)
+                || !found.iter().any(|(i, ..)| items[*i].parent == item.parent)
+                || homes(item.text).any(|e| !names_residents(&e))
+                    && (found.iter().any(|(i, ..)| *i == at)
+                        || !items.iter().any(|i| {
+                            i.parent == item.parent && homes(i.text).any(|e| names_residents(&e))
+                        })))
+    });
+    if bound {
+        return Vec::new();
+    }
+    found.into_iter().map(|(_, r, words)| (r, words)).collect()
+}
+
+fn belongs(phrase: &str) -> bool {
+    WORK.split('|')
+        .chain(STUDY.split('|'))
+        .any(|w| phrase.contains(w))
+}
+
 /// Whether the area a route names is the programme's own: a generic word
 /// (관내), one of its sidos, or a 시·군·구 its provider or title names.
 fn names_own_area(area: &str, own: &[&str], regions: &[String]) -> bool {
@@ -421,7 +712,8 @@ fn names_own_area(area: &str, own: &[&str], regions: &[String]) -> bool {
     }) {
         return regions.iter().any(|r| r == sido);
     }
-    own.iter().any(|text| text.contains(area))
+    // 택시 (a taxi) ends like a city.
+    !area.ends_with("택시") && own.iter().any(|text| text.contains(area))
 }
 
 fn area_routes(texts: &[&str], own: &[&str], regions: &[String]) -> Vec<AreaRoute> {
@@ -444,9 +736,9 @@ fn area_routes(texts: &[&str], own: &[&str], regions: &[String]) -> Vec<AreaRout
     for text in texts {
         for pattern in HOME_OR_ROUTE.iter() {
             for m in pattern.find_iter(text) {
-                if NOT_A_ROUTE.is_match(m.as_str())
-                    || NOT_A_ROUTE.is_match(after(text, m.end(), 18))
-                {
+                let not_a_route =
+                    |words: &str| NOT_A_ROUTE.is_match(&ONGOING.replace_all(words, "하는"));
+                if not_a_route(m.as_str()) || not_a_route(after(text, m.end(), 18)) {
                     continue;
                 }
                 for relation in relations(m.as_str()) {
@@ -462,6 +754,24 @@ fn area_routes(texts: &[&str], own: &[&str], regions: &[String]) -> Vec<AreaRout
             );
             if !NOT_A_MOVE.is_match(&around) {
                 add(Relation::FutureResident, after(text, m.start(), 24));
+            }
+        }
+    }
+    // Another field that asks for an address may bind the same people.
+    for (at, text) in texts.iter().enumerate() {
+        let elsewhere = own
+            .iter()
+            .chain(
+                texts
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != at)
+                    .map(|(_, t)| t),
+            )
+            .any(|t| *t != *text && ANY_HOME.is_match(t));
+        if !elsewhere {
+            for (relation, words) in listed_beside_residents(text, own, regions) {
+                add(relation, words);
             }
         }
     }
@@ -602,6 +912,8 @@ pub fn states_employment(texts: &[&str], statuses: &[String]) -> bool {
     names_as_condition(texts, &words)
 }
 
+re!(RESIDENTS, r"(?:도민|시민|군민|구민|주민)(?:\s?등)?[\s.]*$");
+
 /// Whether the text limits the applicant's schooling as the `schoolCd`
 /// stages do.
 pub fn states_education(texts: &[&str]) -> bool {
@@ -616,6 +928,17 @@ pub fn states_education(texts: &[&str]) -> bool {
     )
         // A second group beside the students ("사회초년생, 대학생").
         && !texts.iter().any(|t| t.contains("사회초년생") || t.contains("일반인"))
+        && !texts.iter().any(|t| t.lines().any(lists_residents_at_large))
+}
+
+/// A list with residents as an entry of their own ("SW중심대학 재학생 및
+/// 도민"): the students are one of the groups.
+fn lists_residents_at_large(line: &str) -> bool {
+    let list = entries(line);
+    list.len() > 1
+        && list
+            .iter()
+            .any(|e| RESIDENTS.is_match(e.text) && !STUDY.split('|').any(|w| e.text.contains(w)))
 }
 
 pub fn states_unmarried(texts: &[&str]) -> bool {

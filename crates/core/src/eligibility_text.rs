@@ -38,6 +38,11 @@ pub struct AgeText {
     pub coded: Option<AgeBand>,
     /// Every band the text states; any one admits.
     pub stated: Vec<AgeBand>,
+    /// The text states several bands and, beside them, people admitted by
+    /// something other than their age ("장애인 및 국가유공자 등"): an age
+    /// outside every band refuses nobody.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_routes: bool,
     pub quote: String,
 }
 
@@ -412,6 +417,31 @@ mod tests {
         for (year, expected) in [(2004, Pass), (1990, Fail), (1950, Pass)] {
             assert_eq!(age(&p, &born(year)).status, expected, "{year}");
         }
+    }
+
+    /// 고궁 관람료 (de8df90f, 3c9de758): 24세 이하, 65세 이상, 장애인 및
+    /// 국가유공자, 다자녀 부모. At 36 the bands say no and the list goes on.
+    #[test]
+    fn an_age_outside_every_band_is_open_when_other_groups_are_listed() {
+        let text = |coded: Value| {
+            json!({"age": {"coded": coded, "other_routes": true,
+                "stated": [{"min": null, "max": 24}, {"min": 65, "max": null}],
+                "quote": "만24세 이하 및 만65세 이상"}})
+        };
+        for coded in [Value::Null, json!({"min": 65, "max": null})] {
+            let p = program(&[], &[], text(coded));
+            let check = age(&p, &born(1990));
+            assert_eq!((check.status, check.exception), (Unknown, false));
+            assert_eq!(age(&p, &born(1950)).status, Pass);
+        }
+        // Stored rows without the field read as before.
+        let old: AgeText =
+            serde_json::from_value(json!({"coded": null, "stated": [], "quote": ""}))
+                .expect("old rows parse");
+        assert!(!old.other_routes);
+        assert!(!serde_json::to_string(&old)
+            .unwrap()
+            .contains("other_routes"));
     }
 
     /// 청약통장 19–34 "병역기간 최대 6년 인정".

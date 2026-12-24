@@ -30,7 +30,8 @@
 //!   target ([`Reserved`]) is disabled people alone, and the target lists no other group young adults
 //!   belong to (한부모, families with children, pregnancy).
 //! - V1 (veteran tier): 복지로 tags veterans alone, or the title names 보훈,
-//!   국가유공자, 참전 and the like, with the same other-group exception. Shown to veteran-family users.
+//!   국가유공자, 참전 and the like, with the same other-group exception, and never when discharged
+//!   soldiers (제대군인) may apply. Shown to veteran-family users.
 //! - S5: 진폐 (an occupational disease of retired miners).
 //! - Structured 보조금24 fields:
 //!   - S2: the personal `supportConditions` flags are only farm, fishery,
@@ -901,9 +902,11 @@ pub fn classify(p: &ProgramFacts) -> Decision {
         }
         let word = VETERAN_WORDS.iter().find(|w| title.contains(*w));
         // A tag that names veterans alone settles it; a title word still
-        // yields to other groups in the text.
-        if reserved.veteran
-            || (word.is_some() && !reserved.others && !contains_any(&target_all, OTHER_GROUPS))
+        // yields to other groups in the text. 복지로 tags discharged soldiers
+        // (제대군인) as veterans too, and they are not veteran families.
+        if !audience::names_unmodelled(&format!("{title}\n{target_all}"))
+            && (reserved.veteran
+                || (word.is_some() && !reserved.others && !contains_any(&target_all, OTHER_GROUPS)))
         {
             return Decision::demote(
                 Verdict::VeteranOnly,
@@ -1637,6 +1640,29 @@ mod tests {
                 fit,
             ),
             ("장애 청년 자립 지원", "", "장애인", "K1", fit),
+            // 02d20722, 36559fba, e19f07df: tagged as veterans, for
+            // discharged soldiers.
+            (
+                "장기복무제대군인수업료지원",
+                "장기복무 제대군인에 대한 교육비 지원으로 생활안정을 도모합니다.",
+                "보훈대상자",
+                "none",
+                fit,
+            ),
+            (
+                "장기복무제대군인 취업지원",
+                "10년 이상 복무하고 전역한 장기복무 제대군인의 원활한 사회복귀를 위해 취업을 지원합니다.",
+                "보훈대상자",
+                "none",
+                fit,
+            ),
+            (
+                "중장기복무 제대군인 무료법률 구조지원",
+                "제대군인이 사회적응 과정에서 겪는 법률문제를 대한법률구조공단을 통해 무료로 지원합니다.",
+                "보훈대상자",
+                "none",
+                fit,
+            ),
         ] {
             assert_eq!(decide(title, summary, tags), (rule, verdict), "{title}");
         }

@@ -600,6 +600,7 @@ fn age_status(
             };
             let status = match coded {
                 Some(coded) if coded != stated => RuleVerdict::Unknown,
+                _ if stated == RuleVerdict::Fail && age.other_routes => RuleVerdict::Unknown,
                 _ => stated,
             };
             let open = [coded, Some(stated)].contains(&Some(RuleVerdict::Unknown));

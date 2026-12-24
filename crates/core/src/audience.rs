@@ -281,6 +281,12 @@ const UNMODELLED_TERMS: &[&str] = &["제대군인"];
 /// rests on its definitions.
 const VICTIM_TERMS: &[&str] = &["피해자", "피해임차인", "피해주택임차인"];
 
+/// Whether `text` names a group no profile answer models as eligible: the
+/// `veteran_family` answer must not decide such a row.
+pub(crate) fn names_unmodelled(text: &str) -> bool {
+    UNMODELLED_TERMS.iter().any(|term| names_group(text, term))
+}
+
 /// Whether the row is for people who suffered a harm: its title or a lead
 /// line of nobody else names them, or its title speaks of a harm and its
 /// target (the summary when there is none) names who suffered it. A mention

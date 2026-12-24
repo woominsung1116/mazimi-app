@@ -252,3 +252,80 @@ fn an_address_that_is_required_is_no_route() {
     // Nationwide: nothing to be outside of.
     assert!(area_routes(&["거주 또는 직장"], &[], &[]).is_empty());
 }
+
+/// Audit inspection F1: several bands hide the ages between them only when
+/// the text admits people by age alone.
+#[test]
+fn groups_beside_the_bands_are_other_routes() {
+    for (text, coded, other) in [
+        // de8df90f
+        ("  - 만24세 이하 및 만65세 이상 내국인 등\n  - 장애인 및 국가유공자 등\n  - 다자녀를(막내가 만 13세 이하이고 2인 이상) 둔 부모 등", band(24, 65), true),
+        // 3c9de758
+        ("○ 만24세 이하 및 만 65세 이상 내국인(단, 외국인은 만18세이하 및 만65세 이상)\n\n○ 국ㆍ공립기관에서 정양 중에 있는 상이군경\n\n○ 한복을 착용한 자", band(24, 65), true),
+        // f3cbce2c: beside the bands on their own line
+        ("○ 인플루엔자 예방접종지원사업(어린이, 임신부, 어르신)\n  - 대 상 자: 65세 이상 어르신, 임신부, 14세 이하 어린이 가을-겨울 1회 접종지원", band(65, None), true),
+        // 7982d3c2: ages alone
+        ("○ 6~23세 및 65세 이상 화성시민", band(65, None), false),
+    ] {
+        let age = read(&[text], &["지원"], coded, &[]).0.and_then(|f| f.age).expect(text);
+        assert_eq!(age.other_routes, other, "{text}");
+    }
+}
+
+/// Audit inspection F3: people a list names beside the residents.
+#[test]
+fn people_listed_beside_residents_have_a_route() {
+    use Relation::*;
+    for (text, own, region, expected) in [
+        // e2096a8d
+        ("공고일 기준 의왕시에 주민등록이 되어있는 대학 재학생 및 관내 소재 대학 재학생", "경기도 의왕시", "gyeonggi", vec![Student]),
+        // 1142b1f5: the area holds for the entries after it
+        ("○ 신청일 기준 당진시 거주자 및 당진소재 재학생, 재직자\n○ 고등학교 3학년 대여 가능", "충청남도 당진시", "chungnam", vec![Worker, Student]),
+        // c7457989: a bullet each
+        ("- 아산시에 주소를 둔 18~39세 청년\n- 아산시 관내 대학(교) 재학생 및 졸업생", "충청남도 아산시", "chungnam", vec![Student]),
+        // 22925373
+        ("경기도 소재 대학생 및 재직자의 경우 타지역 거주자도 신청가능", "경기도", "gyeonggi", vec![Worker, Student]),
+        // c03aa614: the address is asked of students elsewhere
+        ("○  대전시 소재 대학교에 다니는 대학생(대학원생)\n○  대전시외 소재 대학교에 다니는 대학생(대학원생)의 경우 본인 또는 직계존속(부모 등)이 1년 이상 대전시에 거주하는 경우", "대전광역시", "daejeon", vec![Student]),
+        // 84eedcfb
+        ("ㅇ (목적) 청년 금융자립지원\nㅇ (대상) 도내 대학생 및 주민등록자", "경상북도", "gyeongbuk", vec![Student]),
+        // df8a3664: past an entry no adult is in
+        ("관내 고등학생 및 대학생", "경상남도 거창군", "gyeongnam", vec![Student]),
+        // 67ddfd34
+        ("김포시에 주소 및 거소를 둔 사람, 관내 기업체 및 공공기관의 종사자", "경기도 김포시", "gyeonggi", vec![Worker]),
+        // 8627e513
+        ("서울시 영등포 거주 19세 이상 대상자(영등포구 소재 직장인 포함)", "서울특별시 영등포구", "seoul", vec![Worker]),
+        // 1cdc0ae9
+        ("❍ 지원대상 : 신청일 기준 청년 구직자로서, 본인이 남구 주민이거나 남구 소재 대학교에 재(휴)학 중인 청년", "[남구] 증명사진 무료 지원", "gwangju", vec![Student]),
+    ] {
+        assert_eq!(routes(text, &[own], region), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_list_that_binds_everyone_to_the_address_has_no_route() {
+    for (text, own, region) in [
+        // e957fb02: a comma between conditions
+        ("※ 신청자격 : 금천구 1년이상 거주, 관내 학교 재학, 학교장(동장) 추천자 등", "서울특별시 금천구", "seoul"),
+        // 45696bf9: 본인 goes on with the same sentence
+        ("- 울산시 소재 대학에 신입학 한 학생으로 공고일 현재 본인 또는 보호자 주민등록상 울산 거주자\n- 각 대학교 만학도 전형 또는 만 25세 이상으로 입학하신 신입생", "울산연구원", "ulsan"),
+        // 661021a7: an ordinance's name
+        ("○  보령시 근로자종합복지관 운영 조례 제5조(이용자의 범위 및 우선순위) 에 따른 근로자 및 일반인", "보령시시설관리공단", "chungnam"),
+        // 93c499bf
+        ("(시흥시 거주 및 시흥시 기업 재직에 한정)", "재단법인경기도일자리재단", "gyeonggi"),
+        // 74d8fc8d: the address is the condition's name
+        ("○ 거주지 : 영종구, 미추홀구, 연수구에 거주하고 있는 관내 고등학생, 관내외 대학교 정규학기 재학생", "인천인재평생교육진흥원", "incheon"),
+        ("의왕시에 거주하고 관내 대학에 재학 중인 학생", "경기도 의왕시", "gyeonggi"),
+        ("의왕시에 거주하며 관내 기업에 재직하는 청년", "경기도 의왕시", "gyeonggi"),
+        ("아래 요건을 모두 충족하는 자\n - 의왕시 거주자\n - 관내 대학 재학생", "경기도 의왕시", "gyeonggi"),
+    ] {
+        assert_eq!(routes(text, &[own], region), vec![], "{text}");
+    }
+}
+
+/// Audit inspection F5 (281e521a).
+#[test]
+fn residents_listed_beside_students_lift_the_school_code() {
+    assert!(!states_education(&["ㅇ (대상) SW중심대학 재학생 및 도민"]));
+    assert!(states_education(&["ㅇ (대상) 도내 주민인 대학 재학생"]));
+}
