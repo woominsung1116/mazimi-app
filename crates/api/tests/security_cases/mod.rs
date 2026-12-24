@@ -220,3 +220,57 @@ async fn answers_nobody_asks_for_are_not_stored() {
     }
     remove(&pool().await, &[user], &[]).await;
 }
+
+#[tokio::test]
+async fn an_admin_who_made_a_feed_can_delete_their_account() {
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let (admin, token) = create_test_admin(&base).await;
+    let host = format!("{}.example.com", Uuid::new_v4().simple());
+    let brand: Uuid =
+        sqlx::query_scalar("INSERT INTO brands (name, normalized_name, source_type, source_id) VALUES ($1, $1, 'test', $1) RETURNING id")
+            .bind(&host)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let domain: Uuid = sqlx::query_scalar(
+        "INSERT INTO benefit_source_domains (organization_name, domain, source_role)
+         VALUES ($1, $1, 'brand_official') RETURNING id",
+    )
+    .bind(&host)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let feed: Uuid = sqlx::query_scalar(
+        "INSERT INTO benefit_feeds (name, domain_id, brand_id, authority_reference,
+             authorized_until, token_hash, created_by)
+         VALUES ('보안 점검', $1, $2, 'authority reference', now() + interval '1 day', $3, $4)
+         RETURNING id",
+    )
+    .bind(domain)
+    .bind(brand)
+    .bind(format!("{0}{0}", Uuid::new_v4().simple()))
+    .bind(admin)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let status = delete_account(&base, &token, json!({"confirmation": "회원 탈퇴"})).await;
+    let creator: Option<Uuid> =
+        sqlx::query_scalar("SELECT created_by FROM benefit_feeds WHERE id = $1")
+            .bind(feed)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    for (table, id) in [
+        ("benefit_feeds", feed),
+        ("benefit_source_domains", domain),
+        ("brands", brand),
+    ] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE id = $1"))
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!((status, creator), (200, None));
+}
