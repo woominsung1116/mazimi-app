@@ -76,6 +76,14 @@ pub struct SchedulerLease {
 
 impl SchedulerLease {
     pub async fn acquire(pool: &PgPool) -> Result<Self> {
+        Self::try_acquire(pool).await?.context(
+            "another Mazimi worker scheduler is already active, or the database still holds the \
+             session of one that ended",
+        )
+    }
+
+    /// `None`: another session holds the lock.
+    async fn try_acquire(pool: &PgPool) -> Result<Option<Self>> {
         let mut connection = pool
             .acquire()
             .await
@@ -86,12 +94,7 @@ impl SchedulerLease {
         let acquired = answer_within(CHECK_WAIT, request)
             .await?
             .context("failed to acquire scheduler advisory lock")?;
-        anyhow::ensure!(
-            acquired,
-            "another Mazimi worker scheduler is already active, or the database still holds the \
-             session of one that ended"
-        );
-        Ok(Self { connection })
+        Ok(acquired.then_some(Self { connection }))
     }
 
     /// Does the database answer? Asked on the lease's own connection: the
@@ -104,6 +107,71 @@ impl SchedulerLease {
             .await?
             .context("the scheduler lock connection failed")?;
         Ok(())
+    }
+
+    /// Keeps the heartbeat of the running worker: every `period` the lock's
+    /// connection is asked whether the database answers, which a full pool
+    /// cannot delay. While it is silent the heartbeat is gone; the question
+    /// stays, and its answer brings the heartbeat back. A lost connection has
+    /// lost the lock too, so it is taken again. Returns only when another
+    /// scheduler holds it. `healthy` runs after each answer.
+    pub async fn watch(
+        &mut self,
+        pool: &PgPool,
+        period: Duration,
+        healthy: impl Fn(),
+    ) -> anyhow::Error {
+        let mut held = true;
+        loop {
+            tokio::time::sleep(period).await;
+            if !held {
+                match Self::try_acquire(pool).await {
+                    Ok(Some(lease)) => {
+                        tracing::warn!("scheduler lock taken again after a lost connection");
+                        *self = lease;
+                        held = true;
+                    }
+                    Ok(None) => {
+                        return anyhow::anyhow!(
+                            "the scheduler lock was lost and another session holds it"
+                        )
+                    }
+                    Err(error) => {
+                        tracing::error!(error = %error, "scheduler lock not taken again yet");
+                        continue;
+                    }
+                }
+            }
+            let answer = {
+                let mut question = std::pin::pin!(
+                    sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&mut *self.connection)
+                );
+                let in_time = tokio::time::timeout(CHECK_WAIT, &mut question).await;
+                match in_time {
+                    Ok(answer) => answer,
+                    Err(_) => {
+                        remove_worker_heartbeat().await;
+                        tracing::error!("the database does not answer the worker health check");
+                        question.await
+                    }
+                }
+            };
+            match answer {
+                Ok(_) => match write_worker_heartbeat().await {
+                    Ok(()) => healthy(),
+                    Err(error) => {
+                        tracing::error!(error = %error, "worker heartbeat update failed")
+                    }
+                },
+                Err(error) => {
+                    remove_worker_heartbeat().await;
+                    tracing::error!(error = %error, "scheduler lock connection lost");
+                    // Never back to the pool: it may still hold the lock.
+                    self.connection.close_on_drop();
+                    held = false;
+                }
+            }
+        }
     }
 
     pub async fn release(mut self) {
@@ -165,6 +233,20 @@ pub async fn shutdown_signal() {
 mod tests {
     use super::*;
 
+    /// One scheduler lock per database.
+    static LOCK_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    async fn test_pool(connections: u32) -> PgPool {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
+        sqlx::postgres::PgPoolOptions::new()
+            .max_connections(connections)
+            .acquire_timeout(Duration::from_millis(200))
+            .connect(&url)
+            .await
+            .expect("test database")
+    }
+
     /// A silent database is waited for, but not for ever.
     #[tokio::test]
     async fn the_start_check_waits_for_a_slow_answer_and_ends() {
@@ -184,14 +266,8 @@ mod tests {
     /// 15 s, and the readiness check that waited for one ended the worker.
     #[tokio::test]
     async fn the_readiness_check_does_not_wait_for_the_pool() {
-        let url = std::env::var("TEST_DATABASE_URL")
-            .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(2)
-            .acquire_timeout(std::time::Duration::from_millis(200))
-            .connect(&url)
-            .await
-            .expect("test database");
+        let pool = test_pool(2).await;
+        let _alone = LOCK_TESTS.lock().await;
         let mut lease = SchedulerLease::acquire(&pool).await.unwrap();
         let busy = pool.acquire().await.unwrap();
         assert!(matches!(
@@ -201,5 +277,92 @@ mod tests {
         lease.check().await.unwrap();
         drop(busy);
         lease.release().await;
+    }
+
+    /// A full pool does not cost the heartbeat, a lost connection is replaced
+    /// with the lock on it, and a lock another session took ends the watch.
+    #[tokio::test]
+    async fn the_watch_keeps_the_lock_or_ends() {
+        let pool = test_pool(3).await;
+        let _alone = LOCK_TESTS.lock().await;
+        let mut lease = SchedulerLease::acquire(&pool).await.unwrap();
+        let pid = |connection: PoolConnection<Postgres>| async move {
+            let mut connection = connection;
+            sqlx::query_scalar::<_, Option<i32>>(
+                "SELECT max(pid) FROM pg_locks WHERE locktype='advisory' AND granted
+                   AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+                   AND (classid::bigint << 32) + objid::bigint = $1",
+            )
+            .bind(SCHEDULER_LOCK_KEY)
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap()
+        };
+        let end = |pid: i32| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("SELECT pg_terminate_backend($1)")
+                    .bind(pid)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        };
+        let period = Duration::from_millis(50);
+        let answers = std::sync::atomic::AtomicUsize::new(0);
+        let count = || answers.load(std::sync::atomic::Ordering::SeqCst);
+        let healthy = || {
+            answers.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        };
+        let until = |more: usize| async move {
+            let goal = count() + more;
+            while count() < goal {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+
+        let script = async {
+            let busy = (pool.acquire().await.unwrap(), pool.acquire().await.unwrap());
+            until(3).await;
+            drop(busy);
+            let first = pid(pool.acquire().await.unwrap()).await.unwrap();
+            end(first).await;
+            until(3).await;
+            let second = pid(pool.acquire().await.unwrap()).await.unwrap();
+            assert_ne!(first, second);
+            second
+        };
+        let watched = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::select! {
+                error = lease.watch(&pool, period, healthy) => panic!("{error}"),
+                pid = script => pid,
+            }
+        });
+        let second = watched.await.expect("the watch goes on");
+
+        // Another session waits for the lock and gets it with the loss.
+        let other = test_pool(1).await;
+        let mut thief = other.acquire().await.unwrap();
+        let steal = async {
+            tokio::join!(
+                async {
+                    sqlx::query("SELECT pg_advisory_lock($1)")
+                        .bind(SCHEDULER_LOCK_KEY)
+                        .execute(&mut *thief)
+                        .await
+                        .unwrap()
+                },
+                async {
+                    tokio::time::sleep(period).await;
+                    end(second).await
+                }
+            )
+        };
+        let ended = tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::join!(lease.watch(&pool, period * 4, healthy), steal).0
+        });
+        let error = ended.await.expect("the watch ends");
+        assert!(error.to_string().contains("another session"), "{error}");
+        thief.close().await.unwrap();
     }
 }

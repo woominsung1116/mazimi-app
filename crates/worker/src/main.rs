@@ -69,41 +69,6 @@ async fn main() -> anyhow::Result<()> {
         })?)
         .await?;
 
-    // Health check every 60 seconds
-    sched
-        .add(Job::new_async("0 * * * * *", {
-            let pool = pool.clone();
-            move |_uuid, _l| {
-                let pool = pool.clone();
-                Box::pin(async move {
-                    match sqlx::query_scalar::<_, i32>("SELECT 1")
-                        .fetch_one(&pool)
-                        .await
-                    {
-                        Ok(_) => match runtime::write_worker_heartbeat().await {
-                            Ok(()) => {
-                                tracing::debug!("worker health check passed");
-                                // Keep the heartbeat independent of an admin's long fetch.
-                                tokio::spawn(async move {
-                                    if let Err(e) = mazimi_worker::daily::serve_requests(&pool).await {
-                                        tracing::error!(error=%mazimi_worker::error_safety::persisted_error(&e), "manual collection request failed");
-                                    }
-                                });
-                            }
-                            Err(error) => {
-                                tracing::error!(error = %error, "worker heartbeat update failed")
-                            }
-                        },
-                        Err(error) => {
-                            runtime::remove_worker_heartbeat().await;
-                            tracing::error!(error = %error, "worker database health check failed");
-                        }
-                    }
-                })
-            }
-        })?)
-        .await?;
-
     // Durable state catches up after a reboot (at the end of
     // startup_catch_up) and retries individual failed sources hourly.
     sched
@@ -1157,19 +1122,37 @@ async fn main() -> anyhow::Result<()> {
             }
         })?)
         .await?;
-    sched.start().await?;
-
-    // The container is ready only after the scheduler is running and the DB
-    // responded successfully. The periodic health job refreshes this file.
+    // The container is ready only after the DB responded successfully and the
+    // scheduler is running. The watch below refreshes this file.
     scheduler_lease.check().await?;
+    sched.start().await?;
     runtime::write_worker_heartbeat().await?;
 
     tracing::info!(service = "mazimi-worker", "worker scheduler started");
 
     tokio::spawn(startup_catch_up(pool.clone()));
 
-    runtime::shutdown_signal().await;
-    tracing::info!(service = "mazimi-worker", "worker shutdown signal received");
+    // Every minute, on the scheduler lock's own connection.
+    let watch = scheduler_lease.watch(&pool, std::time::Duration::from_secs(60), || {
+        tracing::debug!("worker health check passed");
+        // Keep the heartbeat independent of an admin's long fetch.
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            if let Err(e) = mazimi_worker::daily::serve_requests(&pool).await {
+                tracing::error!(error=%mazimi_worker::error_safety::persisted_error(&e), "manual collection request failed");
+            }
+        });
+    });
+    let ended = tokio::select! {
+        () = runtime::shutdown_signal() => {
+            tracing::info!(service = "mazimi-worker", "worker shutdown signal received");
+            Ok(())
+        }
+        error = watch => {
+            tracing::error!(error = %error, "worker stops");
+            Err(error)
+        }
+    };
     runtime::remove_worker_heartbeat().await;
     sched.shutdown().await?;
     scheduler_lease.release().await;
@@ -1181,7 +1164,7 @@ async fn main() -> anyhow::Result<()> {
     }
     tracing::info!(service = "mazimi-worker", "worker shutdown complete");
 
-    Ok(())
+    ended
 }
 
 /// Push agent messages through the shared dispatcher. Push only: no Kakao
