@@ -8,7 +8,9 @@ use uuid::Uuid;
 /// statement (ON DELETE CASCADE from `users`). The API revokes an Apple
 /// grant before this when the app sends a fresh authorization code.
 ///
-/// For a Kakao account the same statement leaves its Kakao member number in
+/// The same statement leaves two rows behind: the account number in
+/// `account_deletions`, so a restore from an older backup deletes the account
+/// again, and, for a Kakao account, its Kakao member number in
 /// `kakao_unlink_jobs`, which the worker unlinks at Kakao
 /// (`mazimi_worker::kakao_unlink`). Kakao is never asked here, so it cannot
 /// hold up a deletion.
@@ -19,6 +21,9 @@ pub async fn delete_account<'e>(
     sqlx::query_scalar(
         "WITH gone AS (
              DELETE FROM users WHERE id = $1 RETURNING id, auth_provider, auth_provider_id
+         ), noted AS (
+             INSERT INTO account_deletions (user_id) SELECT id FROM gone
+             ON CONFLICT (user_id) DO UPDATE SET deleted_at = now()
          ), unlink AS (
              INSERT INTO kakao_unlink_jobs (kakao_id)
              SELECT auth_provider_id FROM gone

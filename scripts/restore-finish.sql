@@ -11,3 +11,15 @@ SELECT p.id, x.body, x.title_text, x.title_names
        public.program_search_texts(p.title, p.provider_name, p.summary) x
 ON CONFLICT (program_id) DO UPDATE SET body = EXCLUDED.body,
     title_text = EXCLUDED.title_text, title_names = EXCLUDED.title_names;
+
+-- Members who withdrew after the backup was made are in it: delete them again.
+-- The live database's own notes name them (restore-reset.sql keeps them over
+-- the TRUNCATE). A database that was lost has none: see docs/oracle-runbook.md.
+INSERT INTO public.account_deletions
+SELECT * FROM pg_temp.kept_account_deletions ON CONFLICT DO NOTHING;
+INSERT INTO public.kakao_unlink_jobs
+SELECT * FROM pg_temp.kept_kakao_unlink_jobs ON CONFLICT DO NOTHING;
+-- The deletion needs the foreign keys' cascades and the triggers' search_path.
+SET LOCAL session_replication_role = origin;
+SET LOCAL search_path = public;
+DELETE FROM public.users u USING public.account_deletions d WHERE u.id = d.user_id;

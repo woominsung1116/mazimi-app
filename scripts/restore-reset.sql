@@ -12,6 +12,13 @@
 -- transaction.
 SET LOCAL session_replication_role = replica;
 
+-- What the live database knows and an older backup does not: who withdrew and
+-- which Kakao unlinks still wait. restore-finish.sql puts both back.
+CREATE TEMP TABLE kept_account_deletions ON COMMIT DROP AS
+    SELECT * FROM public.account_deletions;
+CREATE TEMP TABLE kept_kakao_unlink_jobs ON COMMIT DROP AS
+    SELECT * FROM public.kakao_unlink_jobs;
+
 DO $restore$
 DECLARE
     managed_tables TEXT;

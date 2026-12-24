@@ -13,6 +13,8 @@
 //!   completions. Removing the pseudonym cascades to participation.
 //! - `behavior_anonymous_receipts`: ids of counted non-member events, 8 days
 //!   (the app retries an event for at most 7).
+//! - `account_deletions`: account numbers of deleted accounts, 10 days. A
+//!   backup lives at most 8, so no backup of the account is left by then.
 //! - `users` that never agreed to the required terms: an account a social
 //!   login made, whose consent sheet was left without agreeing, 7 days after
 //!   sign-up (방침 제4조). The app deletes a new account at once when it
@@ -28,6 +30,7 @@ pub const PUSH_TICKET_RETENTION_DAYS: i32 = 30;
 pub const BEHAVIOR_EVENT_RETENTION_MONTHS: i32 = 36;
 pub const ANONYMOUS_RECEIPT_RETENTION_DAYS: i32 = 8;
 pub const UNCONSENTED_ACCOUNT_DAYS: i32 = 7;
+pub const ACCOUNT_DELETION_NOTE_DAYS: i32 = 10;
 
 /// The migration that added `terms_consents`. Members who joined before it
 /// was applied have no row either and are never deleted for that.
@@ -88,6 +91,13 @@ pub async fn run(pool: &PgPool) -> Result<RetentionSummary> {
     .await
     .context("anonymous event receipt retention failed")?
     .rows_affected();
+    sqlx::query(
+        "DELETE FROM account_deletions WHERE deleted_at < now() - make_interval(days => $1)",
+    )
+    .bind(ACCOUNT_DELETION_NOTE_DAYS)
+    .execute(pool)
+    .await
+    .context("account deletion note retention failed")?;
     let unconsented_accounts_deleted = match terms_consent_cutoff(pool).await? {
         Some(cutoff) => delete_unconsented_accounts(pool, cutoff).await?,
         None => {
@@ -207,7 +217,25 @@ mod tests {
             .unwrap();
         }
 
+        let (old_note, kept_note) = (Uuid::new_v4(), Uuid::new_v4());
+        for (id, age) in [(old_note, "10 days 1 hour"), (kept_note, "9 days")] {
+            sqlx::query("INSERT INTO account_deletions VALUES ($1, now() - $2::interval)")
+                .bind(id)
+                .bind(age)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+
         let summary = run(&pool).await.unwrap();
+        let notes: Vec<Uuid> = sqlx::query_scalar(
+            "DELETE FROM account_deletions WHERE user_id = ANY($1) RETURNING user_id",
+        )
+        .bind(vec![old_note, kept_note])
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(notes, [kept_note]);
         assert!(summary.push_tickets_deleted >= 2, "{summary:?}");
         assert!(summary.admin_access_logs_deleted >= 1, "{summary:?}");
 

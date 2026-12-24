@@ -61,17 +61,18 @@ async fn deleting_a_kakao_account_leaves_the_unlink_to_the_worker() {
     let token = api::auth::create_token(user, "user", JWT_SECRET).unwrap();
     let body = json!({"confirmation": "회원 탈퇴"});
     assert_eq!(delete_account(&base, &token, body).await, 200);
-    let left: (i64, i64) = sqlx::query_as(
+    let left: (i64, i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM users WHERE id = $1),
-                (SELECT count(*) FROM kakao_unlink_jobs WHERE kakao_id = $2)",
+                (SELECT count(*) FROM kakao_unlink_jobs WHERE kakao_id = $2),
+                (SELECT count(*) FROM account_deletions WHERE user_id = $1)",
     )
     .bind(user)
     .bind(&kakao_id)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(left, (0, 1), "(account, unlink job)");
-    for table in ["kakao_unlink_jobs"] {
+    assert_eq!(left, (0, 1, 1), "(account, unlink job, deletion note)");
+    for table in ["kakao_unlink_jobs", "account_deletions"] {
         let forced: bool = sqlx::query_scalar(
             "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid = $1::regclass",
         )

@@ -1138,9 +1138,12 @@ mod tests {
     /// rebuild from raw events (`behavior_counts.rs`), never removed.
     /// `kakao_unlink_jobs` holds numbers of deleted accounts until Kakao has
     /// unlinked them, 7 days at most (`kakao_unlink.rs`).
+    /// `account_deletions` holds deleted accounts' numbers for 10 days, for a
+    /// restore (`privacy_retention.rs`).
     #[test]
     fn every_worker_delete_names_a_reviewed_table() {
         const REVIEWED: &[&str] = &[
+            "account_deletions",
             "admin_access_logs",
             "assistant_action_audit",
             "assistant_conversations",
