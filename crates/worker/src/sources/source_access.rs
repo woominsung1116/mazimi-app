@@ -14,6 +14,13 @@ use uuid::Uuid;
 /// A domain-wide Retry-After from a sibling fetch must not park this task.
 pub(crate) const MAX_SLOT_WAIT: Duration = Duration::from_secs(10 * 60);
 
+/// A host nobody has reviewed: the pause between two requests, and the
+/// requests of one Korean day, for all its readers together. Half of the
+/// daily default of a reviewed domain. A robots.txt or a refusal that asks
+/// for more is obeyed as well.
+const UNREVIEWED_INTERVAL: Duration = Duration::from_secs(5);
+const UNREVIEWED_REQUESTS_PER_DAY: i32 = 100;
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SlotOutcome {
     Reserved,
@@ -54,7 +61,8 @@ pub(crate) fn validate_scope(
 /// The Korean calendar day the daily limit counts for.
 const TODAY: &str = "(now() AT TIME ZONE 'Asia/Seoul')::date";
 
-/// SET clause (alias-free `benefit_source_domains`) that counts `n` requests.
+/// SET clause (alias-free `benefit_source_domains` or `link_check_hosts`)
+/// that counts `n` requests.
 pub(crate) fn count_requests_sql(n: &str) -> String {
     format!(
         "requests_day_before = CASE WHEN requests_day = {TODAY} THEN requests_day_before
@@ -72,15 +80,22 @@ pub(crate) fn requests_today_sql() -> String {
 
 /// `n` more requests stay within the approved daily limit.
 pub(crate) fn has_room_sql(n: &str) -> String {
-    format!("({} + {n} <= max_pages_per_day)", requests_today_sql())
+    room_sql(n, "max_pages_per_day")
+}
+
+fn room_sql(n: &str, limit: &str) -> String {
+    format!("({} + {n} <= {limit})", requests_today_sql())
 }
 
 /// When the domain may be asked `n` more times: its own time, or the next
 /// Korean midnight once the daily limit is used up.
 pub(crate) fn next_turn_sql(n: &str) -> String {
+    turn_sql(&has_room_sql(n))
+}
+
+fn turn_sql(room: &str) -> String {
     format!(
-        "GREATEST(next_request_at, CASE WHEN NOT {} THEN ({TODAY} + 1)::timestamp AT TIME ZONE 'Asia/Seoul' END)",
-        has_room_sql(n)
+        "GREATEST(next_request_at, CASE WHEN NOT {room} THEN ({TODAY} + 1)::timestamp AT TIME ZONE 'Asia/Seoul' END)"
     )
 }
 
@@ -161,6 +176,55 @@ pub(crate) async fn reserve_requests(
     }
 }
 
+/// One request to an origin nobody has reviewed, at the pace of
+/// [`UNREVIEWED_INTERVAL`] and [`UNREVIEWED_REQUESTS_PER_DAY`].
+async fn reserve_unreviewed(
+    pool: &PgPool,
+    origin: &str,
+    max_wait: Duration,
+) -> Result<SlotOutcome> {
+    // A row made here holds no robots.txt answer: dated 1970, so the robots
+    // cache reads it as expired.
+    sqlx::query(
+        "INSERT INTO link_check_hosts(origin,robots_status,fetched_at)
+         VALUES($1,'unreachable',to_timestamp(0)) ON CONFLICT(origin) DO NOTHING",
+    )
+    .bind(origin)
+    .execute(pool)
+    .await?;
+    let room = room_sql("1", &UNREVIEWED_REQUESTS_PER_DAY.to_string());
+    loop {
+        let reserved: Option<bool> = sqlx::query_scalar(&format!(
+            "UPDATE link_check_hosts
+             SET next_request_at = now() + make_interval(secs => $2), {count}
+             WHERE origin = $1 AND (next_request_at IS NULL OR next_request_at <= now()) AND {room}
+             RETURNING true",
+            count = count_requests_sql("1"),
+        ))
+        .bind(origin)
+        .bind(UNREVIEWED_INTERVAL.as_secs_f64())
+        .fetch_optional(pool)
+        .await?;
+        if reserved.is_some() {
+            return Ok(SlotOutcome::Reserved);
+        }
+        let next: Option<DateTime<Utc>> = sqlx::query_scalar(&format!(
+            "SELECT {} FROM link_check_hosts WHERE origin = $1",
+            turn_sql(&room)
+        ))
+        .bind(origin)
+        .fetch_one(pool)
+        .await?;
+        let wait = next
+            .and_then(|at| (at - Utc::now()).to_std().ok())
+            .unwrap_or_default();
+        if let Some(at) = next.filter(|_| wait > max_wait) {
+            return Ok(SlotOutcome::Deferred(at));
+        }
+        tokio::time::sleep(wait.max(Duration::from_millis(50))).await;
+    }
+}
+
 /// Gives back requests that were reserved and not sent.
 pub(crate) async fn return_requests(
     pool: &PgPool,
@@ -182,7 +246,8 @@ pub(crate) async fn return_requests(
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Access {
     /// Nobody has reviewed the host. Only a reader that needs no approval
-    /// (the link checks) may ask it, under robots.txt.
+    /// (the link checks) may ask it, under robots.txt and at the pace of
+    /// [`UNREVIEWED_INTERVAL`].
     Unreviewed,
     /// Reviewed, and this address is not covered by a valid approval:
     /// rejected, expired, switched off, or another path.
@@ -233,16 +298,18 @@ pub(crate) enum Turn {
     Go,
     /// A stored review does not allow this address.
     Refused,
-    /// The approved domain's interval, pause or daily limit says later.
+    /// The host's interval, pause or daily limit says later.
     Later,
 }
 
 /// Asks for one request to `url` on behalf of a reader that needs no
-/// approval: a stored review is obeyed and an approved domain's shared slot
-/// is used. Anything that cannot be read says later.
+/// approval: a stored review is obeyed, and the request takes the shared slot
+/// of the approved domain or of the unreviewed host. Anything that cannot be read says later.
 pub(crate) async fn next_turn(pool: &PgPool, url: &Url, max_wait: Duration) -> Turn {
     let turn = match access(pool, url).await {
-        Ok(Access::Unreviewed) => return Turn::Go,
+        Ok(Access::Unreviewed) => {
+            reserve_unreviewed(pool, &url.origin().ascii_serialization(), max_wait).await
+        }
         Ok(Access::Refused) => return Turn::Refused,
         Ok(Access::Approved { id, interval_ms }) => {
             reserve_request_slot(pool, id, interval_ms, max_wait).await
@@ -541,6 +608,62 @@ pub(crate) mod tests {
         assert_eq!(slot(1).await.unwrap(), SlotOutcome::Reserved);
         assert_eq!(counts().await.unwrap(), (1, 7));
         remove(&pool, id).await;
+    }
+
+    /// A host without a review has a pace and a day of its own, counted
+    /// across runs.
+    #[tokio::test]
+    async fn a_host_without_a_review_is_asked_modestly() {
+        let Ok(database) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("TEST_DATABASE_URL unset; skipping database-backed limit test");
+            return;
+        };
+        let pool = PgPool::connect(&database).await.unwrap();
+        let origin = format!("https://{}.example", Uuid::new_v4().simple());
+        let url = Url::parse(&format!("{origin}/a")).unwrap();
+        let set = |change: &'static str| {
+            let (pool, origin) = (pool.clone(), origin.clone());
+            async move {
+                sqlx::query(&format!(
+                    "UPDATE link_check_hosts SET next_request_at=NULL{change} WHERE origin=$1"
+                ))
+                .bind(origin)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        };
+        let ask = || next_turn(&pool, &url, Duration::ZERO);
+        assert_eq!(ask().await, Turn::Go);
+        assert_eq!(ask().await, Turn::Later, "the interval holds across runs");
+        // A row made by the count is no robots.txt answer.
+        let old: bool = sqlx::query_scalar(
+            "SELECT fetched_at < now() - interval '1 year' FROM link_check_hosts WHERE origin=$1",
+        )
+        .bind(&origin)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(old);
+        set(",requests_count=99").await;
+        assert_eq!(ask().await, Turn::Go);
+        set("").await;
+        assert_eq!(ask().await, Turn::Later, "the day is used up");
+        set(",requests_day=requests_day-1").await;
+        assert_eq!(ask().await, Turn::Go);
+        let counts: (i32, i32) = sqlx::query_as(
+            "SELECT requests_count,requests_day_before FROM link_check_hosts WHERE origin=$1",
+        )
+        .bind(&origin)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, UNREVIEWED_REQUESTS_PER_DAY));
+        sqlx::query("DELETE FROM link_check_hosts WHERE origin=$1")
+            .bind(&origin)
+            .execute(&pool)
+            .await
+            .unwrap();
     }
 
     pub(crate) async fn approved_domain(pool: &PgPool, domain: &str, path: &str) -> Uuid {

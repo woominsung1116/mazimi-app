@@ -42,6 +42,9 @@ pub const HOSTS_AT_ONCE: usize = 4;
 pub(crate) const REFUSED_PAGE: &str = "refused_page";
 /// The failure code of a link a stored source review does not let us open.
 pub(crate) const NOT_APPROVED: &str = "not_approved";
+/// The failure code of a link whose host may be asked again only later: no
+/// request was sent, so it is no result of the link.
+pub(crate) const HOST_BUSY: &str = "domain_busy";
 /// The longest wait for an approved domain's shared slot (their interval is
 /// 30 s), so robots.txt and the page fit one check.
 const MAX_TURN_WAIT: Duration = Duration::from_secs(35);
@@ -167,13 +170,12 @@ pub(crate) async fn read_prefix(
 }
 
 /// One request to `url`, if the stored source review of its host and path
-/// allows it: an approved domain's shared slot is taken, a host nobody
-/// reviewed passes. `Err`: no request, and why.
+/// allows it, taking the host's shared slot. `Err`: no request, and why.
 pub(crate) async fn turn(pool: &PgPool, url: &Url) -> Result<(), &'static str> {
     match next_turn(pool, url, MAX_TURN_WAIT).await {
         Turn::Go => Ok(()),
         Turn::Refused => Err(NOT_APPROVED),
-        Turn::Later => Err("domain_busy"),
+        Turn::Later => Err(HOST_BUSY),
     }
 }
 

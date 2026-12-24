@@ -139,6 +139,16 @@ impl Job {
                         .unwrap_or(classify::Observation::Error {
                             code: "timeout".into(),
                         });
+                        if matches!(&observation, classify::Observation::Error { code } if code == check::HOST_BUSY)
+                        {
+                            // The host's interval or day is used up: not a
+                            // result of the link, asked again in an hour.
+                            deferred += 1;
+                            if let Err(error) = repository::postpone(&pool, &url).await {
+                                tracing::warn!(error = %crate::error_safety::persisted_error(anyhow::Error::from(error)), "link check not postponed");
+                            }
+                            continue;
+                        }
                         checked += 1;
                         // One URL that cannot be recorded (a row the database
                         // refuses) never stops the lane or the run.
