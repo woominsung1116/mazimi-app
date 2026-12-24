@@ -160,7 +160,8 @@ test("start-up removes the guest draft an older build left on the device", async
   const guest = load("lib/guest.ts");
   await guest.purgeLegacyGuestData();
   assert.equal(memory.has("mazimi-onboarding-v1"), false);
-  assert.deepEqual(calls, [["remove", "mazimi-onboarding-v1"]]);
+  // And the received pushes up to 1.0.1 kept there and never showed.
+  assert.deepEqual(calls, [["remove", "mazimi-onboarding-v1"], ["remove", "wello_pending_notifications"]]);
   // A storage failure never blocks start-up.
   storage.removeItem = async () => { throw new Error("disk"); };
   await guest.purgeLegacyGuestData();

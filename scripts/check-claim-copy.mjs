@@ -26,7 +26,7 @@ const STATUS_LINE = "condition_status copy table: counts of checked conditions, 
 const CLIENT_ALLOW = [
   { file: "apps/mobile/app/privacy-policy.tsx", text: "조건 충족 여부와 금액, 기간은 AI 모델이 아니라", reason: "Explains how results are computed; not a claim about the user." },
   { file: "apps/mobile/app/terms.tsx", text: "조건 충족 여부, 금액, 기간은 AI의 문장이 아니라", reason: "Explains how results are computed; not a claim about the user." },
-  { file: "apps/mobile/app/(tabs)/profile.tsx", text: "푸시 알림을 받을 수 있어요", reason: "About receiving push notifications, not benefits." },
+  { file: "apps/mobile/lib/pushNotice.ts", text: "푸시 알림을 받을 수 있어요", reason: "About receiving push notifications, not benefits." },
   { file: "apps/mobile/lib/verifiedSections.ts", text: 'return "모두 충족";', reason: STATUS_LINE },
   { file: "apps/mobile/lib/verifiedSections.ts", text: 'return "미충족";', reason: STATUS_LINE },
   { file: "apps/mobile/lib/verifiedSections.ts", text: "`${status.met}/${status.total} 충족`", reason: STATUS_LINE },

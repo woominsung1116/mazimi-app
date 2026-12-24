@@ -25,7 +25,7 @@ import { LinkLabel, EmptyState, FigmaIcon, deadlineLabel, ui } from '@/component
 import { useAuthStore } from '@/store/auth';
 import { goBack } from '@/lib/navigation';
 import { PROFILE_RETRY_TOAST, useBenefitProfile, useProfileStatus } from '@/lib/useBenefitProfile';
-import { enablePush } from '@/lib/notifications';
+import { checkPushAfterTurningOn } from '@/lib/pushNotice';
 import { DEADLINE_TONE_COLORS, daysLeft, deadlineTone, effectiveDeadline } from '@/lib/deadline';
 import { fieldLabelOf } from '@/constants/fields';
 import { categoryStyleOf } from '@/constants/categoryStyle';
@@ -102,8 +102,7 @@ export default function ProgramDetail() {
     void invalidateAfterWrite(client, 'set_alert', { userId: user?.id, programId: id });
     const undo = () => alerts.mutateAsync(!enabled);
     toast.show({ text: enabled ? '마감 알림을 켰어요' : '마감 알림을 껐어요', undo });
-    // Push permission off: same toast, same undo, plus why no push will come.
-    if (enabled) void enablePush().then(granted => { if (!granted) toast.show({ text: '마감 알림을 켰어요 · 기기 알림 권한이 꺼져 있어 푸시는 오지 않아요', undo }); });
+    if (enabled) void checkPushAfterTurningOn();
   }, onError: (e: Error) => toast.show({ text: `알림 설정을 바꾸지 못했어요. ${apiErrorText(e)}` }) });
   // 34065:11030 / 11091 row marks: the member's per-condition checks (shared with 내 조건·남은 준비 확인) and this device's vault.
   const guidance = useQuery({ queryKey: ['benefit-assistant', user?.id, id], queryFn: ({ signal }) => api.getBenefitGuidance(id, signal), enabled: !!user && !!id, retry: false });

@@ -509,6 +509,8 @@ export interface NotificationPreferences {
   deadline: boolean;
   new_program: boolean;
   profile_update: boolean;
+  /** A programme's deadline alert is on and still ahead. Read only; absent on older servers. */
+  alerts_on?: boolean;
   channels: { in_app: boolean; push: boolean; kakao: boolean; email: boolean };
 }
 
@@ -863,7 +865,7 @@ export const api = {
     }),
   rejectAgentConfirmation: (id: string): Promise<Decision> =>
     request(`/api/v1/assistant/confirmations/${encodeURIComponent(id)}/reject`, { method: 'POST', body: '{}' }),
-  getAgentProactive: (): Promise<{ settings: ProactiveSettings; quiet_hours: string; note: string }> => request('/api/v1/assistant/agent/proactive'),
+  getAgentProactive: (): Promise<{ settings: ProactiveSettings; /** Whether the server sends them; absent on older servers. */ available?: boolean; quiet_hours: string; note: string }> => request('/api/v1/assistant/agent/proactive'),
   saveAgentProactive: (settings: ProactiveSettings): Promise<{ settings: ProactiveSettings }> =>
     request('/api/v1/assistant/agent/proactive', { method: 'PUT', body: JSON.stringify(settings) }),
   getAiTrainingConsent: (signal?: AbortSignal): Promise<AiTrainingConsent> => request('/api/v1/my/ai-training-consent', { signal }),
@@ -1076,11 +1078,18 @@ export const api = {
    * POST /api/v1/push/register
    * Body: { token, platform }  — user identity comes from JWT, not the body.
    */
-  registerPushToken: (token: string, platform: string): Promise<unknown> =>
+  registerPushToken: (token: string, platform: string, device_secret?: string): Promise<unknown> =>
     request("/api/v1/push/register", {
       method: "POST",
-      body: JSON.stringify({ token, platform }),
+      body: JSON.stringify({ token, platform, device_secret }),
     }),
+
+  /**
+   * Ends a registration of this phone without a session (lib/notifications.ts
+   * releaseOthers). 404 on an older server.
+   */
+  releasePushToken: (registration: { token: string; user_id: string; device_secret: string }): Promise<unknown> =>
+    boundedRead(signal => request("/api/v1/push/release", { method: "POST", signal, skipRefresh: true, body: JSON.stringify(registration) })),
 
   /**
    * Removes this device's push token, or every token of the user when omitted.

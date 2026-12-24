@@ -31,6 +31,7 @@ import { needsStudyPurpose, studyPurposes, type StudyPurpose } from '@/lib/goalC
 import ApplicationBrowser from '@/components/ApplicationBrowser';
 import { loginAfterRefresh, pageOrigin, type BrowserStep } from '@/lib/applicationWeb';
 import { invalidateAfterApproval } from '@/lib/writeEffects';
+import { checkPushAfterTurningOn } from '@/lib/pushNotice';
 import { decideLocal, dispatchMessage, FORM_GOAL, handChatValues, heldContext, holdDictation, localRun, localValues, openFormContext, parseLocal, takeHeldDictation, LOCAL_PREFIX, type FormContext, type LocalFill } from '@/lib/formFill/chatFill';
 import { guidedRows, parseTemplate } from '@/lib/formFill/fields';
 
@@ -56,10 +57,12 @@ async function loadFormContext(programId: string): Promise<FormContext | null> {
 export default function AgentScreen() {
   const user = useAuthStore(s => s.user);
   const router = useRouter();
-  const params = useLocalSearchParams<{ programId?: string; programIds?: string; goal?: string }>();
+  const params = useLocalSearchParams<{ programId?: string; programIds?: string; goal?: string; conversationId?: string }>();
   const programId = typeof params.programId === 'string' && UUID.test(params.programId) ? params.programId : undefined;
   // A journey key from another screen (form helper → 상태 기록); never free text.
   const initialGoal = programId ? journeyGoal(params.goal) ?? undefined : undefined;
+  // A tapped push: the conversation whose answer or approval card waits.
+  const openConversation = typeof params.conversationId === 'string' && UUID.test(params.conversationId) ? params.conversationId : undefined;
   const selected = typeof params.programIds === 'string' ? params.programIds.split(',').filter(id => UUID.test(id)).slice(0, 4) : [];
   const status = useQuery({ queryKey: ['agent-status', user?.id], queryFn: ({ signal }) => api.getAgentStatus(signal), enabled: !!user, staleTime: 60_000 });
   return <View style={ui.screen}>
@@ -67,7 +70,7 @@ export default function AgentScreen() {
     {!user ? <NonMemberState title="로그인하고 비서에게 맡겨 보세요" description="저장한 혜택과 준비 기록을 바탕으로 할 일을 정리해요." />
       : status.isLoading ? <EmptyState title="비서를 불러오는 중이에요" loading />
         : !status.data?.enabled ? <ScrollView contentContainerStyle={s.content}><AssistantBriefingCard /><EmptyState title="AI 비서는 준비 중이에요" description="혜택 상세의 ‘내 조건·남은 준비 확인’은 지금도 쓸 수 있어요." action="혜택 찾기" onAction={() => router.push('/explore')} /></ScrollView>
-          : <Assistant key={`${user.id}:${programId ?? ''}:${selected.join(',')}`} userId={user.id} programId={programId} selected={selected} initialGoal={initialGoal}
+          : <Assistant key={`${user.id}:${programId ?? ''}:${selected.join(',')}`} userId={user.id} programId={programId} selected={selected} initialGoal={initialGoal} openConversation={openConversation}
             chips={status.data.goals} runTimeoutSecs={status.data.run_timeout_secs} />}
   </View>;
 }
@@ -84,8 +87,8 @@ function AgentHeader({ history }: { history: boolean }) {
   </View>;
 }
 
-function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initialGoal }: {
-  userId: string; programId?: string; selected: string[]; chips: { kind: string; goal: string; needs_program: boolean }[]; runTimeoutSecs?: number; initialGoal?: string;
+function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initialGoal, openConversation }: {
+  userId: string; programId?: string; selected: string[]; chips: { kind: string; goal: string; needs_program: boolean }[]; runTimeoutSecs?: number; initialGoal?: string; openConversation?: string;
 }) {
   const router = useRouter();
   const client = useQueryClient();
@@ -427,6 +430,8 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
       // The server's record of the card decides what changed, even when the
       // approve answer was lost: every screen showing those rows refetches.
       if (approve) void invalidateAfterApproval(client, { run, decided, confirmationId }, userId);
+      const card = run?.confirmations.find(c => c.id === confirmationId) ?? decided;
+      if (approve && card?.tool === 'set_alert' && card.status === 'executed' && card.result?.enabled === true) void checkPushAfterTurningOn();
       setBusy(null);
     }
   }
@@ -461,6 +466,33 @@ function Assistant({ userId, programId, selected, chips, runTimeoutSecs, initial
     router.setParams({ goal: undefined });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialGoal]);
+
+  useEffect(() => {
+    if (!openConversation) return;
+    router.setParams({ conversationId: undefined });
+    void (async () => {
+      try {
+        const { runs, messages } = await api.getAgentConversation(openConversation);
+        if (!sameUser()) return;
+        // The conversation on screen keeps its turns, those of this device included.
+        const shown = conversationId === openConversation ? entriesRef.current : [];
+        const fresh = new Map(runs.map(run => [run.id, run]));
+        const added = runs.filter(run => !shown.some(e => e.runId === run.id));
+        setConversationId(openConversation);
+        setError('');
+        setEntries([
+          ...shown.map(e => { const run = fresh.get(e.runId); return run ? { ...e, run, timeline: timelineFromRun(run), error: undefined } : e; }),
+          ...added.map(run => ({ runId: run.id, goal: messages.find(m => m.run_id === run.id && m.role === 'user')?.content ?? '', timeline: timelineFromRun(run), run })),
+        ]);
+        const latest = runs[runs.length - 1];
+        if (latest) scrollTarget.current = latest.id;
+        added.filter(run => !isResting(run.status)).forEach(run => { void follow(run.id); });
+      } catch (e) {
+        if (sameUser()) setError(e instanceof Error ? e.message : '대화를 불러오지 못했어요.');
+      }
+    })();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openConversation]);
 
   const starters = chips.filter(c => !c.needs_program || programId).map(c => ({ key: `${c.kind}:${c.goal}`, label: c.goal, goal: c.goal }));
   const canSend = !!goal.trim() && !busy;
