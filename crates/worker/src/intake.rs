@@ -469,21 +469,20 @@ mod tests {
         let db = Database::new().await;
         let pool = db.pool.clone();
         let text = "(모집기간: '25.5.4.(월) ~ '25.5.20.(수))";
-        let id = insert(&pool, "active", text, Some((-10, 20))).await;
+        let id = insert(&pool, "active", text, None).await;
         refresh(&pool, Utc::now()).await.unwrap();
         let by_text = shown(&pool, id).await.unwrap().0;
         sqlx::query(
             "INSERT INTO program_ai_field_overrides
                  (program_id, field, origin, operator_value, source_value)
-             SELECT id, 'application_end_at', 'operator', to_jsonb(application_end_at),
-                    '\"2025-05-20T14:59:59Z\"'
-               FROM programs WHERE id = $1",
+             VALUES ($1, 'application_end_at', 'operator', to_jsonb(now() + interval '20 days'),
+                     'null')",
         )
         .bind(id)
         .execute(&pool)
         .await
         .unwrap();
-        sqlx::query("UPDATE programs SET updated_at = now() WHERE id = $1")
+        sqlx::query("UPDATE programs SET application_end_at = now() WHERE id = $1")
             .bind(id)
             .execute(&pool)
             .await

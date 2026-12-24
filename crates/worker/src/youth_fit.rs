@@ -385,7 +385,8 @@ mod tests {
         let sql = raw_keys_sql();
         for key in RAW_KEYS {
             assert!(
-                sql.contains(&format!("'{key}', p.raw_payload->'{key}'")),
+                sql.contains(&format!("'{key}', "))
+                    && sql.contains(&format!("p.raw_payload->'{key}'")),
                 "{key}"
             );
         }

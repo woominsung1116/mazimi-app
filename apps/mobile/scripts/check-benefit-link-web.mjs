@@ -30,7 +30,7 @@ try {
       if (url.pathname.startsWith('/api/v1/')) {
         const found = url.pathname.endsWith(`/programs/${PROGRAM}`);
         if (url.pathname.includes('/auth/')) return route.fulfill({ status: 401, json: {} });
-        return route.fulfill({ json: found ? { program: { id: PROGRAM, title: TITLE, program_type: 'policy', regions: [], program_status: 'active' } } : { items: [], total: 0 } });
+        return route.fulfill({ json: found ? { id: PROGRAM, title: TITLE, program_type: 'policy', regions: [], program_status: 'active' } : { items: [], total: 0 } });
       }
       return url.origin === origin ? route.continue() : route.abort();
     });

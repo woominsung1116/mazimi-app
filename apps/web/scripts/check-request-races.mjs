@@ -322,7 +322,7 @@ try {
   });
   await page.route(base + `/bff/api/v1/admin/programs/${PROGRAM}/**`, route => {
     const url = new URL(route.request().url());
-    if (route.request().method() !== "POST") return route.fulfill({ json: { items: [], candidates: [], runs: [] } });
+    if (route.request().method() !== "POST") return route.fulfill({ status: 503, json: { error: "not part of this check" } });
     posts.push([url.pathname.split(PROGRAM)[1], route.request().postDataJSON()]);
     if (answer) { const refused = answer; answer = null; return route.fulfill(refused); }
     if (url.pathname.endsWith("/publish")) row = { ...row, is_active: true, retired_at: null, retirement_reason: null };
