@@ -489,8 +489,12 @@ pub fn assess_with_overrides(
         school_region: school.and_then(|s| s.region.as_deref()),
     };
     let code_checks = structural::structural_checks(program, program_university_id, &facts);
+    // Open in the notice; a 시·군·구 the person has not saved is a row of its own.
     let district_open = code_checks.iter().any(|c| {
-        c.kind == CheckKind::District && c.status == RuleVerdict::Unknown && !c.exposure_only
+        c.kind == CheckKind::District
+            && c.status == RuleVerdict::Unknown
+            && c.missing_field.is_none()
+            && !c.exposure_only
     });
     for check in code_checks
         .iter()
