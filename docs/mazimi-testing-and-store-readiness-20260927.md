@@ -22,7 +22,10 @@ iPhone에서 TestFlight로 빌드 14를 실행해 장학금 검색, 조건 및 �
 ### OTA 업데이트 올리는 방법
 
 - 푸시한 커밋을 `core.autocrlf=false`로 새로 받은 폴더에서 `npm ci`를 하고 올립니다. 개발 폴더에는 로컬 API 주소가 든 `apps/mobile/.env`가 있고, Windows에서는 줄바꿈이 바뀌어 pdf.js 파일이 원본과 달라집니다.
-- `EXPO_NO_DOTENV=1`과 `EXPO_PUBLIC_API_URL`을 지정해 `npx expo export --platform ios --platform android`로 묶고, 결과 파일에 운영 API 주소만 있는지 확인합니다.
+- `EXPO_NO_DOTENV=1`과 `EXPO_PUBLIC_API_URL`을 지정하고, 비어 있는 Metro 캐시로 묶습니다. 캐시를 같이 쓰면 운영 API 주소가 빠진 묶음이 나올 수 있습니다.
+  `TMPDIR="$(mktemp -d)" EXPO_NO_DOTENV=1 EXPO_PUBLIC_API_URL="$MAZIMI_API_URL" npx expo export --clear --platform ios --platform android --output-dir dist`
+- iOS와 Android의 `.hbc` 파일마다 운영 API 주소의 바이트가 한 번 이상 나오는지 셉니다. `strings`로는 주소가 빠진 것을 알 수 없습니다.
+  `find dist/_expo -name '*.hbc' -exec python3 -I -c 'import sys; a = sys.argv[1].encode(); assert a; [print(f, open(f, "rb").read().count(a)) for f in sys.argv[2:]]' "$MAZIMI_API_URL" {} +`
 - 확인한 파일을 `eas update --branch production --environment production --input-dir dist --skip-bundler`로 게시합니다.
 
 ### 공개 전 확인 사항
