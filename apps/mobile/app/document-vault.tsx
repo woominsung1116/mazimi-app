@@ -773,10 +773,13 @@ interface AddDocModalProps {
   visible: boolean;
   /** The entry being edited; null adds a new one. */
   editing: StoredDocument | null;
+  /** The edited entry has no file on this device, so the sheet offers one. */
+  needsFile: boolean;
   onClose: () => void;
   /** `file`: the picked file, stored encrypted by lib/vault.ts storeVaultFile (the one vault write path). */
   onAdd: (entry: VaultEntry, file: SheetFile | null) => Promise<void>;
-  onEdit: (id: string, patch: VaultEntryPatch) => Promise<void>;
+  /** `file`: the first file of an entry that has none. */
+  onEdit: (id: string, patch: VaultEntryPatch, file: SheetFile | null) => Promise<void>;
   /** 서류 발급하기: a new entry of this type, dated today with the type's suggested 유효기간. */
   preset?: DocumentType | null;
   receipt?: string;
@@ -795,7 +798,7 @@ type PickedFile = {
   extension: string;
 };
 
-function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, receipt = "" }: AddDocModalProps) {
+function AddDocModal({ visible, editing, needsFile, onClose, onAdd, onEdit, preset = null, receipt = "" }: AddDocModalProps) {
   const { user } = useAuthStore();
   const hasHealthInsuranceConsent = useConsentStore((s) => s.hasHealthInsuranceConsent());
   const agreeHealthInsurance = useConsentStore((s) => s.agreeHealthInsurance);
@@ -829,6 +832,7 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
   const requiresHealthConsent = fileUnderNewType && (selectedType === "health_insurance" || selectedType === "disability_cert") && !hasHealthInsuranceConsent;
   /** Files the app saved (공식 양식, 작성본) keep their type. */
   const typeLocked = !!editing?.source;
+  const canAttach = !editing || needsFile;
 
   /** A name still equal to a type's label follows the type; one the user typed stays. */
   function selectType(type: DocumentType) {
@@ -1081,17 +1085,14 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
 
       const dates = { issuedAt: issuedAtIso(issuedDate), expiresAt: expiresDate ? expiresAtIso(expiresDate) : null };
       const docName = cleanDocumentName(name) || DOC_TYPE_CONFIG[selectedType].label;
-      if (editing) await onEdit(editing.id, { type: selectedType, name: docName, ...dates });
-      else if (pickedFile && morePages.length) {
+      const save = (file: SheetFile | null) => editing ? onEdit(editing.id, { type: selectedType, name: docName, ...dates }, file) : onAdd({ type: selectedType, name: docName, ...dates }, file);
+      if (pickedFile && morePages.length) {
         // Loaded here only: the list screen never loads pdf-lib.
         const { imagesToPdf } = await import("@/lib/scanPdf");
         const bytes = await imagesToPdf([pickedFile.uri, ...morePages]);
-        try { await onAdd({ type: selectedType, name: docName, ...dates }, { bytes, extension: "pdf", mimeType: "application/pdf" }); }
+        try { await save({ bytes, extension: "pdf", mimeType: "application/pdf" }); }
         finally { bytes.fill(0); }
-      } else await onAdd(
-        { type: selectedType, name: docName, ...dates },
-        pickedFile ? { sourceUri: pickedFile.uri, extension: pickedFile.extension, mimeType: pickedFile.mimeType } : null,
-      );
+      } else await save(pickedFile ? { sourceUri: pickedFile.uri, extension: pickedFile.extension, mimeType: pickedFile.mimeType } : null);
     } catch (err) {
       notify("저장 실패", "서류를 저장하지 못했습니다. 다시 시도해주세요.");
     } finally {
@@ -1227,9 +1228,9 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
               {Platform.OS !== "web" && <Text style={modalStyles.fieldHint}>7일 전과 마지막 날에 알려 드려요.</Text>}
               {showDateError && dateProblem && <Text accessibilityRole="alert" style={modalStyles.fieldError}>{VAULT_DATE_MESSAGES[dateProblem]}</Text>}
 
-              {/* File picker area (a new entry only; an edit keeps its file) */}
-              {!editing && <Text style={modalStyles.fieldLabel}>파일 첨부 (선택)</Text>}
-              {editing ? null : Platform.OS === "web" ? (
+              {/* File picker area (a new entry, or one without a file; an edit keeps its file) */}
+              {canAttach && <Text style={modalStyles.fieldLabel}>파일 첨부 (선택)</Text>}
+              {!canAttach ? null : Platform.OS === "web" ? (
                 // 웹은 서류 목록만 관리한다. 파일은 기기 안에서만 암호화해 보관하므로 앱으로 안내한다.
                 <View style={modalStyles.webFileNotice}>
                   <Text style={modalStyles.webFileNoticeText}>파일은 마지미 앱에서 보관할 수 있어요</Text>
@@ -1260,7 +1261,7 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
               </Tappable>
               )}
               {/* 등본처럼 여러 장인 서류: 찍은 사진에 페이지를 더해 PDF 한 파일로 저장한다 */}
-              {!editing && Platform.OS !== "web" && pickedFile?.mimeType?.startsWith("image/") && morePages.length < MAX_PAGES - 1 && (
+              {canAttach && Platform.OS !== "web" && pickedFile?.mimeType?.startsWith("image/") && morePages.length < MAX_PAGES - 1 && (
                 <Tappable feedback="opacity" style={modalStyles.addPage} onPress={() => { appendScan.current = true; void handleCamera(); }} accessibilityRole="button" accessibilityLabel={`페이지 추가, 지금 ${morePages.length + 1}쪽`}>
                   <FigmaIcon name="close" size={12} color={colors.primary} rotate={45} />
                   <Text style={modalStyles.addPageText}>페이지 추가</Text>
@@ -1603,7 +1604,7 @@ export default function DocumentVaultScreen({ embedded = false }: { embedded?: b
  // One write path: a picked file is stored by storeVaultFile inside the queue, with the
  // generation taken now, so a save racing an account clear is refused and leaves no file.
  const handleAdd=async(entry:VaultEntry,file:SheetFile|null)=>{if(!user?.id)return;const owner=user.id;const started=vaultGeneration(owner);if(file)await storeVaultFile(owner,"bytes" in file?{bytes:file.bytes}:{sourceUri:file.sourceUri},{...entry,mimeType:file.mimeType},{extension:file.extension,started});else await addVaultEntry(owner,entry);setShowAddModal(false);await askForReminders(entry.expiresAt);await show(owner,await loadVaultDocuments(owner))};
- const handleEdit=async(id:string,patch:VaultEntryPatch)=>{if(!user?.id)return;const owner=user.id;const next=await updateVaultEntry(owner,id,patch);setShowAddModal(false);setEditing(null);await askForReminders(patch.expiresAt);await show(owner,next)};
+ const handleEdit=async(id:string,patch:VaultEntryPatch,file:SheetFile|null)=>{if(!user?.id)return;const owner=user.id;const started=vaultGeneration(owner);if(file)await storeVaultFile(owner,"bytes" in file?{bytes:file.bytes}:{sourceUri:file.sourceUri},{...patch,mimeType:file.mimeType},{extension:file.extension,started,attachTo:id});const next=file?await loadVaultDocuments(owner):await updateVaultEntry(owner,id,patch);setShowAddModal(false);setEditing(null);await askForReminders(patch.expiresAt);await show(owner,next)};
  const remove=async(ids:string[],onlyMissing=false)=>{if(!user?.id)return;try{const owner=user.id;await show(owner,await removeVaultEntries(owner,ids,{onlyMissing}))}catch{setError("서류를 삭제하지 못했어요.")}};
  // 서류는 앱 안의 보기 화면에서 연다 (캡처 방지, 닫으면 임시 사본 삭제). 공유는 그 화면에서.
  const open=(doc:StoredDocument)=>router.push({pathname:"/vault-viewer",params:{id:doc.id}});
@@ -1621,7 +1622,7 @@ export default function DocumentVaultScreen({ embedded = false }: { embedded?: b
  {!isLoading&&!filtered.length&&key?<Text style={[ui.muted,{textAlign:"center",paddingVertical:24}]}>검색어에 맞는 서류가 없어요</Text>:null}
  {!isLoading&&!filtered.length&&!key&&(category?<Text style={[ui.muted,{textAlign:"center",paddingVertical:24}]}>이 분류에 보관한 서류가 없어요</Text>:<EmptyVault onAdd={()=>member.run("add",()=>requireLogin(router,"서류를 보관하려면 로그인해 주세요."))}/>)}
  {/* F6.2: my own checklist entries (names and status only; files stay on this device) */}
- {documentItems===true&&<View style={[vault.card,{paddingHorizontal:0,backgroundColor:fig.color.white}]}><View style={{paddingHorizontal:16,gap:4}}><Text style={vault.name}>준비할 서류 체크리스트</Text></View><MyDocumentItems programId={null} inset={16} onGuest={()=>requireLogin(router,"서류를 직접 추가하려면 로그인해 주세요.")}/></View>}</ScrollView><AddDocModal key={sheetKey} visible={showAddModal} editing={editing} preset={preset} receipt={isReceipt} onClose={()=>{setShowAddModal(false);setEditing(null)}} onAdd={handleAdd} onEdit={handleEdit}/>{confirm.dialog}{member.toastElement}</View>
+ {documentItems===true&&<View style={[vault.card,{paddingHorizontal:0,backgroundColor:fig.color.white}]}><View style={{paddingHorizontal:16,gap:4}}><Text style={vault.name}>준비할 서류 체크리스트</Text></View><MyDocumentItems programId={null} inset={16} onGuest={()=>requireLogin(router,"서류를 직접 추가하려면 로그인해 주세요.")}/></View>}</ScrollView><AddDocModal key={sheetKey} visible={showAddModal} editing={editing} needsFile={!!editing&&!editing.source&&(!editing.fileUri||missing.has(editing.id))} preset={preset} receipt={isReceipt} onClose={()=>{setShowAddModal(false);setEditing(null)}} onAdd={handleAdd} onEdit={handleEdit}/>{confirm.dialog}{member.toastElement}</View>
 }
 
 // 34059:3469: count row 34059:3470, card 34060:4193, button 34060:4202, notice 34060:4205.
