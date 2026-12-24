@@ -382,7 +382,9 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
         form_route: form_route(&policy, page_guidance, selected_channel.as_deref(), false),
         browser_step: browser_step(id, &revision, &policy, page_guidance),
         page_guidance,
-        schedule_note: super::program_content::schedule_note(&p),
+        // The screen prints this note and not the policy's reason.
+        schedule_note: super::program_content::schedule_note(&p)
+            .or_else(|| (!policy.can_prepare).then_some(policy.reason)),
         revision,
         title: p.title.clone(),
         policy,

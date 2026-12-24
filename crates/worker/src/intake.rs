@@ -71,10 +71,11 @@ fn rows_sql() -> String {
 
 /// The copies of each programme ([`copies::find`]) among the published rows
 /// and, where a source publishes none under that name and provider, its row
-/// whose dated intake ended last this year: 온통청년 retires a round's row
-/// with the round, and that end is what a silent copy must not deny.
+/// whose dated intake ended last, this year or the year before: 온통청년
+/// retires a round's row with the round, and that end is what a silent copy
+/// must not deny. After the new year it still tells that 상시 was not true.
 async fn programmes(pool: &PgPool, now: DateTime<Utc>) -> Result<HashMap<Uuid, Vec<Uuid>>> {
-    let year = mazimi_core::seoul_date(now).year();
+    let since = mazimi_core::seoul_date(now).year() - 1;
     let rows: Vec<copies::Row> = sqlx::query_as(&format!(
         "WITH own AS (
              SELECT p.id, p.source_type, p.source_id, p.title, p.provider_name, p.regions,
@@ -96,7 +97,7 @@ async fn programmes(pool: &PgPool, now: DateTime<Utc>) -> Result<HashMap<Uuid, V
            ORDER BY p.source_type, p.title, p.provider_name, p.regions,
                     p.application_end_at DESC, p.id)"
     ))
-    .bind(year)
+    .bind(since)
     .bind(now)
     .fetch_all(pool)
     .await
@@ -558,6 +559,68 @@ mod tests {
         assert_eq!(after_round, if same_year { "closed" } else { "unknown" });
         assert_eq!(elsewhere, "unknown");
         assert_eq!(reopened, "unknown");
+    }
+
+    /// A copy marked only 상시 stays closed with the dated copy's round until
+    /// the year ends and is unknown after it, also when it is read from
+    /// nothing in the new year. It never turns open again.
+    #[tokio::test]
+    async fn a_standing_badge_stays_doubted_after_new_year() {
+        let pool = pool().await;
+        let title = format!("상시 표기 {}", Uuid::new_v4().simple());
+        let mut ids = vec![];
+        for (source, status, end) in [
+            ("youth_center", "always_open", None),
+            ("gov_benefits", "closed", Some("2026-11-20 23:59:59+09")),
+        ] {
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO programs(program_type,source_type,source_id,title,provider_name,
+                     program_status,is_active,retirement_reason,regions,application_end_at,raw_payload)
+                 VALUES ('policy',$1,'intake-' || gen_random_uuid(),$2,'중소벤처기업부',$3,
+                     $4::timestamptz IS NULL, CASE WHEN $4 IS NOT NULL THEN 'expired' END,'{}',
+                     $4::timestamptz,'{}')
+                 RETURNING id",
+            )
+            .bind(source)
+            .bind(&title)
+            .bind(status)
+            .bind(end)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        let mut phases = vec![];
+        for clock in [
+            "2026-12-31T23:00:00+09:00",
+            "2027-01-01T00:00:00+09:00",
+            "2027-01-02T12:00:00+09:00",
+            "2027-01-31T12:00:00+09:00",
+        ] {
+            let clock: DateTime<Utc> = clock.parse().unwrap();
+            sqlx::query("DELETE FROM program_intakes WHERE program_id = $1")
+                .bind(ids[0])
+                .execute(&pool)
+                .await
+                .unwrap();
+            refresh(&pool, clock).await.unwrap();
+            let phase: String = sqlx::query_scalar(
+                "SELECT phases[width_bucket($2, from_at)] FROM program_intakes WHERE program_id = $1",
+            )
+            .bind(ids[0])
+            .bind(clock)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            phases.push(phase);
+        }
+        delete(&pool, &ids).await;
+        // Timelines that start ahead of the real clock are read again.
+        sqlx::query("DELETE FROM program_intakes WHERE from_at[1] > now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(phases, ["closed", "unknown", "unknown", "unknown"]);
     }
 
     /// The views give effective dates; `programs` holds what the source gave,

@@ -2274,8 +2274,8 @@ async fn a_closed_intake_stays_findable_and_a_business_year_has_no_deadline() {
         .unwrap();
     let tag = format!("접수확인{}", &Uuid::new_v4().simple().to_string()[..8]);
     let (closed, year, open) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    // A yearly intake half a year away.
-    let season = Uuid::new_v4();
+    // Yearly intakes half a year away; the second has a schedule note of its own.
+    let (season, noted) = (Uuid::new_v4(), Uuid::new_v4());
     let month = (chrono::Datelike::month(&chrono::Utc::now()) + 5) % 12 + 1;
     for (id, summary, start, end) in [
         (closed, "(모집기간: 2025.5.4. ~ 2025.5.20.)", None, None),
@@ -2301,17 +2301,24 @@ async fn a_closed_intake_stays_findable_and_a_business_year_has_no_deadline() {
         .await
         .unwrap();
     }
-    sqlx::query(
-        "INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,is_active,
-             regions,application_method,raw_payload)
-         VALUES($1,'policy','gov_benefits',$1::text,'계절 접수 확인','active',true,'{}','방문신청',
-             jsonb_build_object('신청기한', $2::text))",
-    )
-    .bind(season)
-    .bind(format!("매년 {month}월"))
-    .execute(&pool)
-    .await
-    .unwrap();
+    for (id, title, method) in [
+        (season, "청년 계절 접수 확인", "방문신청"),
+        (noted, "추천 접수 확인", "학교장 추천 후 방문신청"),
+    ] {
+        sqlx::query(
+            "INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,is_active,
+                 regions,application_method,raw_payload)
+             VALUES($1,'policy','gov_benefits',$1::text,$2,'active',true,'{}',$3,
+                 jsonb_build_object('신청기한', $4::text))",
+        )
+        .bind(id)
+        .bind(title)
+        .bind(method)
+        .bind(format!("매년 {month}월"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
     mazimi_worker::intake::refresh(&pool, chrono::Utc::now())
         .await
         .unwrap();
@@ -2339,9 +2346,29 @@ async fn a_closed_intake_stays_findable_and_a_business_year_has_no_deadline() {
     let (_, soon) = get(format!("?q={tag}&closing_within=31")).await;
     let (status, page) = get(format!("/{closed}")).await;
     let (_, whole) = get(format!("/{year}")).await;
-    let (_, later) = get(format!("/{season}")).await;
+    let (_, mut later) = get(format!("/{season}")).await;
+    let (_, token, _) = create_test_user(&base).await;
+    let mut plans: Vec<Value> = vec![];
+    for id in [season, noted, open] {
+        let response = client
+            .get(format!("{base}/api/v1/programs/{id}/preparation"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        plans.push(response.json().await.unwrap());
+    }
+    let cards: Value = client
+        .post(format!("{base}/api/v1/recommend/preview"))
+        .json(&json!({"birth_year": 2000, "region_code": "busan"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM programs WHERE id = ANY($1)")
-        .bind(vec![closed, year, open, season])
+        .bind(vec![closed, year, open, season, noted])
         .execute(&pool)
         .await
         .unwrap();
@@ -2364,12 +2391,21 @@ async fn a_closed_intake_stays_findable_and_a_business_year_has_no_deadline() {
         assert!(whole[key].is_null(), "{key}: {whole}");
     }
     assert_eq!(whole["application_policy"]["can_prepare"], true);
-    let policy = &later["application_policy"];
-    assert_eq!(policy["can_prepare"], false, "{later}");
-    assert_eq!(
-        policy["reason"],
-        "현재 신청 가능한 기간인지 공식 신청처에서 확인해 주세요."
-    );
+    let policy = later["application_policy"].take();
+    let reason = "현재 신청 가능한 기간인지 공식 신청처에서 확인해 주세요.";
+    assert_eq!(policy["can_prepare"], false, "{policy}");
+    assert_eq!(policy["reason"], reason);
+    // The preparation screen prints the note: it says why the button is off,
+    // unless the programme already has a note. No page text or card has it.
+    assert_eq!(plans[0]["schedule_note"], reason, "{}", plans[0]);
+    assert_eq!(plans[1]["policy"]["can_prepare"], false);
+    let note = plans[1]["schedule_note"].as_str().unwrap();
+    assert!(note.starts_with("학교나 기관의 추천"), "{note}");
+    assert_eq!(plans[2]["policy"]["can_prepare"], true);
+    assert!(plans[2]["schedule_note"].is_null(), "{}", plans[2]);
+    assert!(!later.to_string().contains(reason), "{later}");
+    assert!(response_contains_program(&cards, season), "{cards}");
+    assert!(!cards.to_string().contains(reason), "{cards}");
 }
 
 #[tokio::test]
