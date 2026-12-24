@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -8,6 +8,7 @@ import { colors, fig } from "@/constants/theme";
 import { useGuest } from "@/lib/guest";
 import { SessionErrorState, useSessionProblem } from "./SessionProblem";
 import { bottomGap } from "@/lib/bottomGap";
+import { createStepLock } from "@/lib/stepLock";
 
 /** `onBlocked`: called when the person taps 다음 while `disabled` (to show why). Without it a disabled button ignores taps. */
 /** `onSkip`: the header's 건너뛰기 (166:1518), only on a step whose every field is optional. */
@@ -18,17 +19,19 @@ export default function OnboardingFrame({ title, description, children, next, di
   // 저장된 로그인이 있는데 서버에 닿지 못했으면 로그인 화면이 아니라 다시 시도를 보여 준다
   const { isGuest } = useGuest();
   const sessionProblem = useSessionProblem();
+  const [mayStep] = useState(() => createStepLock(Date.now()));
+  const step = (go: () => void) => { if (mayStep(Date.now())) go(); };
   useEffect(() => { if (isGuest) router.replace("/login"); }, [isGuest, router]);
   if (isGuest) return <View style={styles.root} />;
   if (sessionProblem) return <View style={[styles.root, { paddingTop: insets.top }]}><SessionErrorState /></View>;
   return <KeyboardAvoidingView behavior="padding" style={[styles.root, { paddingTop: insets.top }]}>
-    <View style={styles.header}><Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => router.canGoBack() ? router.back() : router.replace("/login")} style={ui.iconButton}><FigmaIcon name="back" size={24} color={fig.color.secondary} /></Pressable>{onSkip && <Pressable accessibilityRole="button" accessibilityLabel="건너뛰기" disabled={busy} onPress={onSkip} style={styles.skip}><Text style={styles.skipText}>건너뛰기</Text></Pressable>}</View>
+    <View style={styles.header}><Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => router.canGoBack() ? router.back() : router.replace("/login")} style={ui.iconButton}><FigmaIcon name="back" size={24} color={fig.color.secondary} /></Pressable>{onSkip && <Pressable accessibilityRole="button" accessibilityLabel="건너뛰기" disabled={busy} onPress={() => step(onSkip)} style={styles.skip}><Text style={styles.skipText}>건너뛰기</Text></Pressable>}</View>
     <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
       <View style={{ gap: 4 }}><Text style={onboardingStyle.title}>{title}</Text><Text style={onboardingStyle.description}>{description}</Text></View>
       {children}
     </ScrollView>
     <View style={[styles.footer, { paddingBottom: footerBottom(insets.bottom) }]}>
-      <Pressable accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, busy }} disabled={busy || (disabled && !onBlocked)} onPress={disabled ? onBlocked : next} style={({ pressed }) => [styles.button, (disabled || busy) && styles.disabled, pressed && !disabled && styles.pressed]}>{busy ? <ActivityIndicator color={fig.color.white} /> : <Text style={styles.buttonText}>{label}</Text>}</Pressable>
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, busy }} disabled={busy || (disabled && !onBlocked)} onPress={disabled ? onBlocked : () => step(next)} style={({ pressed }) => [styles.button, (disabled || busy) && styles.disabled, pressed && !disabled && styles.pressed]}>{busy ? <ActivityIndicator color={fig.color.white} /> : <Text style={styles.buttonText}>{label}</Text>}</Pressable>
     </View>
   </KeyboardAvoidingView>;
 }
