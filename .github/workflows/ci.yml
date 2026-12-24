@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # Weekly (Monday 03:00 KST), without a push: new security notices and tests
+  # that depend on the date.
+  schedule:
+    - cron: "0 18 * * 0"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -48,6 +52,10 @@ jobs:
 
       - name: Test read-only assistant CLI and catalogue tools
         run: python3 -m unittest discover -s scripts/ai -p 'test*.py'
+
+      # Backup, deploy, watchdog and timers, with stand-ins for docker.
+      - name: Test the host scripts
+        run: python3 -m unittest discover -s scripts/tests -p 'test*.py'
 
       - name: Service env allowlists cover every variable the code reads
         run: python3 scripts/check-service-env.py
@@ -93,7 +101,7 @@ jobs:
       APP_ENV: local
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:17-alpine # The major version of the hosted database.
         env:
           POSTGRES_DB: wello
           POSTGRES_USER: wello
