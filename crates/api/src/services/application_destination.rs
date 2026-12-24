@@ -20,7 +20,11 @@ pub struct Destination {
 /// The name a reader knows a destination's site by: the portal's own name,
 /// else its host without "www.".
 pub fn site_name(destination: &Destination) -> String {
-    match destination.platform.as_str() {
+    platform_name(&destination.platform)
+}
+
+fn platform_name(platform: &str) -> String {
+    match platform {
         "government24" => "정부24",
         "bokjiro" => "복지로",
         "youth_center" => "온통청년",
@@ -29,6 +33,57 @@ pub fn site_name(destination: &Destination) -> String {
         host => host.trim_start_matches("www."),
     }
     .to_owned()
+}
+
+/// The site a source field names as the place to apply, whatever its scheme:
+/// a name to show. Only a checked link ([`named_link`], the page's own
+/// destination) opens it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedSite {
+    pub name: String,
+    /// ASCII host, to compare with a link's.
+    pub host: String,
+}
+
+/// `None` for text that is no public host ("전화문의", an IP address).
+pub fn named_site(text: &str) -> Option<NamedSite> {
+    let text = text.trim();
+    let rest = text.split_once("://").map_or(text, |(_, rest)| rest);
+    let written = rest.split(['/', '?', '#']).next()?.trim_end_matches('.');
+    if written.contains('@') || written.contains(char::is_whitespace) {
+        return None;
+    }
+    let written = written.split(':').next()?.to_lowercase();
+    let host = canonicalize_public_https_url(&format!("https://{written}/"))
+        .ok()?
+        .domain;
+    let name = match platform_of(host.trim_start_matches("www.")) {
+        Some(platform) => platform_name(platform),
+        // As the source writes it: a Korean host stays readable.
+        None => written.trim_start_matches("www.").to_owned(),
+    };
+    Some(NamedSite { name, host })
+}
+
+/// Whether `url` leads to `host`'s own site. On a platform many owners share
+/// only the same host does.
+pub fn leads_to(url: &str, host: &str) -> bool {
+    canonicalize_public_https_url(url).is_ok_and(|parsed| {
+        parsed.domain == host
+            || mazimi_core::source_policy::official_site_covers(host, &parsed.domain)
+    })
+}
+
+/// The portals a reader knows by name.
+fn platform_of(host: &str) -> Option<&'static str> {
+    Some(match host {
+        "gov.kr" | "plus.gov.kr" => "government24",
+        "bokjiro.go.kr" => "bokjiro",
+        "youthcenter.go.kr" => "youth_center",
+        "work24.go.kr" => "work24",
+        "kosaf.go.kr" => "kosaf",
+        _ => return None,
+    })
 }
 
 pub fn resolve(official: Option<&str>) -> Option<Destination> {
@@ -40,15 +95,7 @@ fn destination(url: &str, evidence: &'static str) -> Option<Destination> {
     let parsed = canonicalize_public_https_url(value).ok()?;
     let host = parsed.domain.trim_start_matches("www.");
     let path = parsed.url.path();
-    let platform = match host {
-        "gov.kr" | "plus.gov.kr" => "government24",
-        "bokjiro.go.kr" => "bokjiro",
-        "youthcenter.go.kr" => "youth_center",
-        "work24.go.kr" => "work24",
-        "kosaf.go.kr" => "kosaf",
-        _ => host,
-    }
-    .to_string();
+    let platform = platform_of(host).unwrap_or(host).to_string();
     let kind = if (host == "youthcenter.go.kr" && path.contains("ythPlcyDetail"))
         || (host == "gov.kr" && path.contains("rcvfvrSvc"))
         || (host == "bokjiro.go.kr" && path.contains("wlfareInfo"))
@@ -189,6 +236,28 @@ pub async fn load(
         },
         None => LinkState::Pending,
     })
+}
+
+/// The address of the application site the source names, when the worker's
+/// checks allow showing it: the rule that lets a candidate be selected
+/// (`link_resolver::resolve::select`), asked of the fields that name the
+/// application site.
+pub async fn named_link(
+    connection: &mut sqlx::PgConnection,
+    program: uuid::Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT url FROM program_link_candidates
+         WHERE program_id=$1
+           AND field IN ('온라인신청사이트URL','온라인신청사이트URL_https','aplyUrlAddr','aplyUrlAddr_https')
+           AND kind IS NOT NULL AND origin<>'rejected' AND NOT demoted
+           AND check_status IN ('ok','blocked','soft_fail','skipped') AND first_fail_at IS NULL
+           AND strpos(url,'&amp;')=0
+         ORDER BY field_rank, id LIMIT 1",
+    )
+    .bind(program)
+    .fetch_optional(&mut *connection)
+    .await
 }
 
 pub(super) fn best_notice(

@@ -68,7 +68,22 @@ pub const ONE_HOP_RANK: i16 = 90;
 
 /// Fields that name the application form; only these may point at a form
 /// service (Google Forms, 네이버 폼 ...).
-const FORM_FIELDS: &[&str] = &["aplyUrlAddr", "온라인신청사이트URL"];
+const FORM_FIELDS: &[&str] = &[
+    "aplyUrlAddr",
+    "온라인신청사이트URL",
+    APPLY_URL_HTTPS,
+    ONLINE_SITE_HTTPS,
+];
+/// The https form of an application site the source wrote as `http://` or
+/// without a scheme. The source did not name this address, so it is shown
+/// only once a check has loaded it (`resolve::shown`).
+const APPLY_URL_HTTPS: &str = "aplyUrlAddr_https";
+const ONLINE_SITE_HTTPS: &str = "온라인신청사이트URL_https";
+
+/// The candidate is an address the resolver built from an http one.
+pub fn is_https_form(field: &str) -> bool {
+    matches!(field, APPLY_URL_HTTPS | ONLINE_SITE_HTTPS)
+}
 const FORM_SERVICES: &[&str] = &[
     "docs.google.com",
     "forms.gle",
@@ -137,6 +152,28 @@ pub fn normalize(raw: &str) -> Option<String> {
     Some(value)
 }
 
+/// `http://host/path` or `host/path` as https; `None` for a link that is
+/// https already, or no public address.
+fn https_form(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    let lower = value.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        return None;
+    }
+    let rest = if lower.starts_with("http://") {
+        &value["http://".len()..]
+    } else if BARE_HOST.is_match(value) {
+        value
+    } else {
+        return None;
+    };
+    // 정부24 refuses automated visitors and every record already carries its
+    // own 정부24 page: no address there is made up to be checked.
+    normalize(&format!("https://{rest}")).filter(|url| {
+        registrable_domain(&super::classify::host_of(url)).as_deref() != Some("gov.kr")
+    })
+}
+
 /// Back-office pages a registrar pasted instead of the public page.
 fn is_admin_console(url: &str) -> bool {
     Url::parse(url).is_ok_and(|u| {
@@ -174,6 +211,21 @@ impl Builder {
         let base = self.next_base();
         if let Some(url) = value.and_then(normalize) {
             self.found.push((field, url, false, base));
+        }
+    }
+    /// A field that names the application site: its address, or the https
+    /// form of an http one, in the same rank slot. 보조금24 escapes the `&`
+    /// between query parameters.
+    fn site(&mut self, field: &'static str, https_field: &'static str, value: Option<&str>) {
+        let value = value.map(|v| v.replace("&amp;", "&"));
+        let base = self.next_base();
+        let Some(value) = value.as_deref() else {
+            return;
+        };
+        if let Some(url) = normalize(value) {
+            self.found.push((field, url, false, base));
+        } else if let Some(url) = https_form(value) {
+            self.found.push((https_field, url, false, base));
         }
     }
     /// Keeps the rank slot of a field that is not in this read.
@@ -302,7 +354,7 @@ pub fn extract(
     let mut unknown_fields = Vec::new();
     match source_type {
         "youth_center" => {
-            b.field("aplyUrlAddr", text_of(raw, "aplyUrlAddr"));
+            b.site("aplyUrlAddr", APPLY_URL_HTTPS, text_of(raw, "aplyUrlAddr"));
             b.field("refUrlAddr1", text_of(raw, "refUrlAddr1"));
             b.field("refUrlAddr2", text_of(raw, "refUrlAddr2"));
             b.text("plcyAplyMthdCn_text", text_of(raw, "plcyAplyMthdCn"));
@@ -311,10 +363,14 @@ pub fn extract(
         }
         "gov_benefits" => {
             match detail {
-                Some(row) => b.field("온라인신청사이트URL", text_of(row, "온라인신청사이트URL")),
+                Some(row) => b.site(
+                    "온라인신청사이트URL",
+                    ONLINE_SITE_HTTPS,
+                    text_of(row, "온라인신청사이트URL"),
+                ),
                 None => {
                     b.skip();
-                    unknown_fields.push("온라인신청사이트URL")
+                    unknown_fields.extend(["온라인신청사이트URL", ONLINE_SITE_HTTPS])
                 }
             }
             b.text("접수기관_text", text_of(raw, "접수기관"));
@@ -512,8 +568,48 @@ mod tests {
         assert_eq!(e.candidates[0].field, "온라인신청사이트URL");
         assert_eq!(e.candidates[1].field, "상세조회URL");
         let e = extract("gov_benefits", None, &raw, None, &[]);
-        assert_eq!(e.unknown_fields, vec!["온라인신청사이트URL"]);
+        assert_eq!(
+            e.unknown_fields,
+            vec!["온라인신청사이트URL", "온라인신청사이트URL_https"]
+        );
         assert_eq!(e.candidates.len(), 1);
+    }
+
+    /// Production 2026-12-24: 서울 청년수당 names http://youth.seoul.go.kr.
+    #[test]
+    fn an_http_application_site_is_a_candidate_in_its_https_form() {
+        let raw = json!({"상세조회URL": "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/1"});
+        for (written, field, url) in [
+            (
+                "http://youth.seoul.go.kr",
+                ONLINE_SITE_HTTPS,
+                "https://youth.seoul.go.kr",
+            ),
+            (
+                "www.kosaf.go.kr/a",
+                ONLINE_SITE_HTTPS,
+                "https://www.kosaf.go.kr/a",
+            ),
+            (
+                "https://www.gijang.go.kr/i.do?a=1&amp;b=2",
+                "온라인신청사이트URL",
+                "https://www.gijang.go.kr/i.do?a=1&b=2",
+            ),
+        ] {
+            let detail = json!({"온라인신청사이트URL": written});
+            let e = extract("gov_benefits", None, &raw, Some(&detail), &[]);
+            assert_eq!(
+                (e.candidates[0].field, e.candidates[0].url.as_str()),
+                (field, url)
+            );
+            assert_eq!(e.candidates[0].field_rank, 0);
+            assert_eq!(e.candidates[1].field, "상세조회URL");
+        }
+        for nothing in ["전화문의", "http://www.gov.kr", "http://27.101.50.23/", ""] {
+            let detail = json!({"온라인신청사이트URL": nothing});
+            let e = extract("gov_benefits", None, &raw, Some(&detail), &[]);
+            assert_eq!(e.candidates.len(), 1, "{nothing}");
+        }
     }
 
     /// One table of platform detail pages: built from the record's own id

@@ -229,6 +229,14 @@ pub fn shown(
         // Design 5.8: a one-hop link is judged only after its own check.
         return None;
     }
+    // The source wrote an http address; its https form exists only if a check
+    // loaded it. 정부24 and 복지로 pages answer on https without a check.
+    if super::candidates::is_https_form(view.field)
+        && !fetched
+        && classify::portal_kind(view.url).is_none()
+    {
+        return None;
+    }
     let class = classify::classify(view.url, observation, ctx);
     let gated = observation.is_some_and(|o| login_gate(view, o, &class));
     let page = match observation {
@@ -590,6 +598,32 @@ mod tests {
         }
         assert_eq!(s.soft_failures, 60);
         assert_eq!(observe(&s, &Liveness::Pass, t(61 * 24)).status, Status::Ok);
+    }
+
+    /// The source wrote http://youth.seoul.go.kr: the https address is ours
+    /// until a check has loaded it.
+    #[test]
+    fn an_https_form_is_shown_only_after_it_answered() {
+        let ctx = Context {
+            shared: false,
+            nav_count: &none,
+        };
+        let url = "https://youth.seoul.go.kr/site/plan";
+        let ours = view(
+            url,
+            "온라인신청사이트URL_https",
+            Origin::PublicSector,
+            false,
+        );
+        assert_eq!(shown(ours, None, &ctx), None);
+        assert_eq!(shown(ours, Some(&Observation::Blocked), &ctx), None);
+        assert_eq!(
+            label(ours, &facts(url, "청년몽땅정보통", 0, 0, false)),
+            NOTICE
+        );
+        // The source's own https address keeps today's rule.
+        let named = view(url, "온라인신청사이트URL", Origin::PublicSector, false);
+        assert!(shown(named, None, &ctx).is_some());
     }
 
     #[test]

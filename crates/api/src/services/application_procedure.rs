@@ -95,15 +95,73 @@ pub fn method_text(program: &Program) -> Option<(&str, &'static str)> {
         })
 }
 
-/// A site named in the upstream payload, as a destination (validated public
-/// HTTPS). Its URL is never linked by itself: see [`derive`].
-fn upstream_site(url: &str) -> Option<application_destination::Destination> {
-    application_destination::resolve(Some(&url.trim().replace("&amp;", "&")))
-}
-
-fn registrable(url: &str) -> Option<String> {
-    let parsed = mazimi_core::source_policy::canonicalize_public_https_url(url).ok()?;
-    mazimi_core::source_policy::registrable_domain(&parsed.domain)
+/// Where the online line says to apply: (site name, link, source field). The
+/// site the source's field names, 정부24 when the source's own code says so,
+/// else the page's application link. A page that only describes the
+/// programme is not a place to apply and gives no name.
+///
+/// A link opens the named site only through an address the link resolver
+/// vetted: the page's own destination, or the checked form of the named
+/// address.
+fn online_sites(
+    program: &Program,
+    policy: &ApplicationPolicy,
+) -> Vec<(String, Option<String>, &'static str)> {
+    let destination = policy.destination.as_ref();
+    let link = |host: &str| {
+        destination
+            .into_iter()
+            .chain(policy.notice_destination.as_ref())
+            .map(|d| &d.url)
+            .chain(policy.resources.site.as_ref())
+            .find(|url| application_destination::leads_to(url, host))
+            .cloned()
+    };
+    let field = |path: &[&str], source| {
+        let site = application_destination::named_site(raw(program, path)?)?;
+        Some((site, source))
+    };
+    let named = field(&["detail", "온라인신청사이트URL"], "온라인신청사이트URL")
+        .or_else(|| field(&["aplyUrlAddr"], "aplyUrlAddr"));
+    // "정부24온라인신청" is 보조금24's code for an application on 정부24; other
+    // sources write it too.
+    let gov24 = [
+        program.application_method.as_deref(),
+        method_text(program).map(|(text, _)| text),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|text| text.replace(' ', "").contains("정부24온라인신청"))
+    .then(|| application_destination::named_site("www.gov.kr"))
+    .flatten()
+    .map(|site| (site, "application_method"));
+    let mut sites: Vec<(String, Option<String>, &'static str)> = Vec::new();
+    for (site, source) in named.into_iter().chain(gov24) {
+        if !sites.iter().any(|(name, _, _)| *name == site.name) {
+            sites.push((site.name, link(&site.host), source));
+        }
+    }
+    if sites.is_empty() {
+        sites.extend(
+            destination
+                .filter(|d| {
+                    matches!(d.kind, "application" | "login_required")
+                        // 복지로's own catalogue says "인터넷" of its own pages.
+                        || matches!(
+                            program.source_type.as_str(),
+                            "local_welfare" | "national_welfare"
+                        )
+                })
+                .map(|d| {
+                    (
+                        application_destination::site_name(d),
+                        Some(d.url.clone()),
+                        "destination",
+                    )
+                }),
+        );
+    }
+    sites
 }
 
 fn shown(day: NaiveDate) -> String {
@@ -192,36 +250,7 @@ pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProce
             source,
         });
     }
-    // The online line links only where the 신청하기 button goes: the page's
-    // own destination (vetted by the link resolver). A site the notice names
-    // gives the line its name, and the link only when it is that same site.
-    let destination = policy.destination.as_ref();
-    let named = raw(program, &["detail", "온라인신청사이트URL"])
-        .and_then(upstream_site)
-        .map(|site| (site, "온라인신청사이트URL"))
-        .or_else(|| {
-            raw(program, &["aplyUrlAddr"])
-                .and_then(upstream_site)
-                .map(|site| (site, "aplyUrlAddr"))
-        });
-    let online_site: Option<(String, Option<String>, &'static str)> = match (named, destination) {
-        (Some((site, source)), destination) => {
-            let same = destination.filter(|d| {
-                registrable(&d.url).is_some() && registrable(&d.url) == registrable(&site.url)
-            });
-            Some((
-                application_destination::site_name(&site),
-                same.map(|d| d.url.clone()),
-                source,
-            ))
-        }
-        (None, Some(d)) => Some((
-            application_destination::site_name(d),
-            Some(d.url.clone()),
-            "destination",
-        )),
-        (None, None) => None,
-    };
+    let online_sites = online_sites(program, policy);
     let office = raw(program, &["접수기관"])
         .map(|t| (t, "접수기관"))
         .or_else(|| raw(program, &["detail", "접수기관명"]).map(|t| (t, "접수기관명")));
@@ -229,11 +258,16 @@ pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProce
         let Some(label) = channel_label(channel.id) else {
             continue;
         };
+        if channel.id == "online" && !online_sites.is_empty() {
+            lines.extend(online_sites.iter().map(|(name, url, source)| Line {
+                label,
+                value: Some(name.clone()),
+                url: url.clone(),
+                source,
+            }));
+            continue;
+        }
         let (value, url, source) = match channel.id {
-            "online" => match &online_site {
-                Some((name, url, source)) => (Some(name.clone()), url.clone(), *source),
-                None => (None, None, "application_method"),
-            },
             "visit" => match office {
                 Some((name, source)) => (Some(name.to_owned()), None, source),
                 None => (None, None, "application_method"),
@@ -563,9 +597,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The online line links only the page's own destination: a site the
-    /// notice names is a name, linked only when it is the destination's
-    /// site. Upstream text is capped.
     /// Production 2026-11-05: 보조금24's serviceDetail 신청방법 ("온라인신청 /
     /// 기장군청 홈페이지") named the channel the 온라인 신청 line already gives
     /// from 온라인신청사이트URL; the section said it twice.
@@ -583,6 +614,82 @@ pub(crate) mod tests {
         assert_eq!(derived(&p).steps.len(), 2);
     }
 
+    /// Production 2026-12-24: 서울 청년수당 and 국가근로장학금 named their own
+    /// site without https, and the page said "온라인 신청 : 정부24".
+    #[test]
+    fn the_online_line_names_the_sources_site_and_never_a_describing_page() {
+        let gov = "https://www.gov.kr/portal/rcvfvrSvc/dtlEx/305000000206";
+        let row = |codes: &str, site: &str| {
+            program(
+                "gov_benefits",
+                json!({
+                    "application_method": codes,
+                    "official_url": gov,
+                    "raw_payload": {"detail": {"온라인신청사이트URL": site}}
+                }),
+            )
+        };
+        let online = |p: &Program| -> Vec<(Option<String>, Option<String>)> {
+            derived(p)
+                .lines
+                .into_iter()
+                .filter(|l| l.label == "온라인 신청")
+                .map(|l| (l.value, l.url))
+                .collect()
+        };
+        for (site, name) in [
+            ("http://youth.seoul.go.kr", "youth.seoul.go.kr"),
+            ("www.kosaf.go.kr", "한국장학재단"),
+            ("http://apply.jobaba.net/a?b=1&amp;c=2", "apply.jobaba.net"),
+            ("www.청양군청소년재단.com", "청양군청소년재단.com"),
+        ] {
+            assert_eq!(
+                online(&row("기타 온라인신청", site)),
+                [(Some(name.to_owned()), None)]
+            );
+        }
+        // No site named: the channel alone.
+        assert_eq!(online(&row("기타 온라인신청", "")), [(None, None)]);
+        // 보조금24's own code names 정부24, beside another site when it names one.
+        let on_gov24 = (Some("정부24".to_owned()), Some(gov.to_owned()));
+        assert_eq!(online(&row("정부24온라인신청", "")), vec![on_gov24.clone()]);
+        assert_eq!(
+            online(&row(
+                "정부24온라인신청||기타 온라인신청",
+                "http://www.bokjiro.go.kr"
+            )),
+            [(Some("복지로".to_owned()), None), on_gov24]
+        );
+    }
+
+    /// A named site opens through the checked link of that same site only.
+    #[test]
+    fn a_named_site_links_through_its_checked_address() {
+        let p = gijang();
+        let policy = |site: &str| {
+            with_resources(
+                &p,
+                crate::services::application_resources::Resources {
+                    site: Some(site.into()),
+                    ..Default::default()
+                },
+            )
+        };
+        let url = "https://www.gijang.go.kr/index.gijang?menuCd=DOM_1";
+        assert_eq!(
+            line(&derive(&p, &policy(url)), "온라인 신청")
+                .unwrap()
+                .url
+                .as_deref(),
+            Some(url)
+        );
+        let other = derive(&p, &policy("https://www.example.go.kr/apply"));
+        assert_eq!(line(&other, "온라인 신청").unwrap().url, None);
+    }
+
+    /// The online line links only a vetted address: a site the notice names
+    /// is a name, linked only when it is the destination's site. Upstream
+    /// text is capped.
     #[test]
     fn the_online_link_is_the_vetted_destination_only() {
         // 기장군: the named site is not the destination (the 보조금24 page).
