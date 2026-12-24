@@ -47,7 +47,7 @@ use serde::Deserialize;
 use std::sync::LazyLock;
 
 /// Bump when the reading changes: every stored timeline is computed again.
-pub const RULES_VERSION: &str = "intake-10";
+pub const RULES_VERSION: &str = "intake-11";
 
 /// The `raw_payload` keys [`Evidence::of`] reads, for a query that does not
 /// fetch whole payloads. `detail` is reduced to its `신청방법`.
@@ -276,7 +276,9 @@ pub struct Evidence {
     /// The programme's own periods ("사업기간"), as weak. Apart from the
     /// intake's: one that still runs says nothing for an intake that is over.
     own: Vec<StatedWindow>,
-    /// The last day of the year the title names ([`title_until`]).
+    /// The last day of the year the title names ([`title_until`]). None where
+    /// the period is counted from the applicant's own event ("상해일로부터
+    /// 3년"): who is hurt in the last week still claims.
     title_until: Option<NaiveDate>,
     /// The end of the business period of an always-open row.
     business_end: Option<NaiveDate>,
@@ -341,9 +343,10 @@ impl Evidence {
             labelled,
             mentioned,
             own,
-            title_until: (p.program_type != "corporate_benefit")
-                .then(|| title_until(&p.title))
-                .flatten(),
+            title_until: (p.program_type != "corporate_benefit"
+                && !period.is_some_and(stated_window::since_event))
+            .then(|| title_until(&p.title))
+            .flatten(),
             business_end: raw.and_then(business_end),
             said: if p.program_status == "always_open" {
                 raw.map(|raw| said(raw, edited(p))).unwrap_or_default()
@@ -915,32 +918,59 @@ pub fn last_intake(
 }
 
 /// The last day of the year a title names as the programme's: "2026년 구민
-/// 안전보험", "2025~2026 …", "2026학년도 …" (to the end of February). The
+/// 안전보험", "2025~2026 …", "2026~27년 …", "2026학년도 …" (to the end of
+/// February). A range of years is one period and ends with its last. The
 /// latest one counts. None for a year that starts something ("2015년 12월
-/// 이후", "2024~"), a birth year, or an age group ("2030 청년").
+/// 이후", "2026년 신설", "2024~"), a birth year ("2006~2007년생"), or an age
+/// group ("2030 청년").
 fn title_until(title: &str) -> Option<NaiveDate> {
-    static YEAR: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:^|[^0-9])(?P<year>20[0-9]{2})(?P<unit>학년도|년도|년)?(?P<rest>[^0-9]|$)")
-            .expect("static pattern")
+    // The end of a range in two digits needs its 년: "2026-12", "2026~30대".
+    static YEARS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?x)(?:^|[^0-9]) (?P<year>20[0-9]{2}) (?P<unit>학년도|년도|년)?
+              (?: \s*[~∼～〜–-]\s* ['’‘′]?
+                  (?: (?P<to>20[0-9]{2}) (?P<to_unit>학년도|년도|년)?
+                    | (?P<short>[0-9]{2}) (?P<short_unit>학년도|년도|년) ) )?
+              (?P<rest>[^0-9]|$)",
+        )
+        .expect("static pattern")
     });
     static STARTS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^(?:[\s.]*[0-9]{1,2}\s*[월.](?:\s*[0-9]{1,2}\s*일?)?)?\s*(?:이후|부터|생|출생|이전|[~∼～-]\s*(?:[^0-9\s]|$))")
+        Regex::new(r"^(?:[\s.]*[0-9]{1,2}\s*[월.](?:\s*[0-9]{1,2}\s*일?)?)?\s*(?:이후|부터|생|출생|이전|신설|개편|시행|[~∼～〜–-]\s*(?:[^0-9\s]|$))")
+            .expect("static pattern")
+    });
+    // "2026년 12월~2월": into the next year.
+    static WINTER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?P<from>[0-9]{1,2})월?\s*[~∼～〜–-]\s*(?P<to>[0-9]{1,2})월")
             .expect("static pattern")
     });
     let mut last = None;
     let mut from = 0;
-    while let Some(found) = YEAR.captures_at(title, from) {
+    while let Some(found) = YEARS.captures_at(title, from) {
+        let part = |names: [&str; 2]| names.iter().find_map(|name| found.name(name));
         let rest = found.name("rest").map_or(title.len(), |rest| rest.start());
-        from = found.name("year").map_or(title.len(), |year| year.end());
+        // The character after this year may stand before the next one.
+        from = rest;
         let year: i32 = found["year"].parse().ok()?;
-        let unit = found.name("unit").map(|unit| unit.as_str());
-        if (unit.is_none() && year % 10 == 0) || STARTS.is_match(&title[rest..]) {
+        let to = part(["to", "short"]).and_then(|to| to.as_str().parse::<i32>().ok());
+        let ends = to.map(|to| if to < 100 { 2000 + to } else { to });
+        let ends = ends.filter(|to| *to >= year);
+        let unit = part(["to_unit", "short_unit"])
+            .or(found.name("unit"))
+            .map(|unit| unit.as_str());
+        if (ends.is_none() && unit.is_none() && year % 10 == 0) || STARTS.is_match(&title[rest..]) {
             continue;
         }
-        let day = if unit == Some("학년도") {
-            NaiveDate::from_ymd_opt(year + 1, 3, 1)?.pred_opt()
-        } else {
-            NaiveDate::from_ymd_opt(year, 12, 31)
+        let ends = ends.unwrap_or(year);
+        let month = |name: &str, found: &regex::Captures| found[name].parse::<u32>().ok();
+        let winter = WINTER.captures(&title[rest..]).and_then(|months| {
+            let (first, to) = (month("from", &months)?, month("to", &months)?);
+            (to < first && to < 12).then_some(to)
+        });
+        let day = match (winter, unit) {
+            (Some(to), _) => NaiveDate::from_ymd_opt(ends + 1, to + 1, 1)?.pred_opt(),
+            (None, Some("학년도")) => NaiveDate::from_ymd_opt(ends + 1, 3, 1)?.pred_opt(),
+            _ => NaiveDate::from_ymd_opt(ends, 12, 31),
         };
         last = last.max(day);
     }
@@ -2040,7 +2070,22 @@ mod tests {
                 add(&format!("{:?}", evidence.at(at(now))));
             }
         }
-        assert_eq!((RULES_VERSION, print), ("intake-10", 14103423287651347568));
+        for (title, period) in [
+            ("2026~2030 청년정책", "상시신청"),
+            ("2026년 12월~2월 한파 지원", "상시신청"),
+            ("2006~2007년생 문화예술패스", "상시신청"),
+            ("2026년 신설 청년 지원", "상시신청"),
+            ("2026년 시민안전보험", "상해일로부터 3년"),
+        ] {
+            let row = row(json!({
+                "source_type": "gov_benefits", "title": title,
+                "raw_payload": {"신청기한": period},
+            }));
+            for now in ["2027-01-05T03:00:00Z", "2027-03-02T03:00:00Z"] {
+                add(&format!("{:?}", Evidence::of(&row).at(at(now))));
+            }
+        }
+        assert_eq!((RULES_VERSION, print), ("intake-11", 9911310690483013132));
     }
 
     #[test]
@@ -2092,7 +2137,6 @@ mod tests {
         let badge = |title: &str| row(json!({"title": title, "program_status": "always_open"}));
         for p in [
             gov("2026년 마포구 구민안전보험", "상시신청"),
-            gov("2026년 안성시 시민안전보험", "상해일로부터 3년"),
             gov("[2025~2026] 시민안전보험", "매월 20일까지"),
             badge("2026년 전남광주통합특별시 청년축제"),
         ] {
@@ -2121,6 +2165,82 @@ mod tests {
             "2005년생 문화예술패스",
         ] {
             assert_eq!(phase(&badge(title), NEW_YEAR), Phase::Open, "{title}");
+        }
+    }
+
+    #[test]
+    fn a_range_of_years_in_the_title_is_one_period() {
+        let phase_of = |title: &str, now: &str| {
+            phase(
+                &row(json!({"title": title, "program_status": "always_open"})),
+                now,
+            )
+        };
+        for (title, last, after) in [
+            (
+                "2026~2030 청년정책",
+                "2030-12-31T03:00:00Z",
+                "2031-01-01T03:00:00Z",
+            ),
+            (
+                "2026~27년 청년 지원",
+                "2027-12-31T03:00:00Z",
+                "2028-01-01T03:00:00Z",
+            ),
+            (
+                "2026년 ~ ’27년 청년 지원",
+                "2027-12-31T03:00:00Z",
+                "2028-01-01T03:00:00Z",
+            ),
+            (
+                "2026-2027학년도 장학생",
+                "2028-02-29T03:00:00Z",
+                "2028-03-01T03:00:00Z",
+            ),
+            (
+                "2026년 12월~2월 한파 지원",
+                "2027-02-28T03:00:00Z",
+                "2027-03-01T03:00:00Z",
+            ),
+            (
+                "2026년 3월~11월 한파 지원",
+                "2026-12-31T03:00:00Z",
+                "2027-01-01T03:00:00Z",
+            ),
+            (
+                "2026-12월 지원",
+                "2026-12-31T03:00:00Z",
+                "2027-01-01T03:00:00Z",
+            ),
+        ] {
+            assert_eq!(phase_of(title, last), Phase::Open, "{title}");
+            assert_eq!(phase_of(title, after), Phase::Unknown, "{title}");
+        }
+        // Birth years, and years something began in.
+        for title in [
+            "2006~2007년생 문화예술패스",
+            "2006년~2007년 출생 청년 지원",
+            "2026년 신설 청년 지원",
+            "2026년 개편 청년 지원",
+            "2026년 1월 1일 시행 청년 지원",
+        ] {
+            assert_eq!(phase_of(title, NEW_YEAR), Phase::Open, "{title}");
+        }
+    }
+
+    /// 안성시 시민안전보험: who is hurt in 2026 claims until 2029.
+    #[test]
+    fn a_claim_counted_from_the_applicants_event_outlasts_the_title() {
+        for period in [
+            "상해일로부터 3년",
+            "생식세포 채취일로부터 6개월 (2025.1.1. 을 포함하여 그 이후에 채취한 자일 것)",
+            "아동의 생일 이후 120일 이내",
+        ] {
+            let p = row(json!({
+                "source_type": "gov_benefits", "title": "2025년 지원",
+                "raw_payload": {"신청기한": period},
+            }));
+            assert_eq!(phase(&p, TODAY), Phase::Open, "{period}");
         }
     }
 

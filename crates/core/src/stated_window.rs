@@ -941,6 +941,15 @@ pub(crate) fn first_year(text: &str) -> Option<i32> {
     scan(&squashed).years.into_iter().min()
 }
 
+/// Whether `text` counts from the applicant's own event ("상해일로부터 3년").
+pub(crate) fn since_event(text: &str) -> bool {
+    let squashed: String = half_width(text)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    SINCE_EVENT.is_match(&squashed)
+}
+
 /// Whether `text` says applications are taken at any time ("상시신청",
 /// "연중"), and names no period.
 pub fn always(text: &str) -> bool {
