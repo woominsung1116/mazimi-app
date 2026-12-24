@@ -1,7 +1,7 @@
 import React,{useState} from "react";
 import { takeFirstSignup } from "@/lib/firstSignup";
 import { View } from "react-native";
-import { useLocalSearchParams, useRouter } from "expo-router";
+import { useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";
 import OnboardingFrame from "@/components/OnboardingFrame";
 import { useOnboardingStore,getBirthYear } from "@/store/onboarding";
@@ -13,8 +13,9 @@ import { IncomeFields } from "@/components/OptionalConditions";
 import { EMPTY_OPTIONAL_ANSWERS } from "@/lib/optionalAnswers";
 import { takePendingApplication } from "@/lib/pendingApplication";
 import { takeLoginReturn } from "@/lib/navigation";
+import { openSteps } from "@/lib/openSteps";
 import { findRegion } from "@/constants/regions";
-export default function Income(){const router=useRouter();const {mode}=useLocalSearchParams<{mode?:string}>();const client=useQueryClient();const user=useAuthStore(s=>s.user);const local=useOnboardingStore();const [busy,setBusy]=useState(false);const [error,setError]=useState("");
+export default function Income(){const router=useRouter();const navigation=useNavigation();const {mode}=useLocalSearchParams<{mode?:string}>();const client=useQueryClient();const user=useAuthStore(s=>s.user);const local=useOnboardingStore();const [busy,setBusy]=useState(false);const [error,setError]=useState("");
 const save = async () => {
   if (busy) return;
   setBusy(true); setError("");
@@ -26,8 +27,9 @@ const save = async () => {
     if (!await saveConditions(client, user?.id, { ...local, birthYear })) { router.replace(mode === "edit" ? "/onboarding/step1?mode=edit" : "/onboarding/step1"); return; }
     // Saved: the first-sign-up mark is used here or dropped, never left for a later edit.
     const firstSignup = takeFirstSignup();
-    // 수정 모드는 온보딩 5단계를 닫고 진입했던 화면으로 돌아간다
-    if (mode === "edit" && router.canDismiss()) { router.dismiss(5); return; }
+    // 수정 모드는 열린 온보딩 단계를 모두 닫고 진입했던 화면으로 돌아간다
+    const steps = openSteps(navigation.getState()?.routes);
+    if (mode === "edit" && steps) { router.dismiss(steps); return; }
     const next = (user ? await takePendingApplication() : null) ?? takeLoginReturn() ?? "/(tabs)";
     // Only a real first sign-up (login's is_new) sees 회원가입을 환영합니다 (28023:1751), once.
     // (A pending application's href object goes straight on.)

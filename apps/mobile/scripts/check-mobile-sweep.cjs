@@ -238,3 +238,14 @@ test("a screen is reused only while it is on top, never moved up from below", ()
   assert.ok((layout.match(/dangerouslySingular=\{onTop\}/g) ?? []).length > 10);
   assert.doesNotMatch(layout, /dangerouslySingular(?!=\{onTop\})/);
 });
+
+test("the end of onboarding closes the steps that are open, however many", () => {
+  const { openSteps } = load("lib/openSteps.ts");
+  const at = (...names) => openSteps(names.map(name => ({ name })));
+  const steps = ["onboarding/index", "onboarding/step1", "onboarding/step2", "onboarding/school", "onboarding/step3"];
+  assert.equal(at("(tabs)", "programs/[id]", ...steps), 5);
+  assert.equal(at("(tabs)", ...steps.slice(0, 4), ...steps.slice(1)), 8, "sent back to 지역 after a refused save");
+  assert.equal(at("(tabs)", ...steps, "programs/[id]", ...steps), 5, "only those on top");
+  assert.equal(at(...steps), 0, "nothing below to return to");
+  assert.match(read("app/onboarding/step3.tsx"), /const steps = openSteps\(navigation\.getState\(\)\?\.routes\);\s*if \(mode === "edit" && steps\) \{ router\.dismiss\(steps\); return; \}/);
+});
