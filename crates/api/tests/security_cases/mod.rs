@@ -274,3 +274,22 @@ async fn an_admin_who_made_a_feed_can_delete_their_account() {
     }
     assert_eq!((status, creator), (200, None));
 }
+
+#[tokio::test]
+async fn a_rate_limit_counts_one_ipv6_customer_once() {
+    let base = start_test_server().await;
+    let client = Client::new();
+    let mut refused = false;
+    for n in 1..=20 {
+        let status = client
+            .post(format!("{base}/api/v1/auth/admin/login"))
+            .header("x-forwarded-for", format!("2001:db8:0:2::{n}"))
+            .json(&json!({"login_id": "missing-id", "password": "wrong"}))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        refused |= status == 429;
+    }
+    assert!(refused, "20 addresses of one /64 passed a burst of 5");
+}
