@@ -461,13 +461,14 @@ pub(crate) fn viewer_headers(viewer: Option<Uuid>) -> HeaderMap {
 async fn viewer_response<T: Serialize>(
     searches: SearchShare,
     client: Client,
+    text: Option<&str>,
     viewer: Option<Uuid>,
     request: String,
     load: impl std::future::Future<Output = Result<T, (StatusCode, Json<Value>)>>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let body = async {
         // Before the first query: a search that cannot run costs none.
-        let _place = searches.enter(client).await?;
+        let _place = searches.enter(client, text).await?;
         let answer = load.await?;
         serde_json::to_vec(&answer)
             .map(Bytes::from)
@@ -520,6 +521,7 @@ pub async fn corporate_category_counts(
     viewer_response(
         searches,
         client,
+        params.q.as_deref(),
         viewer,
         request,
         category_counts(&pool, &secret, &headers, &params),
@@ -1464,6 +1466,7 @@ pub async fn list_programs(
     viewer_response(
         searches,
         client,
+        params.q.as_deref(),
         viewer,
         request,
         program_list(&pool, &secret, &headers, &params),

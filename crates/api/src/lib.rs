@@ -27,6 +27,7 @@ pub mod assistant_provider;
 pub mod auth;
 mod client_ip;
 pub mod errors;
+mod fair_queue;
 pub mod form_auto_import;
 mod limits;
 pub mod payment_provider;

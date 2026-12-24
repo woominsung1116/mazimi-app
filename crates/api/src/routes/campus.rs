@@ -105,7 +105,7 @@ pub async fn programs(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
-    let _place = searches.enter(client).await?;
+    let _place = searches.enter(client, query.q.as_deref()).await?;
     // `None` binds NULL: `university_id = NULL` matches no row, so only the
     // common offers are selected.
     let school_id = match viewer(&pool, &secret, &headers, &query.school).await? {

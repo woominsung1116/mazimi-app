@@ -24,6 +24,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower_governor::{key_extractor::KeyExtractor, GovernorError};
 use uuid::Uuid;
 
+use crate::fair_queue::{FairQueue, Turn};
 use crate::AppState;
 
 /// Whom a request counts against. Set on every request by [`identify`].
@@ -243,16 +244,21 @@ impl Share {
     }
 }
 
-/// How long a search waits for a place before it is answered 503. It holds no
-/// database connection meanwhile, and the app waits 15 seconds in all.
-const SEARCH_WAIT: Duration = Duration::from_secs(6);
+/// How long a search waits for its turn before it is answered 503. A list
+/// that comes late is worth more than one that is refused, and the app tries
+/// again at once; it holds no database connection meanwhile.
+const SEARCH_WAIT: Duration = Duration::from_secs(20);
 
-/// How long a request waits for its turn before it is answered 503.
-const TURN_WAIT: Duration = Duration::from_secs(3);
+/// Searches one client may have waiting. More from one address is a flood;
+/// all of these take a few seconds.
+const WAITING_PER_ADDRESS: usize = 60;
+const WAITING_PER_MEMBER: usize = 10;
 
-/// The longest a read may take: the app stops waiting then too
-/// (`READ_TIMEOUT_MS` in apps/mobile/lib/api.ts).
-const READ_DEADLINE: Duration = Duration::from_secs(15);
+/// How long another request waits for a place before it is answered 503.
+const TURN_WAIT: Duration = Duration::from_secs(10);
+
+/// The longest a read may take. Nobody waits longer for a screen.
+const READ_DEADLINE: Duration = Duration::from_secs(30);
 
 /// Let a bounded number of requests work at once. The others wait here for a
 /// turn, without a database connection, and then get a 503: a request that is
@@ -270,7 +276,7 @@ pub(crate) async fn admit(
     next.run(request).await
 }
 
-/// End a read that takes longer than the app waits for it.
+/// End a read that takes too long.
 pub(crate) async fn deadline(request: Request, next: Next) -> Response {
     // Writes are never cut off half way. The assistant, the admin reports and
     // sign-in with another provider have their own, longer limits.
@@ -292,17 +298,24 @@ pub(crate) async fn deadline(request: Request, next: Next) -> Response {
 /// connections. More at once only slow each other down on the database's few
 /// cores, and the many short requests need the rest.
 #[derive(Clone)]
-pub(crate) struct SearchShare(Arc<Share>);
+pub(crate) struct SearchShare(Arc<FairQueue>);
 
 impl SearchShare {
+    /// A turn for `client`, who searches for `text` (empty for a list).
     pub(crate) async fn enter(
         &self,
         client: Client,
-    ) -> Result<Place, (StatusCode, Json<serde_json::Value>)> {
+        text: Option<&str>,
+    ) -> Result<Turn, (StatusCode, Json<serde_json::Value>)> {
+        let text = text.unwrap_or_default().trim().to_lowercase();
+        let most = match client {
+            Client::Member(_) => WAITING_PER_MEMBER,
+            Client::Address(_) => WAITING_PER_ADDRESS,
+        };
         self.0
-            .enter(client, SEARCH_WAIT)
+            .enter(client, &text, most, SEARCH_WAIT)
             .await
-            .ok_or_else(|| crate::errors::busy("no place for another search"))
+            .ok_or_else(|| crate::errors::busy("no turn for another search"))
     }
 }
 
@@ -348,7 +361,7 @@ impl Limits {
             }),
             session: Bucket::new(5, Duration::from_secs(12)),
             work: Share::new(work, work / 4, work / 2),
-            searches: SearchShare(Share::new(searches, 2, (searches / 2).max(1))),
+            searches: SearchShare(FairQueue::new(searches)),
         })
     }
 
