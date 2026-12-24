@@ -166,7 +166,7 @@ make dev-down     # 개발 환경 종료
 make dev-logs     # 로그 확인
 make db-shell     # PostgreSQL 접속
 make prod         # 프로덕션 환경 시작
-make clean        # 볼륨 포함 전체 정리
+make clean        # 개발 환경을 볼륨까지 정리 (.env.production이 있으면 거부)
 ```
 
 ### 로컬 Rust 개발 (Docker 없이)

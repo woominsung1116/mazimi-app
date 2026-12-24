@@ -247,7 +247,8 @@ make backup
 
 PostgreSQL 16이 만든 볼륨은 17이 열지 못한다. `db` 컨테이너는 이유를 로그에 적고 시작하지 않으며
 볼륨은 바꾸지 않는다. 개발용 데이터를 버려도 되면 `docker compose -f compose.dev.yml down -v`로
-볼륨을 지우고 다시 시작한다. 데이터를 지켜야 하면(`DATABASE_MODE=local`) 다음 순서로 옮긴다.
+볼륨을 지우고 다시 시작한다. 두 compose 파일의 프로젝트 이름이 같아 운영 서비스까지 멈추므로 운영
+서버에서는 이 명령을 쓰지 않는다. 데이터를 지켜야 하면(`DATABASE_MODE=local`) 다음 순서로 옮긴다.
 
 ```bash
 C="docker compose --env-file .env.production -f compose.yml"

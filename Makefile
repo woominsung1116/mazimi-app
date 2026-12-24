@@ -30,10 +30,12 @@ db-shell:
 differential-full:
 	DIFF_FULL=1 cargo test -p mazimi-worker --lib differential_gate -- --nocapture --test-threads=1
 
-# Cleanup
+# Cleanup of the development setup, its volumes included. Both compose files name
+# the project `mazimi`, so on a production host even the development file would
+# stop the production containers.
 clean:
+	@test ! -e .env.production || { echo "Refused: .env.production is here, so this may be a production host. Nothing was changed." >&2; exit 1; }
 	docker compose -f compose.dev.yml down -v
-	docker compose --env-file .env.production -f compose.yml down -v
 
 # ── Deployment ────────────────────────────────────────────────────────────────
 

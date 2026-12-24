@@ -230,6 +230,18 @@ class Deploy(HostScripts):
         self.assertIn('no previous version', done.stderr)
         self.assertEqual(len(self.called('network connect')), 2, 'after the start and on the way out')
 
+    def test_make_clean_never_touches_production(self):
+        shutil.copy(REPO / 'Makefile', self.root)
+        make = lambda: subprocess.run(['make', '-C', str(self.root), 'clean'], capture_output=True, text=True,
+                                      env={'PATH': f'{self.bin}:/usr/bin:/bin'})
+        refused = make()
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('Refused', refused.stderr)
+        self.assertFalse(self.called('docker'))
+        (self.root / '.env.production').unlink()
+        self.assertEqual(make().returncode, 0)
+        self.assertEqual(self.called('docker'), ['docker compose -f compose.dev.yml down -v'])
+
     def test_no_make_target_starts_a_version_past_the_deploy_script(self):
         self.assertNotIn('--build', (REPO / 'Makefile').read_text().split('prod-up:')[1])
 
