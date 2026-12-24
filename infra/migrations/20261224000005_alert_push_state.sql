@@ -11,13 +11,15 @@
 --   sent        a channel accepted the message
 --   failed      given up: refused for good, unconfirmed, or the day ended
 --   no_channel  nowhere to push (no device registered)
+--   withdrawn   the user applied or turned the alert off before it was sent
 --
--- Additive only: nullable columns, no rewrite. Rollback (do not run
--- automatically): revert the worker, then drop the four columns.
+-- Additive only: nullable columns, no rewrite. Rollback: run the earlier
+-- worker and leave the columns; it neither reads nor writes them. This
+-- migration stays recorded, so dropped columns would not come back.
 SET LOCAL lock_timeout = '5s';
 ALTER TABLE alert_deliveries
     ADD COLUMN IF NOT EXISTS push_state TEXT NULL
-        CHECK (push_state IN ('pending', 'sending', 'sent', 'failed', 'no_channel')),
+        CHECK (push_state IN ('pending', 'sending', 'sent', 'failed', 'no_channel', 'withdrawn')),
     ADD COLUMN IF NOT EXISTS push_attempts SMALLINT NOT NULL DEFAULT 0,
     ADD COLUMN IF NOT EXISTS push_message_id UUID NULL,
     ADD COLUMN IF NOT EXISTS push_updated_at TIMESTAMPTZ NULL;

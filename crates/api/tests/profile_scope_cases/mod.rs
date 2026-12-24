@@ -660,3 +660,102 @@ async fn military_status_is_validated_kept_when_absent_and_cleared_by_null() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["profile"]["military_status"], Value::Null);
 }
+
+/// A national row limited to a kind of area ("농촌지역 거주자") is listed and
+/// recommended for every region, but no client may be told it is 전국: an
+/// empty list reads as that. The administrator's form, which writes back
+/// what it reads, still gets the stored list.
+#[tokio::test]
+async fn an_area_left_to_check_is_listed_everywhere_and_never_told_as_nationwide() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let client = Client::new();
+    let term = format!("지역조건{}", Uuid::new_v4().simple());
+    let area = fixture_program(&pool, &format!("{term} 농촌"), Some(vec![])).await;
+    let nationwide = fixture_program(&pool, &format!("{term} 전국"), Some(vec![])).await;
+    sqlx::query("UPDATE programs SET normalized_payload='{\"scope_note\":\"national_area_condition\"}' WHERE id=$1")
+        .bind(area)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (user, token, _) = create_test_user(&base).await;
+    let (admin, admin_token) = create_test_admin(&base).await;
+    for id in [area, nationwide] {
+        sqlx::query(
+            "INSERT INTO user_program_states(user_id,program_id,state) VALUES($1,$2,'applied')",
+        )
+        .bind(user)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let get = |url: String, token: String| {
+        let request = client.get(url).bearer_auth(token);
+        async move {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            response.json::<Value>().await.unwrap()
+        }
+    };
+    let list = get(
+        format!("{base}/api/v1/programs?q={term}&region=busan"),
+        token.clone(),
+    )
+    .await;
+    let told = |id: Uuid| {
+        let items = list["items"].as_array().unwrap();
+        let item = items.iter().find(|item| item["id"] == id.to_string());
+        item.map(|item| item["regions"].clone())
+    };
+    assert_eq!(told(area), Some(json!(["unknown"])));
+    assert_eq!(told(nationwide), Some(json!([])));
+    for (id, regions) in [(area, json!(["unknown"])), (nationwide, json!([]))] {
+        let detail = get(format!("{base}/api/v1/programs/{id}"), token.clone()).await;
+        assert_eq!(detail["regions"], regions);
+        let stored = get(
+            format!("{base}/api/v1/admin/programs/{id}"),
+            admin_token.clone(),
+        )
+        .await;
+        assert_eq!(stored["regions"], json!([]));
+    }
+    let applications = get(format!("{base}/api/v1/my/applications"), token.clone()).await;
+    let line = |id: Uuid| {
+        let items = applications["items"].as_array().unwrap();
+        let item = items
+            .iter()
+            .find(|item| item["program_id"] == id.to_string());
+        item.unwrap()["region_label"].clone()
+    };
+    assert_eq!((line(area), line(nationwide)), (Value::Null, json!("전국")));
+    let preview: Value = client
+        .post(format!(
+            "{base}/api/v1/recommend/preview?scope=all&limit=500"
+        ))
+        .json(&json!({"birth_year":2000,"region_code":"busan"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for id in [area, nationwide] {
+        assert!(response_contains_program(&preview, id));
+    }
+    sqlx::query("DELETE FROM users WHERE id=ANY($1)")
+        .bind(vec![user, admin])
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM programs WHERE id=ANY($1)")
+        .bind(vec![area, nationwide])
+        .execute(&pool)
+        .await
+        .unwrap();
+}

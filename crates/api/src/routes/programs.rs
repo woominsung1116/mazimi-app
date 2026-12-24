@@ -240,14 +240,15 @@ pub(crate) const PROGRAM_COLUMNS: &str =
 
 /// [`PROGRAM_COLUMNS`] for a list page: the payload columns, which the
 /// list never serializes, are not fetched wholesale (audit L7). Use only
-/// the scholarship intake key to apply the reviewed applicant deadline.
+/// the scholarship intake key to apply the reviewed applicant deadline, and
+/// the scope note the shown regions depend on ([`Program::shown_regions`]).
 static LIST_COLUMNS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     PROGRAM_COLUMNS.replacen(
         "raw_payload, normalized_payload,",
         "CASE WHEN source_type='scholarship' THEN jsonb_build_object( \
          '운영기관명',raw_payload->'운영기관명','상품명',raw_payload->'상품명', \
          '모집시작일',raw_payload->'모집시작일','모집종료일',raw_payload->'모집종료일') END AS raw_payload, \
-         NULL::jsonb AS normalized_payload,",
+         jsonb_build_object('scope_note',normalized_payload->'scope_note') AS normalized_payload,",
         1,
     )
 });

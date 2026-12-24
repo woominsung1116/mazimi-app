@@ -106,13 +106,28 @@ async fn run_at<N: Notifier>(
 
 /// Ends what can no longer be sent: an unsent alert of an earlier day, and a
 /// claim whose worker stopped before recording the outcome (it may have been
-/// delivered). Returns the number of messages given up.
+/// delivered). An alert its user applied for or turned off meanwhile is
+/// `withdrawn`, which is no failure. Returns the number of messages given up.
 async fn close_stale(pool: &PgPool, today: NaiveDate, now: DateTime<Utc>) -> Result<usize> {
     let closed: Vec<Option<Uuid>> = sqlx::query_scalar(
-        "UPDATE alert_deliveries SET push_state='failed', push_updated_at=$2 \
-          WHERE (push_state='pending' AND alert_date < $1) \
-             OR (push_state='sending' AND push_updated_at < $2 - make_interval(mins => $3)) \
-         RETURNING push_message_id",
+        "WITH closed AS ( \
+             UPDATE alert_deliveries d \
+                SET push_state=CASE WHEN push_state='pending' AND NOT ( \
+                        EXISTS (SELECT 1 FROM alert_subscriptions s \
+                                 WHERE s.user_id=d.user_id AND s.program_id=d.program_id AND s.enabled) \
+                        AND NOT EXISTS (SELECT 1 FROM user_program_states ups \
+                                 WHERE ups.user_id=d.user_id AND ups.program_id=d.program_id \
+                                   AND ups.state IN ('applied','waiting','received','abandoned')) \
+                        AND NOT EXISTS (SELECT 1 FROM notification_preferences pref \
+                                 WHERE pref.user_id=d.user_id \
+                                   AND NOT (COALESCE(pref.notify_deadline, true) \
+                                       AND (COALESCE(pref.channel_push, true) OR COALESCE(pref.channel_kakao, false)))) \
+                    ) THEN 'withdrawn' ELSE 'failed' END, \
+                    push_updated_at=$2 \
+              WHERE (push_state='pending' AND alert_date < $1) \
+                 OR (push_state='sending' AND push_updated_at < $2 - make_interval(mins => $3)) \
+             RETURNING push_state, push_message_id) \
+         SELECT push_message_id FROM closed WHERE push_state='failed'",
     )
     .bind(today)
     .bind(now)
@@ -899,6 +914,51 @@ mod tests {
         fx.finish().await;
     }
 
+    /// Turning the alert, the deadline notices or the push channel off after
+    /// a refused attempt withdraws it; one still wanted is given up.
+    #[tokio::test]
+    async fn an_alert_turned_off_after_a_refusal_is_not_a_failure() {
+        let _guard = DATABASE.lock().await;
+        for (sql, state, gave_up) in [
+            (
+                "UPDATE alert_subscriptions SET enabled=false WHERE user_id=$1",
+                "withdrawn",
+                0,
+            ),
+            (
+                "DELETE FROM alert_subscriptions WHERE user_id=$1",
+                "withdrawn",
+                0,
+            ),
+            (
+                "INSERT INTO notification_preferences(user_id,notify_deadline) VALUES($1,false)",
+                "withdrawn",
+                0,
+            ),
+            (
+                "INSERT INTO notification_preferences(user_id,channel_push) VALUES($1,false)",
+                "withdrawn",
+                0,
+            ),
+            ("SELECT $1::uuid", "failed", 1),
+        ] {
+            let mut fx = Fixture::new().await;
+            fx.due_in(3, "거절 뒤 해지").await;
+            let notifier = FakeNotifier::answering(&[Delivery::NotAccepted]);
+            assert_eq!(fx.run(&notifier, 0).await.retrying, 1);
+            sqlx::query(sql)
+                .bind(fx.user)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+            let run = fx.run(&notifier, 24).await;
+            let states = fx.states().await;
+            fx.finish().await;
+            assert_eq!(run.gave_up, gave_up, "{sql}");
+            assert_eq!(states, [(state.to_string(), 1)], "{sql}");
+        }
+    }
+
     /// Between a refusal and the retry the user may apply, or a worker may
     /// stop with the outcome unrecorded. Neither sends again.
     #[tokio::test]
@@ -918,9 +978,14 @@ mod tests {
         .unwrap();
         fx.run(&notifier, 1).await;
         assert_eq!(notifier.to(fx.user).len(), 1);
-        // The next day the unsent alert is closed.
-        fx.run(&notifier, 24).await;
-        assert_eq!(fx.states().await, [("failed".to_string(), 1)]);
+        // The next day the unsent alert is closed. Nothing was given up.
+        assert_eq!(fx.run(&notifier, 24).await.gave_up, 0);
+        assert_eq!(fx.states().await, [("withdrawn".to_string(), 1)]);
+        sqlx::query("DELETE FROM alert_deliveries WHERE user_id=$1")
+            .bind(fx.user)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
 
         fx.due_in(3, "중단된 지원").await;
         fx.run(&notifier, 0).await;

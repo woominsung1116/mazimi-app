@@ -431,10 +431,13 @@ pub async fn get_admin_program(
             )
         })?;
 
-    crate::routes::programs::load_program_detail(&pool, program)
+    let mut detail = crate::routes::programs::load_program_detail(&pool, program)
         .await
-        .map(Json)
-        .map_err(crate::errors::internal_error)
+        .map_err(crate::errors::internal_error)?;
+    // The edit form writes back the regions it reads: give it the stored
+    // list, not the one users are told (`Program::shown_regions`).
+    detail.program.normalized_payload = None;
+    Ok(Json(detail))
 }
 
 /// POST /api/v1/admin/programs

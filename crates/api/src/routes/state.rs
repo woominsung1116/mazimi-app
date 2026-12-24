@@ -218,7 +218,7 @@ fn region_label(program: &mazimi_core::models::Program) -> Option<String> {
     if program.program_type == "campus_benefit" {
         return None;
     }
-    let regions = program.regions.as_ref()?;
+    let regions = program.shown_regions()?;
     mazimi_core::regions_display(regions.iter().map(String::as_str))
 }
 

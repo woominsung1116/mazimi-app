@@ -703,8 +703,9 @@ pub fn government_scope(payload: &Value) -> Scope {
         // 댐 주변, "충남 보령시 오천면 전력고객") worded without a residence
         // verb, so nationwide needs text naming no place and no vicinity.
         "공공기관" => {
-            let texts =
-                ["지원대상", "선정기준", "지원내용"].map(|key| payload[key].as_str().unwrap_or(""));
+            let texts = ["지원대상", "선정기준", "지원내용"]
+                .map(|key| without_area_tiers(payload[key].as_str().unwrap_or("")));
+            let texts = texts.each_ref().map(String::as_str);
             // No eligibility text is no evidence of a nationwide scope. The
             // service name is checked for vicinity wording ("발전소 주변지역
             // 장학금"), not for place names: "발전소 시설 견학(당진)" is a
@@ -726,10 +727,9 @@ pub fn government_scope(payload: &Value) -> Scope {
         "중앙행정기관" => {
             // A ministry can still run a geographically restricted programme.
             // Free-form residence requirements are not a nationwide contract.
-            let texts: Vec<&str> = ["지원대상", "선정기준"]
-                .iter()
-                .map(|key| payload[*key].as_str().unwrap_or(""))
-                .collect();
+            let texts = ["지원대상", "선정기준"]
+                .map(|key| without_area_tiers(payload[key].as_str().unwrap_or("")));
+            let texts = texts.each_ref().map(String::as_str);
             let participating = texts.iter().any(|t| participating_municipalities(t));
             // An area named by its kind (인구감소지역, 농어촌, 발전소 주변) is a
             // local restriction too, the same test as for 공공기관 (audit M9).
@@ -752,6 +752,55 @@ pub fn government_scope(payload: &Value) -> Scope {
         _ => Scope::regions(province_label(provider, None)),
     }
 }
+
+/// The text without the areas that only set an amount or a floor area: they
+/// say how much, not who may apply.
+/// - Two or more kinds of area side by side, each with its own figure:
+///   "대도시 6,900만 원, 중소도시 4,200만 원, 농어촌 3,500만 원".
+/// - An exception to a figure: "85㎡ 이하(단, 수도권 제외, 읍·면 지역은
+///   100㎡ 이하)", "2억 원(단, 수도권은 3억 원)". One that limits who
+///   ("5천만원 이하(단, 농촌 거주자)") gives no figure and stays.
+fn without_area_tiers(text: &str) -> String {
+    let patterns = residence_patterns();
+    let text = patterns
+        .figure_exception
+        .replace_all(text, |c: &regex::Captures| {
+            let exception = &c["exception"];
+            if patterns.figure.is_match(exception) && !patterns.place_verb.is_match(exception) {
+                c["figure"].to_owned()
+            } else {
+                c[0].to_owned()
+            }
+        });
+    let tiers: Vec<(usize, usize, &str)> = patterns
+        .area_figure
+        .captures_iter(&text)
+        .filter_map(|c| {
+            let (whole, area) = (c.get(0)?, c.name("area")?);
+            Some((whole.start(), whole.end(), area.as_str()))
+        })
+        .collect();
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (i, &(start, end, area)) in tiers.iter().enumerate() {
+        let beside = |other: Option<&(usize, usize, &str)>| {
+            other.is_some_and(|&(from, to, name)| {
+                let gap = &text[to.min(end)..from.max(start)];
+                name != area && gap.chars().count() <= TIER_GAP
+            })
+        };
+        if beside(i.checked_sub(1).and_then(|p| tiers.get(p))) || beside(tiers.get(i + 1)) {
+            out.push_str(&text[at..start]);
+            out.push(' ');
+            at = end;
+        }
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// Characters between two figures of one list of tiers.
+const TIER_GAP: usize = 20;
 
 /// Scope of a national body's row whose text has local wording. `who` is
 /// the eligibility text, `what` the support text, of which only the lines
@@ -938,6 +987,13 @@ fn local_body_scope(provider: &str, code: &str) -> Scope {
 }
 
 struct ResidencePatterns {
+    /// An amount of money or a floor area.
+    figure: regex::Regex,
+    /// A figure and the parenthesised "단, …" after it.
+    figure_exception: regex::Regex,
+    /// A kind of area and the figure it is given, with no word between that
+    /// makes it someone's residence or a business's seat.
+    area_figure: regex::Regex,
     /// Living arrangements, not places: "부모님과 별도 거주", "동일 주소지에
     /// 거주하는 가족", "함께 거주", plus documents ("주민등록등본") and the
     /// 전입신고 act itself.
@@ -976,7 +1032,15 @@ fn residence_patterns() -> &'static ResidencePatterns {
     static PATTERNS: std::sync::OnceLock<ResidencePatterns> = std::sync::OnceLock::new();
     PATTERNS.get_or_init(|| {
         let compile = |p: &str| regex::Regex::new(p).expect("static pattern compiles");
+        const FIGURE: &str = r"[0-9](?:[0-9.,\s]|[십백천만억]){0,16}(?:원|㎡)";
         ResidencePatterns {
+            figure: compile(FIGURE),
+            figure_exception: compile(&format!(
+                r"(?P<figure>{FIGURE}\s*(?:이하|이내|이상|미만)?(?:인\s*[자분])?)\s*(?P<exception>\(\s*(?:단\s*,)?(?:[^()]|\([^()]*\))*\))"
+            )),
+            area_figure: compile(&format!(
+                r"(?P<area>대도시|중소도시|비수도권|수도권|지방|농어촌|농촌|어촌|도서|읍[·ㆍ]?면)(?:\s*지역)?(?:[\s:)은는]|(?:신입\s*)?연봉){{0,12}}{FIGURE}(?:\s*(?:이하|이내|이상|미만))?"
+            )),
             household: compile(concat!(
                 r"(?:별도|함께|동일한?|같은|따로|같이)\s*(?:의\s*)?(?:주소지?|주택|세대|가구)?\s*(?:에서|에|로|으로)?\s*(?:거주|주소)",
                 r"|주민등록\s*(?:등본|초본|표|번호|상)",
@@ -1141,6 +1205,46 @@ pub fn scholarship_scope(payload: &Value) -> Scope {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Asset tiers, floor areas, loan limits and salary floors by kind of
+    /// area say how much, not who: the texts of 긴급복지, 기초연금, 디딤돌,
+    /// 버팀목, 부도 임대주택 and 벤처기업 일자리 (production, 2026-12-24). An area
+    /// that says who may apply still counts, with a figure beside it too.
+    #[test]
+    fn a_figure_given_by_area_is_no_area_limit() {
+        let row = |text: &str| {
+            government_scope(&json!({
+                "소관기관유형": "중앙행정기관", "소관기관명": "국토교통부",
+                "서비스명": "지원", "지원대상": "○ 신청 대상", "선정기준": text,
+            }))
+        };
+        for text in [
+            "○ 일반재산 : 대도시 24,100만 원, 중소도시 15,200만 원, 농어촌 13,000만 원 이하\r\n + 주거용 재산 공제한도액 대도시 6,900만 원, 중소도시 4,200만 원, 농어촌 3,500만 원 이하",
+            "기본재산액 : 대도시 1억 3천5백만 원, 중소도시 8천5백만 원, 농어촌 7천2.5백만 원 ",
+            "전용면적 85㎡ 이하(단, 수도권 제외, 읍·면 지역은 100㎡ 이하) 평가액 5억 원 이하 주택",
+            "연 소득 합산 50백만원 이하인 자 (단, 신혼 가구, 2자녀 이상 가구, 혁신도시 이전 공공기관종사자 또는 타 지역으로\r\n\r\n  이주하는 재개발 구역 내 세입자인 경우 60백만원 이하인 자)",
+            "○ 임차보증금 2억 원(단, 수도권(서울, 경기, 인천)은 3억 원) 이하의 주택",
+            "- (수도권) 신입 연봉 2,700만 원 이상\r\n   - (비수도권) 신입 연봉 2,600만 원 이상(고졸은 2,500만원)",
+        ] {
+            let scope = row(text);
+            assert_eq!((scope.regions, scope.note), (vec![], None), "{text}");
+        }
+        for text in [
+            "농촌지역에 거주하는 수급권자",
+            "농촌 지역 월 10만원, 1인당 최대 50만원",
+            "연소득 5천만원 이하인 자(단, 농촌 지역 거주자)",
+            "연소득 5천만원 이하인 자(단, 농촌 거주자는 6천만원 이하)",
+            "대도시 6,900만 원, 농어촌 3,500만 원 이하\n인구감소지역에 주소를 둔 자",
+            "해당 사업대상지역에 주민등록이 등재된 무주택세대구성원",
+        ] {
+            let scope = row(text);
+            assert_eq!(
+                (scope.regions, scope.note),
+                (vec![], Some(NOTE_NATIONAL_AREA_CONDITION)),
+                "{text}"
+            );
+        }
+    }
 
     /// The note the collector writes is the one the structural check reads.
     #[test]
@@ -1487,7 +1591,6 @@ mod tests {
         for (kind, title, target) in [
             ("중앙행정기관", "", "인구감소지역 거주 청년"),
             ("중앙행정기관", "농어촌 출신 대학(원)생 학자금 융자 지원 (무이자)", "○ 농어촌지역에 주민등록 주소를 두고 6개월(180일) 이상 거주하거나 농어업에 종사하고 있는 학부모(보호자)의 자녀(대학생 및 대학원생)"),
-            ("중앙행정기관", "내집마련 디딤돌 대출", "무주택자로서 전용면적 85㎡ 이하(단, 수도권 제외, 읍·면 지역은 100㎡ 이하) 주택을 구입하는 경우"),
             ("중앙행정기관", "북한이탈주민 지방 거주 장려금 지급", "○ 북한이탈주민 중 보호대상자로서, 서울, 인천, 경기 등 수도권을 제외한 지방에서 최소 2년 이상 거주한 자"),
             ("공공기관", "지자체 학자금대출 이자지원", "각 지자체별 지원 기준에 맞는 대학생 혹은 대학원생"),
             ("공공기관", "특화창업패키지", "비수도권 소재 업력 10년 미만의 신산업분야 스타트업"),

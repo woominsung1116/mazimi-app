@@ -542,6 +542,46 @@ async fn reviewed_copies_are_one_row_and_a_member_sees_the_one_they_used() {
     clear().await;
 }
 
+/// Of two copies the one that states the whole country is the row, never the
+/// one whose area is left to check, whichever would rank higher (기존주택
+/// 전세임대주택 지원사업 of 복지로 and 보조금24).
+#[tokio::test]
+async fn a_copy_that_states_the_whole_country_stands_for_the_programme() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let client = Client::new();
+    let title = format!("전세임대 {}", Uuid::new_v4().simple());
+    let ids = [Uuid::new_v4(), Uuid::new_v4()];
+    for (id, source) in ids.iter().zip(["gov_benefits", "national_welfare"]) {
+        sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,provider_name,program_status,regions,region_districts,is_active,min_age,max_age) VALUES($1,'policy',$2,$3,$4,'국토교통부','active','{}','{}',true,19,39)")
+            .bind(id).bind(source).bind(id.to_string()).bind(&title)
+            .execute(&pool).await.unwrap();
+    }
+    let mut shown = Vec::new();
+    for unsaid in ids {
+        sqlx::query("UPDATE programs SET updated_at=now(), normalized_payload = CASE WHEN id=$2 THEN '{\"scope_note\":\"national_area_condition\"}'::jsonb END WHERE id=ANY($1)")
+            .bind(ids).bind(unsaid)
+            .execute(&pool).await.unwrap();
+        let body: Value = preview(
+            &client,
+            &base,
+            json!({"birth_year":2000,"region_code":"busan"}),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        shown.push(ids.map(|id| find_item(&body, id).is_some()));
+    }
+    sqlx::query("DELETE FROM programs WHERE id=ANY($1)")
+        .bind(ids)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(shown, [[false, true], [true, false]]);
+}
+
 /// One nationwide programme that two sources publish under the same name and
 /// provider is one row of the list; the other copy keeps its own page and its
 /// own card status. Rows that may differ stay apart: a second row of one

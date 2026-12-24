@@ -274,7 +274,7 @@ async fn government_batch_only_refreshes_unchanged_intact_rows() {
 }
 
 #[tokio::test]
-async fn government_batch_only_advances_current_classifications_from_v10() {
+async fn an_older_normalizer_version_never_takes_the_batch_path() {
     for (title, kind, old, new) in [
         (
             "지역 대학 장학금",
@@ -324,47 +324,56 @@ async fn government_batch_only_advances_current_classifications_from_v10() {
             content_hash: String::new(),
         };
         let done = unchanged_government::refresh(&fx.pool, run, &[&record]).await;
-        assert_eq!(done.contains(&fx.source_id), old == new, "{title}");
-        if old != new {
-            assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
-        }
+        assert!(done.is_empty(), "{title}");
+        assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
         let row: (i32, i32, String, String, String) = sqlx::query_as(
             "SELECT s.normalizer_version,p.normalizer_version,p.program_type,p.benefit_category,
                     p.normalized_payload->>'program_type'
              FROM source_snapshots s JOIN programs p ON p.source_id=s.source_id AND p.source_type=s.source_name
              WHERE s.source_name='gov_benefits' AND s.source_id=$1")
             .bind(&fx.source_id).fetch_one(&fx.pool).await.unwrap();
-        assert_eq!(row, (13, 13, new.into(), new.into(), new.into()));
+        let version = normalizer_version("gov_benefits");
+        assert_eq!(row, (version, version, new.into(), new.into(), new.into()));
         fx.cleanup().await;
     }
 }
 
-/// v13 changes only unknown scopes: a v12 row whose stored regions agree
-/// is advanced in the batch, one that would move takes the full path.
+/// A row an older version stored may differ in any one field a later one
+/// reads: it is normalised again, however alike the rest is.
 #[tokio::test]
-async fn government_batch_advances_v12_rows_whose_regions_agree() {
-    for (stored, batched) in [(None, true), (Some("busan"), false)] {
+async fn an_old_row_that_differs_in_one_field_is_normalised_again() {
+    for change in [
+        "max_age = 99, normalized_payload = normalized_payload || '{\"max_age\": 99}'",
+        "program_status = 'upcoming', normalized_payload = normalized_payload || '{\"program_status\": \"upcoming\"}'",
+        "regions = ARRAY['busan']",
+    ] {
         let mut fx = Fixture::new().await;
-        let body = list_row(&fx.source_id, "생활 지원");
+        let mut body = list_row(&fx.source_id, "생활 지원");
+        body["지원대상"] = json!("만 19세 이상 34세 이하 청년");
         fx.fetch(body.clone()).await;
-        sqlx::query(
+        let row = "SELECT max_age, program_status, regions, normalizer_version FROM programs
+                   WHERE source_type='gov_benefits' AND source_id=$1";
+        type Fields = (Option<i32>, String, Vec<String>, i32);
+        let current: Fields = sqlx::query_as(row)
+            .bind(&fx.source_id)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+        for sql in [
             "UPDATE source_snapshots SET normalizer_version=12
-             WHERE source_name='gov_benefits' AND source_id=$1",
-        )
-        .bind(&fx.source_id)
-        .execute(&fx.pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "UPDATE programs SET normalizer_version=12, 
-                    regions=CASE WHEN $2::text IS NULL THEN regions ELSE ARRAY[$2::text] END
-             WHERE source_type='gov_benefits' AND source_id=$1",
-        )
-        .bind(&fx.source_id)
-        .bind(stored)
-        .execute(&fx.pool)
-        .await
-        .unwrap();
+             WHERE source_name='gov_benefits' AND source_id=$1"
+                .to_owned(),
+            format!(
+                "UPDATE programs SET normalizer_version=12, {change}
+                 WHERE source_type='gov_benefits' AND source_id=$1"
+            ),
+        ] {
+            sqlx::query(&sql)
+                .bind(&fx.source_id)
+                .execute(&fx.pool)
+                .await
+                .unwrap();
+        }
         let run = Uuid::new_v4();
         sqlx::query(
             "INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind)
@@ -377,11 +386,19 @@ async fn government_batch_advances_v12_rows_whose_regions_agree() {
         fx.runs.push(run);
         let record = RawRecord {
             source_id: fx.source_id.clone(),
-            payload: body,
+            payload: body.clone(),
             content_hash: String::new(),
         };
-        let done = unchanged_government::refresh(&fx.pool, run, &[&record]).await;
+        let batched = unchanged_government::refresh(&fx.pool, run, &[&record]).await;
+        let (outcome, _) = fx.fetch(body).await;
+        let after: Fields = sqlx::query_as(row)
+            .bind(&fx.source_id)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
         fx.cleanup().await;
-        assert_eq!(done.contains(&record.source_id), batched, "{stored:?}");
+        assert!(batched.is_empty(), "{change}");
+        assert_eq!(outcome, ProcessOutcome::Renormalized, "{change}");
+        assert_eq!(after, current, "{change}");
     }
 }

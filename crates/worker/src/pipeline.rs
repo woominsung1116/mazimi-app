@@ -9083,7 +9083,11 @@ mod reco_ingestion_dry_run {
                     .applicant_types
                     .as_ref()
                     .is_none_or(|a| a.iter().any(|t| t == "individual" || t == "household"));
-                if cur.is_active && personal && now != "unknown" {
+                if cur.is_active
+                    && personal
+                    && now != "unknown"
+                    && norm.scope_note != Some(crate::regions::NOTE_NATIONAL_AREA_CONDITION)
+                {
                     gov_cache.push(GovCacheEntry::new(
                         cur.id,
                         &norm.title,
@@ -10302,6 +10306,8 @@ impl GovCacheEntry {
     }
 }
 
+/// The 보조금24 rows a 복지로 copy may be retired behind. One whose area is
+/// left to check is none: the copy may state the whole country plainly.
 async fn load_gov_benefits_cache(pool: &PgPool) -> Result<Vec<GovCacheEntry>> {
     #[allow(clippy::type_complexity)]
     let rows: Vec<(
@@ -10314,8 +10320,10 @@ async fn load_gov_benefits_cache(pool: &PgPool) -> Result<Vec<GovCacheEntry>> {
     )> = sqlx::query_as(&format!(
         "SELECT p.id, p.title, p.provider_name, p.regions, p.applicant_types, \
                 p.raw_payload->>'전화문의' FROM programs p \
-         WHERE p.source_type = $1 AND {}",
-        WELFARE_TARGET_SQL
+         WHERE p.source_type = $1 AND {} \
+           AND p.normalized_payload->>'scope_note' IS DISTINCT FROM '{}'",
+        WELFARE_TARGET_SQL,
+        crate::regions::NOTE_NATIONAL_AREA_CONDITION
     ))
     .bind("gov_benefits")
     .fetch_all(pool)

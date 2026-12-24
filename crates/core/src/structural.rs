@@ -111,6 +111,13 @@ fn scope_note(program: &Program) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+/// Whether the row covers only a kind of area its source does not name
+/// ([`NOTE_NATIONAL_AREA_CONDITION`]) and says so by no stored region.
+pub fn area_left_to_check(program: &Program) -> bool {
+    program.regions.as_ref().is_some_and(Vec::is_empty)
+        && scope_note(program) == Some(NOTE_NATIONAL_AREA_CONDITION)
+}
+
 /// Whether the programme's `regions` (and districts) say where the benefit
 /// is used or supplied rather than where the applicant must live
 /// ([`EXPOSURE_SCOPE_NOTES`]).

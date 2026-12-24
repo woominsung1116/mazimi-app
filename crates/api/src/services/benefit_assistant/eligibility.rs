@@ -403,7 +403,7 @@ pub fn assess_with_overrides(
             CheckKind::Region if check.unresolved_scope => ("지역", "공고의 대상 지역이 아직 확인되지 않았어요. 전국 대상이나 거주지 불일치로 단정하지 않아요.".into()),
             CheckKind::Region => ("지역", format!(
                 "등록된 대상 지역: {}",
-                mazimi_core::regions_display(program.regions.iter().flatten().map(String::as_str))
+                mazimi_core::regions_display(program.shown_regions().iter().flatten().map(String::as_str))
                     .unwrap_or_else(|| "지역 정보 확인 필요".into())
             )),
             CheckKind::District => ("시·군·구", "공고에 등록된 대상 시·군·구와 저장한 시·군·구를 비교했어요. 시·군·구를 저장하지 않았으면 확인 필요로 표시해요.".into()),

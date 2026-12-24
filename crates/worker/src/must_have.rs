@@ -2,9 +2,10 @@
 //! (`must_have_benefits.json`), checked against the catalogue on every data
 //! maintenance run.
 //!
-//! A benefit is `visible` while a nationwide row of it is in
-//! `current_programs`. A row for one province is not it: a 경상남도 copy of
-//! 청년문화예술패스 says nothing to anyone else. Without one it is
+//! A benefit is `visible` while one of the programmes the list names for it
+//! is in `current_programs` as a nationwide row. Neither a like title nor a
+//! row for one province is it: a 경상남도 copy of 청년문화예술패스 says nothing
+//! to anyone else. Without one it is
 //! - `ended`: the scheme itself is over (`ended` in the list says why);
 //! - `closed_for_now`: the last nationwide round we stored ended within
 //!   [`ROUND_WITHIN_DAYS`], so the next one is still to be announced;
@@ -29,7 +30,12 @@ const ROUND_WITHIN_DAYS: i64 = 400;
 #[derive(Debug, Clone, Deserialize)]
 pub struct Benefit {
     pub name: String,
-    /// Parts of a title, as [`squash`] writes them; one is enough.
+    /// The programmes that are this benefit nationwide: `source:source id`,
+    /// or the id of a manual row. Another programme with a like title is not
+    /// it (이공계 우수학생 국가장학금 is no 국가장학금 Ⅰ유형).
+    pub rows: Vec<String>,
+    /// Parts of a title, as [`squash`] writes them: finds what may be the
+    /// benefit under a new id, for the operator to add to `rows`.
     pub titles: Vec<String>,
     /// Why no row is expected any more.
     #[serde(default)]
@@ -56,14 +62,17 @@ pub struct Finding {
     pub state: State,
     /// End of the last nationwide round stored.
     pub last_round_end: Option<DateTime<Utc>>,
-    /// `source:status` of nationwide rows users cannot see.
+    /// `identity status` of its rows users cannot see.
     pub hidden: Vec<String>,
+    /// Visible nationwide rows of a like title that are not in its `rows`:
+    /// a new round under a new id is one of these.
+    pub candidates: Vec<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct Row {
+    identity: String,
     title: String,
-    source_type: String,
     program_status: String,
     ends_at: Option<DateTime<Utc>>,
     visible: bool,
@@ -78,51 +87,58 @@ fn squash(title: &str) -> String {
         .collect()
 }
 
-/// Whether the benefit's nationwide rows, none of them visible, say its last
-/// round is over. The one place that reads intake state from stored dates.
+/// Whether the benefit's rows, none of them visible, say its last round is
+/// over: each one ended, the last within [`ROUND_WITHIN_DAYS`]. A row held
+/// back while it has not ended is a loss, whatever the others say. The one
+/// place that reads intake state from stored dates.
 fn closed_for_now(rows: &[&Row], now: DateTime<Utc>) -> bool {
     let last_end = rows.iter().filter_map(|r| r.ends_at).max();
-    last_end.is_some_and(|end| end <= now && now - end <= chrono::Duration::days(ROUND_WITHIN_DAYS))
+    rows.iter().all(|r| r.ends_at.is_some_and(|end| end <= now))
+        && last_end.is_some_and(|end| now - end <= chrono::Duration::days(ROUND_WITHIN_DAYS))
 }
 
 fn judge(benefit: &Benefit, rows: &[Row], now: DateTime<Utc>) -> Finding {
-    let rows: Vec<&Row> = rows
+    let (own, others): (Vec<&Row>, Vec<&Row>) = rows
         .iter()
-        .filter(|r| benefit.titles.iter().any(|t| r.title.contains(t.as_str())))
-        .collect();
-    let last_round_end = rows.iter().filter_map(|r| r.ends_at).max();
-    let state = if rows.iter().any(|r| r.visible) {
+        .filter(|r| {
+            benefit.rows.contains(&r.identity)
+                || (r.visible && benefit.titles.iter().any(|t| r.title.contains(t.as_str())))
+        })
+        .partition(|r| benefit.rows.contains(&r.identity));
+    let state = if own.iter().any(|r| r.visible) {
         State::Visible
     } else if benefit.ended.is_some() {
         State::Ended
-    } else if closed_for_now(&rows, now) {
+    } else if closed_for_now(&own, now) {
         State::ClosedForNow
     } else {
         State::Missing
     };
-    let mut hidden: Vec<String> = rows
-        .iter()
-        .filter(|r| !r.visible)
-        .map(|r| format!("{}:{}", r.source_type, r.program_status))
-        .collect();
-    hidden.sort();
-    hidden.dedup();
     Finding {
         name: benefit.name.clone(),
         state,
-        last_round_end,
-        hidden,
+        last_round_end: own.iter().filter_map(|r| r.ends_at).max(),
+        hidden: own
+            .iter()
+            .filter(|r| !r.visible)
+            .map(|r| format!("{} {}", r.identity, r.program_status))
+            .collect(),
+        candidates: others.iter().map(|r| r.identity.clone()).collect(),
     }
 }
 
 pub async fn measure(pool: &PgPool) -> Result<Vec<Finding>> {
     let mut rows: Vec<Row> = sqlx::query_as(
-        "SELECT p.title, p.source_type, p.program_status, \
+        "SELECT CASE WHEN p.source_type = 'manual' OR p.source_id IS NULL THEN p.id::text \
+                     ELSE p.source_type || ':' || p.source_id END AS identity, \
+                p.title, p.program_status, \
                 LEAST(p.deadline_at, p.application_end_at, p.benefit_valid_until) AS ends_at, \
                 p.id IN (SELECT id FROM current_programs) AS visible \
          FROM programs p \
          WHERE p.program_type NOT IN ('corporate_benefit', 'campus_benefit') \
-           AND (cardinality(p.regions) = 0 OR cardinality(p.regions) >= $1)",
+           AND p.retirement_reason IS DISTINCT FROM 'duplicate' \
+           AND (cardinality(p.regions) = 0 OR cardinality(p.regions) >= $1) \
+         ORDER BY identity",
     )
     .bind(mazimi_core::structural::SIDO_COUNT as i32)
     .fetch_all(pool)
@@ -178,20 +194,20 @@ mod tests {
     use super::*;
     use chrono::Duration;
 
-    fn row(title: &str, status: &str, ended_days_ago: Option<i64>, visible: bool) -> Row {
+    fn row(identity: &str, title: &str, ended_days_ago: Option<i64>, visible: bool) -> Row {
         Row {
+            identity: identity.into(),
             title: squash(title),
-            source_type: "youth_center".into(),
-            program_status: status.into(),
+            program_status: "active".into(),
             ends_at: ended_days_ago.map(|days| Utc::now() - Duration::days(days)),
             visible,
         }
     }
 
-    fn state(name: &str, rows: &[Row]) -> State {
+    fn found(name: &str, rows: &[Row]) -> Finding {
         let list = benefits().unwrap();
         let benefit = list.iter().find(|b| b.name.contains(name)).unwrap();
-        judge(benefit, rows, Utc::now()).state
+        judge(benefit, rows, Utc::now())
     }
 
     #[test]
@@ -207,34 +223,75 @@ mod tests {
         assert_eq!(covered, (1..=35).collect::<Vec<i64>>());
         for benefit in benefits().unwrap() {
             assert!(!benefit.titles.is_empty());
+            assert!(!benefit.rows.is_empty() || benefit.ended.is_some());
             for title in &benefit.titles {
                 assert_eq!(*title, squash(title), "{}", benefit.name);
             }
         }
     }
 
-    /// Titles and states as in production on 2026-12-24.
+    /// Identities and titles as in production on 2026-12-24.
     #[test]
     fn closed_for_now_is_not_missing() {
-        let round = [
-            row("청년문화예술패스", "closed", Some(177), false),
-            row("2025년 청년문화예술패스", "closed", Some(549), false),
-        ];
-        assert_eq!(state("청년문화예술패스", &round), State::ClosedForNow);
-        assert_eq!(state("청년문화예술패스", &round[1..]), State::Missing);
-        assert_eq!(state("청년문화예술패스", &[]), State::Missing);
-        let merged = [row("주거안정장학금 지원", "closed", Some(106), false)];
-        assert_eq!(state("주거안정장학금", &merged), State::Ended);
-        let held = [row(
-            "중소기업 취업 청년 소득세 감면",
-            "review_required",
+        const PASS: &str = "youth_center:20260305005400112100";
+        let pass = |rows: &[Row]| found("청년문화예술패스", rows).state;
+        let ended = |days| row(PASS, "청년문화예술패스", Some(days), false);
+        assert_eq!(pass(&[ended(177)]), State::ClosedForNow);
+        assert_eq!(pass(&[ended(549)]), State::Missing);
+        assert_eq!(pass(&[]), State::Missing);
+        // One copy ended, the other is held back without an end.
+        let held = row(
+            "gov_benefits:137100000239",
+            "청년 문화예술패스",
             None,
             false,
-        )];
-        assert_eq!(state("소득세 감면", &held), State::Missing);
-        assert_eq!(state("청년도약계좌", &[]), State::Ended);
-        let open = [row("청년 주택드림 디딤돌 대출", "always_open", None, true)];
-        assert_eq!(state("주택드림 대출", &open), State::Visible);
+        );
+        assert_eq!(pass(&[ended(177), held]), State::Missing);
+        let merged = row(
+            "youth_center:20260922005400113521",
+            "주거안정장학금 지원",
+            Some(106),
+            false,
+        );
+        assert_eq!(found("주거안정장학금", &[merged]).state, State::Ended);
+        let tax = row(
+            "5100d25d-843a-4fc6-83ba-342eac86a28d",
+            "중소기업 취업 청년 소득세 감면",
+            None,
+            false,
+        );
+        assert_eq!(found("소득세 감면", &[tax]).state, State::Missing);
+        assert_eq!(found("청년도약계좌", &[]).state, State::Ended);
+    }
+
+    /// 국가장학금 Ⅰ, Ⅱ유형 (f5829f75) is lost while three programmes with
+    /// 국가장학금 in their titles stay visible.
+    #[test]
+    fn a_like_title_does_not_stand_in_for_the_benefit() {
+        let mut rows = vec![
+            row(
+                "national_welfare:national_welfare_WLF00003197",
+                "국가장학금(Ⅰ, Ⅱ유형)",
+                None,
+                true,
+            ),
+            row(
+                "gov_benefits:B55252900005",
+                "이공계 우수학생 국가장학금 지원",
+                None,
+                true,
+            ),
+        ];
+        assert_eq!(found("국가장학금", &rows).state, State::Visible);
+        rows[0].visible = false;
+        let lost = found("국가장학금", &rows);
+        assert_eq!(lost.state, State::Missing);
+        assert_eq!(
+            lost.hidden,
+            ["national_welfare:national_welfare_WLF00003197 active"]
+        );
+        assert_eq!(lost.candidates, ["gov_benefits:B55252900005"]);
+        assert_eq!(found("국가장학금", &rows[1..]).state, State::Missing);
     }
 
     #[tokio::test]
@@ -246,8 +303,8 @@ mod tests {
             .expect("isolated test database is required");
         // Only a province's copy of it: still missing.
         let id: uuid::Uuid = sqlx::query_scalar(
-            "INSERT INTO programs(program_type,source_type,title,program_status,is_active,regions) \
-             VALUES('benefit','gov_benefits','청년성장프로젝트','active',true,ARRAY['gyeongnam']) RETURNING id",
+            "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,regions) \
+             VALUES('benefit','gov_benefits','174100000087','청년성장프로젝트','active',true,ARRAY['gyeongnam']) RETURNING id",
         )
         .fetch_one(&pool)
         .await

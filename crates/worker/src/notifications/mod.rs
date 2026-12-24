@@ -69,7 +69,8 @@ pub trait Notifier: Send + Sync {
 }
 
 /// The provider certainly did not take the message: the connection was never
-/// made, or it answered 429 or 5xx, which it asks callers to retry.
+/// made, or it answered 429 or 503. Any other 5xx may come from a gateway
+/// after the provider took the message.
 #[derive(Debug)]
 struct NotTaken(String);
 
@@ -92,10 +93,13 @@ fn request_error(provider: &str, error: reqwest::Error) -> anyhow::Error {
     }
 }
 
-/// An error status as [`NotTaken`] when the provider asks for a retry.
+/// An error status as [`NotTaken`] when it says the message was refused.
 fn status_error(provider: &str, status: reqwest::StatusCode) -> anyhow::Error {
     let message = format!("{provider} HTTP error: status={status}");
-    if status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
+    if matches!(
+        status,
+        reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::SERVICE_UNAVAILABLE
+    ) {
         NotTaken(message).into()
     } else {
         anyhow::anyhow!(message)
@@ -508,6 +512,9 @@ mod tests {
             (StatusCode::TOO_MANY_REQUESTS, Delivery::NotAccepted),
             (StatusCode::SERVICE_UNAVAILABLE, Delivery::NotAccepted),
             (StatusCode::BAD_REQUEST, Delivery::Failed),
+            (StatusCode::INTERNAL_SERVER_ERROR, Delivery::Failed),
+            (StatusCode::BAD_GATEWAY, Delivery::Failed),
+            (StatusCode::GATEWAY_TIMEOUT, Delivery::Failed),
         ] {
             assert_eq!(failure(&status_error("expo push", status)), outcome);
         }
