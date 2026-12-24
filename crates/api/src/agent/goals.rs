@@ -1654,12 +1654,9 @@ fn decide_rest(goal: &str, context: GoalContext, model: bool, extras: Extras) ->
 /// there / show me / what can I get" with a word for a benefit. "알바 하고
 /// 있으면 못 받나?" and "문의 전화번호 알려줘" are neither.
 fn asks_catalogue(goal: &str, words: &[String]) -> bool {
-    const NONE_LEFT: &[&str] = &["없어", "없나", "없을까"];
     has(words, SEARCH_VERBS)
         || has(words, CAN_GET)
-        || ((has(words, SEARCH) || has(words, NONE_LEFT))
-            && guard::benefit_anchor(goal)
-            && !has(words, DEICTIC))
+        || (has(words, SEARCH) && guard::benefit_anchor(goal) && !has(words, DEICTIC))
 }
 
 /// A search for programmes like the one on screen ("이거랑 비슷한 지원금
@@ -1719,7 +1716,7 @@ pub(crate) fn on_screen(goal: &str, context: GoalContext, decision: Decision) ->
     if !matches!(pre_route(goal, &words), PreRoute::Route) {
         return decision;
     }
-    let asks = guard::is_question(goal) || is_question(goal, &words) || has(&words, &["알려"]);
+    let asks = guard::is_question(goal) || has(&words, &["알려"]);
     if !asks || asks_catalogue(goal, &words) {
         return decision;
     }
@@ -5930,6 +5927,7 @@ mod tests {
             "저장한 혜택들 마감일 보여줘",
             "이거 저장해줘",
             "안녕",
+            "음 뭔가 해줘",
         ] {
             assert_eq!(routed(goal, screen), decide(goal, screen), "{goal}");
         }

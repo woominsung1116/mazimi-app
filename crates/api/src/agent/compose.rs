@@ -573,34 +573,32 @@ fn documents_sentence(documents: &Value, title: &str) -> String {
         .into_iter()
         .flatten()
         .collect();
+    // The count is of what every applicant submits; the rest follows with the
+    // words that limit it (all of them when nothing is asked of everyone).
     let required = items.iter().filter(|d| d["required"] != false).count();
-    let others = items.len() - required;
-    // The count is of what every applicant submits; the rest is listed with
-    // the words that limit it.
-    let mut line = match (required, others) {
-        (0, others) => format!("‘{title}’ 공고에 해당하는 경우에만 내는 서류가 {others}개 있어요."),
-        (required, 0) => format!("‘{title}’ 제출 서류는 공고 기준 {required}개예요."),
-        (required, others) => format!(
-            "‘{title}’ 제출 서류는 공고 기준 {required}개이고, 해당하는 경우에만 내는 서류가 {others}개 있어요."
-        ),
-    };
-    let ordered = items
-        .iter()
-        .filter(|d| d["required"] != false)
-        .chain(items.iter().filter(|d| d["required"] == false));
-    for (i, document) in ordered.enumerate() {
+    let count = if required == 0 { items.len() } else { required };
+    let mut list = String::new();
+    let mut number = 0;
+    let (asked, limited): (Vec<&Value>, Vec<&Value>) =
+        items.into_iter().partition(|d| d["required"] != false);
+    for document in asked.into_iter().chain(limited) {
         let name = document["name"].as_str().unwrap_or_default();
-        line.push_str(&format!("\n{}. {name}", i + 1));
+        if document["required"] == false {
+            list.push_str(&format!("\n- {name}"));
+            if document["role"] != "conditional" {
+                list.push_str("(선택)");
+            } else if document["qualifier"].is_null() && !name.contains(['(', ':']) {
+                list.push_str("(해당 시)");
+            }
+        } else {
+            number += 1;
+            list.push_str(&format!("\n{number}. {name}"));
+        }
         if let Some(group) = document["qualifier"].as_str() {
-            line.push_str(&format!(" · {group}"));
-        } else if document["required"] == false && !name.contains('(') {
-            line.push_str(if document["role"] == "conditional" {
-                "(해당 시)"
-            } else {
-                "(선택)"
-            });
+            list.push_str(&format!(" · {group}"));
         }
     }
+    let mut line = format!("‘{title}’ 제출 서류는 공고 기준 {count}개예요.{list}");
     // The notice's own words on papers officials look up or nobody needs.
     for statement in documents["statements"].as_array().into_iter().flatten() {
         line.push_str(&format!("\n※ {}", statement.as_str().unwrap_or_default()));
@@ -2170,5 +2168,28 @@ mod tests {
             .suggested_actions
             .iter()
             .all(|a| !a.payload.to_string().contains("://")));
+    }
+
+    #[test]
+    fn a_documents_answer_counts_what_everyone_submits() {
+        let line = documents_sentence(
+            &json!({
+                "none_required": false,
+                "items": [
+                    {"name": "신분증", "required": true, "role": "applicant"},
+                    {"name": "재학증명서(해당자)", "required": false, "role": "conditional"},
+                    {"name": "농지대장", "required": true, "role": "applicant", "qualifier": "농업인 증빙서류"},
+                    {"name": "장애인증명서", "required": false, "role": "conditional", "qualifier": "해당자 제출 서류"},
+                    {"name": "추천서", "required": false, "role": "applicant"},
+                ],
+                "statements": ["공무원 확인 서류: 주민등록등본"],
+                "notes": [],
+            }),
+            "지원",
+        );
+        assert_eq!(
+            line,
+            "‘지원’ 제출 서류는 공고 기준 2개예요.\n1. 신분증\n2. 농지대장 · 농업인 증빙서류\n- 재학증명서(해당자)\n- 장애인증명서 · 해당자 제출 서류\n- 추천서(선택)\n※ 공무원 확인 서류: 주민등록등본"
+        );
     }
 }

@@ -200,6 +200,8 @@ impl SavePreparation {
     }
 }
 
+const OFFICIAL_PROCESS: &str = "공식 신청처의 본인인증·동의·최종 제출 절차를 확인해 주세요.";
+
 /// The detail page's 신청 방법 as the procedure task's text.
 fn procedure_detail(
     program: &Program,
@@ -299,9 +301,11 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
         tasks.push(Task {
             id: "official_process".into(),
             title: "공식 신청 절차 확인".into(),
-            detail: procedure_detail(&p, &policy).unwrap_or_else(|| {
-                "공식 신청처의 본인인증·동의·최종 제출 절차를 확인해 주세요.".into()
-            }),
+            detail: p
+                .application_method
+                .clone()
+                .filter(|s| !s.trim().is_empty() && s.trim() != "직접입력")
+                .unwrap_or_else(|| OFFICIAL_PROCESS.into()),
             kind: "handoff",
         });
         if matches!(
@@ -336,6 +340,11 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
             .unwrap()
         )
     );
+    // Shown, not hashed: the procedure names the verified site, which goes
+    // when its verification expires, and that must not reset progress.
+    if let Some(task) = tasks.iter_mut().find(|t| t.id == "official_process") {
+        task.detail = procedure_detail(&p, &policy).unwrap_or_else(|| OFFICIAL_PROCESS.into());
+    }
     let selected_channel =
         (policy.workflow.channels.len() == 1).then(|| policy.workflow.channels[0].id.to_owned());
     let page_guidance = if let Some(d) = policy.destination.as_ref().filter(|d| {

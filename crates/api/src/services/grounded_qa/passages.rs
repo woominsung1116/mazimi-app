@@ -467,6 +467,15 @@ pub fn build(program: &Program, evidence: &[CheckEvidence]) -> Vec<Passage> {
             });
             builder.field(&format!("raw.{key}"), *section, label, value);
         }
+        // 복지로 중앙: the target and selection texts the detail page shows.
+        for (key, label) in [("tgtrDtlCn", "지원 대상"), ("slctCritCn", "선정 기준")] {
+            builder.field(
+                &format!("raw.{key}"),
+                PassageSection::Conditions,
+                label,
+                raw["detail"][key].as_str(),
+            );
+        }
     }
     let mut approved_counts = std::collections::HashMap::new();
     for cited in evidence {
@@ -634,5 +643,65 @@ pub(crate) mod tests {
         assert_eq!(passages[1].id, "approved.hard_rule.0");
         assert_eq!(passages[1].kind, PassageKind::ApprovedQuote);
         assert_eq!(passages[1].section, PassageSection::Conditions);
+    }
+
+    /// The office, site and phone the detail page shows are answerable, and
+    /// a lone "해당없음" is no answer about documents.
+    #[test]
+    fn the_detail_page_procedure_is_what_the_assistant_reads() {
+        let p = program(json!({
+            "source_type": "gov_benefits",
+            "application_method": "방문신청",
+            "submission_documents": "해당없음",
+            "raw_payload": {
+                "전화문의": "계룡시청 가족돌봄과/042-840-3614",
+                "접수기관": "주소지 면·동 행정복지센터",
+                "신청방법": "방문신청",
+                "구비서류": "해당없음",
+                "detail": {"신청방법": "○ 방문 신청\r\n - 구비서류 지참 후 창구 접수"}
+            }
+        }));
+        let policy = crate::services::application_policy::with_resources(&p, Default::default());
+        let shown: Vec<String> = crate::services::application_procedure::derive(&p, &policy)
+            .text_lines()
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        let read: Vec<String> = build(&p, &[])
+            .into_iter()
+            .filter(|p| p.section == PassageSection::Method)
+            .map(|p| p.text)
+            .collect();
+        assert_eq!(read, shown);
+        assert!(!build(&p, &[])
+            .iter()
+            .any(|p| p.section == PassageSection::Documents));
+        let answer = |question: &str| {
+            crate::services::grounded_qa::answer(&crate::services::grounded_qa::Inputs {
+                question,
+                previous_topic: None,
+                program: &p,
+                program_university_id: None,
+                facts: Default::default(),
+                overall: crate::services::grounded_qa::verdict::Overall {
+                    status: mazimi_core::rule_engine::RuleVerdict::Unknown,
+                    summary: "",
+                    income: None,
+                    overridden: &[],
+                },
+                evidence: &[],
+            })
+        };
+        for (question, expected) in [
+            ("문의 전화번호 알려줘", "042-840-3614"),
+            ("신청 어디서 해?", "행정복지센터"),
+        ] {
+            let found = answer(question);
+            assert!(
+                found.passages.iter().any(|p| p.text.contains(expected)),
+                "{question}: {:?}",
+                found.passages.iter().map(|p| &p.text).collect::<Vec<_>>()
+            );
+        }
     }
 }
