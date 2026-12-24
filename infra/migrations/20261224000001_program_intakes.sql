@@ -1,3 +1,10 @@
+SET LOCAL lock_timeout = '5s';
+-- sqlx runs this file in one transaction (it has no `-- no-transaction`
+-- header), so the setting lasts until commit. Replacing current_programs
+-- waits for every open read of it, and new reads queue behind; the foreign
+-- key holds off writes to programs. Behind a long transaction the migration
+-- fails after 5 s, changes nothing and can be run again.
+
 -- When each programme takes applications (mazimi_core::intake): the stored
 -- form of the one intake state every list, detail, alert and recommendation
 -- reads.

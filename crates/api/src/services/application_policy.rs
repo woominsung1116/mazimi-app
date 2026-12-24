@@ -76,7 +76,11 @@ pub fn with_resources(
     let has_method = workflow.channels.iter().any(|c| c.id != "unknown");
     let origin = destination.as_ref().map(|link| link.origin.clone());
     let now = Utc::now();
-    let current = super::program_content::can_recommend(program, now);
+    let intake = program.intake_at(now);
+    // A yearly intake out of season is recommended for the next one, but
+    // there is nothing to apply to now.
+    let current = super::program_content::can_recommend_in(program, &intake, now)
+        && intake.phase != mazimi_core::intake::Phase::OffSeason;
     ApplicationPolicy {
         resources,
         notice_destination,

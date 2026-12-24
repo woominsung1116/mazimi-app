@@ -277,7 +277,7 @@ test("guests get the sign-up dialog on 찜, 알림 and 직접 추가", () => {
   const detail = read("app/programs/[id].tsx");
   // Only a guest gets the dialog; a member still restoring is never asked to log in.
   assert.match(detail, /member\.run\('save', \(\) => login\.prompt\(GUEST_SAVE_REASON\), !isSaved\)/);
-  assert.match(detail, /member\.run\('alert', \(\) => login\.prompt\(GUEST_ALERT_REASON\), !alertOn\)/);
+  assert.match(detail, /member\.run\('alert', \(\) => login\.prompt\(GUEST_ALERT_REASON\), !alertKept\)/);
   assert.match(detail, /onGuest=\{\(\) => login\.prompt\(GUEST_DOCUMENT_REASON\)\}/);
   assert.match(detail, /\{login\.dialog\}/, "the dialog is mounted");
   assert.doesNotMatch(detail, /needLogin\(/, "no bare confirm() fallbacks left on this screen");

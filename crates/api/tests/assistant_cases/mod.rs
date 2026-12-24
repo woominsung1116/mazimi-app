@@ -321,6 +321,39 @@ async fn assistant_progress_alerts_and_briefing_are_scoped_and_revision_aware() 
     );
     let theirs = guidance(&base, &other_token, id).await;
     assert_eq!(theirs["alert_enabled"], false);
+    // No date: no alert can go out, as the bell says. It is kept and can
+    // still be switched off.
+    let date: Option<chrono::DateTime<chrono::Utc>> = sqlx::query_scalar(
+        "WITH old AS (SELECT id, deadline_at FROM programs WHERE id = $1)
+         UPDATE programs p SET deadline_at = NULL FROM old
+          WHERE p.id = old.id RETURNING old.deadline_at",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let undated = guidance(&base, &token, id).await;
+    let bell: Value = client
+        .get(format!("{base}/api/v1/alerts/preferences/{id}"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    sqlx::query("UPDATE programs SET deadline_at = $2 WHERE id = $1")
+        .bind(id)
+        .bind(date)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(date.is_some());
+    assert_eq!(
+        (&undated["alert_enabled"], &undated["alert_subscribed"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(bell["enabled"], undated["alert_enabled"]);
     assert_eq!(theirs["preparation"]["completed_tasks"], json!([]));
     let briefing_url = format!("{base}/api/v1/assistant/briefing");
     let briefing: Value = client

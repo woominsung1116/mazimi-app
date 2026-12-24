@@ -422,6 +422,28 @@ mod tests {
                 && is_business_period(day(start), day(end), stated_business_period(&raw))
                 && at < held_until(day(end));
             assert_eq!((sql, core), (held, held), "{kind} {start} {end} {raw} {at}");
+            // What a restored duplicate and the duplicate targets ask.
+            let unexpired: bool = sqlx::query_scalar(&format!(
+                "SELECT {} FROM (SELECT $1 AS program_type,
+                     ($2 || ' 00:00+09')::timestamptz AS application_start_at,
+                     ($3 || ' 23:59:59+09')::timestamptz AS application_end_at,
+                     NULL::timestamptz AS deadline_at, NULL::timestamptz AS benefit_valid_until,
+                     $4::jsonb AS raw_payload) p",
+                mazimi_core::intake::unexpired_sql("p", "$5")
+            ))
+            .bind(kind)
+            .bind(start)
+            .bind(end)
+            .bind(&raw)
+            .bind(at)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                unexpired,
+                held || mazimi_core::seoul_date(at) <= day(end),
+                "{kind} {start} {end} {raw} {at}"
+            );
         }
         let ended = insert(&pool, "active", "", Some((-30, -1))).await;
         let kept = insert(&pool, "active", "", Some((-30, -1))).await;

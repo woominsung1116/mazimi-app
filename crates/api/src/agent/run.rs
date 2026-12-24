@@ -1083,9 +1083,9 @@ async fn program_state(app: &AppState, ctx: &RunContext) -> Option<compose::Prog
     };
     let read = async {
         let mut connection = app.pool.acquire().await?;
-        let (alert, saved) = sqlx::query_as::<_, (Option<bool>, bool)>(
-            "SELECT (SELECT enabled FROM alert_subscriptions WHERE user_id=$1 AND program_id=$2),
-                    EXISTS(SELECT 1 FROM user_bookmarks WHERE user_id=$1 AND program_id=$2)",
+        let alert = crate::routes::alerts::subscription(&mut connection, ctx.user, id).await?;
+        let saved = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM user_bookmarks WHERE user_id=$1 AND program_id=$2)",
         )
         .bind(ctx.user)
         .bind(id)
@@ -1120,9 +1120,7 @@ async fn program_state(app: &AppState, ctx: &RunContext) -> Option<compose::Prog
             false,
             super::calendar::kst_today(),
         );
-        facts.has_deadline = program
-            .as_ref()
-            .is_some_and(|p| mazimi_core::intake::alert_can_fire(p.effective_deadline(), now));
+        facts.has_deadline = alert.blocked.is_none();
         if let Some(p) = program.as_ref().filter(|_| open) {
             let resources =
                 crate::services::application_resources::load(&mut connection, p).await?;
@@ -1135,7 +1133,7 @@ async fn program_state(app: &AppState, ctx: &RunContext) -> Option<compose::Prog
         }
         Ok::<_, sqlx::Error>(compose::ProgramState {
             id,
-            alert: Some(alert.unwrap_or(false)),
+            alert: Some(alert.subscribed),
             saved: Some(saved),
             facts,
         })

@@ -351,6 +351,7 @@ pub async fn check_eligibility(
             "missing_fields": guidance.eligibility.missing_fields,
             "deadline_at": guidance.deadline_at,
             "alert_enabled": guidance.alert_enabled,
+            "alert_subscribed": guidance.alert_subscribed,
             "official_url": guidance.source.official_url,
         }),
         evidence,

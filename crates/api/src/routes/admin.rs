@@ -343,7 +343,9 @@ pub async fn list_admin_programs(
                      WHEN p.retirement_reason='duplicate' THEN 'merged'
                      WHEN p.program_status='closed'
                        OR p.retirement_reason IN ('expired','source_removed','provider_withdrawn')
-                       OR least(p.benefit_valid_until,p.deadline_at,p.application_end_at)<=now() THEN 'archived'
+                       OR (least(p.benefit_valid_until,p.deadline_at,p.application_end_at)<=now()
+                           -- a business year is shown after its last day
+                           AND p.id NOT IN (SELECT id FROM catalogue_programs)) THEN 'archived'
                      WHEN p.retirement_reason IS NULL AND p.id IN (
                        SELECT h.program_id FROM program_source_holds h
                        JOIN program_source_monitors m USING (program_id,candidate_id)

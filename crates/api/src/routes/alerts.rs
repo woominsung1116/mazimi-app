@@ -114,6 +114,43 @@ pub(crate) fn no_alert_reason(
         .then_some("마감 전에 알림을 보낼 날이 남지 않았어요.")
 }
 
+/// A user's deadline alert on one programme. The bell, the assistant and its
+/// buttons all read this one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Subscription {
+    /// Stored as on. Kept while no alert can go out: it alerts again once the
+    /// source gives a date, and can be switched off at any time.
+    pub subscribed: bool,
+    /// Why no alert can go out ([`no_alert_reason`]).
+    pub blocked: Option<&'static str>,
+}
+
+impl Subscription {
+    /// Shown as on: subscribed, and an alert can go out.
+    pub fn on(&self) -> bool {
+        self.subscribed && self.blocked.is_none()
+    }
+}
+
+pub(crate) async fn subscription(
+    connection: &mut sqlx::PgConnection,
+    user: Uuid,
+    program: Uuid,
+) -> Result<Subscription, sqlx::Error> {
+    let subscribed = sqlx::query_scalar(
+        "SELECT enabled FROM alert_subscriptions WHERE user_id = $1 AND program_id = $2",
+    )
+    .bind(user)
+    .bind(program)
+    .fetch_optional(&mut *connection)
+    .await?
+    .unwrap_or(false);
+    Ok(Subscription {
+        subscribed,
+        blocked: no_alert_reason(deadline(connection, program).await?),
+    })
+}
+
 // ── Handlers ────────────────────────────────────────────────────────────────
 
 /// GET /api/v1/alerts?limit=20&offset=0
@@ -244,28 +281,20 @@ pub async fn get_preference(
     }
 
     // 구독 행이 없으면 알림을 받은 적이 없는 것이므로 enabled=false가 맞다.
-    // A subscription whose programme has no alert day ahead is kept and
-    // answered as off: it alerts again once the source gives a date.
-    let enabled: bool = sqlx::query_scalar(
-        "SELECT enabled FROM alert_subscriptions WHERE user_id = $1 AND program_id = $2",
-    )
-    .bind(user_id)
-    .bind(program_id)
-    .fetch_optional(&pool)
-    .await
-    .map_err(crate::errors::internal_error)?
-    .unwrap_or(false);
-    let enabled = enabled
-        && no_alert_reason(
-            deadline(&pool, program_id)
-                .await
-                .map_err(crate::errors::internal_error)?,
-        )
-        .is_none();
+    // A subscription whose programme has no alert day ahead answers
+    // enabled=false, subscribed=true.
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(crate::errors::internal_error)?;
+    let alert = subscription(&mut connection, user_id, program_id)
+        .await
+        .map_err(crate::errors::internal_error)?;
 
     Ok(Json(json!({
         "program_id": program_id,
-        "enabled": enabled
+        "enabled": alert.on(),
+        "subscribed": alert.subscribed
     })))
 }
 

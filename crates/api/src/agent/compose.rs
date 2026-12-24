@@ -47,6 +47,8 @@ pub const CALENDAR_GOAL: &str = "이 혜택 마감일 캘린더에 넣어줘";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramState {
     pub id: Uuid,
+    /// Subscribed, also while no alert can go out: a kept subscription gets
+    /// the button that turns it off.
     pub alert: Option<bool>,
     pub saved: Option<bool>,
     /// What can run on it now ([`ProgramFacts::can`]).
@@ -894,7 +896,7 @@ pub fn compose_for(
         if let Some(on) = results
             .iter()
             .filter(|r| r.ok && r.program_id == Some(st.id))
-            .find_map(|r| r.data["alert_enabled"].as_bool())
+            .find_map(|r| r.data["alert_subscribed"].as_bool())
         {
             st.alert = Some(on);
         }
@@ -1769,7 +1771,7 @@ mod tests {
         let program = Uuid::new_v4();
         let check = result(
             ToolName::CheckEligibility,
-            json!({"program_id": program, "title":"t","status":"unknown","summary":"아직 확인할 조건이 있어요.","alert_enabled": true}),
+            json!({"program_id": program, "title":"t","status":"unknown","summary":"아직 확인할 조건이 있어요.","alert_subscribed": true}),
             vec![],
         );
         let state = ProgramState {

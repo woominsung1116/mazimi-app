@@ -1541,7 +1541,7 @@ async fn reconcile_source_lifecycle_tx(
     // own dates say it has ended, or the source itself declares the intake
     // closed (온통청년 마감 carries no dates). A source-declared status is
     // kept rather than replaced by the date-derived one. Audit each reopening.
-    let restored = sqlx::query_scalar::<_, i64>(
+    let restored = sqlx::query_scalar::<_, i64>(&format!(
         "WITH restored AS ( \
              UPDATE programs SET is_active = true, retired_at = NULL, retirement_reason = NULL, \
                  program_status = COALESCE(normalized_payload->>'source_status', \
@@ -1550,10 +1550,7 @@ async fn reconcile_source_lifecycle_tx(
              WHERE source_type = $1 AND NOT is_active AND retirement_reason = 'source_removed' \
                AND source_id IN (SELECT unnest($2::text[])) \
                AND normalized_payload->>'source_status' IS DISTINCT FROM 'closed' \
-               AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL \
-                    OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now() \
-                    OR intake_is_held(program_type, application_start_at, \
-                        LEAST(benefit_valid_until, deadline_at, application_end_at), raw_payload, now())) \
+               AND {unexpired} \
              RETURNING id, source_id \
          ), audit AS ( \
              INSERT INTO ingestion_items (id, run_id, source_id, program_id, status, created_at) \
@@ -1562,7 +1559,8 @@ async fn reconcile_source_lifecycle_tx(
                  SET status = 'restored', program_id = EXCLUDED.program_id \
              RETURNING 1 \
          ) SELECT count(*) FROM audit",
-    )
+        unexpired = mazimi_core::intake::unexpired_sql("programs", "now()")
+    ))
     .bind(source_name)
     .bind(seen_source_ids)
     .bind(run_id)
@@ -6315,12 +6313,10 @@ async fn restore_from_duplicate<'e, E: sqlx::PgExecutor<'e>>(
     source_name: &str,
     source_id: &str,
 ) -> Result<bool> {
-    let restored: Option<bool> = sqlx::query_scalar(
+    let restored: Option<bool> = sqlx::query_scalar(&format!(
         "WITH r AS ( \
-             SELECT id, program_status <> 'closed' \
-                 AND (LEAST(benefit_valid_until, deadline_at, application_end_at) IS NULL \
-                      OR LEAST(benefit_valid_until, deadline_at, application_end_at) > now()) AS open \
-             FROM programs \
+             SELECT p.id, p.program_status <> 'closed' AND {unexpired} AS open \
+             FROM programs p \
              WHERE source_type = $1 AND source_id = $2 AND NOT is_active \
                AND retirement_reason = 'duplicate' AND normalized_payload ? 'duplicate_of' \
          ) \
@@ -6332,7 +6328,8 @@ async fn restore_from_duplicate<'e, E: sqlx::PgExecutor<'e>>(
              updated_at = now() \
          FROM r WHERE p.id = r.id \
          RETURNING p.is_active",
-    )
+        unexpired = mazimi_core::intake::unexpired_sql("p", "now()")
+    ))
     .bind(source_name)
     .bind(source_id)
     .fetch_optional(executor)
@@ -10129,8 +10126,8 @@ fn service_entry(row: ServiceRow, bundled: &HashSet<String>) -> Option<ServiceEn
 /// The 온통청년 and 보조금24 rows a welfare record may be retired behind
 /// (alias `p`): visible ones, and retired duplicates whose chain ends at a
 /// visible row (`catalogue_programs`: a copy behind a row its text closed
-/// must not come back as open; a 복지로 copy of an 온통청년 row that is itself a copy of a
-/// 보조금24 row goes behind the 보조금24 row; see `DedupCaches::root`).
+/// must not come back as open; a 복지로 copy of an 온통청년 row that is itself
+/// a copy of a 보조금24 row goes behind the 보조금24 row; see `DedupCaches::root`).
 const WELFARE_TARGET_SQL: &str = "(p.id IN (SELECT id FROM catalogue_programs) \
      OR (NOT p.is_active AND p.retirement_reason = 'duplicate' \
          AND program_duplicate_root(p.id) IN (SELECT id FROM catalogue_programs)))";
@@ -10143,9 +10140,9 @@ fn peer_sql(alias: &str) -> String {
     format!(
         "(({a}.is_active OR {a}.retirement_reason = 'duplicate') \
           AND {a}.program_status NOT IN ('closed', 'review_required') \
-          AND (LEAST({a}.benefit_valid_until, {a}.deadline_at, {a}.application_end_at) IS NULL \
-               OR LEAST({a}.benefit_valid_until, {a}.deadline_at, {a}.application_end_at) > now()))",
-        a = alias
+          AND {unexpired})",
+        a = alias,
+        unexpired = mazimi_core::intake::unexpired_sql(alias, "now()")
     )
 }
 
@@ -10159,9 +10156,9 @@ fn duplicate_candidate_sql(alias: &str) -> String {
           OR ({a}.retirement_reason = 'duplicate' \
               AND {a}.normalized_payload->>'duplicate_by' = $2 \
               AND {a}.program_status NOT IN ('closed', 'review_required') \
-              AND (LEAST({a}.benefit_valid_until, {a}.deadline_at, {a}.application_end_at) IS NULL \
-                   OR LEAST({a}.benefit_valid_until, {a}.deadline_at, {a}.application_end_at) > now())))",
-        a = alias
+              AND {unexpired}))",
+        a = alias,
+        unexpired = mazimi_core::intake::unexpired_sql(alias, "now()")
     )
 }
 

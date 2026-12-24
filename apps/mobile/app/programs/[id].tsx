@@ -94,6 +94,8 @@ export default function ProgramDetail() {
   const alertKey = ['alert-preference', user?.id, id];
   const alertPreference = useQuery({ queryKey: alertKey, queryFn: () => api.getAlertPreference(id), enabled: !!user && !!id });
   const alertOn = alertPreference.data?.enabled ?? false;
+  // Kept while no alert can go out (shown as off): a tap switches it off.
+  const alertKept = alertPreference.data?.subscribed ?? alertOn;
   // F6.4: a toast says what changed and offers 실행 취소 (the undo is the opposite toggle).
   const alerts = useMutation({ mutationFn: (enabled: boolean) => api.upsertAlertPreference(id, enabled), onSuccess: (_, enabled) => {
     client.setQueryData(alertKey, { program_id: id, enabled });
@@ -276,7 +278,7 @@ export default function ProgramDetail() {
       <Tappable accessibilityRole="button" onPress={() => setSummaryOpen(true)} style={[ui.primaryButton, styles.cta]}>
         <Text style={ui.primaryButtonText}>혜택 요약 보기</Text>
       </Tappable>
-    </View> : <View style={[styles.bottom, { paddingBottom: barBottom }]}><Tappable accessibilityRole="switch" accessibilityLabel="마감 알림" accessibilityState={{ checked: alertOn }} disabled={!!user && alertPreference.isLoading} loading={alerts.isPending || member.waiting === 'alert'} onPress={() => member.run('alert', () => login.prompt(GUEST_ALERT_REASON), !alertOn)} style={styles.bell}><FigmaIcon name="bell" size={20} color={alertOn ? C.primary : C.deepGray} /><Text numberOfLines={1} style={[styles.bellText, alertOn && { color: C.primary }]}>{alertOn ? '알림 켜짐' : '마감 알림'}</Text></Tappable><Tappable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${id}`)} style={[ui.primaryButton, styles.cta]} feedback="opacity"><Text style={ui.primaryButtonText}>{p.application_policy?.workflow.no_application_required ? "혜택 이용 조건 확인" : "신청 준비하기"}</Text></Tappable></View>}
+    </View> : <View style={[styles.bottom, { paddingBottom: barBottom }]}><Tappable accessibilityRole="switch" accessibilityLabel="마감 알림" accessibilityState={{ checked: alertOn }} disabled={!!user && alertPreference.isLoading} loading={alerts.isPending || member.waiting === 'alert'} onPress={() => member.run('alert', () => login.prompt(GUEST_ALERT_REASON), !alertKept)} style={styles.bell}><FigmaIcon name="bell" size={20} color={alertOn ? C.primary : C.deepGray} /><Text numberOfLines={1} style={[styles.bellText, alertOn && { color: C.primary }]}>{alertOn ? '알림 켜짐' : '마감 알림'}</Text></Tappable><Tappable accessibilityRole="button" onPress={() => router.push(`/apply-assistant?programId=${id}`)} style={[ui.primaryButton, styles.cta]} feedback="opacity"><Text style={ui.primaryButtonText}>{p.application_policy?.workflow.no_application_required ? "혜택 이용 조건 확인" : "신청 준비하기"}</Text></Tappable></View>}
     <BenefitSummarySheet program={p} visible={summaryOpen} onClose={() => setSummaryOpen(false)} conditions={conditions} applicationText={applicationText} links={links} onOfficial={url => { setSummaryOpen(false); return official(url); }} />
     {login.dialog}
     {confirm.dialog}
