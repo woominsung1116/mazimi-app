@@ -286,11 +286,11 @@ test("the nickname step blocks 다음 while empty and explains why", () => {
 test("OnboardingFrame: a disabled 다음 calls onBlocked, never next", () => {
   const element = (type, props) => ({ type, props });
   const load = loader({
-    react: { default: {}, __esModule: true, useEffect() {}, useState: init => [init(), () => {}] },
-    "@/lib/stepLock": { createStepLock: () => () => true },
+    react: { default: {}, __esModule: true, useEffect() {}, useCallback: f => f, useState: init => [init(), () => {}] },
+    "@/lib/stepLock": { createStepLock: () => ({ arrive() {}, tap: () => true }) },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "Fragment" },
     "react-native": { ActivityIndicator: "ActivityIndicator", KeyboardAvoidingView: "KAV", Platform: { OS: "ios" }, Pressable: "Pressable", ScrollView: "ScrollView", StyleSheet: { create: x => x }, View: "View" },
-    "expo-router": { useRouter: () => ({ replace() {}, canGoBack: () => true, back() {} }) },
+    "expo-router": { useFocusEffect() {}, useRouter: () => ({ replace() {}, canGoBack: () => true, back() {} }) },
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
     "./Text": { default: "Text", __esModule: true },
     "./FigmaUI": { FigmaIcon: "FigmaIcon", ui: {} },

@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, View } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "./Text";
 import { FigmaIcon, ui } from "./FigmaUI";
@@ -20,8 +20,9 @@ export default function OnboardingFrame({ title, description, children, next, di
   // 저장된 로그인이 있는데 서버에 닿지 못했으면 로그인 화면이 아니라 다시 시도를 보여 준다
   const { isGuest } = useGuest();
   const sessionProblem = useSessionProblem();
-  const [mayStep] = useState(() => createStepLock(Date.now()));
-  const step = (go: () => void) => { if (mayStep(Date.now())) go(); };
+  const [lock] = useState(createStepLock);
+  useFocusEffect(useCallback(() => lock.arrive(Date.now()), [lock]));
+  const step = (go: () => void) => { if (lock.tap(Date.now())) go(); };
   useEffect(() => { if (isGuest) router.replace("/login"); }, [isGuest, router]);
   if (isGuest) return <View style={styles.root} />;
   if (sessionProblem) return <View style={[styles.root, { paddingTop: insets.top }]}><SessionErrorState /></View>;

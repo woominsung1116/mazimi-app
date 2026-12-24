@@ -17,16 +17,23 @@ function load(file, mocks = {}) {
 test("a double tap on 다음 moves one step (M4)", () => {
   const { createStepLock } = load("lib/stepLock.ts");
   // The first screen: the second tap still lands on it, before the next one is mounted.
-  const first = createStepLock(0);
-  assert.equal(first(5000), true);
-  assert.equal(first(5150), false, "the same screen does not push twice");
-  // The next screen, mounted by the first tap: its button is under the finger.
-  const second = createStepLock(5100);
-  assert.equal(second(5250), false, "a tap meant for the screen before");
-  assert.equal(second(5700), true, "a tap once the screen has come in");
+  const first = createStepLock();
+  first.arrive(0);
+  assert.equal(first.tap(5000), true);
+  assert.equal(first.tap(5150), false, "the same screen does not push twice");
+  // The next screen, shown by the first tap: its button is under the finger.
+  const second = createStepLock();
+  second.arrive(5100);
+  assert.equal(second.tap(5250), false, "a tap meant for the screen before");
+  assert.equal(second.tap(5700), true, "a tap once the screen has come in");
+  // The same screen shown again: the stack kept it, so it was mounted long ago.
+  second.arrive(65000);
+  assert.equal(second.tap(65350), false, "a kept screen has just come in too");
+  assert.equal(second.tap(65600), true);
   // Coming back, or a save that failed: the button works again.
-  assert.equal(first(8000), true);
+  assert.equal(first.tap(8000), true);
   const frame = read("components/OnboardingFrame.tsx");
+  assert.match(frame, /useFocusEffect\(useCallback\(\(\) => lock\.arrive\(Date\.now\(\)\), \[lock\]\)\)/);
   assert.match(frame, /onPress=\{disabled \? onBlocked : \(\) => step\(next\)\}/);
   assert.match(frame, /onPress=\{\(\) => step\(onSkip\)\}/);
 });
