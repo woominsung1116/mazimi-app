@@ -16,6 +16,10 @@
 //! - local/national_welfare (복지로): `trgterIndvdl(Nm)Array` as target tags,
 //!   `life(Nm)Array` as life stages.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 use crate::rule_engine::RuleVerdict;
 use crate::structural::{CheckKind, StructuralCheck};
 
@@ -100,6 +104,10 @@ pub struct Audience {
     /// ([`crate::holder::Holder::unreadable`]): an Unknown check that no
     /// answer resolves.
     pub holder_unreadable: bool,
+    /// The stages of military service whose people the row is reserved for
+    /// ([`service_stages`]); empty = not reserved by service. It decides
+    /// only an answered `military_status`, so nothing stored reads it.
+    pub service: Vec<ServiceStage>,
     /// The one age band the summary's first sentence names, for a row no
     /// source gives an age for. Read from prose, so it only ranks.
     pub stated_ages: Option<(i32, i32)>,
@@ -148,6 +156,8 @@ pub struct AudienceProfile {
     pub veteran_family: Option<bool>,
     pub multicultural_family: Option<bool>,
     pub self_employed: bool,
+    /// One of [`crate::models::MILITARY_STATUSES`].
+    pub military_status: Option<&'static str>,
     /// Carrier, cards and pay apps (`None` inside = not answered).
     pub holdings: crate::holder::Holdings,
 }
@@ -652,7 +662,118 @@ fn central_applicants(target: &str) -> String {
         .join("\n")
 }
 
+/// A stage of military service a programme is reserved for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceStage {
+    /// Called up or enlisting ("입영지원금").
+    Joining,
+    /// In service, 사회복무요원 included ("군복무 청년 상해보험").
+    Serving,
+    /// About to be discharged ("전역예정장병").
+    Leaving,
+    /// 제대군인.
+    Discharged,
+}
+
+impl ServiceStage {
+    /// Whether a user with this `military_status` answer may be in the
+    /// stage, now or as the next step of their service.
+    fn admits(self, status: &str) -> bool {
+        match status {
+            "none" => false,
+            "planned" => matches!(self, Self::Joining | Self::Serving),
+            "discharged" => self == Self::Discharged,
+            _ => true,
+        }
+    }
+}
+
+/// The words that name each stage in a title. Each stands on its own or in
+/// a known compound: not 옹진군 인재, 심장병, 몰입영어 or 병역명문가 (an honour
+/// for a family).
+static SERVICE_TITLES: LazyLock<[(ServiceStage, Regex); 4]> = LazyLock::new(|| {
+    [
+        (
+            ServiceStage::Joining,
+            r"(?:^|[^가-힣]|병역|현역)입영|병역\s?(?:감면|이행)",
+        ),
+        (
+            ServiceStage::Serving,
+            r"(?:^|[^가-힣])군\s?복무|현역(?:병|\s?군인)|사회복무요원|상근예비역|(?:^|[^가-힣]|거주|직업|전입)군인(?:$|[^재])|(?:^|[^가-힣]|군|청년)장병|장기간부(?:$|[^가-힣])",
+        ),
+        (ServiceStage::Leaving, r"전역\s?예정"),
+        (ServiceStage::Discharged, r"제대\s?군인"),
+    ]
+    .map(|(stage, pattern)| (stage, Regex::new(pattern).expect("static pattern compiles")))
+});
+
+/// People a title or lead line lists beside soldiers: one way in of several.
+static NOT_SOLDIERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"학생|주민|시민|국민|일반인|청년|구직자|유공자|보훈|장애인|경찰|소방|공무원|근로자|어르신|노인|수급자",
+    )
+    .expect("static pattern compiles")
+});
+
+/// The stages of service a programme is reserved for, read from its title:
+/// target lines name soldiers only among others, in age extensions, bonuses
+/// and exclusions. Empty when the title or the first target line lists other
+/// people too, or the benefit is a family's (유족, 자녀), an employer's or a
+/// pension's: the applicant's own service does not decide those.
+fn service_stages(title: &str, target: &str) -> Vec<ServiceStage> {
+    // The word soldiers only qualify: "제대군인 채용기업", "군인연금".
+    static HELD_BY_OTHERS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:군인|장병|현역병|요원)\s?(?:연금|[가-힣]*(?:기업|기관))")
+            .expect("static pattern compiles")
+    });
+    let named = |text: &str| SERVICE_TITLES.iter().any(|(_, words)| words.is_match(text));
+    let others = |text: &str| {
+        let mut text = text.to_owned();
+        for word in LIST_CONJUNCTIONS {
+            text = text.replace(word, ",");
+        }
+        text.split(LIST_SEPARATORS)
+            .any(|item| NOT_SOLDIERS.is_match(item) && !named(item))
+    };
+    let mut stages: Vec<ServiceStage> = SERVICE_TITLES
+        .iter()
+        .filter(|(_, words)| words.is_match(title))
+        .map(|(stage, _)| *stage)
+        .collect();
+    if stages.is_empty()
+        || contains_any(
+            title,
+            &[
+                "유족",
+                "자녀",
+                "가족",
+                "배우자",
+                "부모",
+                "제외",
+                "우대",
+                "가점",
+            ],
+        )
+        || HELD_BY_OTHERS.is_match(title)
+        || contains_any(&squash(target), &["유족", "자녀교육"])
+        || others(title)
+        || contains_any(&squash(first_line(target)), &["일반국민", "일반인"])
+    {
+        return Vec::new();
+    }
+    // Still open after discharge: a claim on insurance that covered the
+    // service, or a payment for an enlistment since a past date.
+    static SINCE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"소급|\d\s?\.?\s?부터\s?입영").expect("static pattern compiles")
+    });
+    if title.contains("보험") || SINCE.is_match(target) {
+        stages.push(ServiceStage::Discharged);
+    }
+    stages
+}
+
 pub fn classify(t: &AudienceText) -> Audience {
+    let service = service_stages(t.title, t.target.unwrap_or(""));
     // A 복지로 central target names every route of a scheme and the laws
     // behind it. It is read for a youth signal below and reserves nothing:
     // its lead line is no list of who alone may apply.
@@ -761,6 +882,7 @@ pub fn classify(t: &AudienceText) -> Audience {
         open_groups,
         holder: None,
         holder_unreadable: false,
+        service,
         stated_ages: t
             .summary
             .filter(|_| t.min_age.is_none() && t.max_age.is_none())
@@ -956,6 +1078,23 @@ pub fn membership(
     tier: Option<crate::youth_fit::Tier>,
     profile: &AudienceProfile,
 ) -> Membership {
+    // Known outside by the service answer: that settles the row. A service
+    // answer that fits adds nothing, for length of service or rank is asked
+    // too.
+    if let Some(status) = profile.military_status {
+        if !audience.service.is_empty() && !audience.service.iter().any(|s| s.admits(status)) {
+            return Membership {
+                checks: vec![StructuralCheck {
+                    kind: CheckKind::Audience,
+                    status: RuleVerdict::Fail,
+                    missing_field: None,
+                    unresolved_scope: false,
+                    exposure_only: false,
+                    exception: false,
+                }],
+            };
+        }
+    }
     // (group, closed): text groups close with the list. A tier is the
     // classifier's hedged reading ("…일 수 있음"), so it closes only on a
     // flag the user answered against it; on age or anything else it admits
@@ -1281,6 +1420,7 @@ mod tests {
             ..NOBODY
         };
         let unanswered = AudienceProfile {
+            military_status: None,
             age: Some(26),
             youngest_age: None,
             has_disability: None,
@@ -1590,6 +1730,7 @@ mod tests {
     }
 
     const NOBODY: AudienceProfile = AudienceProfile {
+        military_status: None,
         youngest_age: None,
         age: Some(24),
         has_disability: Some(false),
@@ -2299,5 +2440,172 @@ mod tests {
         };
         assert!(persona_match(&renter, "benefit", "청년월세 지원"));
         assert!(!persona_match(&Persona::default(), "scholarship", "장학금"));
+    }
+
+    /// Titles and target texts of production rows.
+    #[test]
+    fn service_programmes_are_decided_by_the_service_answer() {
+        // (title, target, who keeps it of planned, serving, discharged)
+        for (title, target, keeps) in [
+            // 4733a61c
+            (
+                "군 복무기간 이자면제 지원",
+                "ㅇ 학자금대출을 받은 군 복무자",
+                [true, true, false],
+            ),
+            // 9080f97f
+            ("군인 금연 지원", "○ 군인", [true, true, false]),
+            // 95179454, 11cfd872
+            ("현역병 문화체육활동지원", "", [true, true, false]),
+            (
+                "철원군 거주군인 체육시설 이용 지원사업",
+                "",
+                [true, true, false],
+            ),
+            // 334c0f32, 8cc58d1a
+            ("장병내일준비적금 지원", "", [true, true, false]),
+            ("장기간부 도약적금", "", [true, true, false]),
+            // 6ea11328: officers left out, still for soldiers alone
+            (
+                "전입현역병 휴가비",
+                "※ 간부 군인, 전입정착금 지원대상자는 제외",
+                [true, true, false],
+            ),
+            // e0afabac
+            (
+                "생계유지곤란자 병역감면",
+                "현역병 입영통지된 사람",
+                [true, true, false],
+            ),
+            // 9f2089fc
+            (
+                "광명시 입영지원금 지급",
+                "입영(소집)하는 광명시민",
+                [true, true, false],
+            ),
+            // 2059dfba, 5ac348e5: enlisted since a past date
+            (
+                "남양주시 입영지원금 지급",
+                "입영 전 신청하지 못한 입영자(소급적용)",
+                [true, true, true],
+            ),
+            (
+                "과천시 입영지원금 지급",
+                "2025.1.1. 부터 입영(소집)하는 현역병",
+                [true, true, true],
+            ),
+            // 680152bd, 24959328: a claim outlives the service
+            ("군복무 인천청년 상해보험 지원", "", [true, true, true]),
+            (
+                "태안 사회복무요원 보상 및 배상책임 보험",
+                "",
+                [true, true, true],
+            ),
+            // fa43f707, a01a72e2
+            (
+                "전역예정장병 취업활동지원",
+                "전역예정장병",
+                [false, true, false],
+            ),
+            (
+                "전역예정군인 재취업 지원",
+                "○ 전역예정장병 누구나 지원 가능",
+                [false, true, false],
+            ),
+            // 0784e8ba, 2d9213dc, 1e1e9e69: a soldier now is a 제대군인 next
+            ("제대군인대부지원(나라사랑대출)", "", [false, true, true]),
+            ("제대군인 주택우선공급", "", [false, true, true]),
+            (
+                "제대군인 대부지원",
+                "학자금 대부(본인 또는 자녀가 국내의 전문대학 이상에 입학)",
+                [false, true, true],
+            ),
+        ] {
+            let audience = classify(&AudienceText {
+                title,
+                target: Some(target),
+                ..Default::default()
+            });
+            let hidden = |military_status| {
+                membership(
+                    &audience,
+                    None,
+                    &AudienceProfile {
+                        military_status,
+                        ..Default::default()
+                    },
+                )
+                .hides()
+            };
+            assert!(!hidden(None), "{title}");
+            assert!(hidden(Some("none")), "{title}");
+            for (status, keep) in ["planned", "serving", "discharged"].into_iter().zip(keeps) {
+                assert_eq!(!hidden(Some(status)), keep, "{title} {status}");
+            }
+        }
+    }
+
+    #[test]
+    fn service_as_one_way_in_or_a_look_alike_reserves_nothing() {
+        for (title, target) in [
+            // 7e70413d, e7b0191c, 08e43bac
+            ("포천시 전입대학생 및 제대군인 지원금", ""),
+            ("포천시 전입 대학생 및 정착 제대군인 지원 사업", ""),
+            ("장병 인권상담 지원", "○ 장병, 군무원, 일반 국민"),
+            // 6cdb59d9, 58d3beab, 02d20722: a family's benefit
+            ("군인 재해보상 유족급여 지급", ""),
+            (
+                "제대군인 교육지원",
+                "○ 자녀교육지원: 제대군인의 고등학교 재학 자녀",
+            ),
+            (
+                "장기복무제대군인수업료지원",
+                "(자녀교육지원) 고등학교에 재학하는 자녀",
+            ),
+            // c7a8c8f7
+            ("군인및군인자녀대학학자금대부", ""),
+            ("군인 자녀 장학금", ""),
+            ("현역병 부모 심리상담", ""),
+            // An employer, an institution, a pension's holders
+            ("제대군인 채용기업 지원", ""),
+            ("사회복무요원 배치기관 지원", ""),
+            ("군인연금 수급자 대부", ""),
+            // 5a2b921f, b64ee130, 9de8f683
+            ("성북구 평생학습센터 수강료 감면(병역명문가)", ""),
+            (
+                "경기도 병역명문가 의료비 감면",
+                "○ 병역명문가 본인 및 직계존비속",
+            ),
+            ("병역명문가 선양사업", "모두 현역복무 등을 성실히 마친 가문"),
+            // Not soldiers
+            ("옹진군인재육성재단 인재장학금 지급", ""),
+            ("청도군인재육성 장학금 지급(기타)", ""),
+            ("완주군인재육성재단 애향장학금", ""),
+            ("포천시 전입대학생 지원", ""),
+            ("심장병 환자 의료비 지원", ""),
+            ("몰입영어 캠프", ""),
+            // 2e918b39, 69652bed, 0ef532a6, 07834869: age, condition,
+            // exclusion, one of a list
+            (
+                "청년정책조정위원회 전문위원회 설치",
+                "병역 이행자에 대해 군 복무 기간별로 연령 상한을 연장",
+            ),
+            ("부산 청년농업인 영농정착 지원", "병역필 또는 면제자"),
+            ("보훈명예수당", "국가유공자(장기복무제대군인 제외)"),
+            (
+                "남구국민체육센터 강습 할인",
+                "국민기초생활수급자, 장기복무 제대군인, 가임여성",
+            ),
+        ] {
+            for source_type in ["gov_benefits", "national_welfare"] {
+                let audience = classify(&AudienceText {
+                    source_type,
+                    title,
+                    target: Some(target),
+                    ..Default::default()
+                });
+                assert_eq!(audience.service, [], "{title} {source_type}");
+            }
+        }
     }
 }
