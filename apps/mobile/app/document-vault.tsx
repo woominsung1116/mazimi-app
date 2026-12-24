@@ -1123,7 +1123,9 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
         animationType="fade"
         onRequestClose={handleClose}
       >
-      <Pressable style={modalStyles.overlay} onPress={handleClose}>
+      <View style={modalStyles.overlay}>
+        {/* Beside the sheet, not around it: a pressable parent makes the whole sheet one VoiceOver element. */}
+        <Pressable style={StyleSheet.absoluteFill} onPress={handleClose} accessibilityRole="button" accessibilityLabel="닫기" />
         {/* Lifts the sheet above the keyboard while the name is typed (iOS; Android resizes the window). */}
         <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <Animated.View
@@ -1134,10 +1136,7 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
           ]}
         >
           {/* Drag handle */}
-          <Pressable
-            onPress={(e) => e.stopPropagation()}
-            style={modalStyles.sheetInner}
-          >
+          <View style={modalStyles.sheetInner}>
             <View style={modalStyles.handle} />
 
             <Text style={modalStyles.sheetTitle}>{editing ? "서류 정보 수정" : "서류 추가"}</Text>
@@ -1307,13 +1306,13 @@ function AddDocModal({ visible, editing, onClose, onAdd, onEdit, preset = null, 
                 )}
               </Tappable>
             </View>
-          </Pressable>
+          </View>
         </Animated.View>
         </KeyboardAvoidingView>
-      </Pressable>
+      </View>
       {/* iOS presents a modal from its parent's view controller, and the root one
           is already showing this sheet, so these must live inside this <Modal>.
-          They sit outside the overlay Pressable so their taps never close the sheet. */}
+          They sit outside the overlay, so their taps never close the sheet. */}
       <ScanPreviewModal
         rawUri={scanRawUri}
         onRetake={handleScanRetake}

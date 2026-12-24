@@ -30,3 +30,18 @@ test("a double tap on 다음 moves one step (M4)", () => {
   assert.match(frame, /onPress=\{disabled \? onBlocked : \(\) => step\(next\)\}/);
   assert.match(frame, /onPress=\{\(\) => step\(onSkip\)\}/);
 });
+
+test("no sheet is wrapped in its own pressable backdrop (M5)", () => {
+  // A Pressable is one accessibility element: what it wraps cannot be reached with VoiceOver.
+  const files = ["app", "components"].flatMap(dir => fs.readdirSync(path.resolve(__dirname, "..", dir), { recursive: true }).filter(f => f.endsWith(".tsx")).map(f => `${dir}/${f}`));
+  assert.ok(files.length > 60);
+  for (const file of files) {
+    const source = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const visit = node => {
+      if (ts.isJsxElement(node) && /^(Pressable|Tappable|TouchableOpacity)$/.test(node.openingElement.tagName.getText()) && !/accessible=\{false\}/.test(node.openingElement.getText()))
+        assert.doesNotMatch(node.getText(), /<(TextInput|DateSelect|ScrollView)\b/, `${file}: ${node.openingElement.getText().slice(0, 80)}`);
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+  }
+});
