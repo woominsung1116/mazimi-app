@@ -279,6 +279,28 @@ fn targets_read_the_current_columns_and_compiled_rule() {
     assert_eq!(strip_targets(Some(&only), &[&job]), None);
 }
 
+/// 청년일자리도약장려금 (49445500): the job code became a label because the
+/// text does not repeat it; the reviewed wider rule and its check stay.
+#[test]
+fn an_override_applies_to_a_code_compiled_as_a_label() {
+    let job = CodeOverride {
+        target: "C-job".into(),
+        action: overrides::Action::Widen,
+        replacement: Some(json!({"field": "employment_status", "op": "in",
+                                 "value": ["unemployed", "employed"]})),
+        check_kind: "employer_or_job_detail".into(),
+        seg_id: None,
+        evidence: "x".into(),
+    };
+    let overrides = [job];
+    let columns = CodeColumns {
+        hard_filter: Some(json!({"all": [{"field": "employment_status", "op": "in",
+            "value": ["unemployed"], "origin": "source_codes", "severity": "label"}]})),
+        ..Default::default()
+    };
+    assert_eq!(applicable(&overrides, &columns).len(), 1);
+}
+
 // ── Validation ─────────────────────────────────────────────────────────────
 
 fn veteran_payload() -> Value {
@@ -511,6 +533,7 @@ fn structural(p: &ProfileInput) -> StructuralProfile<'_> {
         enrollment_status: p.enrollment_status.as_deref(),
         university_id: None,
         city_code: p.city_code.as_deref(),
+        ..Default::default()
     }
 }
 

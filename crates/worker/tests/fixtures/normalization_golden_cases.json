@@ -574,35 +574,40 @@
       "earnMaxAmt": "5000"
     },
     "expected": {
-      "program_type": "employment",
-      "title": "금정구 청년 일자리 도약",
-      "summary": "미취업 장애 청년의 취업 교육과 수당을 지원합니다.",
-      "provider_name": "부산광역시 금정구",
-      "company_name": null,
-      "benefit_category": "employment",
-      "provider_kind": null,
-      "official_url": "https://young.busan.go.kr/program/apply?id=2",
-      "application_start_at": "2025-12-31T15:00:00Z",
       "application_end_at": "2026-12-31T14:59:59Z",
-      "min_age": 19,
-      "max_age": 34,
-      "regions": [
-        "busan"
-      ],
       "application_method": "온라인 신청",
-      "submission_documents": "신분증",
-      "screening_method": "서류 심사",
+      "application_start_at": "2025-12-31T15:00:00Z",
+      "benefit_category": "employment",
+      "company_name": null,
+      "max_age": 34,
+      "min_age": 19,
+      "official_url": "https://young.busan.go.kr/program/apply?id=2",
+      "program_type": "employment",
+      "provider_kind": null,
+      "provider_name": "부산광역시 금정구",
       "region_districts": [
         "26410"
       ],
+      "regions": [
+        "busan"
+      ],
+      "screening_method": "서류 심사",
+      "submission_documents": "신분증",
+      "summary": "미취업 장애 청년의 취업 교육과 수당을 지원합니다.",
       "target_groups": [
         "disabled"
       ],
-      "enrollment_statuses": [
-        "enrolled",
-        "on_leave"
-      ],
+      "title": "금정구 청년 일자리 도약",
       "youth_conditions": {
+        "education_requirements": [
+          "대학 재학",
+          "대졸 예정"
+        ],
+        "education_stages": [
+          "univ_enrolled",
+          "univ_expected",
+          "postgrad"
+        ],
         "employment_requirements": [
           "미취업자"
         ],
@@ -611,23 +616,14 @@
           "student",
           "unemployed"
         ],
-        "education_requirements": [
-          "대학 재학",
-          "대졸 예정"
-        ],
         "enrollment_statuses": [
           "enrolled",
           "on_leave"
         ],
-        "education_stages": [
-          "univ_enrolled",
-          "univ_expected",
-          "postgrad"
-        ],
+        "income_annual_max_manwon": 5000,
         "target_groups": [
           "disabled"
-        ],
-        "income_annual_max_manwon": 5000
+        ]
       }
     },
     "expected_source_rules": [
@@ -646,6 +642,7 @@
         "field": "education_stage",
         "op": "in",
         "origin": "source_codes",
+        "severity": "label",
         "value": [
           "univ_enrolled",
           "univ_expected",
@@ -835,12 +832,6 @@
       "application_start_at": "2025-12-31T15:00:00Z",
       "benefit_category": "employment",
       "company_name": null,
-      "enrollment_statuses": [
-        "enrolled",
-        "graduated",
-        "on_leave",
-        "research_student"
-      ],
       "max_age": 34,
       "min_age": 19,
       "official_url": "https://young.busan.go.kr/program/apply?id=2",
@@ -906,6 +897,7 @@
         "field": "education_stage",
         "op": "in",
         "origin": "source_codes",
+        "severity": "label",
         "value": [
           "univ_expected",
           "univ_graduate",
@@ -1435,7 +1427,13 @@
       "application_start_at": "2025-12-31T15:00:00Z",
       "benefit_category": "employment",
       "company_name": null,
-      "max_age": 40,
+      "eligibility_text": {
+        "service_extension": {
+          "quote": "제대군인 지원법에 따라 군 복무자는 신청가능 연령 연장",
+          "years": 6
+        }
+      },
+      "max_age": 34,
       "min_age": 19,
       "official_url": "https://young.busan.go.kr/program/apply?id=1",
       "program_type": "employment",
@@ -1453,16 +1451,7 @@
       "summary": "청년 취업 교육과 수당을 지원합니다.",
       "title": "부산 청년 일자리 도약"
     },
-    "expected_source_rules": [
-      {
-        "field": "age",
-        "op": "lte",
-        "origin": "source_codes",
-        "severity": "label",
-        "value": 34,
-        "weight": 20
-      }
-    ]
+    "expected_source_rules": []
   },
   {
     "name": "government_birth_years_and_year_age",
@@ -1566,6 +1555,7 @@
         "weight": 20
       },
       {
+        "cohort_year": 2026,
         "field": "birth_year",
         "op": "between",
         "origin": "source_codes",

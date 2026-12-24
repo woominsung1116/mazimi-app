@@ -16,6 +16,7 @@ pub mod digest;
 pub mod district_codes;
 pub mod domain_approvals;
 pub mod eligibility_codes;
+pub mod eligibility_text;
 pub mod enrichment;
 pub mod error_safety;
 pub mod form_auto;

@@ -249,6 +249,7 @@ fn pass_check(kind: CheckKind) -> StructuralCheck {
         missing_field: None,
         unresolved_scope: false,
         exposure_only: false,
+        exception: false,
     }
 }
 
@@ -450,6 +451,7 @@ fn verified_only_when_every_clause_holds() {
         missing_field: Some("birth_year"),
         unresolved_scope: false,
         exposure_only: false,
+        exception: false,
     };
     not_verified(boundary, "profile");
 

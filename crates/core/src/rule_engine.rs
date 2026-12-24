@@ -80,6 +80,12 @@ pub enum RuleNode {
         weight: f64,
         #[serde(default, skip_serializing_if = "Severity::is_hard")]
         severity: Severity,
+        /// On a `birth_year` range: the calendar year whose applicants the
+        /// range names ("19~34세, 1991~2007년생" is 2026's). A later year's
+        /// intake moves the range with it, so from then on a birth year
+        /// decides only where the old and the moved range agree.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cohort_year: Option<i32>,
     },
 }
 
@@ -1085,13 +1091,38 @@ struct Walked {
     contradicted: f64,
 }
 
+/// A birth year against a range named for `cohort_year`, read in `year`: as
+/// it is, and against the range moved on by the years since.
+fn moved_cohort(mut values: Vec<Value>, cohort_year: Option<i32>, year: i32) -> Vec<Value> {
+    let moved = cohort_year.map_or(0, |cohort| year - cohort);
+    if moved > 0 {
+        let earlier: Vec<Value> = values
+            .iter()
+            .filter_map(Value::as_i64)
+            .map(|born| Value::from(born - i64::from(moved)))
+            .collect();
+        values.extend(earlier);
+    }
+    values
+}
+
 /// Recursively walk `node`, recording every leaf condition into `acc` and
 /// returning the outcome of the complete subtree. All leaves are evaluated
 /// so ranking and explanation data remain deterministic.
-fn walk<P: EligibilityProfile>(profile: &P, node: &RuleNode, acc: &mut EvalAccumulator) -> Walked {
+///
+/// `year` is the calendar year of the programme's last reference day.
+fn walk<P: EligibilityProfile>(
+    profile: &P,
+    node: &RuleNode,
+    year: i32,
+    acc: &mut EvalAccumulator,
+) -> Walked {
     match node {
         RuleNode::All { all } => {
-            let results: Vec<Walked> = all.iter().map(|child| walk(profile, child, acc)).collect();
+            let results: Vec<Walked> = all
+                .iter()
+                .map(|child| walk(profile, child, year, acc))
+                .collect();
             let verdicts: Vec<RuleVerdict> = results.iter().map(|w| w.verdict).collect();
             let verdict = if verdicts.contains(&RuleVerdict::Fail) {
                 RuleVerdict::Fail
@@ -1114,7 +1145,7 @@ fn walk<P: EligibilityProfile>(profile: &P, node: &RuleNode, acc: &mut EvalAccum
             let mut group = EvalAccumulator::new();
             let results: Vec<Walked> = any
                 .iter()
-                .map(|child| walk(profile, child, &mut group))
+                .map(|child| walk(profile, child, year, &mut group))
                 .collect();
             let verdicts: Vec<RuleVerdict> = results.iter().map(|w| w.verdict).collect();
             let verdict = if verdicts.contains(&RuleVerdict::Pass) {
@@ -1156,6 +1187,7 @@ fn walk<P: EligibilityProfile>(profile: &P, node: &RuleNode, acc: &mut EvalAccum
             value: expected,
             weight,
             severity,
+            cohort_year,
         } => {
             let candidates = profile
                 .eligibility_candidates(field)
@@ -1192,6 +1224,7 @@ fn walk<P: EligibilityProfile>(profile: &P, node: &RuleNode, acc: &mut EvalAccum
                 acc.unknown.push(detail);
                 return leaf(RuleVerdict::Unknown);
             };
+            let candidates = moved_cohort(candidates, *cohort_year, year);
             let passing = candidates
                 .iter()
                 .filter(|value| eval_op(value, op, expected))
@@ -1232,6 +1265,7 @@ pub fn evaluate<P: EligibilityProfile + ?Sized>(
     rules: &RuleNode,
     basis: &AgeBasis,
 ) -> RuleEvalResult {
+    use chrono::Datelike;
     let profile = WithAgeBasis::new(profile, basis.clone());
     let mut acc = EvalAccumulator::new();
     let Walked {
@@ -1239,7 +1273,7 @@ pub fn evaluate<P: EligibilityProfile + ?Sized>(
         total: total_weight,
         matched: matched_weight,
         contradicted,
-    } = walk(&profile, rules, &mut acc);
+    } = walk(&profile, rules, basis.last().year(), &mut acc);
 
     let share = |weight: f64| {
         if total_weight > 0.0 {
@@ -2923,6 +2957,29 @@ mod tests {
             compute_final_score(&none, &regional),
             compute_final_score_with(&none, &regional, confirmed, chrono::Utc::now()) + 5.0
         );
+    }
+
+    /// A 2026 notice's "1991~2007년생" may be stale for the 2027 intake: from
+    /// 1 January a birth year decides only where both cohorts agree.
+    #[test]
+    fn a_birth_range_of_a_past_year_decides_only_the_shared_years() {
+        let node = parse_rule_json(&json!({"field": "birth_year", "op": "between",
+            "value": [1991, 2007], "cohort_year": 2026}))
+        .unwrap();
+        let on = |born: i32, day: (i32, u32, u32)| {
+            let profile = UserProfile {
+                birth_year: Some(born),
+                ..make_profile("busan", None, None)
+            };
+            let day = chrono::NaiveDate::from_ymd_opt(day.0, day.1, day.2).unwrap();
+            evaluate(&profile, &node, &AgeBasis::on(day)).verdict
+        };
+        assert_eq!(on(2008, (2026, 12, 31)), RuleVerdict::Fail);
+        assert_eq!(on(2008, (2027, 1, 1)), RuleVerdict::Unknown);
+        assert_eq!(on(1991, (2027, 1, 1)), RuleVerdict::Unknown);
+        assert_eq!(on(2000, (2027, 1, 1)), RuleVerdict::Pass);
+        assert_eq!(on(2009, (2027, 1, 1)), RuleVerdict::Fail);
+        assert_eq!(on(1990, (2027, 1, 1)), RuleVerdict::Fail);
     }
 
     /// A `"severity": "label"` condition names a check but never hides: a

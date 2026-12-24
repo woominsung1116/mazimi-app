@@ -1,6 +1,8 @@
+use crate::services::profile_validation::School;
 use mazimi_core::{
     applicant_review::ReviewEffect,
     condition_review::{self, overrides::CodeOverride},
+    eligibility_text::EligibilityText,
     models::{
         CheckEvidence, EligibilityRule, Evidence, EvidenceCheck, ExclusionReason, Program,
         UserProfile,
@@ -261,7 +263,7 @@ fn missing_rank(field: &str) -> (usize, &str) {
 
 /// Explain the saved profile against a programme. Structural conditions come
 /// from [`structural::structural_checks`], the same function the
-/// recommendation list filters with; `school_id` is the catalogue id the saved
+/// recommendation list filters with; `school` is the catalogue school the saved
 /// school resolved to.
 /// In production the list's decision comes from
 /// [`crate::services::recommendations::decide_on`]; here from
@@ -272,7 +274,7 @@ pub fn assess(
     program: &Program,
     program_university_id: Option<&str>,
     profile: Option<&UserProfile>,
-    school_id: Option<&str>,
+    school: Option<&School>,
     rule: Option<&EligibilityRule>,
 ) -> Assessment {
     use crate::services::recommendations::{decide, GateColumns, ReviewContext};
@@ -280,7 +282,7 @@ pub fn assess(
         program,
         program_university_id,
         profile,
-        school_id,
+        school,
         rule,
         &[],
         None,
@@ -295,7 +297,7 @@ pub fn assess(
                 program,
                 program_university_id,
                 &input,
-                school_id,
+                school,
                 rule,
                 &facts,
                 ReviewContext::none(chrono::Utc::now()),
@@ -340,7 +342,7 @@ pub fn assess_with_overrides(
     program: &Program,
     program_university_id: Option<&str>,
     profile: Option<&UserProfile>,
-    school_id: Option<&str>,
+    school: Option<&School>,
     rule: Option<&EligibilityRule>,
     overrides: &[&CodeOverride],
     tier: Option<mazimi_core::youth_fit::Tier>,
@@ -357,8 +359,11 @@ pub fn assess_with_overrides(
         birth_date: profile.and_then(|p| p.birth_date),
         region_code: profile.and_then(|p| p.region_code.as_deref()),
         enrollment_status: profile.and_then(|p| p.enrollment_status.as_deref()),
-        university_id: school_id,
+        university_id: school.map(|s| s.id.as_str()),
         city_code: profile.and_then(|p| p.city_code.as_deref()),
+        employment_status: profile.and_then(|p| p.employment_status.as_deref()),
+        military_status: profile.and_then(|p| p.military_status.as_deref()),
+        school_region: school.and_then(|s| s.region.as_deref()),
     };
     for check in structural::structural_checks(program, program_university_id, &facts)
         .into_iter()
@@ -382,14 +387,20 @@ pub fn assess_with_overrides(
         };
         let (label, detail) = match check.kind {
             CheckKind::Age => {
-                let bounds = [
-                    program.min_age.map(|n| format!("{n}세 이상")),
-                    program.max_age.map(|n| format!("{n}세 이하")),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" · ");
+                // Ages the text states otherwise than the code: the stated
+                // ones ("6~23세, 65세 이상").
+                let stated = EligibilityText::of(program).and_then(|t| t.age);
+                let bounds = match &stated {
+                    Some(age) => age.display(),
+                    None => [
+                        program.min_age.map(|n| format!("{n}세 이상")),
+                        program.max_age.map(|n| format!("{n}세 이하")),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+                };
                 if facts.birth_date.is_some() {
                     ("연령", format!(
                         "등록된 연령 범위: {bounds}. 공고의 만 나이 기준일이 다를 수 있으니 공고에서 확인해 주세요."
@@ -410,6 +421,14 @@ pub fn assess_with_overrides(
             CheckKind::School => ("학교", "학교 전용 혜택은 선택한 학교와 공고의 소속 학교가 일치해야 해요. 학교 인증은 별도로 필요할 수 있어요.".into()),
             CheckKind::Enrollment => ("학적", "공고에 등록된 재학·휴학 등의 대상 조건과 비교했어요.".into()),
             CheckKind::Audience => unreachable!("structural_checks has no audience check"),
+        };
+        // Listed through an exception the notice states: the list's wording.
+        let detail = match check.exception_target() {
+            Some(target) => format!(
+                "{}. {detail}",
+                condition_review::overrides::exception_label(target)
+            ),
+            None => detail,
         };
         checks.push(Check {
             kind: match check.kind {
@@ -875,6 +894,14 @@ mod tests {
     use mazimi_core::models::ProfileInput;
     use serde_json::json;
 
+    fn school(id: &str) -> School {
+        School {
+            id: id.into(),
+            name: id.into(),
+            region: Some("busan".into()),
+        }
+    }
+
     fn program(
         program_type: &str,
         regions: Option<Vec<&str>>,
@@ -1240,12 +1267,16 @@ mod tests {
                                     for birth in [year - 20, year - 25, year - 35] {
                                         for status in [None, Some("enrolled"), Some("on_leave")] {
                                             for income in [None, Some(3), Some(9)] {
-                                                for school in [None, Some("pusan"), Some("snu")] {
+                                                for school in [None, Some("pusan"), Some("snu")]
+                                                    .map(|id| id.map(school))
+                                                {
+                                                    let school = school.as_ref();
                                                     // Overrides never touch the school check:
                                                     // one school pair is enough for them.
                                                     if set.is_some()
                                                         && (univ == Some("snu")
-                                                            || school == Some("snu"))
+                                                            || school
+                                                                .is_some_and(|s| s.id == "snu"))
                                                     {
                                                         continue;
                                                     }
@@ -1532,7 +1563,8 @@ mod tests {
                             let r = rule(hard.clone());
                             for birth in [year - 20, year - 35] {
                                 for status in [None, Some("enrolled"), Some("on_leave")] {
-                                    for school in [None, Some("pusan")] {
+                                    for school in [None, Some("pusan")].map(|id| id.map(school)) {
+                                        let school = school.as_ref();
                                         let i = input(birth, "busan", status, Some(3));
                                         let profile = saved(&i);
                                         let a = assess(
@@ -1550,8 +1582,10 @@ mod tests {
                                             birth_date: profile.birth_date,
                                             region_code: profile.region_code.as_deref(),
                                             enrollment_status: profile.enrollment_status.as_deref(),
-                                            university_id: school,
+                                            university_id: school.map(|s| s.id.as_str()),
                                             city_code: profile.city_code.as_deref(),
+                                            employment_status: profile.employment_status.as_deref(),
+                                            ..Default::default()
                                         };
                                         let overall = a.overall();
                                         for question in questions {

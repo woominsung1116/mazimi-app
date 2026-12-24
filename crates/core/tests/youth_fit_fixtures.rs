@@ -130,8 +130,9 @@ fn labelled_sample_reaches_the_reported_precision_and_recall() {
 fn holdouts_keep_only_the_known_misses_demoted() {
     let expected: &[(&str, &[i64])] = &[
         // 자활지원 and 학교밖청소년 are typed org-only (no individual applies);
-        // 달성 장학금(지역사회 공헌) stays a pupil row.
-        ("holdout3", &[18, 40, 121]),
+        // 달성 장학금(지역사회 공헌) stays a pupil row; 노인,장애인
+        // 의치보철사업 (복지로) is in the disability tier.
+        ("holdout3", &[18, 40, 70, 121]),
         ("holdout4", &[]),
         ("holdout5", &[]),
         ("holdout6", &[]),

@@ -1,5 +1,5 @@
 {
-"doc": "Random sample n=200 of the 12,820 visible rows (seed 20261021), hand-labelled: Y usable by a young individual, F farm/fishery, B business, O organisation, E elderly/40+, C child-only, N youth-targeted but not applicable. reference = the Python prototype verdict (relfilter v1).",
+"doc": "Random sample n=200 of the 12,820 visible rows (seed 20261021), hand-labelled: Y usable by a young individual, F farm/fishery, B business, O organisation, E elderly/40+, C child-only, N youth-targeted but not applicable. reference = the Python prototype verdict (relfilter v1), except the 장애인 rows of 복지로, which v5 of the Rust classifier moves to the disability tier (D1) as it does 보조금24 rows.",
 "rows": [
 {
 "n": 0,
@@ -1186,8 +1186,8 @@
 "label": "Y",
 "note": "",
 "reference": {
-"verdict": "fit",
-"rule": null
+"verdict": "disability_only",
+"rule": "D1"
 }
 },
 {
@@ -2007,8 +2007,8 @@
 "label": "Y",
 "note": "",
 "reference": {
-"verdict": "fit",
-"rule": null
+"verdict": "disability_only",
+"rule": "D1"
 }
 },
 {
@@ -3050,8 +3050,8 @@
 "label": "Y",
 "note": "",
 "reference": {
-"verdict": "fit",
-"rule": null
+"verdict": "disability_only",
+"rule": "D1"
 }
 },
 {
@@ -5355,8 +5355,8 @@
 "label": "Y",
 "note": "",
 "reference": {
-"verdict": "fit",
-"rule": null
+"verdict": "disability_only",
+"rule": "D1"
 }
 },
 {

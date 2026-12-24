@@ -240,6 +240,9 @@ const BOUND_CLIP_CHARS: usize = 48;
 /// Words after a stated bound that make it someone left out or preferred,
 /// not who is eligible ("50% 이하 제외", "100% 이하는 우선 선발").
 const NOT_ELIGIBLE_AFTER: [&str; 4] = ["제외", "우선", "우대", "가점"];
+/// Words after a stated bound that open another way in ("100% 이하 및 기타
+/// 희망자"): the bound is not everyone's.
+const ANOTHER_WAY_AFTER: [&str; 2] = ["기타 희망", "이거나"];
 /// How many characters after the bound word [`NOT_ELIGIBLE_AFTER`] is
 /// looked for.
 const AFTER_WORD_CHARS: usize = 8;
@@ -386,7 +389,12 @@ fn kind(rest: &[char]) -> BoundKind {
         BoundKind::Bare
     };
     let after: String = rest.iter().skip(2).take(AFTER_WORD_CHARS).collect();
-    if kind == BoundKind::Ceiling && NOT_ELIGIBLE_AFTER.iter().any(|w| after.contains(w)) {
+    if kind == BoundKind::Ceiling
+        && NOT_ELIGIBLE_AFTER
+            .iter()
+            .chain(&ANOTHER_WAY_AFTER)
+            .any(|w| after.contains(w))
+    {
         BoundKind::Bare
     } else {
         kind
@@ -810,6 +818,10 @@ mod tests {
             ),
             ("중위소득 100% 이하는 우선 선발", vec![(100, Bare)]),
             ("중위소득 50% 이하 제외", vec![(50, Bare)]),
+            (
+                "여성 청소년 중 중위소득 100%이하 및 기타 희망자",
+                vec![(100, Bare)],
+            ),
             ("기준 중위소득 50% 이하", vec![(50, Ceiling)]),
             ("중위소득 기준 충족자 50명", vec![]),
             ("중위소득의 1000분의 600 이하", vec![]),

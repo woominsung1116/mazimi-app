@@ -80,6 +80,7 @@ pub mod display_text;
 pub mod districts;
 pub mod documents;
 pub mod education;
+pub mod eligibility_text;
 pub mod external_info;
 pub mod form_templates;
 pub mod holder;

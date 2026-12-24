@@ -2706,8 +2706,8 @@
 "label": "W",
 "note": "노인,장애인 의치보철: disabled of any age; elder keyword wins over 장애인",
 "reference": {
-"verdict": "fit",
-"rule": null
+"verdict": "disability_only",
+"rule": "D1"
 }
 },
 {
