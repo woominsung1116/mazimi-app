@@ -253,15 +253,21 @@ on_exit() {
     set +e
     # The terminal may be gone.
     { echo; } 2>/dev/null || exec >>"$REPO_ROOT/backups/deploy-rollback.log" 2>&1
-    if [[ "$SWITCHED" == true ]]; then
-        status=1
-        put_back "${FAILED:-The deploy was interrupted}"
-    fi
-    for service in "${APP_SERVICES[@]}"; do
-        docker image rm "mazimi-$service:candidate" >/dev/null 2>&1
-    done
-    [[ "${NETWORKS_KEPT:-false}" != true ]] || rm -f "$NETWORKS_FILE"
-    rm -f "$DEPLOY_MARK"
+    [[ "$SWITCHED" != true ]] || status=1
+    # Docker obeys Ctrl+C even where this script ignores it. A second Ctrl+C
+    # would stop the rollback halfway, with no service running. So the rest runs
+    # as a background job, in a process group the terminal does not signal.
+    trap '' TTIN TTOU
+    set -m
+    {
+        [[ "$SWITCHED" != true ]] || put_back "${FAILED:-The deploy was interrupted}"
+        for service in "${APP_SERVICES[@]}"; do
+            docker image rm "mazimi-$service:candidate" >/dev/null 2>&1
+        done
+        [[ "${NETWORKS_KEPT:-false}" != true ]] || rm -f "$NETWORKS_FILE"
+        rm -f "$DEPLOY_MARK"
+    } </dev/null &
+    wait $!
     exit "$status"
 }
 trap on_exit EXIT

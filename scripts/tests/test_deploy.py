@@ -3,6 +3,7 @@ installs the host timers."""
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 from ops_stubs import REPO, HostScripts
 
@@ -14,6 +15,7 @@ back() { grep -q "docker tag mazimi-api:rollback-.* mazimi-api:latest" "%(calls)
 # Whether the container in question is a new one: networks connected by hand are gone.
 replaced() { if [ "$last" = id-caddy ]; then grep -q " up -d --no-deps caddy" "%(calls)s"; else switched; fi; }
 for last; do :; done
+case " $* " in *" up -d "*) ps -o pgid= -p $$ >> "%(calls)s.groups" ;; esac
 case "$*" in
   "ps -aq "*oneoff=False*) [ -z "${PS_FAILS:-}" ] || exit 1; last=${last##*=}; case " ${FIRST:-} ${MISSING:-} " in *" $last "*|*" all "*) ;; *) echo "id-$last" ;; esac ;;
   *" ps -q "*) echo "id-$last" ;;
@@ -292,6 +294,13 @@ class Deploy(HostScripts):
         self.assertIn('infra/caddy/host/', done.stderr)
         self.assertFalse(self.called('docker compose --env-file'), 'nothing was touched')
         self.assertEqual(mine.read_text(), edited)
+
+    def test_a_second_ctrl_c_does_not_reach_the_rollback(self):
+        """The terminal signals a process group, and Docker obeys although the script ignores it."""
+        self.assertPutBack(self.deploy(SICK='web', SIGNAL='INT'))
+        start, back, proxy = Path(f'{self.calls}.groups').read_text().split()
+        self.assertNotEqual(start, back)
+        self.assertEqual(back, proxy)
 
     def test_a_failed_version_never_replaces_the_proxy(self):
         """It serves other projects too."""
