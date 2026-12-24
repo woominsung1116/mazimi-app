@@ -93,6 +93,335 @@ fn negated(text: &str, marker: &str) -> bool {
         .any(|word| after.contains(word))
     })
 }
+/// The words that name a channel where a notice says how to apply, longest
+/// first within one channel.
+const CHANNEL_WORDS: &[(&str, &str)] = &[
+    ("online", "온라인"),
+    ("online", "인터넷"),
+    ("online", "홈페이지"),
+    ("online", "누리집"),
+    ("online", "웹사이트"),
+    ("online", "사이트"),
+    ("visit", "방문"),
+    ("visit", "현장"),
+    ("email", "전자우편"),
+    ("email", "전자 우편"),
+    ("email", "이메일"),
+    ("email", "e-mail"),
+    ("email", "email"),
+    ("email", "메일"),
+    ("postal", "등기우편"),
+    ("postal", "우편"),
+    ("phone", "전화"),
+    ("phone", "유선"),
+    ("fax", "팩스"),
+    ("fax", "fax"),
+    ("mobile", "모바일앱"),
+    ("mobile", "모바일"),
+    ("mobile", "앱"),
+];
+/// What may stand between channels, and between a channel and the act
+/// ("방문하거나 우편, 팩스로 신청").
+const JOINING: &[&str] = &[
+    "이용하여",
+    "활용하여",
+    "접속하여",
+    "통해서",
+    "통하여",
+    "하거나",
+    "또는",
+    "혹은",
+    "이용",
+    "활용",
+    "접속",
+    "통해",
+    "통한",
+    "직접",
+    "하여",
+    "에서",
+    "으로",
+    "이나",
+    "및",
+    "해",
+    "로",
+    "을",
+    "를",
+    "나",
+    "와",
+    "과",
+    "에",
+    "후",
+    "등",
+    ",",
+    "/",
+    "·",
+    "ㆍ",
+    "∙",
+    "・",
+    "&",
+    "+",
+];
+const ACTS: &[&str] = &["신청", "접수", "제출"];
+
+/// A channel word, web address or e-mail address `text` starts with.
+fn channel_word(text: &str) -> Option<(&'static str, usize)> {
+    let address = text
+        .find(|c: char| !c.is_ascii_graphic() || "()[]<>,".contains(c))
+        .unwrap_or(text.len());
+    let head = text[..address].to_ascii_lowercase();
+    if head.starts_with("http://") || head.starts_with("https://") || head.starts_with("www.") {
+        return Some(("online", address));
+    }
+    if head.split_once('@').is_some_and(|(name, host)| {
+        !name.is_empty() && host.contains('.') && !name.contains(['/', ':'])
+    }) {
+        return Some(("email", address));
+    }
+    CHANNEL_WORDS.iter().find_map(|(id, word)| {
+        text.get(..word.len())
+            .filter(|head| head.eq_ignore_ascii_case(word))
+            .map(|_| (*id, word.len()))
+    })
+}
+
+/// The text right after an act or a label takes it back ("불가", ": 해당없음").
+fn taken_back(after: &str) -> bool {
+    let near: String = after
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .take(12)
+        .collect();
+    let near = near.trim_start_matches([')', ']', ':', '：', '-']);
+    let near = ["은", "는", "이", "가"]
+        .iter()
+        .find_map(|particle| near.strip_prefix(particle))
+        .unwrap_or(near);
+    [
+        "불가",
+        "불허",
+        "안됨",
+        "안되",
+        "안함",
+        "받지",
+        "않",
+        "없",
+        "불필요",
+        "필요없",
+        "필요하지",
+        "제외",
+        "중단",
+        "미접수",
+        "아님",
+        "해당없음",
+        "문의",
+    ]
+    .iter()
+    .any(|no| near.starts_with(no))
+}
+
+/// The application form counts as the act only when it is handed in:
+/// "온라인 신청서 작성", not "홈페이지 신청서 다운로드" or "방문 신청 서류".
+fn is_act(after: &str) -> bool {
+    let after = after.trim_start();
+    if after.starts_with("서류") || after.starts_with("서식") {
+        return false;
+    }
+    let Some(rest) = after.strip_prefix('서') else {
+        return true;
+    };
+    let rest = rest
+        .trim_start()
+        .trim_start_matches(['를', '을'])
+        .trim_start();
+    ["작성", "제출", "접수", "입력", "등록"]
+        .iter()
+        .any(|act| rest.starts_with(act))
+}
+
+/// The channels `text` says one applies through, each with the clause that
+/// says so. A channel word counts only as part of the act ("우편 또는
+/// 이메일로 접수"), as the label of a list entry ("(온라인) …", "방문 : …"),
+/// or as the value of a method label ("신청방법: 방문, 우편"). A phone or
+/// fax number, an enquiry and a later visit are none of these.
+fn stated_channels(text: &str) -> Vec<(&'static str, String)> {
+    let mut found: Vec<(&'static str, String)> = Vec::new();
+    for line in text.split([
+        '\n', '\r', ';', '○', '❍', '◦', '●', '▪', '•', '※', '■', '□', '→', '⇒', '▶', '▷',
+    ]) {
+        let mut add = |ids: &[&'static str]| {
+            for id in ids {
+                if !found.iter().any(|(known, _)| known == id) {
+                    found.push((id, line.trim().chars().take(500).collect()));
+                }
+            }
+        };
+        // "주민센터를 방문하거나 상담센터에 전화로 신청": the first channel shares
+        // the act of the second.
+        let mut alternative: Option<(Vec<&'static str>, usize)> = None;
+        let mut at = 0;
+        while let Some(first) = line[at..].chars().next() {
+            let before = line[..at].trim_end();
+            let inside_word = before.ends_with("가정")
+                || (line[at..].starts_with('앱')
+                    && line[..at]
+                        .chars()
+                        .next_back()
+                        .is_some_and(char::is_alphanumeric));
+            if inside_word || channel_word(&line[at..]).is_none() {
+                at += first.len_utf8();
+                continue;
+            }
+            // The run of channels that starts here.
+            let (mut end, mut ids, mut plain) = (at, Vec::new(), true);
+            let mut last_join = "";
+            loop {
+                let rest = &line[end..];
+                if let Some((id, len)) = channel_word(rest) {
+                    ids.push(id);
+                    last_join = "";
+                    end += len;
+                } else if let Some(word) = JOINING.iter().find(|w| rest.starts_with(**w)) {
+                    plain &= matches!(*word, "," | "/" | "·" | "ㆍ" | "∙" | "・" | "및" | "또는");
+                    last_join = word;
+                    end += word.len();
+                } else if let Some(c) = rest.chars().next().filter(|c| c.is_whitespace()) {
+                    end += c.len_utf8();
+                } else if let Some(close) = rest.strip_prefix('(').and_then(|r| r.find(')')) {
+                    // "온라인(이메일) 신청" is a mail, not a web form. A bracket
+                    // that ends the run is read on its own below.
+                    let after = rest[close + 2..].trim_start();
+                    let goes_on = ACTS.iter().any(|act| after.starts_with(act))
+                        || channel_word(after).is_some()
+                        || JOINING.iter().any(|word| after.starts_with(word));
+                    if !goes_on {
+                        break;
+                    }
+                    let inner = &rest[1..close + 1];
+                    if ids.last() == Some(&"online")
+                        && inner
+                            .char_indices()
+                            .any(|(i, _)| matches!(channel_word(&inner[i..]), Some(("email", _))))
+                    {
+                        ids.pop();
+                        ids.push("email");
+                    }
+                    end += close + 2;
+                } else {
+                    break;
+                }
+            }
+            let rest = &line[end..];
+            let label_only = |ids: &[&str]| {
+                plain
+                    && ids
+                        .iter()
+                        .any(|id| matches!(*id, "online" | "visit" | "postal"))
+                    && !["홈페이지", "누리집", "웹사이트", "사이트", "http", "www."]
+                        .iter()
+                        .any(|site| line[at..end].contains(site))
+            };
+            let starts = before
+                .trim_start_matches(|c: char| {
+                    c.is_whitespace() || c.is_ascii_digit() || "-*·ㆍ.)([<【□".contains(c)
+                })
+                .is_empty();
+            let method = ["방법", "방식"].iter().any(|kind| {
+                before
+                    .trim_end_matches([':', '：', ')', ']', ' '])
+                    .strip_suffix(kind)
+                    .is_some_and(|b| ACTS.iter().any(|act| b.trim_end().ends_with(act)))
+            });
+            if let Some(act) = ACTS.iter().find(|act| rest.starts_with(**act)) {
+                let after = &rest[act.len()..];
+                if is_act(after) && !taken_back(after) {
+                    if let Some((earlier, _)) = alternative.take().filter(|(_, from)| {
+                        let between = &line[*from..at];
+                        between.chars().count() <= 25
+                            && !between.contains(['.', ',', ':', '/'])
+                            && !between.contains("문의")
+                    }) {
+                        add(&earlier);
+                    }
+                    add(&ids);
+                }
+                end += act.len();
+            } else if starts
+                && label_only(&ids)
+                && rest.starts_with([')', ']', '>', '】', ':', '：'])
+            {
+                if !taken_back(rest) {
+                    add(&ids);
+                }
+            } else if method && plain && (rest.is_empty() || rest.starts_with('(')) {
+                add(&ids);
+            } else if ["하거나", "또는", "혹은", "및", "이나"].contains(&last_join) {
+                alternative = Some((ids, end));
+            }
+            at = end;
+        }
+    }
+    found
+}
+
+/// The notice's own words deny an application by the applicant ("개인 신청
+/// 불필요", "별도 신청절차 없음").
+fn denies_application(text: &str) -> bool {
+    let text = compact(text);
+    text.match_indices("신청").any(|(at, word)| {
+        let near: String = text[at + word.len()..].chars().take(8).collect();
+        ["불필요", "없", "필요하지", "불요"]
+            .iter()
+            .any(|no| near.contains(no))
+    }) || text.contains("자동신청")
+}
+
+/// The channels of the source's method field and of the notice's own method
+/// text together. A code list is filled in by hand beside the text, and the
+/// two disagree in both directions: a channel either of them states is
+/// shown. "No application" holds only while the text describes none.
+pub fn classify_stated(method: Option<&str>, text: Option<&str>) -> Workflow {
+    let mut result = classify(method);
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else {
+        return result;
+    };
+    if result.no_application_required && denies_application(text) {
+        return result;
+    }
+    let stated: Vec<(&'static str, String)> = if enumerated_only(text) {
+        classify(Some(text))
+            .channels
+            .into_iter()
+            .filter(|c| !matches!(c.id, "unknown" | "not_required"))
+            .map(|c| (c.id, c.evidence))
+            .collect()
+    } else {
+        stated_channels(text)
+    };
+    let new: Vec<Channel> = stated
+        .into_iter()
+        .filter(|(id, _)| !result.channels.iter().any(|c| c.id == *id))
+        .map(|(id, evidence)| channel(id, evidence))
+        .collect();
+    if new.is_empty() {
+        return result;
+    }
+    if result.no_application_required {
+        result.channels = vec![channel(
+            "unknown",
+            "별도 신청 여부가 다른 안내와 함께 기재되어 있어요.".into(),
+        )];
+        result.no_application_required = false;
+    } else if result.channels.iter().all(|c| c.id == "unknown") {
+        result.channels.clear();
+    }
+    // The channel to act on first, the open question last.
+    let open = result.channels.iter().position(|c| c.id == "unknown");
+    let at = open.unwrap_or(result.channels.len());
+    result.channels.splice(at..at, new);
+    result.needs_confirmation = true;
+    result
+}
+
 /// The method field split at its list separators.
 fn method_pieces(method: &str) -> Vec<String> {
     method
@@ -306,6 +635,82 @@ mod tests {
             assert!(!ids(text).contains(&"online"));
         }
     }
+    fn both(code: &str, text: &str) -> Vec<&'static str> {
+        classify_stated(Some(code), Some(text))
+            .channels
+            .iter()
+            .map(|c| c.id)
+            .collect()
+    }
+    /// Production rows (2026-12-24) whose code list and text disagree.
+    #[test]
+    fn a_channel_the_text_states_is_shown_beside_the_codes() {
+        for (code, text, want) in [
+            (
+                "방문신청",
+                "○ 온라인 신청\r\n - 정부24 : http://www.gov.kr\r\n○ 방문 신청\r\n - 주민센터 : 주소지 관할 읍면동 주민센터에 방문 신청",
+                vec!["visit", "online"],
+            ),
+            (
+                "방문신청",
+                "○ 신청방법: 방문, 이메일 신청\n - 방문: 해남군청 미래공동체과 청년팀\n - 이메일: a@korea.kr",
+                vec!["visit", "email"],
+            ),
+            ("기타 온라인신청", "경기도상인연합회 이메일, 방문, 우편접수", vec!["online", "email", "visit", "postal"]),
+            ("직접입력", "시군구청에 방문하거나 보건복지상담센터(129)에 전화로 신청", vec!["visit", "phone"]),
+            ("직접입력", "신청 방식: 방문, 우편(전남 나주시 문화로 227), 팩스(061-804-4529)", vec!["visit", "postal", "fax"]),
+            ("방문신청||직접입력", "읍면동 주민센터에 방문하거나 우편, 팩스로 신청", vec!["visit", "postal", "fax", "unknown"]),
+            // A mail called online is a mail.
+            ("방문신청", "방문 또는 온라인(이메일) 신청", vec!["visit", "email"]),
+        ] {
+            assert_eq!(both(code, text), want, "{text}");
+            assert!(classify_stated(Some(code), Some(text)).needs_confirmation);
+        }
+        // 온통청년 keeps one text for both.
+        let own = "기금 e든든 사이트(enhuf.molit.go.kr) 및 은행 영업점에 방문하여 신청접수";
+        assert_eq!(both(own, own), vec!["visit", "online"]);
+    }
+    #[test]
+    fn contacts_later_visits_and_denials_add_no_channel() {
+        for (code, text) in [
+            (
+                "방문신청",
+                "주민센터 방문 신청 후 전화 : 02-120, 팩스 : 02-121 문의",
+            ),
+            ("기타 온라인신청", "온라인 신청 → 승인 → 방문 수령"),
+            ("방문신청", "방문 신청(우편 신청 불가)"),
+            ("방문신청", "홈페이지에서 신청서 다운로드 후 방문 제출"),
+            (
+                "방문신청",
+                "- 온라인 신청: 해당없음\n- 방문신청 : 읍면 사무소",
+            ),
+            ("방문신청", "가정방문 신청"),
+            ("방문신청", "신청 문의는 이메일 또는 전화"),
+        ] {
+            let base: Vec<_> = classify(Some(code)).channels.iter().map(|c| c.id).collect();
+            assert_eq!(both(code, text), base, "{text}");
+        }
+    }
+    #[test]
+    fn no_application_holds_only_while_the_text_describes_none() {
+        let open = classify_stated(
+            Some("신청불필요"),
+            Some("○ 방문 신청\n - 주민센터 : 각 읍면동 축산계 방문"),
+        );
+        assert!(!open.no_application_required);
+        assert_eq!(open.channels[0].id, "visit");
+        assert_eq!(open.channels[1].id, "unknown");
+        for text in [
+            "○ 개인 신청불필요\n - 학교에서 지원센터 누리집으로 신청",
+            "별도의 온라인, 방문신청 필요 없음",
+            "해당없음",
+        ] {
+            assert!(
+                classify_stated(Some("신청불필요"), Some(text)).no_application_required,
+                "{text}"
+            );
+        }
+    }
     fn ids(text: &str) -> Vec<&'static str> {
         classify(Some(text)).channels.iter().map(|c| c.id).collect()
     }
@@ -362,6 +767,7 @@ mod tests {
         assert_eq!(ids("방문 없이 온라인 신청"), vec!["online"]);
         assert_eq!(ids("우편 접수는 받지 않습니다"), vec!["unknown"]);
         assert_eq!(ids("전자우편 제출"), vec!["email"]);
+        assert_eq!(ids("전자 우편 접수(newstart@nosa.or.kr)"), vec!["email"]);
         assert_eq!(ids("별도 신청 절차 없이 참여 가능"), vec!["not_required"]);
         assert_eq!(ids("https://provider.example.org/apply"), vec!["unknown"]);
         assert_eq!(ids("신청서를 제출하면 자동 지급"), vec!["unknown"]);

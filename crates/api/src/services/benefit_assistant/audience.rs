@@ -87,8 +87,8 @@ pub(super) async fn evidence(
                 let (check, matched) = mazimi_core::structural::district_check(&p, &location);
                 row.restricted_district = check.is_some() && matched.is_none();
                 let policy = application_policy::with_resources(&p, resources);
-                row.reviewed_entry =
-                    policy.reviewed_application().is_some() && policy.workflow.accepts_online();
+                row.reviewed_entry = policy.reviewed_application().is_some()
+                    && policy.field_workflow.accepts_online();
             }
         }
     }

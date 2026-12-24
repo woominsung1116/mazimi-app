@@ -331,7 +331,7 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
                 "version": 7,
                 "resources": stable.resources.revision_material(),
                 "official_links": official_links,
-                "workflow": stable.workflow,
+                "workflow": stable.field_workflow,
                 "destination": stable.destination.as_ref().map(|d| &d.url),
                 "notice": stable.notice_destination.as_ref().map(|d| &d.url),
                 "deadline": dates.deadline,

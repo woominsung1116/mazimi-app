@@ -124,8 +124,10 @@ pub fn derive(p: &Program, policy: &ApplicationPolicy, record: Option<Record>) -
             .filter(|s| usable(s))
             .cloned()
     };
+    // Only the source's method field opens a channel here; one that is read
+    // from the notice's text stays a hint to confirm.
     let channels: Vec<_> = policy
-        .workflow
+        .field_workflow
         .channels
         .iter()
         .filter_map(|c| (!matches!(c.id, "unknown" | "not_required")).then_some(c.id))

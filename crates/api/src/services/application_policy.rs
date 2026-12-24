@@ -17,6 +17,12 @@ pub struct ApplicationPolicy {
     pub official_origin: Option<String>,
     pub destination: Option<Destination>,
     pub workflow: Workflow,
+    /// The workflow as the method field alone gives it: what the assistant's
+    /// guided flow opens a channel from, and what a checklist's revision
+    /// hashes, so reading the notice text beside the field resets no saved
+    /// progress.
+    #[serde(skip)]
+    pub field_workflow: Workflow,
 }
 
 impl ApplicationPolicy {
@@ -43,11 +49,20 @@ pub fn with_resources(
     let method = round
         .map(|r| r.method.as_str())
         .or(program.application_method.as_deref());
-    let mut workflow = application_workflow::classify(method);
-    if resources.application.is_some() && workflow.channels.iter().all(|c| c.id == "unknown") {
-        workflow.channels = application_workflow::classify(Some("온라인신청")).channels;
-        workflow.needs_confirmation = true;
-    }
+    let reviewed = resources.application.is_some();
+    let with_reviewed = |mut workflow: Workflow| {
+        if reviewed && workflow.channels.iter().all(|c| c.id == "unknown") {
+            workflow.channels = application_workflow::classify(Some("온라인신청")).channels;
+            workflow.needs_confirmation = true;
+        }
+        workflow
+    };
+    // A reviewed round states its own method.
+    let text = super::application_procedure::method_text(program)
+        .filter(|_| round.is_none())
+        .map(|(text, _)| text);
+    let field_workflow = with_reviewed(application_workflow::classify(method));
+    let workflow = with_reviewed(application_workflow::classify_stated(method, text));
     let online = workflow.accepts_online();
     let notice_destination = resources
         .notice
@@ -104,6 +119,7 @@ pub fn with_resources(
         official_origin: origin,
         destination,
         workflow,
+        field_workflow,
     }
 }
 

@@ -266,6 +266,17 @@ pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProce
     let office = raw(program, &["접수기관"])
         .map(|t| (t, "접수기관"))
         .or_else(|| raw(program, &["detail", "접수기관명"]).map(|t| (t, "접수기관명")));
+    // Whether the notice's own steps say that one applies online.
+    let told_online = {
+        let text: Vec<&str> = steps
+            .steps
+            .iter()
+            .flat_map(|s| [Some(s.title.as_str()), s.detail.as_deref()])
+            .chain([steps.intro.as_deref()])
+            .flatten()
+            .collect();
+        application_workflow::classify_stated(None, Some(&text.join("\n"))).accepts_online()
+    };
     for channel in &policy.workflow.channels {
         let Some(label) = channel_label(channel.id) else {
             continue;
@@ -286,8 +297,8 @@ pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProce
             },
             _ => (None, None, "application_method"),
         };
-        // The notice's own steps already say how; a bare channel name would repeat them.
-        if steps.steps.is_empty() || value.is_some() {
+        // The notice's own steps usually say how; a bare channel name would repeat them.
+        if steps.steps.is_empty() || value.is_some() || (channel.id == "online" && !told_online) {
             lines.push(Line {
                 label,
                 value,
@@ -719,6 +730,38 @@ pub(crate) mod tests {
             )),
             [(Some("복지로".to_owned()), None), on_gov24]
         );
+    }
+
+    /// Production 2026-12-24: 탐라청년출발패키지 writes 보조금24's code in its
+    /// method text, and 진도군 a channel its steps do not name.
+    #[test]
+    fn the_online_line_reads_the_code_in_the_method_text() {
+        let row = |codes: &str, text: &str| {
+            derived(&program(
+                "gov_benefits",
+                json!({
+                    "application_method": codes,
+                    "raw_payload": {"detail": {"신청방법": text}}
+                }),
+            ))
+        };
+        let named = row("직접입력", "정부24 온라인신청");
+        assert_eq!(
+            line(&named, "온라인 신청").unwrap().value.as_deref(),
+            Some("정부24")
+        );
+        // The code list alone says "online": the bare channel stays.
+        let silent = row(
+            "기타 온라인신청||방문신청",
+            "1. 신청서 작성\n2. 읍면사무소에 방문하여 제출",
+        );
+        assert_eq!(line(&silent, "온라인 신청").unwrap().value, None);
+        // The steps say it: no bare line beside them.
+        let told = row(
+            "기타 온라인신청",
+            "1. 재단 홈페이지에서 온라인 신청\n2. 결과 확인",
+        );
+        assert!(line(&told, "온라인 신청").is_none());
     }
 
     /// A named site opens through the checked link of that same site only.
