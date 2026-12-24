@@ -507,6 +507,8 @@ async fn publishing_respects_the_corporate_rule_and_a_merged_duplicate() {
 }
 
 /// The three kinds of rows an edit used to refuse without a word.
+/// This holds for the API only, which accepted a lone title before too. That the
+/// form sends just the changed fields is checked in `check-request-races.mjs`.
 #[tokio::test]
 async fn an_edit_is_judged_by_the_fields_it_changes() {
     let console = Console::new().await;
@@ -885,6 +887,35 @@ async fn a_replay_keeps_each_corrected_field() {
         record.delete(&console).await;
     }
     assert!(lost.is_empty(), "LOST {lost:#?}");
+}
+
+/// A later reading finds no age and no window in the notice any more.
+#[tokio::test]
+async fn a_source_that_says_nothing_leaves_a_correction() {
+    let console = Console::new().await;
+    let mut record = Collected::new(&console, "값이 사라지는 지원").await;
+    let id = record.id;
+    let seen = console.detail(id).await;
+    let end = json!("2098-06-30T14:59:59Z");
+    let edit = json!({"max_age": 24, "application_end_at": end});
+    let (status, saved) = console.save(id, &seen, edit).await;
+    assert_eq!(status, 200, "{saved}");
+
+    record.payload["supportConditions"] = json!({});
+    record.payload["신청기한"] = json!("");
+    record.replay(&console).await;
+    let after = console.detail(id).await;
+    assert_eq!(
+        [
+            &after["min_age"],
+            &after["max_age"],
+            &after["application_end_at"]
+        ],
+        [&Value::Null, &json!(24), &end],
+        "{after}"
+    );
+    assert!(review_open(&console, id).await);
+    record.delete(&console).await;
 }
 
 #[tokio::test]
