@@ -189,7 +189,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 768m
           pids: 256
 
   worker:
