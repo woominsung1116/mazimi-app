@@ -281,10 +281,18 @@ const UNMODELLED_TERMS: &[&str] = &["제대군인"];
 /// rests on its definitions.
 const VICTIM_TERMS: &[&str] = &["피해자", "피해임차인", "피해주택임차인"];
 
-/// Whether `text` names a group no profile answer models as eligible: the
-/// `veteran_family` answer must not decide such a row.
+/// Words that open a list of who is left out ("제외대상 : …", "제대군인은
+/// 미해당").
+const LEFT_OUT: &[&str] = &["제외", "비해당", "미해당"];
+
+/// Whether `text` names a group no profile answer models as eligible, before
+/// the first line that leaves someone out: the `veteran_family` answer must
+/// not decide such a row.
 pub(crate) fn names_unmodelled(text: &str) -> bool {
-    UNMODELLED_TERMS.iter().any(|term| names_group(text, term))
+    text.split(['\n', '\r'])
+        .map(squash)
+        .take_while(|line| !contains_any(line, LEFT_OUT))
+        .any(|line| UNMODELLED_TERMS.iter().any(|term| names_group(&line, term)))
 }
 
 /// Whether the row is for people who suffered a harm: its title or a lead
@@ -392,6 +400,7 @@ pub(crate) fn rule_words() -> Vec<String> {
     list("not_group_words", NOT_GROUP_WORDS);
     list("list_conjunctions", LIST_CONJUNCTIONS);
     list("victim_terms", VICTIM_TERMS);
+    list("left_out", LEFT_OUT);
     for (group, terms) in GROUP_TERMS {
         list(&format!("group_{group:?}"), terms);
     }

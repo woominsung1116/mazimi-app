@@ -904,7 +904,7 @@ pub fn classify(p: &ProgramFacts) -> Decision {
         // A tag that names veterans alone settles it; a title word still
         // yields to other groups in the text. 복지로 tags discharged soldiers
         // (제대군인) as veterans too, and they are not veteran families.
-        if !audience::names_unmodelled(&format!("{title}\n{target_all}"))
+        if !audience::names_unmodelled(&format!("{title}\n{raw_target}"))
             && (reserved.veteran
                 || (word.is_some() && !reserved.others && !contains_any(&target_all, OTHER_GROUPS)))
         {
@@ -1640,6 +1640,28 @@ mod tests {
                 fit,
             ),
             ("장애 청년 자립 지원", "", "장애인", "K1", fit),
+            // 16b797ec, ed0d68cd, 7ce7e163: named to be left out.
+            (
+                "보훈명예수당 지원",
+                "도에 주소를 둔 주요 국가보훈대상자\r\n※ 제외대상 : 보국수훈자, 제대군인",
+                "보훈대상자",
+                "V1",
+                Verdict::VeteranOnly,
+            ),
+            (
+                "보훈예우수당 신청",
+                "용산구에 거주하는 국가보훈대상자 (제대군인은 미해당)",
+                "보훈대상자",
+                "V1",
+                Verdict::VeteranOnly,
+            ),
+            (
+                "국가보훈대상자 취업능력개발지원",
+                "다음에 해당하는 경우 지원에서 제외합니다.\r제대군인",
+                "보훈대상자",
+                "V1",
+                Verdict::VeteranOnly,
+            ),
             // 02d20722, 36559fba, e19f07df: tagged as veterans, for
             // discharged soldiers.
             (
