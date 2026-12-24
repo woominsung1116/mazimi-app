@@ -179,7 +179,11 @@ pub(crate) fn from_record(program: &Program) -> Vec<CheckEvidence> {
         _ => None,
     };
     if let (Some(upstream), Some(stored)) = (upstream, program.submission_documents.as_deref()) {
-        if !upstream.is_empty() && upstream == stored.trim() {
+        // A lone "해당없음" is an unfilled box, no evidence about documents.
+        if !upstream.is_empty()
+            && upstream == stored.trim()
+            && !mazimi_core::documents::states_none(Some(stored))
+        {
             // Same contact masking the evidence source text gets.
             let masked = mazimi_worker::enrichment::redact_bounded(stored, usize::MAX);
             if let Some(quote) = bounded_quote(&masked) {

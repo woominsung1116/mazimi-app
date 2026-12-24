@@ -2025,6 +2025,87 @@ async fn a_suspect_goal_gets_no_write_card_even_with_a_read() {
     }
 }
 
+/// "Like this one" searches the field and type of the programme on screen
+/// and does not list that programme; a question there is about it.
+#[tokio::test]
+async fn similar_programmes_share_the_field_and_leave_the_screen_out() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = agent_server(None, AgentConfig::enabled()).await;
+    let pool = pool().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let id = program(&pool, "청년 월세 지원 화면").await;
+    let other = program(&pool, "청년 월세 지원 다른 곳").await;
+    sqlx::query("UPDATE programs SET field_category='housing' WHERE id = ANY($1)")
+        .bind(vec![id, other])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let conv = conversation(&base, &token, Some(id)).await;
+    let view = goal(&base, &token, conv, "이거랑 비슷한 다른 지원금도 있어?").await;
+    let search = &view["results"][0];
+    assert_eq!(search["tool"], "search_benefits", "{view}");
+    assert_eq!(search["data"]["args"]["fields"], json!(["housing"]));
+    assert_eq!(search["data"]["args"]["program_types"], json!(["policy"]));
+    let listed: Vec<&Value> = search["data"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["program_id"])
+        .collect();
+    assert!(listed.contains(&&json!(other)), "{listed:?}");
+    assert!(!listed.contains(&&json!(id)), "{listed:?}");
+    let asked = goal(&base, &token, conv, "알바 하고 있으면 못 받나?").await;
+    assert_eq!(asked["results"][0]["tool"], "answer_from_notice", "{asked}");
+    assert_eq!(asked["results"][0]["program_id"], json!(id));
+    cleanup(&pool, &[user], &[id, other]).await;
+}
+
+/// The documents answer and the comparison with the checklist count the same
+/// papers: what every applicant submits. A conditional one is still a row.
+#[tokio::test]
+async fn documents_and_checklist_answers_count_the_same_papers() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = agent_server(None, AgentConfig::enabled()).await;
+    let pool = pool().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let id = program(&pool, "청년 월세 지원 서류 수").await;
+    sqlx::query(
+        "UPDATE programs SET submission_documents=$2, application_method='방문신청' WHERE id=$1",
+    )
+    .bind(id)
+    .bind("- 신청서\n- 신분증\n- 위임장(대리인 신청 시)")
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The notice's own text, not the helper's curated row.
+    sqlx::query("DELETE FROM program_documents WHERE program_id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let conv = conversation(&base, &token, Some(id)).await;
+    let view = goal(&base, &token, conv, "제출 서류 뭐야?").await;
+    let answer = view["message"]["answer"].as_str().unwrap();
+    assert!(answer.contains("공고 기준 2개"), "{answer}");
+    assert!(answer.contains("위임장(대리인 신청 시)"), "{answer}");
+    let view = goal(&base, &token, conv, "이 혜택 신청 준비해줘").await;
+    let vault = view["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["tool"] == "match_vault_documents")
+        .unwrap_or_else(|| panic!("{view}"));
+    assert_eq!(vault["data"]["missing"], json!(["신청서", "신분증"]));
+    assert_eq!(
+        vault["data"]["conditional"],
+        json!(["위임장(대리인 신청 시)"])
+    );
+    assert_eq!(vault["data"]["documents"].as_array().unwrap().len(), 3);
+    let answer = view["message"]["answer"].as_str().unwrap();
+    assert!(answer.contains("필요 서류 2개"), "{answer}");
+    cleanup(&pool, &[user], &[id]).await;
+}
+
 /// Round 12: an answer about the programme on screen carries its write
 /// buttons in the direction the user's own state allows, read from the
 /// database (alert on and saved: "끄기" and "저장 취소"), and an unplanned

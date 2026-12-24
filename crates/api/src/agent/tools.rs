@@ -432,8 +432,10 @@ pub async fn answer_from_notice(
         json!({
             "items": d.items.iter().map(|i| json!({
                 "name": i.document_name, "description": i.description, "required": i.required(),
+                "role": i.role, "qualifier": i.qualifier,
             })).collect::<Vec<_>>(),
             "notes": d.notes,
+            "statements": d.statements,
             "none_required": d.none_required,
         })
     });
@@ -874,14 +876,19 @@ pub async fn match_vault_documents(
     // The required documents' one source (the detail page's list, the
     // checklist's document tasks); optional items are not compared.
     let documents = required_documents_of(&mut connection, program).await?;
-    let required: Vec<(String, String)> = documents
+    // Counted as the documents answer counts: what every applicant submits,
+    // or all of them when nothing is asked of everyone. The other papers are
+    // compared too: each is a row with its name.
+    let everyone = documents.items.iter().any(|d| d.required());
+    let papers: Vec<(String, String, bool)> = documents
         .items
         .iter()
-        .filter(|d| d.required())
+        .filter(|d| d.to_prepare())
         .map(|d| {
             (
                 d.document_name.clone(),
                 d.description.clone().unwrap_or_default(),
+                d.required() || !everyone,
             )
         })
         // The same bound as before on a list split from free text.
@@ -900,9 +907,10 @@ pub async fn match_vault_documents(
     .await
     .map_err(db_error)?;
     let (mut have, mut needs_check, mut missing) = (Vec::new(), Vec::new(), Vec::new());
-    let rows: Vec<Value> = required
+    let mut conditional: Vec<String> = Vec::new();
+    let rows: Vec<Value> = papers
         .iter()
-        .map(|(title, detail)| {
+        .map(|(title, detail, counted)| {
             let text = format!("{title} {detail}");
             let qualified = qualified_document(title);
             let window = issue_window_days(&text);
@@ -922,6 +930,7 @@ pub async fn match_vault_documents(
                 "missing"
             };
             match status {
+                _ if !counted => conditional.push(title.clone()),
                 "have" => have.push(title.clone()),
                 "needs_check" => needs_check.push(title.clone()),
                 _ => missing.push(title.clone()),
@@ -938,7 +947,7 @@ pub async fn match_vault_documents(
         })
         .collect();
     Ok(Outcome {
-        summary: json!({"required": rows.len(), "have": have.len(), "needs_check": needs_check.len(), "missing": missing.len()}),
+        summary: json!({"required": rows.len() - conditional.len(), "conditional": conditional.len(), "have": have.len(), "needs_check": needs_check.len(), "missing": missing.len()}),
         data: json!({
             "program_id": program,
             "title": plan.title,
@@ -947,7 +956,8 @@ pub async fn match_vault_documents(
             "have": have,
             "needs_check": needs_check,
             "missing": missing,
-            "no_document_list": required.is_empty(),
+            "conditional": conditional,
+            "no_document_list": papers.is_empty(),
             "required_from": required_from,
             "compared_with": "checklist",
         }),

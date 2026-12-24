@@ -238,6 +238,76 @@ impl Builder<'_> {
         }
     }
 
+    /// The detail page's 신청 방법, one passage per line or step
+    /// ([`crate::services::application_procedure::derive`]). The contact and
+    /// office are the institution's own public ones, as that page shows
+    /// them, so they are not masked.
+    fn procedure(&mut self, program: &Program) {
+        let policy =
+            crate::services::application_policy::with_resources(program, Default::default());
+        let procedure = crate::services::application_procedure::derive(program, &policy);
+        let mut lines = procedure.text_lines();
+        // Steps in order are one route: a step alone does not say how to get
+        // there. As many as fit share a passage.
+        let route = procedure.ordered && procedure.steps.len() > 1;
+        if route {
+            let steps = lines.split_off(lines.len() - procedure.steps.len());
+            let mut joined: Vec<(String, &'static str)> = Vec::new();
+            for (step, source) in steps {
+                match joined.last_mut() {
+                    Some((text, from))
+                        if *from == source
+                            && text.chars().count() + step.chars().count() + 3
+                                <= MAX_PASSAGE_CHARS =>
+                    {
+                        text.push_str(" → ");
+                        text.push_str(&step);
+                    }
+                    _ => joined.push((step, source)),
+                }
+            }
+            lines.extend(joined);
+        }
+        let mut n = 0;
+        for (line, source) in lines {
+            let label = match source {
+                "전화문의" | "rprsCtadr" => "문의처",
+                "접수기관" | "접수기관명" => "접수기관",
+                "온라인신청사이트URL" | "aplyUrlAddr" | "destination" => "신청 사이트",
+                "screening_method" | "srngMthdCn" => "심사방법",
+                _ => "신청방법",
+            };
+            let masked;
+            let line = if label == "신청방법" || label == "심사방법" {
+                masked = mazimi_worker::enrichment::redact_bounded(&line, MAX_FIELD_CHARS);
+                &masked
+            } else {
+                &line
+            };
+            // A route or a "label: value" line reads whole; prose by sentence.
+            let whole = label != "신청방법" || route || line.contains(": ");
+            let parts = if whole && line.chars().count() <= MAX_PASSAGE_CHARS {
+                vec![line.clone()]
+            } else {
+                split_sentences(line)
+            };
+            for text in parts {
+                self.push(Passage {
+                    id: format!("method.{n}"),
+                    text: bounded(&text),
+                    highlights: Vec::new(),
+                    section: PassageSection::Method,
+                    kind: PassageKind::OfficialText,
+                    source_label: text_label(self.program, Some(label)),
+                    original: crate::services::evidence::is_original(self.program),
+                    captured_at: self.program.last_synced_at,
+                    approved_at: None,
+                });
+                n += 1;
+            }
+        }
+    }
+
     fn push(&mut self, passage: Passage) {
         if self.passages.len() >= MAX_PASSAGES {
             return;
@@ -368,17 +438,14 @@ pub fn build(program: &Program, evidence: &[CheckEvidence]) -> Vec<Passage> {
         "지원 조건",
         conditions,
     );
-    builder.field(
-        "method",
-        PassageSection::Method,
-        "신청방법",
-        program.application_method.as_deref(),
-    );
+    builder.procedure(program);
+    // A lone "해당없음" is an unfilled box, not an answer about documents.
+    let filled = |text: &&str| !mazimi_core::documents::states_none(Some(text));
     builder.field(
         "documents",
         PassageSection::Documents,
         "제출서류",
-        program.submission_documents.as_deref(),
+        program.submission_documents.as_deref().filter(filled),
     );
     builder.field(
         "screening",
@@ -388,10 +455,26 @@ pub fn build(program: &Program, evidence: &[CheckEvidence]) -> Vec<Passage> {
     );
     if let Some(raw) = program.raw_payload.as_ref().filter(|r| r.is_object()) {
         for (key, section, label) in RAW_FIELDS {
+            // The procedure passages above, or its channel codes.
+            if *section == PassageSection::Method {
+                continue;
+            }
             let value = raw[*key].as_str().map(str::trim).filter(|v| {
-                !v.starts_with("http://") && !v.starts_with("https://") && content_chars(v) >= 2
+                !v.starts_with("http://")
+                    && !v.starts_with("https://")
+                    && content_chars(v) >= 2
+                    && (*section != PassageSection::Documents || filled(v))
             });
             builder.field(&format!("raw.{key}"), *section, label, value);
+        }
+        // 복지로 중앙: the target and selection texts the detail page shows.
+        for (key, label) in [("tgtrDtlCn", "지원 대상"), ("slctCritCn", "선정 기준")] {
+            builder.field(
+                &format!("raw.{key}"),
+                PassageSection::Conditions,
+                label,
+                raw["detail"][key].as_str(),
+            );
         }
     }
     let mut approved_counts = std::collections::HashMap::new();
@@ -560,5 +643,65 @@ pub(crate) mod tests {
         assert_eq!(passages[1].id, "approved.hard_rule.0");
         assert_eq!(passages[1].kind, PassageKind::ApprovedQuote);
         assert_eq!(passages[1].section, PassageSection::Conditions);
+    }
+
+    /// The office, site and phone the detail page shows are answerable, and
+    /// a lone "해당없음" is no answer about documents.
+    #[test]
+    fn the_detail_page_procedure_is_what_the_assistant_reads() {
+        let p = program(json!({
+            "source_type": "gov_benefits",
+            "application_method": "방문신청",
+            "submission_documents": "해당없음",
+            "raw_payload": {
+                "전화문의": "계룡시청 가족돌봄과/042-840-3614",
+                "접수기관": "주소지 면·동 행정복지센터",
+                "신청방법": "방문신청",
+                "구비서류": "해당없음",
+                "detail": {"신청방법": "○ 방문 신청\r\n - 구비서류 지참 후 창구 접수"}
+            }
+        }));
+        let policy = crate::services::application_policy::with_resources(&p, Default::default());
+        let shown: Vec<String> = crate::services::application_procedure::derive(&p, &policy)
+            .text_lines()
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        let read: Vec<String> = build(&p, &[])
+            .into_iter()
+            .filter(|p| p.section == PassageSection::Method)
+            .map(|p| p.text)
+            .collect();
+        assert_eq!(read, shown);
+        assert!(!build(&p, &[])
+            .iter()
+            .any(|p| p.section == PassageSection::Documents));
+        let answer = |question: &str| {
+            crate::services::grounded_qa::answer(&crate::services::grounded_qa::Inputs {
+                question,
+                previous_topic: None,
+                program: &p,
+                program_university_id: None,
+                facts: Default::default(),
+                overall: crate::services::grounded_qa::verdict::Overall {
+                    status: mazimi_core::rule_engine::RuleVerdict::Unknown,
+                    summary: "",
+                    income: None,
+                    overridden: &[],
+                },
+                evidence: &[],
+            })
+        };
+        for (question, expected) in [
+            ("문의 전화번호 알려줘", "042-840-3614"),
+            ("신청 어디서 해?", "행정복지센터"),
+        ] {
+            let found = answer(question);
+            assert!(
+                found.passages.iter().any(|p| p.text.contains(expected)),
+                "{question}: {:?}",
+                found.passages.iter().map(|p| &p.text).collect::<Vec<_>>()
+            );
+        }
     }
 }

@@ -95,8 +95,9 @@ async fn detail_and_checklist_list_the_notice_documents_when_none_are_curated() 
 }
 
 /// 보조금24 rows carry 구비서류 from the serviceDetail row. A list is split
-/// and cited; "해당없음" is the explicit none-required state (not missing
-/// data); no text keeps today's unknown copy.
+/// and cited by who submits. "해당없음" is the none-required state only when
+/// the application side agrees; alone it is unknown, as is no text, and the
+/// papers the application text lists replace it.
 #[tokio::test]
 async fn gov24_documents_list_none_required_and_unknown() {
     let base = start_test_server().await;
@@ -109,16 +110,24 @@ async fn gov24_documents_list_none_required_and_unknown() {
     let listed_text =
         "○ 신청인 제출서류\n- 신분증\n- 지원신청서\n○ 공무원 확인 서류\n- 주민등록등본";
     let mut ids = Vec::new();
-    for (text, curated) in [
-        (Some(listed_text), false),
-        (Some("해당없음"), false),
-        (None, false),
-        (Some("해당없음"), true),
+    let applied = "○ 방문 신청\r\n - 구비서류 : 신분증, 신청서, 재학증명서(해당자)";
+    for (text, method, applied, curated) in [
+        (Some(listed_text), "방문신청", None, false),
+        (
+            Some("해당없음"),
+            "방문신청",
+            Some("○ 방문 신청\r\n - 구비서류 : 없음"),
+            false,
+        ),
+        (None, "방문신청", None, false),
+        (Some("해당없음"), "신청불필요", None, true),
+        (Some("해당없음"), "방문신청", None, false),
+        (Some("해당없음"), "방문신청", Some(applied), false),
     ] {
         let id = Uuid::new_v4();
-        let raw = json!({"서비스ID": id.to_string(), "서비스명": "구비서류 테스트", "detail": {"구비서류": text}});
-        sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,is_active,submission_documents,raw_payload) VALUES($1,'welfare','gov_benefits',$2,'구비서류 테스트','active','{}',true,$3,$4)")
-            .bind(id).bind(id.to_string()).bind(text).bind(raw)
+        let raw = json!({"서비스ID": id.to_string(), "서비스명": "구비서류 테스트", "detail": {"구비서류": text, "신청방법": applied}});
+        sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,is_active,submission_documents,raw_payload,application_method) VALUES($1,'welfare','gov_benefits',$2,'구비서류 테스트','active','{}',true,$3,$4,$5)")
+            .bind(id).bind(id.to_string()).bind(text).bind(raw).bind(method)
             .execute(&pool).await.unwrap();
         if curated {
             sqlx::query("INSERT INTO program_documents(program_id,document_name,is_required,sort_order) VALUES($1,'주민등록등본',true,1)")
@@ -148,7 +157,11 @@ async fn gov24_documents_list_none_required_and_unknown() {
         .iter()
         .map(|d| d["document_name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["신분증", "지원신청서", "주민등록등본"]);
+    assert_eq!(names, ["신분증", "지원신청서"]);
+    assert_eq!(
+        listed["required_document_notes"],
+        json!(["공무원 확인 서류: 주민등록등본"])
+    );
     assert_eq!(listed["no_documents_required"], false);
     let cited = listed["evidence"]
         .as_array()
@@ -162,6 +175,41 @@ async fn gov24_documents_list_none_required_and_unknown() {
     let unknown = detail(ids[2]).await;
     assert_eq!(unknown["required_documents"], json!([]));
     assert_eq!(unknown["no_documents_required"], false);
+
+    // "해당없음" alone: unknown, and the text installed apps would print is
+    // not served.
+    let lone = detail(ids[4]).await;
+    assert_eq!(lone["required_documents"], json!([]));
+    assert_eq!(lone["no_documents_required"], false);
+    assert_eq!(lone["submission_documents"], Value::Null);
+    assert!(!lone["evidence"]
+        .as_array()
+        .is_some_and(|e| e.iter().any(|e| e["check"] == "documents")));
+
+    let read = detail(ids[5]).await;
+    let papers: Vec<(&str, &str, bool)> = read["required_documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["document_name"].as_str().unwrap(),
+                d["role"].as_str().unwrap(),
+                d["is_required"] != json!(false),
+            )
+        })
+        .collect();
+    assert_eq!(
+        papers,
+        [
+            ("신분증", "applicant", true),
+            ("신청서", "applicant", true),
+            // Not marked optional, as before roles: installed apps count it in
+            // the reminder of papers still to prepare.
+            ("재학증명서(해당자)", "conditional", true)
+        ]
+    );
+    assert_eq!(read["required_documents"][0]["source"], "application_text");
 
     // A curated row wins: the flag only speaks for an empty checklist.
     let curated = detail(ids[3]).await;
@@ -193,6 +241,57 @@ async fn gov24_documents_list_none_required_and_unknown() {
         "{confirm}"
     );
     assert_eq!(confirm["kind"], "information_check");
+    let plan: Value = client
+        .get(format!("{base}/api/v1/programs/{}/preparation", ids[5]))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let task = |plan: &Value, id: &str| {
+        plan["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .cloned()
+    };
+    assert!(task(&plan, "document:신분증").is_some(), "{plan}");
+    // Conditional, so not counted as required, and still a task under the
+    // name that says for whom.
+    assert!(
+        task(&plan, "document:재학증명서(해당자)").is_some(),
+        "{plan}"
+    );
+    // The procedure task says what the detail page's 신청 방법 says.
+    let process = task(&plan, "official_process").unwrap();
+    assert!(
+        process["detail"]
+            .as_str()
+            .unwrap()
+            .contains("재학증명서(해당자)"),
+        "{process}"
+    );
+    let plan: Value = client
+        .get(format!("{base}/api/v1/programs/{}/preparation", ids[4]))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let confirm = task(&plan, "documents:confirm").unwrap();
+    assert_eq!(confirm["kind"], "documents_unknown");
+    assert!(
+        confirm["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("확인된 서류 목록이 아직 없어요"),
+        "{confirm}"
+    );
     sqlx::query("UPDATE programs SET is_active = false WHERE id = ANY($1)")
         .bind(&ids)
         .execute(&pool)

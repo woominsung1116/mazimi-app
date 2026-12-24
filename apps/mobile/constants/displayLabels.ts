@@ -130,10 +130,11 @@ export function programRegionsLabel(program: RegionScoped): string {
   return program.program_type === "campus_benefit" ? "" : regionsLabel(program.regions);
 }
 
-/** Short chip text of a programme's regions: the first label plus a count ("부산 외 3"). */
+/** Short chip text of a programme's regions: the first label plus a count ("부산 외 3"); REGION_UNKNOWN_LABEL when the source left them unresolved. */
 export function programRegionsChip(program: RegionScoped): string {
   if (program.program_type === "campus_benefit" || !program.regions) return "";
   const labels = regionLabels(program.regions);
+  if (labels.length === 0 && program.regions.includes("unknown")) return REGION_UNKNOWN_LABEL;
   return labels.length > 1 ? `${labels[0]} 외 ${labels.length - 1}` : labels[0] ?? "";
 }
 
