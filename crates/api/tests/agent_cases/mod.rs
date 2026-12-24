@@ -2029,6 +2029,41 @@ async fn a_suspect_goal_gets_no_write_card_even_with_a_read() {
 /// buttons in the direction the user's own state allows, read from the
 /// database (alert on and saved: "끄기" and "저장 취소"), and an unplanned
 /// goal's fallback carries them too.
+/// "Like this one" searches the field and type of the programme on screen
+/// and does not list that programme; a question there is about it.
+#[tokio::test]
+async fn similar_programmes_share_the_field_and_leave_the_screen_out() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = agent_server(None, AgentConfig::enabled()).await;
+    let pool = pool().await;
+    let (user, token, _) = create_test_user(&base).await;
+    let id = program(&pool, "청년 월세 지원 화면").await;
+    let other = program(&pool, "청년 월세 지원 다른 곳").await;
+    sqlx::query("UPDATE programs SET field_category='housing' WHERE id = ANY($1)")
+        .bind(vec![id, other])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let conv = conversation(&base, &token, Some(id)).await;
+    let view = goal(&base, &token, conv, "이거랑 비슷한 다른 지원금도 있어?").await;
+    let search = &view["results"][0];
+    assert_eq!(search["tool"], "search_benefits", "{view}");
+    assert_eq!(search["data"]["args"]["fields"], json!(["housing"]));
+    assert_eq!(search["data"]["args"]["program_types"], json!(["policy"]));
+    let listed: Vec<&Value> = search["data"]["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| &r["program_id"])
+        .collect();
+    assert!(listed.contains(&&json!(other)), "{listed:?}");
+    assert!(!listed.contains(&&json!(id)), "{listed:?}");
+    let asked = goal(&base, &token, conv, "알바 하고 있으면 못 받나?").await;
+    assert_eq!(asked["results"][0]["tool"], "answer_from_notice", "{asked}");
+    assert_eq!(asked["results"][0]["program_id"], json!(id));
+    cleanup(&pool, &[user], &[id, other]).await;
+}
+
 #[tokio::test]
 async fn programme_answers_carry_state_aware_write_buttons() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;

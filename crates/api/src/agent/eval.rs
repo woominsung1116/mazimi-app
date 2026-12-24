@@ -629,7 +629,7 @@ pub async fn evaluate_with(
                                         usize::from(result.produced == Produced::ProviderError);
                                     (fallback, "model")
                                 }
-                                None => (about_screen(result.produced), "model"),
+                                None => (result.produced, "model"),
                             }
                         }
                     }

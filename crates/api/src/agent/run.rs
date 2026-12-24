@@ -661,7 +661,8 @@ async fn plan(
     ))
 }
 
-/// [`goals::on_screen`] on a planner's or the classifier's plan.
+/// [`goals::on_screen`] on the classifier's plan. The model's own plan is
+/// kept as planned.
 pub(crate) fn about_screen(plan: Plan, goal: &str, context: GoalContext) -> Plan {
     let routed = Decision::Plan {
         kind: GoalKind::Model,
@@ -1076,12 +1077,7 @@ async fn plan_route(
                     // Steps of a tool this deployment does not offer are
                     // dropped; nothing left is the model's refusal.
                     Ok(ModelOutcome::Plan(plan)) => {
-                        let kept = kept_model_plan(
-                            about_screen(plan, &ctx.goal, context),
-                            &ctx.goal,
-                            context,
-                            flags,
-                        );
+                        let kept = kept_model_plan(plan, &ctx.goal, context, flags);
                         if let Some(plan) = kept {
                             Planned::Steps {
                                 planner: "model",
