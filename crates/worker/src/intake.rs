@@ -169,7 +169,7 @@ pub async fn refresh_scheduled(pool: &PgPool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mazimi_core::intake::held_until;
+    use mazimi_core::intake::{held_until, is_business_period, stated_business_period};
 
     type Shown = (
         String,
@@ -281,24 +281,62 @@ mod tests {
     #[tokio::test]
     async fn a_business_year_is_held_and_expiry_agrees() {
         let pool = pool().await;
-        // A year that is over and still held, whatever today is: the SQL
-        // function is asked at a fixed instant.
-        let held: Vec<bool> = sqlx::query_scalar(
-            "SELECT intake_is_held(t, s::timestamptz, e::timestamptz, raw::jsonb, at::timestamptz)
-             FROM (VALUES
-               (1,'policy','2026-01-01 00:00+09','2026-12-31 23:59:59+09','{}','2027-01-01 00:10+09'),
-               (2,'policy','2026-01-01 00:00+09','2026-12-31 23:59:59+09','{}','2027-05-01 00:00+09'),
-               (3,'policy','2026-03-01 00:00+09','2026-12-31 23:59:59+09',
-                  '{\"bizPrdBgngYmd\":\"20260301\",\"bizPrdEndYmd\":\"20261231\"}','2027-01-01 00:10+09'),
-               (4,'policy','2026-03-01 00:00+09','2026-12-31 23:59:59+09','{}','2027-01-01 00:10+09'),
-               (5,'corporate_benefit','2026-01-01 00:00+09','2026-12-31 23:59:59+09','{}','2027-01-01 00:10+09'),
-               (6,'policy',NULL,'2026-12-31 23:59:59+09','{}','2027-01-01 00:10+09')
-             ) v(n,t,s,e,raw,at) ORDER BY n",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-        let bound = held_until(chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap());
+        // The SQL function and the rule in core answer alike.
+        let year = ("2026-01-01", "2026-12-31");
+        let march = ("2026-03-01", "2026-12-31");
+        for (kind, (start, end), business, at, held) in [
+            ("policy", year, None, "2026-12-31T15:10:00Z", true),
+            ("policy", year, None, "2027-04-30T14:59:59Z", true),
+            ("policy", year, None, "2027-04-30T15:00:00Z", false),
+            (
+                "policy",
+                ("2025-01-01", "2026-12-31"),
+                None,
+                "2026-12-31T15:10:00Z",
+                true,
+            ),
+            ("policy", march, Some(march), "2026-12-31T15:10:00Z", true),
+            ("policy", march, Some(year), "2026-12-31T15:10:00Z", false),
+            ("policy", march, None, "2026-12-31T15:10:00Z", false),
+            (
+                "policy",
+                ("2026-01-01", "2026-12-30"),
+                None,
+                "2026-12-31T15:10:00Z",
+                false,
+            ),
+            (
+                "corporate_benefit",
+                year,
+                None,
+                "2026-12-31T15:10:00Z",
+                false,
+            ),
+        ] {
+            let at: DateTime<Utc> = at.parse().unwrap();
+            let day = |text: &str| text.parse::<chrono::NaiveDate>().unwrap();
+            let raw = business.map_or(serde_json::json!({}), |(from, to)| {
+                serde_json::json!({
+                    "bizPrdBgngYmd": from.replace('-', ""), "bizPrdEndYmd": to.replace('-', "")
+                })
+            });
+            let sql: bool = sqlx::query_scalar(
+                "SELECT intake_is_held($1, ($2 || ' 00:00+09')::timestamptz,
+                     ($3 || ' 23:59:59+09')::timestamptz, $4, $5)",
+            )
+            .bind(kind)
+            .bind(start)
+            .bind(end)
+            .bind(&raw)
+            .bind(at)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let core = kind != "corporate_benefit"
+                && is_business_period(day(start), day(end), stated_business_period(&raw))
+                && at < held_until(day(end));
+            assert_eq!((sql, core), (held, held), "{kind} {start} {end} {raw} {at}");
+        }
         let ended = insert(&pool, "active", "", Some((-30, -1))).await;
         let kept = insert(&pool, "active", "", Some((-30, -1))).await;
         refresh(&pool, Utc::now()).await.unwrap();
@@ -326,11 +364,6 @@ mod tests {
         .unwrap();
         tx.rollback().await.unwrap();
         delete(&pool, &[ended, kept]).await;
-        assert_eq!(held, [true, false, true, false, false, false]);
-        assert_eq!(
-            bound,
-            "2027-04-30T15:00:00Z".parse::<DateTime<Utc>>().unwrap()
-        );
         assert_eq!(before.0, None);
         assert_eq!(
             before.1,
