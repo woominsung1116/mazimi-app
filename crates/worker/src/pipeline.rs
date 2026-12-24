@@ -8393,7 +8393,8 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
         .is_some_and(crate::sources::gov_benefits::declares_not_open)
         .then_some("closed");
     let scope = crate::regions::government_scope(p);
-    let conditions = crate::eligibility_codes::gov_conditions(p);
+    let mut conditions = crate::eligibility_codes::gov_conditions(p);
+    let gate = crate::gate::gov_groups(p, &mut conditions);
     let source_rule_conditions = crate::eligibility_codes::gov_rule_conditions(&conditions);
     let documents = crate::sources::gov_benefits::detail_documents(p);
 
@@ -8427,6 +8428,7 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
         target_household_types: conditions.target_household_types,
         target_gender: conditions.target_gender,
         income_median_bands: conditions.income_median_bands,
+        gate,
         ..Default::default()
     };
     let texts = texts_of(p, &["지원대상", "선정기준"]);

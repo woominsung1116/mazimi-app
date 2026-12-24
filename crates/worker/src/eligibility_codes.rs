@@ -103,6 +103,10 @@ pub struct GovConditions {
     /// parent, a named check on `children_count`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub for_parents_of_children: bool,
+    /// How many children 다자녀 asks for, read from the notice text
+    /// ([`crate::gate::gov_groups`]): the code gives no number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub children_from: Option<i32>,
 }
 
 fn flag(conditions: &Value, code: &str) -> bool {
@@ -779,7 +783,8 @@ fn gov_personal_condition(group: &str) -> Option<Value> {
 }
 
 /// 보조금24 household characteristics (JA04xx) the profile answers.
-fn gov_household_condition(kind: &str) -> Option<Value> {
+/// `children_from` is the number of children the text asks for.
+fn gov_household_condition(kind: &str, children_from: Option<i32>) -> Option<Value> {
     match kind {
         "multicultural" => Some(label_condition(
             "is_multicultural_family",
@@ -792,9 +797,9 @@ fn gov_household_condition(kind: &str) -> Option<Value> {
             "is_true",
             Value::Null,
         )),
-        // 다자녀 is two or more children on some notices and three or more
-        // on others: three always qualifies, fewer is a named check.
-        "multi_child" => Some(label_condition("children_count", "gte", json!(3))),
+        // 다자녀 starts at two, three or more children by notice. A text that
+        // gives no number leaves the group itself as the check.
+        "multi_child" => children_from.map(|n| label_condition("children_count", "gte", json!(n))),
         _ => None,
     }
 }
@@ -828,7 +833,9 @@ pub fn gov_rule_conditions(conditions: &GovConditions) -> Vec<Value> {
     if let Some(rule) = conditions
         .target_household_types
         .as_deref()
-        .and_then(|kinds| group_rule(kinds, gov_household_condition))
+        .and_then(|kinds| group_rule(kinds, |kind| {
+                gov_household_condition(kind, conditions.children_from)
+            }))
     {
         out.push(rule);
     }
@@ -1371,8 +1378,23 @@ mod tests {
             ),
             RuleVerdict::Pass
         );
-        // 1인 가구 or 다자녀 (three children always qualify).
-        let single_or_many = rules("개인", &["JA0404", "JA0411"]);
+        // 1인 가구 or 다자녀: the number of children is the notice's own, and
+        // without one no number of children is an answer.
+        let numbered = |children_from: Option<i32>| {
+            let mut conditions = gov_conditions(&json!({
+                "사용자구분": "개인", "supportConditions": {"JA0404": "Y", "JA0411": "Y"},
+            }));
+            conditions.children_from = children_from;
+            gov_rule_conditions(&conditions)
+        };
+        assert_eq!(
+            verdict(
+                &numbered(None),
+                json!({"household_size": 5, "children_count": 3})
+            ),
+            RuleVerdict::Unknown
+        );
+        let single_or_many = numbered(Some(3));
         assert_eq!(
             verdict(
                 &single_or_many,
