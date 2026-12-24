@@ -1,10 +1,11 @@
-//! Guests' catalogue answers (list, search, chip counts), kept for a minute.
+//! What is the same for everybody with the same filters, kept for a minute:
+//! guests' catalogue answers (list, search, chip counts) and the rows a
+//! member's list chooses from ([`super::candidates`]).
 //!
-//! Every guest with the same filters gets the same bytes, and computing them
-//! reads the whole catalogue. An answer is kept at most [`MAX_AGE`] and never
+//! Computing either reads the whole catalogue. An answer is kept at most [`MAX_AGE`] and never
 //! past the next opening or closing or midnight in Korea; an admin correction
 //! drops all of them ([`clear`]). One request per key computes, the others
-//! wait for it. Signed-in answers never come here: the callers decide that.
+//! wait for it. A member's answer never comes here: the callers decide that.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -18,8 +19,6 @@ use tokio::sync::OnceCell;
 use super::recommendation_cache::{self, ResultCache, ResultKey, Weight};
 
 const MAX_AGE: TimeDelta = TimeDelta::seconds(60);
-const MAX_ENTRIES: usize = 300;
-const MAX_BYTES: usize = 24 << 20;
 
 impl Weight for Bytes {
     fn weight(&self) -> usize {
@@ -27,10 +26,8 @@ impl Weight for Bytes {
     }
 }
 
-static ANSWERS: LazyLock<ResultCache<Bytes>> = LazyLock::new(ResultCache::new);
-/// The answers being computed now, by generation and request.
-type Running = HashMap<(u64, String), Arc<OnceCell<Arc<Bytes>>>>;
-static RUNNING: LazyLock<Mutex<Running>> = LazyLock::new(Mutex::default);
+/// Guests' answers: at most 300 or 24 MiB.
+pub(crate) static ANSWERS: LazyLock<Kept<Bytes>> = LazyLock::new(|| Kept::new(300, 24 << 20));
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Forget every answer, also those being computed now.
@@ -44,16 +41,28 @@ fn next_midnight(now: DateTime<Utc>) -> DateTime<Utc> {
     tomorrow.and_time(NaiveTime::MIN).and_utc() - TimeDelta::hours(9)
 }
 
-/// Takes the entry out of [`RUNNING`] with its last user, however that one
-/// ends (a client that hangs up drops the request).
-struct Turn {
-    key: (u64, String),
-    cell: Arc<OnceCell<Arc<Bytes>>>,
+/// The answers being computed now, by generation and request.
+type Running<T> = HashMap<(u64, String), Arc<OnceCell<Arc<T>>>>;
+
+/// Kept answers of one kind.
+pub(crate) struct Kept<T> {
+    answers: ResultCache<T>,
+    running: Mutex<Running<T>>,
+    max_entries: usize,
+    max_bytes: usize,
 }
 
-impl Drop for Turn {
+/// Takes the entry out of [`Kept::running`] with its last user, however that one
+/// ends (a client that hangs up drops the request).
+struct Turn<'a, T> {
+    running: &'a Mutex<Running<T>>,
+    key: (u64, String),
+    cell: Arc<OnceCell<Arc<T>>>,
+}
+
+impl<T> Drop for Turn<'_, T> {
     fn drop(&mut self) {
-        let mut running = RUNNING.lock().expect("running answers lock");
+        let mut running = self.running.lock().expect("running answers lock");
         // The map's reference and this one.
         if Arc::strong_count(&self.cell) <= 2 {
             running.remove(&self.key);
@@ -61,53 +70,69 @@ impl Drop for Turn {
     }
 }
 
-/// The kept answer to `request`, else the one `load` computes.
-pub(crate) async fn serve<E>(
-    request: String,
-    load: impl Future<Output = Result<Bytes, E>>,
-) -> Result<Bytes, E> {
-    if !recommendation_cache::keeps_answers() {
-        return load.await;
+impl<T: Weight> Kept<T> {
+    pub(crate) fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            answers: ResultCache::new(),
+            running: Mutex::default(),
+            max_entries,
+            max_bytes,
+        }
     }
-    let now = Utc::now();
-    let generation = GENERATION.load(Relaxed);
-    let key = ResultKey::new(&request, generation, mazimi_core::seoul_date(now));
-    if let Some(hit) = ANSWERS.get(&key, &request, now) {
-        return Ok((*hit).clone());
+
+    /// The kept answer to `request`, else the one `load` computes.
+    pub(crate) async fn serve<E>(
+        &self,
+        request: String,
+        load: impl Future<Output = Result<T, E>>,
+    ) -> Result<Arc<T>, E> {
+        if !recommendation_cache::keeps_answers() {
+            return load.await.map(Arc::new);
+        }
+        let now = Utc::now();
+        let generation = GENERATION.load(Relaxed);
+        let key = ResultKey::new(&request, generation, mazimi_core::seoul_date(now));
+        if let Some(hit) = self.answers.get(&key, &request, now) {
+            return Ok(hit);
+        }
+        let turn = {
+            let key = (generation, request.clone());
+            let mut running = self.running.lock().expect("running answers lock");
+            let cell = running.entry(key.clone()).or_default().clone();
+            Turn {
+                running: &self.running,
+                key,
+                cell,
+            }
+        };
+        let answer = turn
+            .cell
+            .get_or_try_init(|| async {
+                // Computed while this request was on its way here.
+                let now = Utc::now();
+                if let Some(hit) = self.answers.get(&key, &request, now) {
+                    return Ok(hit);
+                }
+                // Asked before the answer is computed: without the snapshot
+                // its rows are in another order, and it is not kept.
+                let change = recommendation_cache::next_change(now);
+                let answer = Arc::new(load.await?);
+                if let Some(change) = change {
+                    let until = (now + MAX_AGE).min(change).min(next_midnight(now));
+                    self.answers.put_bounded(
+                        key,
+                        request.clone(),
+                        until,
+                        answer.clone(),
+                        self.max_entries,
+                        self.max_bytes,
+                    );
+                }
+                Ok(answer)
+            })
+            .await?;
+        Ok(answer.clone())
     }
-    let turn = {
-        let key = (generation, request.clone());
-        let mut running = RUNNING.lock().expect("running answers lock");
-        let cell = running.entry(key.clone()).or_default().clone();
-        Turn { key, cell }
-    };
-    let answer = turn
-        .cell
-        .get_or_try_init(|| async {
-            // Computed while this request was on its way here.
-            let now = Utc::now();
-            if let Some(hit) = ANSWERS.get(&key, &request, now) {
-                return Ok(hit);
-            }
-            // Asked before the answer is computed: without the snapshot its
-            // rows are in another order, and it is not kept.
-            let change = recommendation_cache::next_change(now);
-            let answer = Arc::new(load.await?);
-            if let Some(change) = change {
-                let until = (now + MAX_AGE).min(change).min(next_midnight(now));
-                ANSWERS.put_bounded(
-                    key,
-                    request.clone(),
-                    until,
-                    answer.clone(),
-                    MAX_ENTRIES,
-                    MAX_BYTES,
-                );
-            }
-            Ok(answer)
-        })
-        .await?;
-    Ok((**answer).clone())
 }
 
 #[cfg(test)]

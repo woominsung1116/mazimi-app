@@ -138,6 +138,15 @@ impl Standing {
         (!placed.for_most.is_empty()).then(|| Mix::of(placed.for_most.clone(), placed.answers))
     }
 
+    /// The place of every row that has one other than [`Place::General`].
+    pub(crate) fn places(&self) -> std::collections::HashMap<Uuid, Place> {
+        self.placed
+            .iter()
+            .flat_map(|placed| placed.places())
+            .chain(self.ruled_out.iter().map(|id| (*id, Place::Outside)))
+            .collect()
+    }
+
     /// The rows a list to browse leaves out.
     pub(crate) fn hidden(&self) -> Vec<Uuid> {
         self.rows(Place::hidden)

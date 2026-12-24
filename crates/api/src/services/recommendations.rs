@@ -453,6 +453,13 @@ impl Placed {
         placed
     }
 
+    /// The rows with a place other than [`Place::General`].
+    pub(super) fn places(&self) -> impl Iterator<Item = (Uuid, Place)> + '_ {
+        self.groups
+            .iter()
+            .flat_map(|(place, ids)| ids.iter().map(|id| (*id, *place)))
+    }
+
     /// The rows whose place is `wanted`, which [`Place::General`] is not.
     pub(super) fn rows<'a>(
         &'a self,

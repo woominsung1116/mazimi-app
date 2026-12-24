@@ -1620,8 +1620,24 @@ pub fn requested_targets(question: &str) -> Vec<Target> {
         .collect()
 }
 
+/// Whether a stored verdict demotes a row for this viewer, whatever ages the
+/// row states.
+pub fn demoted(verdict: Verdict, viewer: GateProfile) -> bool {
+    recommendation_exclusion(verdict, None, viewer, RowAges::default(), &[]).is_some()
+}
+
+/// Whether a stored verdict names disabled people or veteran families, and
+/// `viewer` has not said they are one.
+pub fn flag_tier(verdict: Verdict, viewer: GateProfile) -> bool {
+    match verdict {
+        Verdict::DisabilityOnly => viewer.has_disability != Some(true),
+        Verdict::VeteranOnly => viewer.veteran_family != Some(true),
+        _ => false,
+    }
+}
+
 /// SQL predicate: the programme `id_expr` has a stored verdict that demotes it
-/// for this viewer, whatever ages the row states (the API decides those per
+/// for this viewer ([`demoted`]; the API decides the ages a row states per
 /// row): the same exemptions as the recommendation gate
 /// ([`recommendation_exclusion`] with no requested target), so a
 /// self-employed viewer keeps business rows and a likely parent child rows.
@@ -1630,7 +1646,7 @@ pub fn requested_targets(question: &str) -> Vec<Target> {
 pub fn demoted_sql(id_expr: &str, viewer: GateProfile) -> String {
     let shown: Vec<String> = Verdict::ALL
         .into_iter()
-        .filter(|v| recommendation_exclusion(*v, None, viewer, RowAges::default(), &[]).is_none())
+        .filter(|v| !demoted(*v, viewer))
         .map(|v| format!("'{}'", v.as_str()))
         .collect();
     format!(
@@ -1643,14 +1659,11 @@ pub fn demoted_sql(id_expr: &str, viewer: GateProfile) -> String {
 /// SQL predicate: the programme `id_expr` is stored as one for disabled
 /// people or veteran families, and `viewer` has not said they are one.
 pub fn flag_tier_sql(id_expr: &str, viewer: GateProfile) -> String {
-    let tiers: Vec<String> = [
-        (Verdict::DisabilityOnly, viewer.has_disability),
-        (Verdict::VeteranOnly, viewer.veteran_family),
-    ]
-    .into_iter()
-    .filter(|(_, flag)| *flag != Some(true))
-    .map(|(verdict, _)| format!("'{}'", verdict.as_str()))
-    .collect();
+    let tiers: Vec<String> = Verdict::ALL
+        .into_iter()
+        .filter(|v| flag_tier(*v, viewer))
+        .map(|v| format!("'{}'", v.as_str()))
+        .collect();
     if tiers.is_empty() {
         return "false".to_owned();
     }

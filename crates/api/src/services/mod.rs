@@ -15,6 +15,7 @@ pub(crate) mod condition_reviews;
 
 pub mod benefit_assistant;
 pub mod benefit_comparison;
+pub(crate) mod candidates;
 pub(crate) mod catalogue_search;
 pub(crate) mod evidence;
 pub mod form_templates;
