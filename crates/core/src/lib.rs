@@ -105,7 +105,7 @@ pub mod withheld;
 pub mod youth_fit;
 
 pub use config::AppConfig;
-pub use database::{connect_database, DatabaseConfig, PoolRole};
+pub use database::{connect_database, is_unavailable, DatabaseConfig, PoolRole};
 
 /// Canonical comparison key for Korean/Latin brand names.
 ///
