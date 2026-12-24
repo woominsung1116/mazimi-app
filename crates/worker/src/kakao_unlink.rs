@@ -2,7 +2,8 @@
 //!
 //! Kakao requires a service to unlink a member who withdraws. The account
 //! deletion writes the Kakao member number to `kakao_unlink_jobs`
-//! (`mazimi_core::accounts::delete_account`); this job asks Kakao with the
+//! (`mazimi_core::accounts::delete_account`; only while
+//! `WITHDRAWAL_NUMBERS_ENABLED` is on); this job asks Kakao with the
 //! app's admin key and deletes the row once Kakao has unlinked the member.
 //! <https://developers.kakao.com/docs/ko/kakaologin/rest-api#unlink>
 //!
@@ -257,7 +258,7 @@ mod tests {
 
     async fn withdraw(pool: &PgPool, kakao_id: &str) {
         let id = member(pool, kakao_id).await;
-        assert!(mazimi_core::accounts::delete_account(pool, id)
+        assert!(mazimi_core::accounts::delete_account(pool, id, true)
             .await
             .unwrap());
     }
@@ -456,10 +457,10 @@ mod tests {
             .fetch_one(&pool)
             .await
             .unwrap();
-            assert!(mazimi_core::accounts::delete_account(&pool, id)
+            assert!(mazimi_core::accounts::delete_account(&pool, id, true)
                 .await
                 .unwrap());
-            assert!(!mazimi_core::accounts::delete_account(&pool, id)
+            assert!(!mazimi_core::accounts::delete_account(&pool, id, true)
                 .await
                 .unwrap());
         }

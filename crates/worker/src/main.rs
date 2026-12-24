@@ -996,7 +996,12 @@ async fn main() -> anyhow::Result<()> {
         .await?;
     // Kakao 연결 해제 of deleted accounts, every ten minutes (kakao_unlink).
     let kakao_admin_key = mazimi_worker::kakao_unlink::admin_key_from_env();
-    if kakao_admin_key.is_none() {
+    if !mazimi_core::accounts::withdrawal_numbers_enabled() {
+        tracing::warn!(
+            "WITHDRAWAL_NUMBERS_ENABLED is off: deleted Kakao accounts are not unlinked at Kakao, \
+             and a restore can bring back members who withdrew after the backup"
+        );
+    } else if kakao_admin_key.is_none() {
         tracing::warn!(
             keep_days = mazimi_worker::kakao_unlink::KEEP_DAYS,
             "KAKAO_ADMIN_KEY is not set: deleted Kakao accounts are not unlinked at Kakao, \

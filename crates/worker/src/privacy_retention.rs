@@ -143,6 +143,7 @@ pub async fn delete_unconsented_accounts(pool: &PgPool, cutoff: DateTime<Utc>) -
             .fetch_all(pool)
             .await
             .context("unconsented account lookup failed")?;
+    let keep_numbers = mazimi_core::accounts::withdrawal_numbers_enabled();
     let mut deleted = 0;
     for id in candidates {
         let mut tx = pool.begin().await?;
@@ -158,7 +159,8 @@ pub async fn delete_unconsented_accounts(pool: &PgPool, cutoff: DateTime<Utc>) -
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-        if never_agreed && mazimi_core::accounts::delete_account(&mut *tx, id).await? {
+        if never_agreed && mazimi_core::accounts::delete_account(&mut *tx, id, keep_numbers).await?
+        {
             deleted += 1;
         }
         tx.commit()

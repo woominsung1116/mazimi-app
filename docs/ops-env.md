@@ -51,9 +51,22 @@ code, the account is deleted anyway and the API logs
 | Variable | Meaning | Read by |
 |---|---|---|
 | `KAKAO_ADMIN_KEY` | Admin key of the Kakao app that `KAKAO_CLIENT_ID` belongs to ([앱] > [어드민 키] at developers.kakao.com; only the app owner sees it) | worker (`crates/worker/src/kakao_unlink.rs`), not the API |
+| `WITHDRAWAL_NUMBERS_ENABLED` | Whether a deletion keeps two numbers for some days: the Kakao member number (7 days at most, for the unlink) and the random account number (10 days, so a restore deletes the account again). Default off; only `true`/`1`/`yes`/`on` turns it on | api and worker (`crates/core/src/accounts.rs`): set the same value for both |
 
-Kakao requires a service to unlink a member who withdraws. Deleting the
-account writes the Kakao member number to `kakao_unlink_jobs`; the worker asks
+The switch comes last, in this order:
+
+1. Publish the privacy policy that names both numbers and their periods, on
+   the web and in the app, and wait for its effective date.
+2. Set `KAKAO_ADMIN_KEY`.
+3. Set `WITHDRAWAL_NUMBERS_ENABLED=true` and recreate the api and the worker.
+
+While it is off, a deletion leaves nothing behind: nobody is unlinked at
+Kakao, no event opens, and a restore can bring back members who withdrew after
+the backup. The worker says so once at start. Turned off later, the numbers
+already kept are still used and still leave after their period.
+
+Kakao requires a service to unlink a member who withdraws. With the switch on,
+deleting the account writes the Kakao member number to `kakao_unlink_jobs`; the worker asks
 Kakao every ten minutes and deletes the row once Kakao has unlinked, or after
 7 days. Where the key limits its APIs or IP addresses ([사용 가능 API],
 [호출 허용 IP 주소]), allow 연결 해제 and the server's outgoing address. Without

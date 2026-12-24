@@ -46,8 +46,9 @@ async fn post(base: &str, token: &str, path: &str, body: Value) -> (u16, Value) 
     (status, response.json().await.unwrap_or(Value::Null))
 }
 
+/// The switch on: `tests/withdrawal_numbers.rs`, a process of its own.
 #[tokio::test]
-async fn deleting_a_kakao_account_leaves_the_unlink_to_the_worker() {
+async fn deleting_a_kakao_account_keeps_no_number_by_default() {
     let base = start_test_server().await;
     let pool = pool().await;
     let kakao_id = (Uuid::new_v4().as_u128() % 10_000_000_000).to_string();
@@ -71,7 +72,7 @@ async fn deleting_a_kakao_account_leaves_the_unlink_to_the_worker() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(left, (0, 1, 1), "(account, unlink job, deletion note)");
+    assert_eq!(left, (0, 0, 0), "(account, unlink job, deletion note)");
     for table in ["kakao_unlink_jobs", "account_deletions"] {
         let forced: bool = sqlx::query_scalar(
             "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid = $1::regclass",
@@ -82,11 +83,6 @@ async fn deleting_a_kakao_account_leaves_the_unlink_to_the_worker() {
         .unwrap();
         assert!(forced, "{table}");
     }
-    sqlx::query("DELETE FROM kakao_unlink_jobs WHERE kakao_id = $1")
-        .bind(&kakao_id)
-        .execute(&pool)
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
