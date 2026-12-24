@@ -52,30 +52,27 @@ pub struct ExpoPushMessage {
 }
 
 impl ExpoPushMessage {
-    /// 마감 알림용 기본 메시지를 생성한다.
-    pub fn deadline_alert(
-        token: impl Into<String>,
-        title: impl Into<String>,
-        body: impl Into<String>,
-        program_id: Option<uuid::Uuid>,
-    ) -> Self {
-        let data = program_id.map(|id| {
-            serde_json::json!({
-                "type": "program_deadline",
-                "programId": id.to_string(),
-            })
-        });
+    /// One device's push. `data` is what a tap in the app routes on
+    /// (apps/mobile/lib/pushTarget.ts).
+    pub fn new(token: String, payload: &super::NotificationPayload) -> Self {
+        let mut data = serde_json::json!({ "type": payload.kind });
+        if let Some(id) = payload.program_id {
+            data["programId"] = id.to_string().into();
+        }
+        if let Some(id) = payload.conversation_id {
+            data["conversationId"] = id.to_string().into();
+        }
 
         Self {
-            to: token.into(),
-            title: title.into(),
-            body: body.into(),
-            data,
+            to: token,
+            title: payload.title.clone(),
+            body: payload.body.clone(),
+            data: Some(data),
             sound: Some("default"),
             channel_id: Some("wello-default"),
             badge: None,
             priority: Some("high"),
-            ttl: Some(86_400), // 24시간
+            ttl: Some(payload.ttl_secs),
         }
     }
 }
@@ -106,16 +103,27 @@ impl ExpoPushTicket {
     }
 
     /// What this ticket says of its device. A device that is gone is no
-    /// receiver; a rate limit is the one refusal a retry can lift.
+    /// receiver; a rate limit passes, and a refused credential is corrected
+    /// at Expo, so a retry can deliver either.
     pub fn delivery(&self) -> super::Delivery {
         match (self.status.as_str(), self.error_code()) {
             ("ok", _) => super::Delivery::Accepted,
             (_, "DeviceNotRegistered") => super::Delivery::NoChannel,
-            (_, "MessageRateExceeded") => super::Delivery::NotAccepted,
+            (_, code) if RETRYABLE_ERRORS.contains(&code) => super::Delivery::NotAccepted,
             _ => super::Delivery::Failed,
         }
     }
 }
+
+/// Apple or Google refused our credential, whatever the message or device.
+const CREDENTIAL_ERRORS: [&str; 2] = ["InvalidCredentials", "MismatchSenderId"];
+
+/// Refusals of a push that certainly did not arrive and may on a later try.
+pub const RETRYABLE_ERRORS: [&str; 3] = [
+    CREDENTIAL_ERRORS[0],
+    CREDENTIAL_ERRORS[1],
+    "MessageRateExceeded",
+];
 
 // Provider messages can echo a recipient token or payload. Only known codes
 // may enter logs or the durable receipt table.
@@ -174,6 +182,10 @@ impl ReceiptResult {
             .and_then(|e| e.as_str())
             .map(|s| s == "DeviceNotRegistered")
             .unwrap_or(false)
+    }
+
+    pub fn is_credential_error(&self) -> bool {
+        self.status != "ok" && CREDENTIAL_ERRORS.contains(&safe_error_code(self.details.as_ref()))
     }
 
     /// 영수증 에러 상세를 단일 문자열로 반환한다 (DB 저장용).
@@ -240,7 +252,6 @@ impl ExpoPushClient {
             .http
             .post(EXPO_PUSH_URL)
             .header("Accept", "application/json")
-            .header("Accept-Encoding", "gzip, deflate")
             .header("Content-Type", "application/json")
             .json(messages)
             .send()
@@ -343,16 +354,45 @@ mod tests {
     #[test]
     fn android_channel_and_program_deeplink_match_the_mobile_contract() {
         let program = uuid::Uuid::new_v4();
-        let message = ExpoPushMessage::deadline_alert(
-            "ExpoPushToken[fixture]",
-            "제목",
-            "본문",
-            Some(program),
-        );
+        let mut payload = super::super::tests::payload(uuid::Uuid::new_v4());
+        payload.program_id = Some(program);
+        payload.ttl_secs = 600;
+        let message = ExpoPushMessage::new("ExpoPushToken[fixture]".into(), &payload);
         let json = serde_json::to_value(message).unwrap();
+        assert_eq!(json["data"]["type"], "program_deadline");
+        assert_eq!(json["ttl"], 600);
+        assert!(json["data"].get("conversationId").is_none());
         assert_eq!(json["channelId"], "wello-default");
         assert!(json.get("channel_id").is_none());
         assert_eq!(json["data"]["programId"], program.to_string());
+    }
+
+    /// Nothing here can read a compressed answer: asking for one turned a
+    /// delivered batch into a failure (push audit P10).
+    #[test]
+    fn no_request_asks_for_a_compressed_answer() {
+        let source = include_str!("expo_push.rs");
+        let header = ["Accept", "Encoding"].join("-");
+        assert!(!source.contains(&header));
+    }
+
+    #[test]
+    fn a_refused_credential_is_tried_again() {
+        use super::super::Delivery;
+        let ticket = |error: &str| ExpoPushTicket {
+            status: "error".into(),
+            id: String::new(),
+            details: Some(serde_json::json!({ "error": error })),
+        };
+        for (error, outcome) in [
+            ("InvalidCredentials", Delivery::NotAccepted),
+            ("MismatchSenderId", Delivery::NotAccepted),
+            ("MessageRateExceeded", Delivery::NotAccepted),
+            ("MessageTooBig", Delivery::Failed),
+            ("DeviceNotRegistered", Delivery::NoChannel),
+        ] {
+            assert_eq!(ticket(error).delivery(), outcome, "{error}");
+        }
     }
 
     #[test]

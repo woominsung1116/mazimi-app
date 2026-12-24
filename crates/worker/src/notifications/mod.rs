@@ -29,8 +29,21 @@ pub struct NotificationPayload {
     /// Expo push 토큰 (형식: ExponentPushToken[xxx])
     pub expo_tokens: Vec<String>,
 
+    /// What the push is, for the app's tap routing (`data.type`)
+    pub kind: &'static str,
+
     /// 관련 프로그램 UUID (딥링크용)
     pub program_id: Option<Uuid>,
+
+    /// The assistant conversation a tap opens
+    pub conversation_id: Option<Uuid>,
+
+    /// `alert_deliveries.push_message_id`: the alerts a refusing receipt
+    /// corrects. `None` where another channel may have delivered them.
+    pub message_id: Option<Uuid>,
+
+    /// How long a phone that is off may still receive the push
+    pub ttl_secs: u64,
 
     /// 카카오 알림톡 템플릿 코드 (비즈니스 포털에 등록된 코드)
     pub template_code: String,
@@ -81,6 +94,19 @@ impl std::fmt::Display for NotTaken {
 }
 
 impl std::error::Error for NotTaken {}
+
+/// What one receipt check found, in tickets.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ReceiptSummary {
+    pub checked: usize,
+    pub ok: usize,
+    /// The app is gone from the device; its registration was removed.
+    pub device_gone: usize,
+    /// Apple or Google refused our push credential: no push arrives until it
+    /// is corrected at Expo.
+    pub credential_errors: usize,
+    pub other_errors: usize,
+}
 
 /// A failed request as [`NotTaken`] when no connection was made.
 fn request_error(provider: &str, error: reqwest::Error) -> anyhow::Error {
@@ -236,14 +262,7 @@ impl NotificationDispatcher {
                 let messages: Vec<_> = payload
                     .expo_tokens
                     .iter()
-                    .map(|token| {
-                        expo_push::ExpoPushMessage::deadline_alert(
-                            token.clone(),
-                            payload.title.clone(),
-                            payload.body.clone(),
-                            payload.program_id,
-                        )
-                    })
+                    .map(|token| expo_push::ExpoPushMessage::new(token.clone(), payload))
                     .collect();
                 match expo.send_batch(&messages).await {
                     Ok(tickets) => {
@@ -307,14 +326,15 @@ impl NotificationDispatcher {
             }
             if let Err(e) = sqlx::query(
                 r#"
-                INSERT INTO expo_push_tickets (ticket_id, user_id, expo_token)
-                VALUES ($1, $2, $3)
+                INSERT INTO expo_push_tickets (ticket_id, user_id, expo_token, message_id)
+                VALUES ($1, $2, $3, $4)
                 ON CONFLICT (ticket_id) DO NOTHING
                 "#,
             )
             .bind(&ticket.id)
             .bind(payload.user_id)
             .bind(token)
+            .bind(payload.message_id)
             .execute(&self.pool)
             .await
             {
@@ -349,10 +369,13 @@ impl NotificationDispatcher {
     /// - 오류: status → 'error' 또는 'device_not_registered', error_detail 기록
     /// - `DeviceNotRegistered`: push_tokens 테이블에서 해당 토큰 삭제
     /// - API 호출 실패: 행을 그대로 두어 다음 폴링 주기에 재시도
-    pub async fn check_pending_receipts(&self) {
+    /// - A deadline message no device received is corrected in
+    ///   `alert_deliveries` and, when a retry can help, sent again
+    ///   ([`crate::alerts::correct_refused`])
+    pub async fn check_pending_receipts(&self) -> ReceiptSummary {
         let Some(expo) = &self.expo else {
             tracing::debug!("expo receipt check: expo client not active, skipping");
-            return;
+            return ReceiptSummary::default();
         };
 
         // A missing receipt must not occupy the oldest 1,000 slots forever.
@@ -360,7 +383,7 @@ impl NotificationDispatcher {
         if let Err(error) = sqlx::query("UPDATE expo_push_tickets SET status='error', checked_at=now(), error_detail='ReceiptUnavailable' WHERE status='pending' AND created_at<now()-interval '48 hours'")
             .execute(&self.pool).await {
             tracing::warn!(error=%error, "failed to retire stale push receipts");
-            return;
+            return ReceiptSummary::default();
         }
 
         // pending 티켓 조회
@@ -373,13 +396,13 @@ impl NotificationDispatcher {
             Ok(r) => r,
             Err(e) => {
                 tracing::warn!(error = %e, "expo receipt check: failed to fetch pending tickets");
-                return;
+                return ReceiptSummary::default();
             }
         };
 
         if rows.is_empty() {
             tracing::debug!("expo receipt check: no pending tickets");
-            return;
+            return ReceiptSummary::default();
         }
 
         // ticket_id → expo_token 맵 구성
@@ -398,94 +421,13 @@ impl NotificationDispatcher {
                     error = %e,
                     "expo receipt check failed; leaving tickets pending for retry"
                 );
-                return;
+                return ReceiptSummary::default();
             }
         };
 
-        let mut ok_count = 0usize;
-        let mut error_count = 0usize;
-        let mut dnr_count = 0usize;
-
-        for result in &results {
-            if result.status == "ok" {
-                ok_count += 1;
-                if let Err(e) = sqlx::query(
-                    "UPDATE expo_push_tickets SET status = 'ok', checked_at = NOW() WHERE ticket_id = $1",
-                )
-                .bind(&result.ticket_id)
-                .execute(&self.pool)
-                .await
-                {
-                    tracing::warn!(
-                        ticket_id = %result.ticket_id,
-                        error = %e,
-                        "failed to update ticket status to ok"
-                    );
-                }
-            } else if result.is_device_not_registered() {
-                dnr_count += 1;
-                let expo_token = token_map
-                    .get(&result.ticket_id)
-                    .cloned()
-                    .unwrap_or_default();
-                let error_detail = result.error_detail_str();
-
-                if let Err(e) = sqlx::query(
-                    "UPDATE expo_push_tickets SET status = 'device_not_registered', checked_at = NOW(), error_detail = $2 WHERE ticket_id = $1",
-                )
-                .bind(&result.ticket_id)
-                .bind(&error_detail)
-                .execute(&self.pool)
-                .await
-                {
-                    tracing::warn!(
-                        ticket_id = %result.ticket_id,
-                        error = %e,
-                        "failed to update ticket status to device_not_registered"
-                    );
-                }
-
-                // 유효하지 않은 토큰 삭제
-                if !expo_token.is_empty() {
-                    if let Err(e) = sqlx::query("DELETE FROM push_tokens WHERE token = $1")
-                        .bind(&expo_token)
-                        .execute(&self.pool)
-                        .await
-                    {
-                        tracing::warn!(
-                            ticket_id = %result.ticket_id,
-                            error = %e,
-                            "failed to delete stale push token"
-                        );
-                    }
-                }
-            } else {
-                error_count += 1;
-                let error_detail = result.error_detail_str();
-
-                if let Err(e) = sqlx::query(
-                    "UPDATE expo_push_tickets SET status = 'error', checked_at = NOW(), error_detail = $2 WHERE ticket_id = $1",
-                )
-                .bind(&result.ticket_id)
-                .bind(&error_detail)
-                .execute(&self.pool)
-                .await
-                {
-                    tracing::warn!(
-                        ticket_id = %result.ticket_id,
-                        error = %e,
-                        "failed to update ticket status to error"
-                    );
-                }
-            }
-        }
-
-        tracing::info!(
-            ok_count,
-            error_count,
-            device_not_registered_count = dnr_count,
-            "expo receipt check complete"
-        );
+        let summary = record_receipts(&self.pool, &token_map, &results).await;
+        tracing::info!(?summary, "expo receipt check complete");
+        summary
     }
 
     /// 활성화된 채널이 하나라도 있으면 true.
@@ -493,6 +435,68 @@ impl NotificationDispatcher {
     pub fn has_any_channel(&self) -> bool {
         self.kakao.is_some() || self.expo.is_some()
     }
+}
+
+/// Stores what the receipts say, removes devices that are gone and corrects
+/// the deadline alerts none of whose devices got the push.
+async fn record_receipts(
+    pool: &PgPool,
+    tokens: &HashMap<String, String>,
+    results: &[expo_push::ReceiptResult],
+) -> ReceiptSummary {
+    let mut summary = ReceiptSummary {
+        checked: results.len(),
+        ..ReceiptSummary::default()
+    };
+    let mut messages: Vec<Uuid> = Vec::new();
+    for result in results {
+        let ok = result.status == "ok";
+        let gone = !ok && result.is_device_not_registered();
+        let status = if ok {
+            summary.ok += 1;
+            "ok"
+        } else if gone {
+            summary.device_gone += 1;
+            "device_not_registered"
+        } else {
+            if result.is_credential_error() {
+                summary.credential_errors += 1;
+            } else {
+                summary.other_errors += 1;
+            }
+            "error"
+        };
+        let message: Result<Option<Option<Uuid>>, _> = sqlx::query_scalar(
+            "UPDATE expo_push_tickets SET status = $2, checked_at = NOW(), error_detail = $3 \
+             WHERE ticket_id = $1 RETURNING message_id",
+        )
+        .bind(&result.ticket_id)
+        .bind(status)
+        .bind((!ok).then(|| result.error_detail_str()).flatten())
+        .fetch_optional(pool)
+        .await;
+        match message {
+            Ok(message) if !ok => messages.extend(message.flatten()),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(ticket_id = %result.ticket_id, %error, "failed to store a push receipt")
+            }
+        }
+        // 유효하지 않은 토큰 삭제
+        if let Some(token) = tokens.get(&result.ticket_id).filter(|_| gone) {
+            if let Err(error) = sqlx::query("DELETE FROM push_tokens WHERE token = $1")
+                .bind(token)
+                .execute(pool)
+                .await
+            {
+                tracing::warn!(ticket_id = %result.ticket_id, %error, "failed to delete stale push token");
+            }
+        }
+    }
+    if let Err(error) = crate::alerts::correct_refused(pool, &messages).await {
+        tracing::warn!(%error, "failed to correct refused deadline alerts");
+    }
+    summary
 }
 
 impl Notifier for NotificationDispatcher {
@@ -504,6 +508,133 @@ impl Notifier for NotificationDispatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(super) fn payload(user_id: Uuid) -> NotificationPayload {
+        NotificationPayload {
+            user_id,
+            phone: None,
+            expo_tokens: Vec::new(),
+            kind: "program_deadline",
+            program_id: None,
+            conversation_id: None,
+            message_id: None,
+            ttl_secs: 86_400,
+            template_code: String::new(),
+            title: "제목".into(),
+            body: "본문".into(),
+            template_vars: HashMap::new(),
+        }
+    }
+
+    fn receipt(ticket: &str, error: Option<&str>) -> expo_push::ReceiptResult {
+        expo_push::ReceiptResult {
+            ticket_id: ticket.into(),
+            status: if error.is_some() { "error" } else { "ok" }.into(),
+            error_message: None,
+            details: error.map(|error| serde_json::json!({ "error": error })),
+        }
+    }
+
+    /// Push audit P3: Apple refused every push of a day and all six alerts
+    /// stayed "sent". A receipt now corrects the alert it belongs to.
+    #[tokio::test]
+    async fn a_refusing_receipt_corrects_the_alert() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&url)
+            .await
+            .expect("isolated test database is required");
+        let user = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id) VALUES($1)")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let credential = Some("InvalidCredentials");
+        // Receipts of the devices of one message; an outer None = no receipt yet.
+        type Device = Option<Option<&'static str>>;
+        let cases: [(&[Device], i16, &str); 9] = [
+            (&[Some(None)], 1, "sent"),
+            (&[Some(credential)], 1, "pending"),
+            (&[Some(Some("MessageRateExceeded"))], 1, "pending"),
+            (
+                &[Some(credential)],
+                crate::alerts::MAX_PUSH_ATTEMPTS,
+                "failed",
+            ),
+            // One device has it, or may still get it.
+            (&[Some(credential), Some(None)], 1, "sent"),
+            (&[Some(credential), None], 1, "sent"),
+            (
+                &[Some(credential), Some(Some("DeviceNotRegistered"))],
+                1,
+                "pending",
+            ),
+            (&[Some(Some("DeviceNotRegistered"))], 1, "no_channel"),
+            (&[Some(Some("MessageTooBig"))], 1, "failed"),
+        ];
+        let mut programs = Vec::new();
+        for (devices, attempts, expected) in cases {
+            let (program, message) = (Uuid::new_v4(), Uuid::new_v4());
+            programs.push(program);
+            sqlx::query("INSERT INTO programs(id,program_type,source_type,title) VALUES($1,'welfare','manual','영수증 검증')")
+                .bind(program).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO alert_deliveries(id,user_id,program_id,alert_type,alert_date,push_state,push_attempts,push_message_id) VALUES(gen_random_uuid(),$1,$2,'d3',current_date,'sent',$3,$4)")
+                .bind(user).bind(program).bind(attempts).bind(message).execute(&pool).await.unwrap();
+            let mut tokens = HashMap::new();
+            let mut receipts = Vec::new();
+            for device in devices {
+                let ticket = Uuid::new_v4().to_string();
+                let token = format!("ExpoPushToken[{}]", Uuid::new_v4().simple());
+                sqlx::query("INSERT INTO push_tokens(user_id,token,platform) VALUES($1,$2,'ios')")
+                    .bind(user)
+                    .bind(&token)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query("INSERT INTO expo_push_tickets(ticket_id,user_id,expo_token,message_id) VALUES($1,$2,$3,$4)")
+                    .bind(&ticket).bind(user).bind(&token).bind(message).execute(&pool).await.unwrap();
+                if let Some(error) = device {
+                    receipts.push(receipt(&ticket, *error));
+                    tokens.insert(ticket, token);
+                }
+            }
+            let summary = record_receipts(&pool, &tokens, &receipts).await;
+            assert_eq!(summary.checked, receipts.len());
+            assert_eq!(
+                summary.credential_errors,
+                devices.iter().filter(|d| **d == Some(credential)).count()
+            );
+            let state: String = sqlx::query_scalar(
+                "SELECT push_state FROM alert_deliveries WHERE user_id=$1 AND program_id=$2",
+            )
+            .bind(user)
+            .bind(program)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(state, expected, "{devices:?} after {attempts} tries");
+            let left: i64 =
+                sqlx::query_scalar("SELECT count(*) FROM push_tokens WHERE token = ANY($1)")
+                    .bind(tokens.values().cloned().collect::<Vec<_>>())
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(left as usize, tokens.len() - summary.device_gone);
+        }
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id=ANY($1)")
+            .bind(programs)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
 
     #[test]
     fn only_a_message_no_provider_took_is_sent_again() {

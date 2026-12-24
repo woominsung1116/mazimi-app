@@ -823,7 +823,7 @@ async fn main() -> anyhow::Result<()> {
             move |_uuid, _l| {
                 let notifier = notifier.clone();
                 Box::pin(async move {
-                    notifier.check_pending_receipts().await;
+                    let _ = notifier.check_pending_receipts().await;
                 })
             }
         })?)
@@ -1142,7 +1142,11 @@ async fn send_agent_messages(
             user_id: message.user_id,
             phone: None,
             expo_tokens: message.expo_tokens.clone(),
+            kind: message.kind,
             program_id: message.program_id,
+            conversation_id: message.conversation_id,
+            message_id: None,
+            ttl_secs: message.ttl_secs,
             template_code: "AGENT".into(),
             title: message.title.clone(),
             body: message.body.clone(),

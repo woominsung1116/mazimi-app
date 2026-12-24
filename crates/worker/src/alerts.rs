@@ -21,8 +21,10 @@ use crate::notifications::{Delivery, NotificationPayload, Notifier};
 /// 유저 한 명이 하루에 받는 최대 메시지 수
 const DAILY_MESSAGE_LIMIT: i64 = 2;
 
-/// 한 알림을 보내 보는 최대 횟수 (매시간 한 번)
-const MAX_PUSH_ATTEMPTS: i16 = 3;
+/// 한 알림을 보내 보는 최대 횟수 (매시간 한 번): 09시부터 20시까지 하루 전부.
+/// An outage of the provider or a refused credential may take hours to end, and
+/// a D-1 alert has no later day.
+pub const MAX_PUSH_ATTEMPTS: i16 = 12;
 
 /// A claim older than this lost its worker before the outcome was recorded.
 const CLAIM_MINUTES: i32 = 30;
@@ -87,7 +89,11 @@ async fn run_at<N: Notifier>(
             continue;
         };
         let mut outcomes = Vec::new();
-        for payload in payloads(&claimed) {
+        // Kakao may have delivered what a push receipt refuses later.
+        let push_only = claimed.iter().all(|(_, c)| c.phone.is_none());
+        for mut payload in payloads(&claimed) {
+            payload.message_id = push_only.then_some(message_id);
+            payload.ttl_secs = seconds_left_today(clock());
             outcomes.push(notifier.deliver(&payload).await);
         }
         let outcome = crate::notifications::combine(&outcomes);
@@ -254,6 +260,37 @@ async fn settle(
         .find(|state| states.iter().any(|s| s == state)))
 }
 
+/// Corrects the alerts of messages a provider took and then refused in its
+/// receipts, once no device of the message got it or may still get it: back to
+/// `pending` for the next hourly run of the same day when a retry can help,
+/// else to what became of it.
+pub async fn correct_refused(pool: &PgPool, messages: &[Uuid]) -> Result<u64> {
+    if messages.is_empty() {
+        return Ok(0);
+    }
+    Ok(sqlx::query(
+        "UPDATE alert_deliveries d \
+            SET push_state=CASE \
+                    WHEN o.retry AND d.push_attempts < $3 THEN 'pending' \
+                    WHEN o.gone THEN 'no_channel' ELSE 'failed' END, \
+                push_updated_at=now() \
+           FROM (SELECT message_id, \
+                        bool_or(error_detail = ANY($2)) IS TRUE AS retry, \
+                        bool_and(status='device_not_registered') AS gone \
+                   FROM expo_push_tickets WHERE message_id = ANY($1) \
+                  GROUP BY message_id \
+                 HAVING NOT bool_or(status IN ('ok','pending') \
+                                    OR error_detail IS NOT DISTINCT FROM 'ReceiptUnavailable')) o \
+          WHERE d.push_message_id=o.message_id AND d.push_state='sent'",
+    )
+    .bind(messages)
+    .bind(crate::notifications::expo_push::RETRYABLE_ERRORS.as_slice())
+    .bind(MAX_PUSH_ATTEMPTS)
+    .execute(pool)
+    .await?
+    .rows_affected())
+}
+
 /// alert_subscriptions 조회 결과 행.
 #[derive(Debug, Clone, FromRow)]
 struct AlertCandidate {
@@ -294,6 +331,9 @@ const DEADLINE_CANDIDATES_SQL: &str = r#"
           AND COALESCE(pref.notify_deadline, true)
           AND (COALESCE(pref.channel_in_app, true) OR COALESCE(pref.channel_push, true) OR COALESCE(pref.channel_kakao, false))
           AND NOT EXISTS (SELECT 1 FROM user_program_states ups WHERE ups.user_id=u.id AND ups.program_id=p.id AND ups.state IN ('applied','waiting','received','abandoned'))
+          -- Nobody can apply yet: a later alert day, or a later hour of the
+          -- opening day, tells it.
+          AND (p.application_start_at IS NULL OR p.application_start_at <= now())
           -- The KST day of the last open second: an end at 24:00 KST is
           -- that day's deadline (the list's seoul_date(deadline - 1s)).
           AND DATE(
@@ -431,7 +471,11 @@ fn build_payload(c: &AlertCandidate, days_left: i64) -> NotificationPayload {
         user_id: c.user_id,
         phone: c.phone.clone(),
         expo_tokens: c.expo_tokens.clone(),
+        kind: "program_deadline",
         program_id: Some(c.program_id),
+        conversation_id: None,
+        message_id: None,
+        ttl_secs: 86_400,
         template_code,
         title: format!("마지미 마감 알림 ({})", deadline_label),
         body,
@@ -445,6 +489,13 @@ fn seoul_offset() -> FixedOffset {
 
 fn seoul_date(now: DateTime<Utc>) -> NaiveDate {
     now.with_timezone(&seoul_offset()).date_naive()
+}
+
+/// Seconds to the next Korean midnight, when "내일" and "3일 후" stop being
+/// true: a phone that was off gets no alert that names the wrong day.
+fn seconds_left_today(now: DateTime<Utc>) -> u64 {
+    let local = now.with_timezone(&seoul_offset());
+    u64::from(86_400 - local.num_seconds_from_midnight())
 }
 
 /// True between 09:00 and 20:59 Korean time, the only hours alerts may leave.
@@ -875,8 +926,8 @@ mod tests {
         fx.finish().await;
     }
 
-    /// Audit A4: a push no provider took is tried again the next hour, at
-    /// most three times, and never once it may have arrived.
+    /// Audit A4: a push no provider took is tried again every hour of the
+    /// day's window, and never once it may have arrived.
     #[tokio::test]
     async fn only_an_untaken_push_is_retried_and_only_in_the_daytime() {
         let _guard = DATABASE.lock().await;
@@ -898,11 +949,16 @@ mod tests {
         let mut fx = Fixture::new().await;
         fx.due_in(3, "거절 지원").await;
         let notifier = FakeNotifier::answering(&[Delivery::NotAccepted]);
-        for hour in 0..5 {
+        for hour in 0..14 {
             fx.run(&notifier, hour).await;
         }
-        assert_eq!(notifier.to(fx.user).len(), 3);
-        assert_eq!(fx.states().await, [("failed".to_string(), 3)]);
+        let sent = notifier.to(fx.user);
+        assert_eq!(sent.len(), 12, "09:00 to 20:00");
+        // Never valid past the Korean day whose count it states.
+        assert_eq!(sent[0].ttl_secs, 15 * 3600);
+        assert_eq!(sent[11].ttl_secs, 4 * 3600);
+        assert!(sent.iter().all(|p| p.message_id.is_some()));
+        assert_eq!(fx.states().await, [("failed".to_string(), 12)]);
         fx.finish().await;
 
         let mut fx = Fixture::new().await;
@@ -911,6 +967,55 @@ mod tests {
         assert_eq!(fx.run(&notifier, 0).await.gave_up, 1);
         fx.run(&notifier, 1).await;
         assert_eq!(notifier.to(fx.user).len(), 1);
+        fx.finish().await;
+    }
+
+    /// Push audit P9: "7일 후 마감! … 지원하지 않으면" came while nobody
+    /// could apply yet.
+    #[tokio::test]
+    async fn no_alert_before_applications_open() {
+        let _guard = DATABASE.lock().await;
+        let mut fx = Fixture::new().await;
+        let id = fx.due_in(3, "아직 안 열린 지원").await;
+        let opens = |minutes: i32| {
+            sqlx::query("UPDATE programs SET application_start_at=now()+make_interval(mins => $2) WHERE id=$1")
+                .bind(id)
+                .bind(minutes)
+                .execute(&fx.pool)
+        };
+        let notifier = FakeNotifier::answering(&[Delivery::Accepted]);
+        opens(1440).await.unwrap();
+        fx.run(&notifier, 0).await;
+        assert!(notifier.to(fx.user).is_empty());
+        opens(-1).await.unwrap();
+        fx.run(&notifier, 1).await;
+        assert_eq!(notifier.to(fx.user).len(), 1);
+        fx.finish().await;
+    }
+
+    /// Push audit P3, end to end: accepted by Expo, refused by Apple, sent
+    /// again in the next hour of the same day.
+    #[tokio::test]
+    async fn an_alert_refused_in_its_receipt_is_sent_again_the_same_day() {
+        let _guard = DATABASE.lock().await;
+        let mut fx = Fixture::new().await;
+        fx.due_in(1, "영수증 거절 지원").await;
+        let notifier = FakeNotifier::answering(&[Delivery::Accepted]);
+        fx.run(&notifier, 0).await;
+        let message = notifier.to(fx.user)[0].message_id.unwrap();
+        sqlx::query("INSERT INTO expo_push_tickets(ticket_id,user_id,expo_token,message_id,status,error_detail) VALUES($1,$2,'t',$3,'error','InvalidCredentials')")
+            .bind(Uuid::new_v4().to_string())
+            .bind(fx.user)
+            .bind(message)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        assert_eq!(correct_refused(&fx.pool, &[message]).await.unwrap(), 1);
+        assert_eq!(fx.states().await, [("pending".to_string(), 1)]);
+        assert_eq!(fx.run(&notifier, 1).await.sent, 1);
+        assert_eq!(fx.states().await, [("sent".to_string(), 2)]);
+        // The first message's receipts say nothing about the second.
+        assert_eq!(correct_refused(&fx.pool, &[message]).await.unwrap(), 0);
         fx.finish().await;
     }
 
