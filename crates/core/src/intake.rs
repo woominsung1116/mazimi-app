@@ -41,13 +41,13 @@ use crate::{
     scholarship, seoul_date,
     stated_window::{self, After, StatedWindow, WindowState},
 };
-use chrono::{DateTime, Datelike, Days, Duration, NaiveDate, NaiveTime, Utc};
+use chrono::{DateTime, Datelike, Days, Duration, Months, NaiveDate, NaiveTime, Utc};
 use regex::Regex;
 use serde::Deserialize;
 use std::sync::LazyLock;
 
 /// Bump when the reading changes: every stored timeline is computed again.
-pub const RULES_VERSION: &str = "intake-12";
+pub const RULES_VERSION: &str = "intake-13";
 
 /// The `raw_payload` keys [`Evidence::of`] reads, for a query that does not
 /// fetch whole payloads. `detail` is reduced to its `신청방법`.
@@ -452,10 +452,6 @@ impl Evidence {
         {
             return false;
         }
-        // The same months every year: the dates of the last round are over in
-        // the next one and say nothing against it.
-        let in_season = matches!(self.stated, StatedWindow::Season(_))
-            && self.stated.on(today) == WindowState::Open;
         // A reviewer read dated rounds: 상시, as a mark or as the whole period,
         // was not true of them and is no evidence that the next one is open.
         let dated_rounds = self
@@ -463,7 +459,7 @@ impl Evidence {
             .iter()
             .any(|round| !round.ended() && round.closes_at <= now);
         (dated_rounds && intake.rolling)
-            || (self.mentioned_over(today) && !in_season)
+            || self.mentioned_over(today)
             || self.title_until.is_some_and(|last| last < today)
     }
 
@@ -486,12 +482,28 @@ impl Evidence {
     /// programme, has ended. Also in the next cycle, where
     /// [`StatedWindow::on`] no longer calls it past: a new year is no proof
     /// that the programme goes on.
+    ///
+    /// Where the period field names the same months every year and those run,
+    /// the dates of last year's round are over and say nothing against this
+    /// one. A round of this season, or one of longer ago, does.
     fn mentioned_over(&self, today: NaiveDate) -> bool {
+        let season = match self.stated {
+            StatedWindow::Season(months) => season_start(months, today),
+            _ => None,
+        };
+        let last_round = |end: NaiveDate| {
+            season.is_some_and(|start| end < start && Some(end) >= start.checked_sub_months(YEAR))
+        };
         [&self.mentioned, &self.own].into_iter().any(|periods| {
-            !periods.is_empty()
-                && periods.iter().all(
-                    |window| matches!(window, StatedWindow::Dated { end: Some(end), .. } if *end < today),
-                )
+            let ends: Option<Vec<NaiveDate>> = periods
+                .iter()
+                .map(|window| match window {
+                    StatedWindow::Dated { end, .. } => *end,
+                    _ => None,
+                })
+                .collect();
+            ends.and_then(|ends| ends.into_iter().max())
+                .is_some_and(|last| last < today && !last_round(last))
         })
     }
 
@@ -978,12 +990,32 @@ fn title_until(title: &str) -> Option<NaiveDate> {
     last
 }
 
+const YEAR: Months = Months::new(12);
+
+/// The first day of the stretch of `months` (bit 0 is January) `today` lies
+/// in, also over the new year ("11월 ~ 2월"). None outside them.
+fn season_start(months: u16, today: NaiveDate) -> Option<NaiveDate> {
+    let mut first = today.with_day(1)?;
+    let runs = |day: NaiveDate| months & (1 << day.month0()) != 0;
+    if !runs(first) {
+        return None;
+    }
+    for _ in 1..12 {
+        let before = first.checked_sub_months(Months::new(1))?;
+        if !runs(before) {
+            break;
+        }
+        first = before;
+    }
+    Some(first)
+}
+
 /// A stored period of at most this many days, both ends counted, is an intake:
 /// no project's year is as short.
 const SHORT_PERIOD_DAYS: i64 = 62;
 
-/// The text gives both days of the stored period, as "1/9~12/31. 상시접수"
-/// does, and not as the programme's own period. `bizPrdEtcCn` is that period.
+/// The text gives both days of the stored period beside a word for the intake,
+/// as "1/9~12/31. 상시접수" does, and not as the programme's own period. `bizPrdEtcCn` is that period.
 fn repeats(raw: &serde_json::Value, first: NaiveDate, last: NaiveDate) -> bool {
     static RANGE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
@@ -994,11 +1026,16 @@ fn repeats(raw: &serde_json::Value, first: NaiveDate, last: NaiveDate) -> bool {
         )
         .expect("static pattern")
     });
+    static BEFORE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:신청|접수|모집)[^0-9\n]{0,12}$").expect("static pattern"));
+    static AFTER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^[^0-9\n]{0,12}(?:신청|접수|모집)").expect("static pattern"));
     ["plcyAplyMthdCn", "plcySprtCn", "plcyExplnCn", "etcMttrCn"]
         .into_iter()
         .filter_map(|key| raw.get(key)?.as_str())
-        .flat_map(|text| RANGE.captures_iter(text))
-        .any(|range| {
+        .flat_map(|text| RANGE.captures_iter(text).map(move |range| (text, range)))
+        .any(|(text, range)| {
+            let all = range.get(0).map_or(0..0, |all| all.range());
             let number = |name: &str| {
                 range
                     .name(name)
@@ -1010,6 +1047,7 @@ fn repeats(raw: &serde_json::Value, first: NaiveDate, last: NaiveDate) -> bool {
                     && number(year).is_none_or(|year| year % 100 == date.year() as u32 % 100)
             };
             range.name("own").is_none()
+                && (BEFORE.is_match(&text[..all.start]) || AFTER.is_match(&text[all.end..]))
                 && is(["y1", "m1", "d1"], first)
                 && is(["y2", "m2", "d2"], last)
         })
@@ -1531,6 +1569,8 @@ mod tests {
             json!({"bizPrdEtcCn": "2026.8.1. ~ 2026.12.31."}),
             json!({"plcyAplyMthdCn": "(2025. 8. 1. ~ 12. 31. 접수분 지급 완료)"}),
             json!({"plcyAplyMthdCn": "(9/1~12/31. 방문)"}),
+            json!({"plcyExplnCn": "교육기간 : 2026. 8. 1. ~ 12. 31."}),
+            json!({"plcyExplnCn": "사업기간 : (1차) 2026. 8. 1. ~ 12. 31."}),
         ] {
             let p = row(json!({
                 "raw_payload": raw,
@@ -1612,6 +1652,22 @@ mod tests {
             "□ 신청기간: 2026. 3. 3.(화) ~ 11. 30.(월)",
         );
         assert_eq!(phase(&uniform, "2027-03-02T03:00:00Z"), Phase::Open);
+        // A round of this season that is over, and a project of years ago.
+        let spring = p("교복구입비", "매년 3~11월", "모집기간: 2026. 3. ~ 4.");
+        assert_eq!(phase(&spring, "2026-05-12T03:00:00Z"), Phase::Unknown);
+        assert_eq!(phase(&spring, "2027-03-02T03:00:00Z"), Phase::Open);
+        let project = p(
+            "교복구입비",
+            "매년 3~11월",
+            "사업기간: 2021. 1. ~ 2023. 12.",
+        );
+        assert_eq!(phase(&project, "2024-03-02T03:00:00Z"), Phase::Open);
+        assert_eq!(phase(&project, "2027-03-02T03:00:00Z"), Phase::Unknown);
+        // A season over the new year is one season.
+        let winter = p("난방비", "11월 ~ 2월", "모집기간: 2026. 11. ~ 12.");
+        assert_eq!(phase(&winter, "2026-12-10T03:00:00Z"), Phase::Open);
+        assert_eq!(phase(&winter, "2027-01-10T03:00:00Z"), Phase::Unknown);
+        assert_eq!(phase(&winter, "2027-11-10T03:00:00Z"), Phase::Open);
         // A year in the title is that year's programme.
         let titled = p("2026년 교복구입비", "매년 3~11월", "");
         assert_eq!(phase(&titled, "2027-03-02T03:00:00Z"), Phase::Unknown);
@@ -2189,7 +2245,7 @@ mod tests {
                 Evidence::of(&row).at(at("2027-01-05T03:00:00Z"))
             ));
         }
-        assert_eq!((RULES_VERSION, print), ("intake-12", 11446686362292930838));
+        assert_eq!((RULES_VERSION, print), ("intake-13", 11446686362292930838));
     }
 
     #[test]
