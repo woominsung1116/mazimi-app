@@ -137,6 +137,55 @@ async fn fill_search_text(pool: &PgPool) -> Result<u64> {
     .rows_affected())
 }
 
+/// Rewrite the search texts that differ from their programme's. The triggers
+/// leave none; a write made with triggers off does. The programmes found are
+/// locked and then read again, so a text written meanwhile is never replaced
+/// by an older one.
+async fn rewrite_search_text(pool: &PgPool) -> Result<u64> {
+    const DIFFERS: &str = "(t.body, t.title_text, t.title_names)
+        IS DISTINCT FROM (x.body, x.title_text, x.title_names)";
+    let ids: Vec<uuid::Uuid> = sqlx::query_scalar(&format!(
+        "SELECT p.id FROM programs p JOIN program_search_text t ON t.program_id = p.id,
+                program_search_texts(p.title, p.provider_name, p.summary) x
+          WHERE {DIFFERS}"
+    ))
+    .fetch_all(pool)
+    .await?;
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT 1 FROM programs WHERE id = ANY($1) ORDER BY id FOR SHARE")
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
+    let rows = sqlx::query(&format!(
+        "UPDATE program_search_text t
+            SET body = x.body, title_text = x.title_text, title_names = x.title_names
+           FROM programs p, program_search_texts(p.title, p.provider_name, p.summary) x
+          WHERE t.program_id = p.id AND p.id = ANY($1) AND {DIFFERS}"
+    ))
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    tx.commit().await?;
+    Ok(rows)
+}
+
+/// The hourly check of every search text. A failure is logged and the next
+/// tick retries.
+pub async fn check_search_text_scheduled(pool: &PgPool) {
+    match rewrite_search_text(pool).await {
+        Ok(0) => {}
+        Ok(rows) => tracing::warn!(rows, "search texts differed from their programmes"),
+        Err(error) => tracing::error!(
+            error = %crate::error_safety::persisted_error(&error),
+            "checking the search text failed"
+        ),
+    }
+}
+
 /// The scheduled run: repair the filter indexes if needed, then 20 batches
 /// (10,000 rows) or 60 s. A failure is logged and the next tick retries;
 /// stored categories stay.
@@ -394,6 +443,62 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(filled, written);
+        sqlx::query("DELETE FROM programs WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    /// A stale text is rewritten, and one a writer is just changing is not
+    /// set back to what the programme was before.
+    #[tokio::test]
+    async fn a_search_text_that_differs_is_rewritten_from_the_current_row() {
+        let pool = pool().await;
+        let id: uuid::Uuid = sqlx::query_scalar(
+            "INSERT INTO programs (title, source_type, source_id, program_type, program_status, is_active)
+             VALUES ('월세 지원', 'gov_benefits', gen_random_uuid()::text, 'policy', 'active', false) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let stale = || async {
+            sqlx::query("UPDATE program_search_text SET body = 'stale' WHERE program_id = $1")
+                .bind(id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        };
+        let body = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT body FROM program_search_text WHERE program_id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        stale().await;
+        assert!(rewrite_search_text(&pool).await.unwrap() >= 1);
+        assert_eq!(body().await, "월세 지원\n월세 지원\u{1}월세지원");
+        assert_eq!(rewrite_search_text(&pool).await.unwrap(), 0);
+
+        stale().await;
+        let mut writer = pool.begin().await.unwrap();
+        sqlx::query("UPDATE programs SET title = '전세 지원' WHERE id = $1")
+            .bind(id)
+            .execute(&mut *writer)
+            .await
+            .unwrap();
+        let check = tokio::spawn({
+            let pool = pool.clone();
+            async move { rewrite_search_text(&pool).await }
+        });
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!check.is_finished(), "the check waits for the writer");
+        writer.commit().await.unwrap();
+        check.await.unwrap().unwrap();
+        assert_eq!(body().await, "전세 지원\n전세 지원\u{1}전세지원");
         sqlx::query("DELETE FROM programs WHERE id = $1")
             .bind(id)
             .execute(&pool)

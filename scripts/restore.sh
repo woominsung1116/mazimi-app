@@ -12,6 +12,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="$REPO_ROOT/.env.production"
 COMPOSE="docker compose --env-file $ENV_FILE -f $REPO_ROOT/compose.yml"
 RESET_SQL="$REPO_ROOT/scripts/restore-reset.sql"
+FINISH_SQL="$REPO_ROOT/scripts/restore-finish.sql"
 BACKUP_FILE="${1:-}"
 
 log() { printf '[restore] %s\n' "$*"; }
@@ -21,6 +22,7 @@ die() { printf '[restore:error] %s\n' "$*" >&2; exit 1; }
 [[ -f "$BACKUP_FILE" ]] || die "Backup not found: $BACKUP_FILE"
 [[ -f "$ENV_FILE" ]] || die ".env.production not found at $ENV_FILE"
 [[ -f "$RESET_SQL" ]] || die "Restore reset SQL not found: $RESET_SQL"
+[[ -f "$FINISH_SQL" ]] || die "Restore finish SQL not found: $FINISH_SQL"
 
 set -a
 # shellcheck disable=SC1090
@@ -71,8 +73,8 @@ $COMPOSE run --rm --no-deps api api-migrate
 
 log "Replacing application data in one transaction"
 if ! {
-    cat "$RESET_SQL"
-    gunzip -c "$BACKUP_FILE"
+    # One chain: a failure of any part must reach the exit status.
+    cat "$RESET_SQL" && gunzip -c "$BACKUP_FILE" && cat "$FINISH_SQL"
 } | $COMPOSE run --rm -T --no-deps db-tools psql \
         --dbname="$DATABASE_URL" \
         --set=ON_ERROR_STOP=on \
