@@ -6,7 +6,7 @@ import {
   TouchableOpacity,
   StyleSheet,
 } from "react-native";
-import Text from "@/components/Text";
+import Text, { ReadingText } from "@/components/Text";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -34,7 +34,7 @@ export default function TermsScreen() {
           { paddingBottom: Math.max(insets.bottom, spacing[8]) + spacing[4] },
         ]}
         showsVerticalScrollIndicator={false}
-      >
+      ><ReadingText>
         <Text style={styles.effectiveDate}>시행일: 2026년 12월 8일</Text>
 
         <Text style={styles.intro}>
@@ -249,7 +249,7 @@ export default function TermsScreen() {
         <Text style={styles.footer}>
           이 약관은 2026년 12월 8일부터 시행합니다.
         </Text>
-      </ScrollView>
+      </ReadingText></ScrollView>
     </View>
   );
 }

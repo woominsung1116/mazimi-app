@@ -113,3 +113,16 @@ test("도움말 names the buttons as the app does (LOW 9)", () => {
   assert.ok(help.includes(`‘${OFFICIAL_LINK_LABEL}’`));
   assert.ok(help.includes("마이페이지에서 계정 관리"));
 });
+
+test("no text or input grows past what its layout holds (M6)", () => {
+  const text = read("components/Text.tsx");
+  assert.match(text, /<NativeText maxFontSizeMultiplier=\{scale\} /);
+  assert.match(text, /createContext\(LAYOUT_TEXT_SCALE\)/);
+  assert.match(read("components/TextInput.tsx"), /<NativeTextInput maxFontSizeMultiplier=\{LAYOUT_TEXT_SCALE\} /);
+  const files = ["app", "components"].flatMap(dir => fs.readdirSync(path.resolve(__dirname, "..", dir), { recursive: true }).filter(f => f.endsWith(".tsx")).map(f => `${dir}/${f}`));
+  for (const file of files) {
+    if (["components/Text.tsx", "components/TextInput.tsx"].includes(file)) continue;
+    for (const [, names] of read(file).matchAll(/import \{([^}]*)\} from ["']react-native["']/g))
+      assert.doesNotMatch(names, /(^|[\s,])(Text|TextInput)\s*(,|$)/, `${file}: the app's own Text and TextInput carry the limit`);
+  }
+});

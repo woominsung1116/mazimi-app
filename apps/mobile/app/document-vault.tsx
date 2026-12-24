@@ -42,11 +42,11 @@ import {
   Pressable,
   ScrollView,
   StyleSheet,
-  TextInput,
   useWindowDimensions,
   View,
 } from "react-native";
 import Modal from "@/components/Modal";
+import TextInput from "@/components/TextInput";
 import { openExternal } from "@/lib/openExternalUrl";
 import Text from "@/components/Text";
 import { useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";

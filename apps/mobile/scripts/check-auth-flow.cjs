@@ -250,7 +250,8 @@ function renderNicknameStep(nickname) {
   const load = loader({
     react: { default: {}, __esModule: true, useEffect() {}, useRef: () => ({ current: null }), useState: initial => [initial, () => {}] },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "Fragment" },
-    "react-native": { Pressable: "Pressable", TextInput: "TextInput" },
+    "react-native": { Pressable: "Pressable" },
+    "@/components/TextInput": { default: "TextInput", __esModule: true },
     "expo-router": { useRouter: () => ({ push: path => pushes.push(path) }), useLocalSearchParams: () => ({}) },
     "@tanstack/react-query": { useQuery: () => ({ data: undefined, isError: false, isLoading: false }) },
     "@/components/Text": { default: "Text", __esModule: true },
@@ -352,10 +353,11 @@ test("region picker: the hint names only the levels a sido has; 세종 skips the
     react: { default: {}, __esModule: true, useState: v => [v, () => {}] },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "Fragment" },
     "./Modal": { default: "Modal", __esModule: true },
-    "react-native": { Pressable: "Pressable", ScrollView: "ScrollView", StyleSheet: { create: x => x, absoluteFillObject: {} }, TextInput: "TextInput", useWindowDimensions: () => ({ height: 800 }), View: "View" },
+    "react-native": { Pressable: "Pressable", ScrollView: "ScrollView", StyleSheet: { create: x => x, absoluteFillObject: {} }, useWindowDimensions: () => ({ height: 800 }), View: "View" },
     "@expo/vector-icons": { Ionicons: "Ionicons" },
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ bottom: 0 }) },
     "./Text": { default: "Text", __esModule: true },
+    "@/components/TextInput": { default: "TextInput", __esModule: true },
     "./FigmaUI": { FigmaIcon: "FigmaIcon" },
     "@/constants/theme": theme,
   }, { "@/constants/regions": "constants/regions.ts", "./districts.generated": "constants/districts.generated.ts" })("components/RegionField.tsx");

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Pressable, TextInput } from "react-native";
+import { Pressable } from "react-native";
+import TextInput from "@/components/TextInput";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import Text from "@/components/Text";

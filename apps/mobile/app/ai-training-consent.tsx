@@ -1,6 +1,6 @@
 import React from "react";
 import { ScrollView, StyleSheet, View } from "react-native";
-import Text from "@/components/Text";
+import Text, { ReadingText } from "@/components/Text";
 import { BulletRow, ScreenHeader, ui } from "@/components/FigmaUI";
 import { fig } from "@/constants/theme";
 import { AI_TRAINING_SETTING_PLACE, TRAINING_FILE_PLACE, TRAINING_FILE_REMOVAL } from "@/lib/aiTrainingConsent";
@@ -35,12 +35,12 @@ const SECTIONS: { title: string; items: string[] }[] = [
 export default function AiTrainingConsentScreen() {
   return <View style={ui.screen}>
     <ScreenHeader title="개인정보 활용 상세 안내" back />
-    <ScrollView contentContainerStyle={[ui.content, s.content]}>
+    <ScrollView contentContainerStyle={[ui.content, s.content]}><ReadingText>
       {SECTIONS.map(section => <View key={section.title} style={s.section}>
         <Text style={s.heading} accessibilityRole="header">{section.title}</Text>
         {section.items.map(item => <BulletRow key={item} style={s.item}>{item}</BulletRow>)}
       </View>)}
-    </ScrollView>
+    </ReadingText></ScrollView>
   </View>;
 }
 

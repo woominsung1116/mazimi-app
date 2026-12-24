@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Image, ScrollView, StyleSheet, View } from 'react-native';
 import { openExternal } from '@/lib/openExternalUrl';
 import { takeDetailEntry, trackEvent } from '@/lib/analytics';
-import Text from '@/components/Text';
+import Text, { ReadingText } from '@/components/Text';
 import Tappable from '@/components/Tappable';
 import ApplicationResourcesCard from '@/components/ApplicationResourcesCard';
 import { ApplicationProcedureBody, stageAccessibilityLabel } from '@/components/ApplicationProcedure';
@@ -223,7 +223,7 @@ export default function ProgramDetail() {
       <View style={styles.tabs}>{['지원 정보', '진행 단계', '자격 조건', '필요 서류'].map(label => <Tappable key={label} accessibilityRole="tab" accessibilityState={{ selected: selected === label }} onPress={() => scrollTo(label)} style={[styles.tab, selected === label && styles.tabSelected]}><Text style={[styles.tabText, selected === label && styles.tabTextSelected]}>{label}</Text></Tappable>)}</View>
       <View onLayout={e => { positions.current['지원 정보'] = e.nativeEvent.layout.y; }} style={styles.section}>
         {sectionHeader('지원 정보')}
-        <View style={{ gap: 8 }}>{summaryLines.map((line, index) => <View key={index} style={{ flexDirection: 'row', gap: 8 }}>{summaryLines.length > 1 && <View style={styles.bullet} />}<Text style={[styles.body, { flex: 1 }]}>{line}</Text></View>)}</View>
+        <ReadingText><View style={{ gap: 8 }}>{summaryLines.map((line, index) => <View key={index} style={{ flexDirection: 'row', gap: 8 }}>{summaryLines.length > 1 && <View style={styles.bullet} />}<Text style={[styles.body, { flex: 1 }]}>{line}</Text></View>)}</View></ReadingText>
         {/* F5.7: 혜택 요약 opens a sheet; the official link sits at its bottom (34065:10984) */}
         <Tappable accessibilityRole="button" hitSlop={3} onPress={() => setSummaryOpen(true)} style={styles.outline}><Text style={styles.small}>혜택 요약</Text></Tappable>
       </View>

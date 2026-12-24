@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { StyleSheet, TextInput, View } from "react-native";
+import { StyleSheet, View } from "react-native";
+import TextInput from "@/components/TextInput";
 import { FigmaIcon } from "./FigmaUI";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Text from "./Text";
