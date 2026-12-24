@@ -624,6 +624,19 @@ async fn main() -> anyhow::Result<()> {
         })?)
         .await?;
 
+    // Which rows are one programme (migration 20261224000002): at start, then
+    // hourly. The catalogue list shows one of them.
+    let refresh_copies = |pool: sqlx::PgPool| async move {
+        mazimi_worker::categories::refresh_copies_scheduled(&pool).await
+    };
+    tokio::spawn(refresh_copies(pool.clone()));
+    sched
+        .add(Job::new_async("20 22 * * * *", {
+            let pool = pool.clone();
+            move |_uuid, _l| Box::pin(refresh_copies(pool.clone()))
+        })?)
+        .await?;
+
     // What each programme gives (migration 20261223000001): at start, then
     // hourly after the reach percentiles. Ordering only.
     tokio::spawn({

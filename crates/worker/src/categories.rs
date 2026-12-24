@@ -65,9 +65,10 @@ pub async fn refresh(pool: &PgPool, max_batches: usize, max_duration: Duration) 
 }
 
 /// The filter indexes (migrations 20261023000004 / 20261023000005 /
-/// 20261026000302), by name
-/// and the statement that builds each without blocking writes.
-pub const INDEXES: [(&str, &str); 3] = [
+/// 20261026000302) and the one the catalogue search's last resort reads
+/// (20261224000002, built only here), by name and the statement that builds
+/// each without blocking writes.
+pub const INDEXES: [(&str, &str); 4] = [
     (
         "programs_field_category",
         "CREATE INDEX CONCURRENTLY programs_field_category ON programs (field_category)",
@@ -82,6 +83,11 @@ pub const INDEXES: [(&str, &str); 3] = [
         "programs_provider_categories",
         "CREATE INDEX CONCURRENTLY programs_provider_categories \
          ON programs USING gin (provider_categories)",
+    ),
+    (
+        "programs_search_support",
+        "CREATE INDEX CONCURRENTLY programs_search_support ON programs \
+         USING gin (program_search_tsv(title, provider_name, summary, raw_payload))",
     ),
 ];
 
@@ -128,7 +134,10 @@ pub async fn refresh_scheduled(pool: &PgPool) -> Option<Refresh> {
         );
     }
     match refresh(pool, 20, Duration::from_secs(60)).await {
-        Ok(summary) => Some(summary),
+        Ok(summary) => {
+            align_copies(pool).await;
+            Some(summary)
+        }
         Err(error) => {
             tracing::error!(
                 error = %crate::error_safety::persisted_error(&error),
@@ -136,6 +145,42 @@ pub async fn refresh_scheduled(pool: &PgPool) -> Option<Refresh> {
             );
             None
         }
+    }
+}
+
+/// One field for the copies of one programme
+/// ([`mazimi_core::copies::align_fields`]), after the rows' own fields are
+/// stored. A failure is logged and the next tick retries.
+async fn align_copies(pool: &PgPool) {
+    let run = async {
+        let mut connection = pool.acquire().await?;
+        mazimi_core::copies::align_fields(&mut connection).await
+    };
+    match run.await {
+        Ok(0) => {}
+        Ok(updated) => tracing::info!(updated, "fields of programme copies aligned"),
+        Err(error) => tracing::error!(
+            error = %crate::error_safety::persisted_error(&error),
+            "programme copy field alignment failed"
+        ),
+    }
+}
+
+/// Which rows are copies of one programme
+/// ([`mazimi_core::copies::refresh`]), at worker start and hourly. A failure
+/// is logged and the stored copies stay for the next tick.
+pub async fn refresh_copies_scheduled(pool: &PgPool) {
+    let run = async {
+        let mut connection = pool.acquire().await?;
+        mazimi_core::copies::refresh(&mut connection).await
+    };
+    match run.await {
+        Ok(0) => {}
+        Ok(changed) => tracing::info!(changed, "programme copies refreshed"),
+        Err(error) => tracing::error!(
+            error = %crate::error_safety::persisted_error(&error),
+            "programme copy refresh failed; stored copies kept"
+        ),
     }
 }
 
@@ -311,6 +356,9 @@ mod tests {
                 .unwrap()
             }
         };
+        // No migration builds programs_search_support: the first run does.
+        repair_indexes(&pool).await.unwrap();
+        assert_eq!(valid("programs_search_support").await, Some(true));
         assert_eq!(repair_indexes(&pool).await.unwrap(), Vec::<&str>::new());
         // Simulate a build that failed part-way (test database superuser).
         sqlx::query("UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'programs_field_category'::regclass")
@@ -424,5 +472,71 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    /// 온통청년 files K-패스 under 복지 and 보조금24 under 생활: one
+    /// programme, one field, again after an ingest stored the row's own.
+    #[tokio::test]
+    async fn copies_of_one_programme_share_a_field() {
+        let pool = pool().await;
+        let mut connection = pool.acquire().await.unwrap();
+        let provider = format!("부처{}", Uuid::new_v4().simple());
+        let mut ids = Vec::new();
+        for (source, title, regions, field) in [
+            ("youth_center", "K-패스(K패스)", vec![], "welfare"),
+            ("gov_benefits", "K-패스", vec![], "living"),
+            ("local_welfare", "K-패스", vec!["busan"], "welfare"),
+        ] {
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO programs(program_type,source_type,source_id,title,provider_name,program_status,is_active,
+                     regions,region_districts)
+                 VALUES ('policy',$1,'copy-' || gen_random_uuid(),$2,$3,'active',true,$4,'{}') RETURNING id",
+            )
+            .bind(source)
+            .bind(title)
+            .bind(&provider)
+            .bind(&regions)
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE programs SET field_category = $2 WHERE id = $1")
+                .bind(id)
+                .bind(field)
+                .execute(&mut *connection)
+                .await
+                .unwrap();
+            ids.push(id);
+        }
+        mazimi_core::copies::refresh(&mut connection).await.unwrap();
+        let again = mazimi_core::copies::refresh(&mut connection).await.unwrap();
+        mazimi_core::copies::align_fields(&mut connection)
+            .await
+            .unwrap();
+        let rows: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+            "SELECT p.id, p.field_category, c.programme FROM programs p
+             LEFT JOIN program_copies c ON c.program_id = p.id WHERE p.provider_name = $1",
+        )
+        .bind(&provider)
+        .fetch_all(&mut *connection)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        let of = |id: Uuid| {
+            let row = rows.iter().find(|row| row.0 == id).unwrap();
+            (row.1.as_str(), row.2)
+        };
+        assert_eq!(again, 0, "a second run writes nothing");
+        assert_eq!(of(ids[0]).0, "living");
+        assert_eq!(of(ids[1]), of(ids[0]));
+        assert!(of(ids[0]).1.is_some());
+        assert_eq!(
+            of(ids[2]),
+            ("welfare", None),
+            "one area is another programme"
+        );
     }
 }

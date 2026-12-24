@@ -135,15 +135,17 @@ async fn the_sorts_break_ties_by_usefulness() {
     ];
     for (name, program_type, views, days) in rows {
         sqlx::query(
-            "INSERT INTO programs (title, source_type, source_id, program_type, program_status, is_active, raw_payload, deadline_at)
+            "INSERT INTO programs (title, source_type, source_id, program_type, program_status, is_active, raw_payload, deadline_at, provider_kind)
              VALUES ($1, 'youth_center', $2, $3, 'active', true, jsonb_build_object('inqCnt', $4::text),
-                     now() + make_interval(days => $5))",
+                     now() + make_interval(days => $5), $6)",
         )
         .bind(format!("{token} {name}"))
         .bind(format!("{tag}-{name}"))
         .bind(program_type)
         .bind(views)
         .bind(days)
+        // What the lists below ask for: a search would order by its match.
+        .bind(&token)
         .execute(&pool)
         .await
         .unwrap();
@@ -194,7 +196,11 @@ async fn the_sorts_break_ties_by_usefulness() {
         async move {
             titles(
                 &base,
-                &[("q", token.as_str()), ("sort", sort), ("per_page", "50")],
+                &[
+                    ("provider_kind", token.as_str()),
+                    ("sort", sort),
+                    ("per_page", "50"),
+                ],
             )
             .await
             .into_iter()
@@ -219,7 +225,7 @@ async fn the_sorts_break_ties_by_usefulness() {
             let result: Value = Client::new()
                 .get(format!("{base}/api/v1/programs"))
                 .query(&[
-                    ("q", token.as_str()),
+                    ("provider_kind", token.as_str()),
                     ("sort", sort),
                     ("per_page", "2"),
                     ("page", page),

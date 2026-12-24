@@ -29,6 +29,7 @@ mod application_resource_cases;
 mod assistant_cases;
 mod behavior_event_cases;
 mod campus_verification_cases;
+mod catalogue_search_cases;
 mod condition_review_cases;
 mod corporate_category_cases;
 mod corporate_optout_cases;

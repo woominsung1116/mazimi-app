@@ -13,12 +13,17 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::services::catalogue_search::{self, Search};
+
 // ── Query parameters ────────────────────────────────────────────────────────
 
 #[derive(Debug, Default, Deserialize)]
 pub struct ProgramQuery {
-    /// Search text ([`search_sql`]): every whitespace-separated term must
-    /// occur in the title, provider or summary. Blank = no search.
+    /// Search text ([`crate::services::catalogue_search`]): every
+    /// whitespace-separated term must occur in the title, provider or
+    /// summary; a term that names a place limits the list to that place
+    /// instead of `region`. A search is ordered by how well a row matches
+    /// ([`search_order`]) whatever `sort` says. Blank = no search.
     pub q: Option<String>,
     /// Filter by program_type: policy | welfare | scholarship
     pub category: Option<String>,
@@ -39,8 +44,8 @@ pub struct ProgramQuery {
     /// Filter by program_status: active | upcoming | open (anything else
     /// is a 400).
     pub status: Option<String>,
-    /// Sort order: deadline_asc (default) | deadline (rolling rows last,
-    /// then by the week the row closes in) | benefit_desc | relevance.
+    /// Sort order without `q`: deadline_asc (default) | deadline (rolling
+    /// rows last, then by the week the row closes in) | benefit_desc.
     /// Within a week of `deadline` and within an amount of `benefit_desc`
     /// the more useful row is first ([`mazimi_core::usefulness`]).
     pub sort: Option<String>,
@@ -479,12 +484,15 @@ pub async fn corporate_category_counts(
     Query(params): Query<ProgramQuery>,
 ) -> Result<(HeaderMap, Json<CorporateCategoryCounts>), (StatusCode, Json<Value>)> {
     let (viewer, gate) = viewer_gate(&pool, &secret, &headers).await;
-    let filter = list_filter(&params, gate, false)?;
+    let search = catalogue_search::read(&pool, params.q.as_deref(), params.region.as_deref())
+        .await
+        .map_err(db_error)?;
+    let filter = list_filter(&params, search.as_ref(), gate, false)?;
     // The stored chip (mazimi_core::corporate_categories::refresh). A row not
     // filled yet (NULL) has no chip but is in 전체, as in the list.
     let sql = format!(
-        "SELECT programs.browse_category AS code, COUNT(*) AS n \
-         FROM current_programs programs {where_clause} AND {tab} \
+        "SELECT programs.browse_category AS code, {ROWS_SQL} AS n \
+         FROM current_programs programs {COPIES_JOIN} {where_clause} AND {tab} \
          GROUP BY 1",
         where_clause = filter.where_clause,
         tab = categories::corporate_tab_sql("programs"),
@@ -521,6 +529,7 @@ pub(crate) enum Bind {
     Uuid(Uuid),
     Int(i32),
     Texts(Vec<String>),
+    Uuids(Vec<Uuid>),
 }
 
 /// Bind `binds` in order to a sqlx query (`query`, `query_as` or
@@ -535,6 +544,7 @@ macro_rules! bind_all {
                 Bind::Uuid(v) => q.bind(*v),
                 Bind::Int(v) => q.bind(*v),
                 Bind::Texts(v) => q.bind(v.clone()),
+                Bind::Uuids(v) => q.bind(v.clone()),
             };
         }
         q
@@ -543,22 +553,22 @@ macro_rules! bind_all {
 pub(crate) use bind_all;
 
 /// The validated filters of a catalogue list as one `WHERE` clause over
-/// `current_programs programs` and its binds. `$1` is the search text when
-/// there is one (the relevance sort reads it).
+/// `current_programs programs` and its binds. `$1` holds the search patterns when
+/// there is a search ([`search_order`] reads it).
 pub(crate) struct ListFilter {
     pub(crate) where_clause: String,
     pub(crate) binds: Vec<Bind>,
-    has_fts: bool,
-    demoted: String,
+    search: Option<SearchOrder>,
     /// Rows shown only because a disability or veteran flag is unanswered.
     open_tier: String,
+    /// SQL list: the copy of a programme with the lowest value is listed.
+    copy_rank: String,
 }
 
-impl ListFilter {
-    /// The next free positional parameter.
-    fn next_param(&self) -> usize {
-        self.binds.len() + 1
-    }
+/// [`search_order`] and the one value it binds beyond the filter's.
+struct SearchOrder {
+    sql: String,
+    asked: Vec<String>,
 }
 
 /// Longest search text read (characters).
@@ -589,42 +599,153 @@ pub(crate) fn search_text(q: Option<&str>) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(" "))
 }
 
-/// The terms of the search text bound at `param`, each as an escaped
-/// `ILIKE` pattern (`%`, `_` and `\` are literal), in `term(pattern)`.
-fn search_terms_sql(param: &str) -> String {
+/// Marks a name is written with or without ("K-패스" / "K패스").
+const MARKS: &str = "-·ㆍ・‧,.:/~&()[]（）［］<>「」『』";
+
+/// Between the text of a row and its title without spaces.
+const UNSPACED: char = '\u{1}';
+
+/// `text` in lower case without [`MARKS`]; `blank`: without spaces too.
+fn plain_sql(text: &str, blank: bool) -> String {
+    let space = if blank { " " } else { "" };
+    format!("lower(translate({text}, '{MARKS}{space}', ''))")
+}
+
+/// [`plain_sql`] of a query, without spaces.
+pub(crate) fn plain(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .filter(|c| !MARKS.contains(*c) && !c.is_whitespace())
+        .collect()
+}
+
+/// The terms of a [`search_text`] as `LIKE` patterns over [`read_sql`]
+/// (`%`, `_` and `\` are literal). A term of four characters
+/// or more may run over a space ("월세지원" finds "월세 지원"); a shorter one
+/// must not: "부산대" is not "부산 대중교통".
+pub(crate) fn search_patterns(text: &str) -> Vec<String> {
+    text.split_whitespace()
+        .map(|term| {
+            let term = term.to_lowercase();
+            let mut pattern = String::from("%");
+            for c in term.chars() {
+                if matches!(c, '%' | '_' | '\\') {
+                    pattern.push('\\');
+                }
+                pattern.push(c);
+            }
+            pattern.push('%');
+            if term.chars().count() < 4 {
+                pattern.push(UNSPACED);
+                pattern.push('%');
+            }
+            pattern
+        })
+        .collect()
+}
+
+/// What [`search_patterns`] are matched against: the text `sql` as written,
+/// then the title of the row `alias` without marks and without spaces.
+fn read_sql(sql: &str, alias: &str) -> String {
+    let title = format!("{alias}title");
     format!(
-        "(SELECT '%' || replace(replace(replace(t, '\\', '\\\\'), '%', '\\%'), '_', '\\_') || '%' AS pattern \
-          FROM regexp_split_to_table(btrim({param}), '\\s+') AS split(t) WHERE t <> '') AS term"
+        "(lower({sql}) || chr(10) || {} || chr({}) || {})",
+        plain_sql(&title, false),
+        UNSPACED as u32,
+        plain_sql(&title, true)
     )
 }
 
-/// SQL predicate of the catalogue search (audit H2): every whitespace-
-/// separated term of the text bound at `param` occurs somewhere in the
+/// SQL predicate of the catalogue search (audit H2): every pattern of the
+/// `text[]` bound at `param` ([`search_patterns`]) occurs somewhere in the
 /// title, provider name or summary of the row `alias` (a substring, so
 /// "월세" finds "청년월세 특별지원"). The one search the catalogue list, its
 /// chip counts and the campus tab apply. Binds nothing.
 pub(crate) fn search_sql(param: &str, alias: &str) -> String {
     format!(
-        "NOT EXISTS (SELECT 1 FROM {terms} WHERE NOT ({alias}title ILIKE term.pattern \
-           OR COALESCE({alias}provider_name, '') ILIKE term.pattern \
-           OR COALESCE({alias}summary, '') ILIKE term.pattern))",
-        terms = search_terms_sql(param)
+        "{} LIKE ALL({param}::text[])",
+        read_sql(
+            &format!("concat_ws(chr(10), {alias}title, {alias}provider_name, {alias}summary)"),
+            alias
+        )
     )
 }
 
-/// Whether every term occurs in the title: the relevance sort's first key.
-fn title_match_sql(param: &str, alias: &str) -> String {
+/// Whether the intake of the row is over or has not begun, for the order of
+/// a search: such a row stays findable by name, after the open ones of the
+/// same match. The one place the shared intake state plugs into the search
+/// order; until a row stores it, only the source's own status is known.
+fn not_open_sql() -> &'static str {
+    "(programs.program_status = 'upcoming')"
+}
+
+/// How a search orders its rows; every field is SQL or a parameter number.
+struct Ranking<'a> {
+    /// `text[]`: the query and its words without the place, as [`plain`].
+    asked: usize,
+    /// `uuid[]`: rows the query calls by a stored alias.
+    named: Option<usize>,
+    demoted: &'a str,
+    /// With a named place: whether the row is of exactly that 시·군·구, and
+    /// the distance of its area from the place.
+    here: Option<&'a str>,
+    area: Option<&'a str>,
+}
+
+/// The order of a search whose patterns are bound at `$1`: rows of a named
+/// 시·군·구; how well the row matches (its whole title or a stored alias,
+/// the title, title and provider, the rest); rows demoted for the viewer
+/// after the others; the named 시·도 before the country; open intakes first;
+/// then the more useful row.
+fn search_order(ranking: &Ranking) -> String {
+    let title = read_sql("programs.title", "programs.");
+    let asked = format!("ANY(${}::text[])", ranking.asked);
+    let whole = format!(
+        // "국가장학금(Ⅰ, Ⅱ유형)" is called 국가장학금.
+        "({full} = {asked} OR {head} = {asked})",
+        full = plain_sql("programs.title", true),
+        head = plain_sql("split_part(programs.title, '(', 1)", true),
+    );
+    let named = ranking.named.map_or(String::new(), |p| {
+        format!("WHEN programs.id = ANY(${p}) THEN 0 ")
+    });
+    // Of one name the nationwide programme first, unless a place is asked.
+    let national = if ranking.area.is_none() {
+        format!(
+            "WHEN {whole} AND COALESCE(cardinality(regions), 0) IN (0, {}) THEN 0 ",
+            mazimi_core::structural::SIDO_COUNT
+        )
+    } else {
+        String::new()
+    };
+    let key = |sql: Option<&str>| sql.map(|sql| format!("{sql} ASC, ")).unwrap_or_default();
     format!(
-        "NOT EXISTS (SELECT 1 FROM {terms} WHERE NOT {alias}title ILIKE term.pattern)",
-        terms = search_terms_sql(param)
+        "{here}CASE {named}{national}WHEN {whole} THEN 1 \
+              WHEN {title} LIKE ALL($1::text[]) THEN 2 \
+              WHEN {provider} LIKE ALL($1::text[]) THEN 3 ELSE 4 END ASC, \
+         (SELECT count(*) FROM unnest($1::text[]) AS term WHERE {title} NOT LIKE term) ASC, \
+         ({demoted}) ASC, {area}{not_open} ASC, {usefulness} DESC, \
+         LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
+        here = key(ranking.here),
+        provider = read_sql(
+            "concat_ws(chr(10), programs.title, programs.provider_name)",
+            "programs."
+        ),
+        demoted = ranking.demoted,
+        area = key(ranking.area),
+        not_open = not_open_sql(),
+        usefulness = &*USEFULNESS_SCORE,
     )
 }
 
 /// `status` values the catalogue filters on.
 const STATUSES: [&str; 3] = ["active", "upcoming", "open"];
 
+/// The filters of `params`, with its `q` as [`catalogue_search::read`] read
+/// it.
 pub(crate) fn list_filter(
     params: &ProgramQuery,
+    search: Option<&Search>,
     gate: youth_fit::GateProfile,
     with_corporate_category: bool,
 ) -> Result<ListFilter, (StatusCode, Json<Value>)> {
@@ -648,7 +769,6 @@ pub(crate) fn list_filter(
                 })
         })
         .transpose()?;
-    let search = search_text(params.q.as_deref());
     let income_band = params
         .income_band
         .as_deref()
@@ -713,7 +833,6 @@ pub(crate) fn list_filter(
     // only for a viewer who answered that flag "no" (no client asks it, so
     // in practice nobody): the default list keeps those rows, after the fit
     // ones (review R-M5).
-    let has_fts = search.is_some();
     let demoted = youth_fit::demoted_sql("programs.id", gate);
     // The rows the same viewer would lose by answering "no" to the flags
     // they left open: the tiers shown only because a flag is unanswered.
@@ -751,10 +870,29 @@ pub(crate) fn list_filter(
         binds.len()
     };
 
-    // Search: always $1 when present.
-    if let Some(q) = search {
-        bind(Bind::Text(q));
-        conditions.push(search_sql("$1", "programs."));
+    // Search: its patterns are always $1 when present.
+    let mut order = None;
+    if let Some(search) = search {
+        bind(Bind::Texts(search_patterns(&search.text)));
+        // A search for a place alone is matched below, by the place.
+        let words = !search.place_only;
+        let named =
+            (words && !search.named.is_empty()).then(|| bind(Bind::Uuids(search.named.clone())));
+        if words && search.wide {
+            // Nothing matched the words themselves: the index alone.
+            let p = bind(Bind::Text(search.prefixes()));
+            conditions.push(format!(
+                "program_search_tsv(programs.title, programs.provider_name, programs.summary, \
+                                    programs.raw_payload) @@ to_tsquery('simple', ${p})"
+            ));
+        } else if words {
+            let text = search_sql("$1", "programs.");
+            conditions.push(match named {
+                Some(p) => format!("({text} OR programs.id = ANY(${p}))"),
+                None => text,
+            });
+        }
+        order = Some(named);
     }
     if let Some(v) = category {
         let p = bind(Bind::Text(v.clone()));
@@ -770,22 +908,45 @@ pub(crate) fn list_filter(
             "EXISTS (SELECT 1 FROM program_brands pb JOIN brands b ON b.id=pb.brand_id AND b.is_active WHERE pb.program_id = programs.id AND pb.brand_id = ${p})"
         ));
     }
+    // A place the search names takes the place of the viewer's own region.
+    let place = search.and_then(|search| search.place.as_ref());
+    let (region, district) = match place {
+        Some(place) => (Some(place.region), place.district.as_deref()),
+        None if search.is_some_and(|search| search.elsewhere) => (None, None),
+        None => (region, params.district.as_deref()),
+    };
+    let mut here = None;
+    let mut area = None;
     if let Some(v) = region {
         let p = bind(Bind::Static(v));
-        conditions.push(format!(
-            "(regions IS NULL OR cardinality(regions) = 0 OR ${p} = ANY(regions))"
-        ));
+        let local = format!(
+            "(${p} = ANY(regions) AND cardinality(regions) < {})",
+            mazimi_core::structural::SIDO_COUNT
+        );
+        let mut there = if search.is_some_and(|search| search.place_only) {
+            // Only a place: what is there, not the whole country's rows.
+            vec![local.clone()]
+        } else {
+            vec![format!(
+                "(regions IS NULL OR cardinality(regions) = 0 OR ${p} = ANY(regions))"
+            )]
+        };
+        // Of the whole sido: no district listed, or every one of them.
+        let districts = mazimi_core::districts::CITY_CODES
+            .iter()
+            .filter(|code| mazimi_core::structural::district_region(code) == Some(v))
+            .count();
+        let mut nearest = format!(
+            "COALESCE(cardinality(region_districts), 0) NOT BETWEEN 1 AND {}",
+            districts - 1
+        );
         // The viewer's 시·군·구: a row of this sido limited to other
         // districts is not theirs (the structural district check fails).
-        let district = params
-            .district
-            .as_deref()
-            .and_then(|code| DistrictFilter::of(v, code));
-        if let Some(filter) = district {
+        if let Some(filter) = district.and_then(|code| DistrictFilter::of(v, code)) {
             let known = bind(Bind::Texts(DistrictFilter::known().to_vec()));
             let sido = bind(Bind::Texts(filter.sido));
             let near = bind(Bind::Texts(filter.near));
-            conditions.push(format!(
+            there.push(format!(
                 "NOT (${p} = ANY(regions) AND {})",
                 DistrictFilter::hidden_sql(
                     "region_districts",
@@ -794,6 +955,36 @@ pub(crate) fn list_filter(
                     &format!("${near}")
                 )
             ));
+            nearest = format!(
+                "COALESCE(cardinality(region_districts) > 0 AND region_districts <@ ${near}::text[], false)"
+            );
+        }
+        let there = there.join(" AND ");
+        match place {
+            Some(place) => {
+                // A row that carries the place's name itself is never lost
+                // to this reading of it.
+                let words = if search.is_some_and(|search| search.place_only) {
+                    1
+                } else {
+                    bind(Bind::Texts(search_patterns(&place.words)))
+                };
+                conditions.push(format!(
+                    "(({there}) OR {})",
+                    search_sql(&format!("${words}"), "programs.")
+                ));
+                here = place
+                    .district
+                    .is_some()
+                    .then(|| format!("(NOT ({local} AND {nearest}))"));
+                area = Some(format!(
+                    "CASE WHEN {local} AND {nearest} THEN 0 \
+                          WHEN COALESCE(cardinality(regions), 0) = 0 OR cardinality(regions) >= {} THEN 2 \
+                          ELSE 1 END",
+                    mazimi_core::structural::SIDO_COUNT
+                ));
+            }
+            None => conditions.push(there),
         }
     }
     // status → program_status. `active` and `open` are rows open now: their
@@ -843,15 +1034,38 @@ pub(crate) fn list_filter(
              FROM programs b WHERE b.id = programs.id AND b.income_median_bands IS NOT NULL), true)"
         ));
     }
-    if !has_fts {
+    if search.is_none() {
         conditions.push(format!("NOT {demoted}"));
     }
+    let where_clause = format!("WHERE {}", conditions.join(" AND "));
+    let search = search.zip(order).map(|(search, named)| SearchOrder {
+        sql: search_order(&Ranking {
+            // Bound after every filter: only the order reads it.
+            asked: binds.len() + 1,
+            named,
+            demoted: &demoted,
+            here: here.as_deref(),
+            area: area.as_deref(),
+        }),
+        asked: vec![plain(&search.whole), plain(&search.text)],
+    });
+    // Which copy of a programme is listed: an open one; without a region,
+    // the nationwide row (one area's desk must not stand for it).
+    let copy_rank = if region.is_some() {
+        not_open_sql().to_string()
+    } else {
+        format!(
+            "{}, COALESCE(cardinality(regions), 0) BETWEEN 1 AND {}",
+            not_open_sql(),
+            mazimi_core::structural::SIDO_COUNT - 1
+        )
+    };
     Ok(ListFilter {
-        where_clause: format!("WHERE {}", conditions.join(" AND ")),
+        where_clause,
         binds,
-        has_fts,
-        demoted,
+        search,
         open_tier,
+        copy_rank,
     })
 }
 
@@ -865,12 +1079,18 @@ static USEFULNESS_SCORE: std::sync::LazyLock<String> = std::sync::LazyLock::new(
     )
 });
 
-/// `sort=benefit_desc`: the larger support amount first (a corporate offer
-/// states none); rows of one amount by usefulness, then the earlier
-/// deadline.
+/// `sort=benefit_desc`: the larger support amount a month first, a one-off
+/// or yearly sum spread over twelve; rows of one amount by usefulness, then
+/// the earlier deadline. The amount is the published one, else the one read
+/// from the support text (`program_benefit_signals`: for ordering, never
+/// served). A row without either is last, and so is a corporate offer: a
+/// discount is no support money.
 static BENEFIT_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
-        "(CASE WHEN program_type = 'corporate_benefit' THEN 0 ELSE COALESCE(benefit_amount_monthly, 0) + COALESCE(benefit_amount_semester, 0) END) DESC NULLS LAST, \
+        "(CASE WHEN program_type <> 'corporate_benefit' THEN COALESCE( \
+              benefit_amount_monthly, benefit_amount_semester / 6, benefit_amount_once / 12, \
+              (SELECT s.monthly_amount FROM program_benefit_signals s WHERE s.program_id = programs.id)) \
+          END) DESC NULLS LAST, \
          {usefulness} DESC, \
          LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
         usefulness = &*USEFULNESS_SCORE
@@ -894,14 +1114,118 @@ static DEADLINE_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(||
     )
 });
 
-/// The relevance sort of a search bound at `$1`.
-static RELEVANCE_ORDER: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    format!(
-        "({}) DESC, ts_rank(search_tsv, plainto_tsquery('simple', $1)) DESC, \
-         LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
-        title_match_sql("$1", "programs.")
-    )
-});
+/// The rows of other sources that are the same programme
+/// ([`mazimi_core::copies`]): `copy.programme` is NULL for a row without one.
+const COPIES_JOIN: &str = "LEFT JOIN program_copies copy ON copy.program_id = programs.id";
+
+/// The number of rows a list shows: one per programme.
+const ROWS_SQL: &str = "COUNT(DISTINCT COALESCE(copy.programme, programs.id))";
+
+/// The copies `viewer` saved, tracks, prepares or has an alert on, as a
+/// predicate over `programs.id`; the viewer's id is a value this server
+/// verified, bound at `param`.
+fn used_copy_sql(param: usize) -> String {
+    let uses = [
+        ("user_bookmarks", ""),
+        ("user_program_states", ""),
+        ("application_preparations", ""),
+        ("application_journeys", ""),
+        ("alert_subscriptions", " AND used.enabled"),
+    ]
+    .map(|(table, only)| {
+        format!(
+            "EXISTS (SELECT 1 FROM {table} used \
+              WHERE used.user_id = ${param} AND used.program_id = programs.id{only})"
+        )
+    });
+    format!("(copy.programme IS NOT NULL AND ({}))", uses.join(" OR "))
+}
+
+/// One page of the rows `filter` keeps and the total. Of one programme's
+/// copies one row is listed, before paging: the member's own, else by
+/// [`ListFilter::copy_rank`], else the first in the order.
+async fn list_page(
+    pool: &PgPool,
+    sort: Option<&str>,
+    filter: &ListFilter,
+    viewer: Option<Uuid>,
+    per_page: i64,
+    offset: i64,
+) -> sqlx::Result<(Vec<ListRow>, i64)> {
+    let (where_clause, copy_rank) = (&filter.where_clause, &filter.copy_rank);
+    // A search is ordered by its match. No client offers another order
+    // while searching: the app hides the control and still sends `sort`.
+    let order = match (&filter.search, sort) {
+        (Some(search), _) => search.sql.clone(),
+        (None, sort) => format!(
+            "({}) ASC, {}",
+            filter.open_tier,
+            match sort {
+                Some("benefit_desc") => &*BENEFIT_ORDER,
+                Some("deadline") => &*DEADLINE_ORDER,
+                // deadline_asc is the default
+                _ => "LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
+            }
+        ),
+    };
+    // What a search asks for (a search only), then the viewer (a member only), then
+    // limit and offset follow the filter's own parameters.
+    let mut next = filter.binds.len() + usize::from(filter.search.is_some());
+    let own = match viewer {
+        Some(_) => {
+            next += 1;
+            used_copy_sql(next)
+        }
+        None => "false".into(),
+    };
+    let (limit_param, offset_param) = (next + 1, next + 2);
+    let category_columns = categories::columns_sql("programs");
+    let list_columns = &*LIST_COLUMNS;
+    // Rank IDs in the same snapshot and fetch wide text/JSON columns only
+    // for this page. Every sort ends in the unique ID so pagination and the
+    // final output share exactly the same order, including ties.
+    let items_sql = format!(
+        "WITH matched AS MATERIALIZED ( \
+            SELECT programs.id AS page_id, copy.programme, \
+                   ROW(NOT {own}, {copy_rank}) AS copy_rank, \
+                   row_number() OVER (ORDER BY {order}) AS page_order \
+              FROM current_programs programs {COPIES_JOIN} {where_clause} \
+         ), page AS MATERIALIZED ( \
+            SELECT page_id, page_order, count(*) OVER () AS total_rows FROM matched \
+             WHERE programme IS NULL OR NOT EXISTS ( \
+                   SELECT 1 FROM matched other WHERE other.programme = matched.programme \
+                      AND (other.copy_rank, other.page_order) < (matched.copy_rank, matched.page_order)) \
+             ORDER BY page_order LIMIT ${limit_param} OFFSET ${offset_param} \
+         ) \
+         SELECT {list_columns}, {YOUTH_FIT_SQL} AS youth_fit, {category_columns}, page.total_rows \
+           FROM page JOIN current_programs programs ON programs.id = page.page_id \
+          ORDER BY page.page_order"
+    );
+    let q = bind_all!(sqlx::query_as::<_, ListRow>(&items_sql), filter.binds);
+    let q = match &filter.search {
+        Some(search) => q.bind(&search.asked),
+        None => q,
+    };
+    let q = match viewer {
+        Some(viewer) => q.bind(viewer),
+        None => q,
+    };
+    let rows = q.bind(per_page).bind(offset).fetch_all(pool).await?;
+    let total = match rows.first() {
+        Some(row) => row.total_rows,
+        None if offset == 0 => 0,
+        // A page past the end has no row to read the total from.
+        None => {
+            let sql = format!(
+                "SELECT {ROWS_SQL} FROM current_programs programs {COPIES_JOIN} {where_clause}"
+            );
+            bind_all!(sqlx::query_scalar::<_, i64>(&sql), filter.binds)
+                .fetch_one(pool)
+                .await?
+        }
+    };
+    Ok((rows, total))
+}
 
 // ── GET /api/v1/programs ─────────────────────────────────────────────────────
 
@@ -915,71 +1239,45 @@ pub async fn list_programs(
     let per_page = params.per_page.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * per_page;
     let (viewer, gate) = viewer_gate(&pool, &secret, &headers).await;
-    let filter = list_filter(&params, gate, true)?;
-    let ListFilter {
-        ref where_clause,
-        has_fts,
-        ref demoted,
-        ref open_tier,
-        ..
-    } = filter;
-
-    // "relevance" is only meaningful when a FTS query is present; fall back to
-    // deadline_asc otherwise to keep results deterministic.
-    let order_clause = match params.sort.as_deref() {
-        Some("benefit_desc") => &*BENEFIT_ORDER,
-        // Title matches first; the word index only breaks ties.
-        Some("relevance") if has_fts => &*RELEVANCE_ORDER,
-        Some("deadline") => &*DEADLINE_ORDER,
-        // deadline_asc is the default
-        _ => "LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
-    };
-
-    // ── Count query (only for a page past the end; a page with rows reads
-    // the total in its own scan) ─────────────────────────────────────────────
-    let count_sql = format!("SELECT COUNT(*) FROM current_programs programs {where_clause}");
-
-    // ── Items query ──────────────────────────────────────────────────────────
-    // Limit/offset use the next two positional params after all filters.
-    let limit_param = filter.next_param();
-    let offset_param = limit_param + 1;
-    let demoted_last = if has_fts {
-        format!("({demoted}) ASC, ")
-    } else {
-        format!("({open_tier}) ASC, ")
-    };
-    let category_columns = categories::columns_sql("programs");
-    let list_columns = &*LIST_COLUMNS;
-    // Rank IDs in the same snapshot and fetch wide text/JSON columns only
-    // for this page. Every sort ends in the unique ID so pagination and the
-    // final output share exactly the same order, including ties.
-    let items_sql = format!(
-        "WITH page AS MATERIALIZED ( \
-            SELECT programs.id AS page_id, count(*) OVER () AS total_rows, \
-                   row_number() OVER (ORDER BY {demoted_last}{order_clause}) AS page_order \
-              FROM current_programs programs {where_clause} \
-             ORDER BY page_order LIMIT ${limit_param} OFFSET ${offset_param} \
-         ) \
-         SELECT {list_columns}, {YOUTH_FIT_SQL} AS youth_fit, {category_columns}, page.total_rows \
-           FROM page JOIN current_programs programs ON programs.id = page.page_id \
-          ORDER BY page.page_order"
-    );
-
-    let rows: Vec<ListRow> = {
-        let q = sqlx::query_as::<_, ListRow>(&items_sql);
-        let q = bind_all!(q, filter.binds);
-        let q = q.bind(per_page).bind(offset);
-        q.fetch_all(&pool).await.map_err(db_error)?
-    };
-    let total: i64 = match rows.first() {
-        Some(row) => row.total_rows,
-        None if offset == 0 => 0,
-        None => {
-            let q = sqlx::query_scalar::<_, i64>(&count_sql);
-            let q = bind_all!(q, filter.binds);
-            q.fetch_one(&pool).await.map_err(db_error)?
+    let mut search = catalogue_search::read(&pool, params.q.as_deref(), params.region.as_deref())
+        .await
+        .map_err(db_error)?;
+    let list = |search: Option<Search>| {
+        let (pool, params) = (&pool, &params);
+        async move {
+            let filter = list_filter(params, search.as_ref(), gate, true)?;
+            list_page(
+                pool,
+                params.sort.as_deref(),
+                &filter,
+                viewer,
+                per_page,
+                offset,
+            )
+            .await
+            .map_err(db_error)
         }
     };
+    let (mut rows, mut total) = list(search.clone()).await?;
+    // Nothing found: the programmes whose support text has the words, then
+    // the nearest wording the titles have. Never next to a real match.
+    if let Some(first) = search.take().filter(|_| total == 0) {
+        let wide = Search {
+            wide: true,
+            ..first.clone()
+        };
+        if !wide.prefixes().is_empty() {
+            (rows, total) = list(Some(wide)).await?;
+        }
+        if total == 0 {
+            let nearest = catalogue_search::corrected(&pool, &first)
+                .await
+                .map_err(db_error)?;
+            if let Some(nearest) = nearest {
+                (rows, total) = list(Some(nearest)).await?;
+            }
+        }
+    }
 
     let items: Vec<ProgramListItem> = {
         rows.into_iter()
@@ -1107,19 +1405,19 @@ mod tests {
             income_band: Some("51-75".into()),
             ..ProgramQuery::default()
         };
-        let filter = list_filter(&band, gate, false).expect("valid band");
+        let filter = list_filter(&band, None, gate, false).expect("valid band");
         assert!(
             filter.where_clause.contains("= ANY(b.income_median_bands)"),
             "{}",
             filter.where_clause
         );
-        let none = list_filter(&ProgramQuery::default(), gate, false).expect("no band");
+        let none = list_filter(&ProgramQuery::default(), None, gate, false).expect("no band");
         assert!(!none.where_clause.contains("income_median_bands"));
         let bad = ProgramQuery {
             income_band: Some("le100".into()),
             ..ProgramQuery::default()
         };
-        assert!(list_filter(&bad, gate, false).is_err());
+        assert!(list_filter(&bad, None, gate, false).is_err());
     }
 
     /// `#[sqlx(default)]` fields read `None` when a column list omits them,

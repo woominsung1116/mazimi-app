@@ -1,0 +1,494 @@
+//! What a catalogue search asks for: its words, the place it names, the
+//! other names of a programme and, when nothing is found, the nearest
+//! wording the catalogue does have.
+//!
+//! Everything is decided from stored data: the district table, the
+//! catalogue's own titles and `program_search_aliases`. A reading that is not
+//! certain is no reading: the words are then matched as plain text.
+
+use mazimi_core::{canonical_region_code, structural};
+use mazimi_worker::district_codes::DISTRICTS;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::routes::programs::{plain, search_patterns, search_sql, search_text};
+
+/// A 시·도 or 시·군·구 the search names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub region: &'static str,
+    pub district: Option<String>,
+    /// The words that name it, as typed.
+    pub words: String,
+}
+
+/// A search as the catalogue list reads it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Search {
+    /// The words to match ([`search_text`]) without those of `place`; the
+    /// place's own words when it names nothing else.
+    pub text: String,
+    /// The whole query, place included.
+    pub whole: String,
+    pub place: Option<Place>,
+    /// The query is only a place.
+    pub place_only: bool,
+    /// The query names a place outside the viewer's region that is not one
+    /// certain place ("고성군"): the viewer's region does not limit it.
+    pub elsewhere: bool,
+    /// Programmes the query calls by a stored alias.
+    pub named: Vec<Uuid>,
+    /// Match the row's support text too: the search found nothing without.
+    pub wide: bool,
+}
+
+impl Search {
+    /// The words of `text` as a prefix query over `program_search_tsv`.
+    /// Letters and digits only, so nothing in it is query syntax.
+    pub(crate) fn prefixes(&self) -> String {
+        self.text
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .map(|word| format!("{word}:*"))
+            .collect::<Vec<_>>()
+            .join(" & ")
+    }
+}
+
+/// Read the search of a list request. `None` when it is blank.
+pub(crate) async fn read(
+    pool: &PgPool,
+    q: Option<&str>,
+    region: Option<&str>,
+) -> sqlx::Result<Option<Search>> {
+    let Some(whole) = search_text(q) else {
+        return Ok(None);
+    };
+    let words: Vec<&str> = whole.split(' ').collect();
+    let viewer = region.and_then(canonical_region_code);
+    let mut search = Search {
+        text: whole.clone(),
+        whole: whole.clone(),
+        ..Search::default()
+    };
+    match place(&words, viewer) {
+        Reading::Place(place, certain) => {
+            if certain || is_a_place_in_titles(pool, &place.words, &[place.region]).await? {
+                let named: Vec<&str> = place.words.split(' ').collect();
+                let rest: Vec<&str> = words
+                    .iter()
+                    .filter(|word| !named.contains(word))
+                    .copied()
+                    .collect();
+                search.place_only = rest.is_empty();
+                if !rest.is_empty() {
+                    search.text = rest.join(" ");
+                }
+                search.place = Some(place);
+            }
+        }
+        Reading::Elsewhere(word, regions, certain) => {
+            search.elsewhere = certain || is_a_place_in_titles(pool, &word, &regions).await?
+        }
+        Reading::Text => {}
+    }
+    search.named = named(pool, &search).await?;
+    Ok(Some(search))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Reading {
+    /// The place, and whether the words can mean nothing else.
+    Place(Place, bool),
+    /// A name several places have, none of them in the viewer's region: the
+    /// word, their regions, and whether it can mean nothing else.
+    Elsewhere(String, Vec<&'static str>, bool),
+    Text,
+}
+
+/// The current code and sido of each district `word` names, and whether
+/// `word` is its official name ("수원시"), not only its stem ("수원").
+fn districts(word: &str) -> Vec<(String, &'static str, bool)> {
+    DISTRICTS
+        .iter()
+        .filter_map(|(code, _, name)| {
+            // "수원시 영통구" is called 영통구.
+            let own = name.split(' ').next_back()?;
+            let stem = own.strip_suffix(['시', '군', '구'])?;
+            let full = word == own;
+            if !full && (word != stem || stem.chars().count() < 2) {
+                return None;
+            }
+            let structural::Current::Current(code) = structural::current_district(code) else {
+                return None;
+            };
+            let region = structural::district_region(&code)?;
+            Some((code, region, full))
+        })
+        .collect()
+}
+
+fn place(words: &[&str], viewer: Option<&str>) -> Reading {
+    let mut sido: Option<&'static str> = None;
+    let mut district: Option<(String, &'static str, bool)> = None;
+    let mut elsewhere = None;
+    let mut named: Vec<&str> = Vec::new();
+    for word in words {
+        let code = canonical_region_code(word);
+        let mut found = districts(word);
+        // "경기 광주": a second 시·도 name is a district of the first.
+        if let (Some(code), None) = (code, sido) {
+            if district.as_ref().is_some_and(|d| d.1 != code) {
+                return Reading::Text;
+            }
+            sido = Some(code);
+            named.push(word);
+            continue;
+        }
+        if found.is_empty() {
+            match code {
+                Some(code) if sido != Some(code) => return Reading::Text,
+                _ => continue,
+            }
+        }
+        let known = sido.or(district.as_ref().map(|d| d.1));
+        let official = found.iter().any(|d| d.2);
+        if let Some(region) = known {
+            found.retain(|d| d.1 == region);
+        } else if found.len() > 1 {
+            // One of several namesakes is the viewer's own.
+            let own = |d: &(String, &str, bool)| Some(d.1) == viewer;
+            if found.iter().filter(|d| own(d)).count() == 1 {
+                found.retain(own);
+            } else if viewer.is_some() && !found.iter().any(own) {
+                let regions = found.iter().map(|d| d.1).collect();
+                elsewhere = Some(Reading::Elsewhere(word.to_string(), regions, official));
+            }
+        } else if found[0].2 && canonical_region_code(word.trim_end_matches('시')).is_some() {
+            // "광주시" is a city of 경기 and what people call the 광역시.
+            continue;
+        }
+        if found.len() != 1 {
+            continue;
+        }
+        let (code, region, full) = found.remove(0);
+        match &district {
+            Some((outer, ..)) if structural::district_covers(outer, &code) != Some(true) => {
+                return Reading::Text
+            }
+            _ => district = Some((code, region, full)),
+        }
+        named.push(word);
+    }
+    let words = named.join(" ");
+    match (sido, district) {
+        (_, Some((code, region, full))) => Reading::Place(
+            Place {
+                region,
+                district: Some(code),
+                words,
+            },
+            full || sido.is_some(),
+        ),
+        (Some(region), None) => Reading::Place(
+            Place {
+                region,
+                district: None,
+                words,
+            },
+            true,
+        ),
+        (None, None) => elsewhere.unwrap_or(Reading::Text),
+    }
+}
+
+/// Whether the catalogue's titles use the bare stem of a district as a place
+/// of `regions`: at least four in five of the titles with a word starting
+/// with it are of those 시·도. "고령" (고령운전자), "장수" (장수축하금) and "수영" are not.
+async fn is_a_place_in_titles(pool: &PgPool, word: &str, regions: &[&str]) -> sqlx::Result<bool> {
+    // One word of the district table: letters only.
+    let (all, there): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(*) FILTER (WHERE regions && $2) FROM current_programs
+         WHERE title ~ ('(^|[^[:alnum:]])' || $1)",
+    )
+    .bind(word)
+    .bind(regions)
+    .fetch_one(pool)
+    .await?;
+    Ok(there * 5 >= all * 4)
+}
+
+/// The programmes the query calls by a stored alias: the alias is in the
+/// query (or starts with it, three letters or more) and every other word is
+/// in the row.
+async fn named(pool: &PgPool, search: &Search) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT p.id FROM program_search_aliases a
+         JOIN programs p ON p.source_type = a.source_type AND p.source_id = a.source_id
+         WHERE p.is_active
+           AND (strpos(replace(lower($1), ' ', ''), lower(a.alias)) > 0
+                OR (char_length($1) >= 3 AND starts_with(lower(a.alias), replace(lower($1), ' ', ''))))
+           AND NOT EXISTS (
+               SELECT 1 FROM regexp_split_to_table(lower($1), ' ') AS word
+               WHERE strpos(lower(concat_ws(' ', a.alias, p.title, p.provider_name, p.summary)), word) = 0)",
+    )
+    .bind(&search.text)
+    .fetch_all(pool)
+    .await
+}
+
+/// The search with each word the catalogue does not have replaced by the
+/// nearest one its titles do; `None` when no word changes.
+pub(crate) async fn corrected(pool: &PgPool, search: &Search) -> sqlx::Result<Option<Search>> {
+    let known = format!(
+        "SELECT EXISTS (SELECT 1 FROM current_programs programs WHERE {})",
+        search_sql("$1", "programs.")
+    );
+    let mut words = Vec::new();
+    let mut changed = false;
+    for word in search.text.split(' ') {
+        let plain: Vec<char> = plain(word).chars().collect();
+        if plain.len() < 2
+            || plain.iter().any(|c| !c.is_alphanumeric())
+            || sqlx::query_scalar::<_, bool>(&known)
+                .bind(search_patterns(word))
+                .fetch_one(pool)
+                .await?
+        {
+            words.push(word.to_owned());
+            continue;
+        }
+        // One slip leaves one half of the word as it is.
+        let (head, tail) = plain.split_at(plain.len() / 2);
+        let half = |part: &[char]| format!("%{}%", part.iter().collect::<String>());
+        let titles: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT title FROM current_programs
+             WHERE replace(title, ' ', '') ILIKE $1 OR replace(title, ' ', '') ILIKE $2",
+        )
+        .bind(half(head))
+        .bind(half(tail))
+        .fetch_all(pool)
+        .await?;
+        match nearest(&plain, &titles) {
+            Some(found) => {
+                changed = true;
+                words.push(found);
+            }
+            None => words.push(word.to_owned()),
+        }
+    }
+    if !changed {
+        return Ok(None);
+    }
+    let text = words.join(" ");
+    let mut search = Search {
+        whole: text.clone(),
+        text,
+        wide: false,
+        ..search.clone()
+    };
+    search.named = named(pool, &search).await?;
+    Ok(Some(search))
+}
+
+/// The jamo of a syllable, any other character as itself (lower case).
+fn jamo(text: &[char]) -> Vec<char> {
+    let mut out = Vec::new();
+    for c in text {
+        match (*c as u32).checked_sub(0xAC00).filter(|s| *s < 11_172) {
+            Some(s) => {
+                let part = |base: u32, n: u32| char::from_u32(base + n).unwrap_or(*c);
+                out.push(part(0x1100, s / 588));
+                out.push(part(0x1161, s % 588 / 28));
+                if s % 28 > 0 {
+                    out.push(part(0x11A7, s % 28));
+                }
+            }
+            None => out.extend(c.to_lowercase()),
+        }
+    }
+    out
+}
+
+fn distance(a: &[char], b: &[char]) -> usize {
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let cost = diagonal + usize::from(x != y);
+            diagonal = row[j + 1];
+            row[j + 1] = cost.min(row[j] + 1).min(diagonal + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// The run of letters in `titles` one jamo away from `word`, the one most
+/// titles have first. A two-syllable word is close to many others, so there only a vowel
+/// that sounds the same may differ ("월새" → "월세").
+fn nearest(word: &[char], titles: &[String]) -> Option<String> {
+    let (n, wanted) = (word.len(), jamo(word));
+    // ㅐㅒㅔㅖ, ㅙㅚㅞ
+    let alike = |a: &char, b: &char| {
+        [
+            "\u{1162}\u{1164}\u{1166}\u{1168}",
+            "\u{116b}\u{116c}\u{1170}",
+        ]
+        .iter()
+        .any(|same| same.contains(*a) && same.contains(*b))
+    };
+    let mut seen: std::collections::HashMap<Vec<char>, (usize, usize)> = Default::default();
+    for title in titles {
+        for run in title.split(|c: char| !c.is_alphanumeric()) {
+            let run: Vec<char> = run.chars().collect();
+            for window in run.windows(n) {
+                if let Some(entry) = seen.get_mut(window) {
+                    entry.1 += 1;
+                    continue;
+                }
+                let other = jamo(window);
+                let far = distance(&wanted, &other);
+                let sounds = n > 2
+                    || (other.len() == wanted.len()
+                        && wanted
+                            .iter()
+                            .zip(&other)
+                            .all(|(a, b)| a == b || alike(a, b)));
+                let far = if sounds { far } else { usize::MAX };
+                seen.insert(window.to_vec(), (far, 1));
+            }
+        }
+    }
+    seen.into_iter()
+        .filter(|(_, (far, _))| *far <= 1)
+        .min_by_key(|(text, (far, count))| (*far, std::cmp::Reverse(*count), text.clone()))
+        .map(|(text, _)| text.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(q: &str, viewer: Option<&str>) -> Reading {
+        place(&q.split(' ').collect::<Vec<_>>(), viewer)
+    }
+
+    fn at(region: &'static str, district: Option<&str>, words: &str, certain: bool) -> Reading {
+        Reading::Place(
+            Place {
+                region,
+                district: district.map(str::to_owned),
+                words: words.into(),
+            },
+            certain,
+        )
+    }
+
+    #[test]
+    fn a_place_is_read_from_the_district_table() {
+        for viewer in [None, Some("seoul")] {
+            assert_eq!(read("부산 월세", viewer), at("busan", None, "부산", true));
+            assert_eq!(
+                read("경기도 면접수당", viewer),
+                at("gyeonggi", None, "경기도", true)
+            );
+            assert_eq!(
+                read("경기 광주 청년", viewer),
+                at("gyeonggi", Some("41610"), "경기 광주", true)
+            );
+            assert_eq!(
+                read("수원시 영통구 월세", viewer),
+                at("gyeonggi", Some("41117"), "수원시 영통구", true)
+            );
+            // A stem alone may be an ordinary word: the titles decide.
+            assert_eq!(
+                read("수원 월세", viewer),
+                at("gyeonggi", Some("41110"), "수원", false)
+            );
+            assert_eq!(
+                read("고령 운전", viewer),
+                at("gyeongbuk", Some("47830"), "고령", false)
+            );
+            assert_eq!(
+                read("광주 북구 청년", viewer),
+                at("gwangju", Some("29170"), "광주 북구", true)
+            );
+            // Part of a name, or two places: plain text.
+            for text in [
+                "부산은행",
+                "부산대",
+                "서울장학재단",
+                "서울 부산 월세",
+                "수원 용인 월세",
+                "광주시 청년수당",
+                "월세",
+                "동 주민센터",
+            ] {
+                assert_eq!(read(text, viewer), Reading::Text, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_namesake_is_the_viewers_own_or_no_certain_place() {
+        assert_eq!(read("중구 월세", None), Reading::Text);
+        assert_eq!(
+            read("중구 월세", Some("busan")),
+            at("busan", Some("26110"), "중구", true)
+        );
+        assert!(matches!(
+            read("중구 월세", Some("jeju")),
+            Reading::Elsewhere(_, _, true)
+        ));
+        assert_eq!(
+            read("고성 청년", Some("seoul")),
+            Reading::Elsewhere("고성".into(), vec!["gyeongnam", "gangwon"], false)
+        );
+        assert_eq!(
+            read("강원 고성 청년", None),
+            at("gangwon", Some("51820"), "강원 고성", true)
+        );
+    }
+
+    #[test]
+    fn a_slip_is_read_as_the_nearest_wording_of_the_titles() {
+        let titles: Vec<String> = [
+            "국가장학금(Ⅰ, Ⅱ유형)",
+            "국가근로장학금",
+            "청년도전지원사업",
+            "인천 청년도약기지(취업아카데미)",
+            "청년문화예술패스",
+            "국민취업지원제도",
+            "청년내일채움공제",
+            "청년월세 특별지원",
+            "월사금 지원",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let near = |word: &str| nearest(&word.chars().collect::<Vec<_>>(), &titles);
+        for (slip, meant) in [
+            ("국가장항금", "국가장학금"),
+            ("장학굼", "장학금"),
+            ("문화예술패쓰", "문화예술패스"),
+            ("국민취업지원재도", "국민취업지원제도"),
+            ("내일채움공재", "내일채움공제"),
+            ("월새", "월세"),
+        ] {
+            assert_eq!(near(slip).as_deref(), Some(meant), "{slip}");
+        }
+        for word in ["청년도약게좌", "청년도약계좌", "넷플릭스", "월급", "주식"]
+        {
+            assert_eq!(near(word), None, "{word}");
+        }
+    }
+
+    #[test]
+    fn a_prefix_query_holds_no_syntax() {
+        let search = Search {
+            text: "토익 & !응시료:* (a|b)'".into(),
+            ..Search::default()
+        };
+        assert_eq!(search.prefixes(), "토익:* & 응시료:* & a:* & b:*");
+    }
+}
