@@ -13,7 +13,7 @@ import * as Crypto from "expo-crypto";
 import * as Device from "expo-device";  // bundled with expo, no extra install
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
-import { api } from "./api";
+import { api, ApiRequestError } from "./api";
 import { useAuthStore } from "@/store/auth";
 
 // ---------------------------------------------------------------------------
@@ -97,7 +97,10 @@ const DEVICE_SECRET_KEY = "mazimi_push_device_secret";
 /** Accounts the server may still have this phone registered for. */
 const OWNERS_KEY = "mazimi_push_owners";
 const THIS_DEVICE = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-interface Owner { token: string; userId: string }
+/** `at`: when it was registered. `cleared`: its shown notifications were taken off the screen. */
+interface Owner { token: string; userId: string; at: number; cleared?: boolean }
+/** The server gives a registration not renewed for this long to the next account (PUSH_TOKEN_STALE_DAYS). */
+const OWNER_MS = 30 * 86_400_000;
 
 async function deviceSecret(): Promise<string> {
   const stored = await SecureStore.getItemAsync(DEVICE_SECRET_KEY, THIS_DEVICE);
@@ -115,17 +118,24 @@ const saveOwners = (list: Owner[]) => list.length
   ? SecureStore.setItemAsync(OWNERS_KEY, JSON.stringify(list), THIS_DEVICE)
   : SecureStore.deleteItemAsync(OWNERS_KEY, THIS_DEVICE);
 
-/** Ends the registrations of every account but `userId`. One that fails (offline, an older server) stays listed for the next time. */
+/**
+ * Ends the registrations of every account but `userId`. One that is not ended
+ * stays listed for the next time: a failed request (offline, an older server),
+ * or one the server does not know this phone's secret for.
+ */
 async function releaseOthers(userId: string | null): Promise<void> {
   const all = await owners();
   if (all.every(o => o.userId === userId)) return;
   // Shown for the account that left; not for whoever holds the phone now.
-  await Notifications.dismissAllNotificationsAsync().catch(() => {});
+  if (all.some(o => o.userId !== userId && !o.cleared)) await Notifications.dismissAllNotificationsAsync().catch(() => {});
   const device_secret = await deviceSecret();
   const kept: Owner[] = [];
   for (const owner of all) {
     if (owner.userId === userId) { kept.push(owner); continue; }
-    try { await api.releasePushToken({ token: owner.token, user_id: owner.userId, device_secret }); } catch { kept.push(owner); }
+    if (Date.now() - owner.at >= OWNER_MS) continue;
+    const released = await api.releasePushToken({ token: owner.token, user_id: owner.userId, device_secret })
+      .then(answer => answer.released !== false, () => false);
+    if (!released) kept.push({ ...owner, cleared: true });
   }
   await saveOwners(kept);
 }
@@ -139,29 +149,37 @@ function inTurn<T>(job: () => Promise<T>): Promise<T> {
   return run;
 }
 
-/** Registers this phone for the signed-in account. True only when the server took it. */
-async function registerForPushNotifications(): Promise<boolean> {
+/** A sign-out the server confirmed: nothing is left to release for this account. */
+export function pushTokenUnregistered(token: string, userId: string): Promise<void> {
+  return inTurn(async () => {
+    await Notifications.dismissAllNotificationsAsync().catch(() => {});
+    await saveOwners((await owners()).filter(o => o.token !== token || o.userId !== userId));
+  });
+}
+
+/** Registers this phone for the signed-in account. refused: it is registered to another account and cannot prove it is the same phone. */
+async function registerForPushNotifications(): Promise<"ready" | "unregistered" | "refused"> {
   const userId = useAuthStore.getState().user?.id;
-  if (!userId) return false;
+  if (!userId) return "unregistered";
   try {
     const token = (await Notifications.getExpoPushTokenAsync()).data;
     currentToken = token;
     return await inTurn(async () => {
-      if (useAuthStore.getState().user?.id !== userId) return false;
+      if (useAuthStore.getState().user?.id !== userId) return "unregistered";
       // The key store can fail; the registration itself must not depend on it.
       const secret = await (async () => {
         await releaseOthers(userId);
         // Listed before the request: its answer may be lost after the server took it.
         const rest = (await owners()).filter(o => o.token !== token || o.userId !== userId);
-        await saveOwners([...rest, { token, userId }]);
+        await saveOwners([...rest, { token, userId, at: Date.now() }]);
         return await deviceSecret();
       })().catch(() => undefined);
       await api.registerPushToken(token, Platform.OS, secret);
-      return true;
+      return "ready";
     });
   } catch (err) {
     console.warn("[notifications] Failed to register this device:", err);
-    return false;
+    return err instanceof ApiRequestError && err.status === 409 ? "refused" : "unregistered";
   }
 }
 
@@ -180,9 +198,10 @@ export async function releasePushWhenSignedOut(): Promise<void> {
  * ready: allowed, and the server has this phone for this account.
  * askable: the OS question was not answered yet. blocked: only the phone's settings can allow it.
  * unregistered: allowed, but the server did not take the registration.
+ * refused: allowed, but the phone is registered to another account.
  * unsupported: web and simulators.
  */
-export type PushReach = "ready" | "askable" | "blocked" | "unregistered" | "unsupported";
+export type PushReach = "ready" | "askable" | "blocked" | "unregistered" | "refused" | "unsupported";
 
 /** `ask`: show the OS question if it can still be shown. Registers whenever pushes are allowed. */
 export async function pushReach(ask: boolean): Promise<PushReach> {
@@ -192,7 +211,7 @@ export async function pushReach(ask: boolean): Promise<PushReach> {
   if (status !== "granted") return canAskAgain && !ask ? "askable" : "blocked";
   // Android below 13 allows without a question: the channel may not exist yet.
   await ensureAndroidChannel();
-  return await registerForPushNotifications() ? "ready" : "unregistered";
+  return registerForPushNotifications();
 }
 
 /**

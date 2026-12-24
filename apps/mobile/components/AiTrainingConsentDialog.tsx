@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { Image, Modal, Pressable, StyleSheet, View } from "react-native";
+import { Image, Pressable, StyleSheet, View } from "react-native";
+import Modal from "./Modal";
 import { useRouter } from "expo-router";
 import { useIsFocused } from "@react-navigation/native";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -9,6 +10,7 @@ import { fig } from "@/constants/theme";
 import { CATEGORY_STYLE } from "@/constants/categoryStyle";
 import { api } from "@/lib/api";
 import { notify } from "@/lib/notify";
+import { usePopupTurn } from "@/lib/popups";
 import { popupDecision, promptOnEntry, type PopupChoice } from "@/lib/aiTrainingConsent";
 
 export const aiTrainingConsentKey = (userId: string | undefined) => ["ai-training-consent", userId] as const;
@@ -29,8 +31,8 @@ export function useAiTrainingConsentPrompt(userId: string, conversationStarted: 
     setHandled(true);
     save.mutate(popupDecision(choice), { onError: () => { if (choice !== "close") notify("설정을 저장하지 못했어요", "연결을 확인하고 다시 시도해 주세요."); } });
   };
-  const open = promptOnEntry(consent.data, conversationStarted, handled);
-  return <AiTrainingConsentDialog visible={open && focused} onChoose={choose} onDetail={() => router.push("/ai-training-consent")} />;
+  const open = usePopupTurn(promptOnEntry(consent.data, conversationStarted, handled) && focused);
+  return <AiTrainingConsentDialog visible={open} onChoose={choose} onDetail={() => router.push("/ai-training-consent")} />;
 }
 
 // 21 AI 학습 동의 팝업 (popup 174:949): illustration, title, body, detail link, then the buttons stacked.

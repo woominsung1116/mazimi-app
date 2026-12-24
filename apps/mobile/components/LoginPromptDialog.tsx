@@ -1,5 +1,6 @@
 import React, { useCallback, useMemo, useState } from "react";
-import { Modal, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
+import Modal from "./Modal";
 import { FigmaIcon } from "./FigmaUI";
 import { useRouter } from "expo-router";
 import Text from "./Text";

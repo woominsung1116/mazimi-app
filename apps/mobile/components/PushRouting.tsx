@@ -2,7 +2,9 @@ import { useEffect } from "react";
 import { AppState, Platform } from "react-native";
 import { useRouter } from "expo-router";
 import * as Notifications from "expo-notifications";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useConfirmDialog } from "@/components/ConfirmDialog";
+import UndoToast, { useUndoToast } from "@/components/UndoToast";
 import { releasePushWhenSignedOut, setupNotificationHandlers } from "@/lib/notifications";
 import { checkPushAtStart, recheckPush, setPushNoticeHost } from "@/lib/pushNotice";
 import { pushTarget, uuidOf } from "@/lib/pushTarget";
@@ -22,7 +24,9 @@ export default function PushRouting() {
   const userId = useAuthStore(s => s.user?.id);
   const signedOut = useAuthStore(s => !s.user && !s.isLoading && !s.sessionError);
   const { ask, dialog } = useConfirmDialog();
-  useEffect(() => { setPushNoticeHost(ask); return () => setPushNoticeHost(null); }, [ask]);
+  const { toast, show, hide } = useUndoToast();
+  const insets = useSafeAreaInsets();
+  useEffect(() => { setPushNoticeHost({ ask, toast: text => show({ text }) }); return () => setPushNoticeHost(null); }, [ask, show]);
   useEffect(() => { if (userId) void checkPushAtStart(userId).catch(() => {}); }, [userId]);
   useEffect(() => { if (signedOut) void releasePushWhenSignedOut().catch(() => {}); }, [signedOut]);
   useEffect(() => {
@@ -60,5 +64,6 @@ export default function PushRouting() {
     void Notifications.getLastNotificationResponseAsync().then(response => { if (response) open(response); }).catch(() => {});
     return setupNotificationHandlers(open);
   }, []);
-  return dialog;
+  // Above the screen, and above the toast of the programme page that says the alert is on.
+  return <>{dialog}<UndoToast toast={toast} onHide={hide} style={{ bottom: insets.bottom + 160, zIndex: 100 }} /></>;
 }

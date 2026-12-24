@@ -1088,9 +1088,10 @@ export const api = {
 
   /**
    * Ends a registration of this phone without a session (lib/notifications.ts
-   * releaseOthers). 404 on an older server.
+   * releaseOthers). 404 on an older server. `released`: false when nothing was
+   * registered with this phone's secret.
    */
-  releasePushToken: (registration: { token: string; user_id: string; device_secret: string }): Promise<unknown> =>
+  releasePushToken: (registration: { token: string; user_id: string; device_secret: string }): Promise<{ released?: boolean }> =>
     boundedRead(signal => request("/api/v1/push/release", { method: "POST", signal, skipRefresh: true, body: JSON.stringify(registration) })),
 
   /**

@@ -349,7 +349,8 @@ test("region picker: the hint names only the levels a sido has; 세종 skips the
   const field = loader({
     react: { default: {}, __esModule: true, useState: v => [v, () => {}] },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "Fragment" },
-    "react-native": { Modal: "Modal", Pressable: "Pressable", ScrollView: "ScrollView", StyleSheet: { create: x => x, absoluteFillObject: {} }, TextInput: "TextInput", useWindowDimensions: () => ({ height: 800 }), View: "View" },
+    "./Modal": { default: "Modal", __esModule: true },
+    "react-native": { Pressable: "Pressable", ScrollView: "ScrollView", StyleSheet: { create: x => x, absoluteFillObject: {} }, TextInput: "TextInput", useWindowDimensions: () => ({ height: 800 }), View: "View" },
     "@expo/vector-icons": { Ionicons: "Ionicons" },
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ bottom: 0 }) },
     "./Text": { default: "Text", __esModule: true },

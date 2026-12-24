@@ -12,6 +12,7 @@ process.env.EXPO_PUBLIC_API_URL ??= "https://api.fixture.invalid";
 function fixture() {
   const memory = new Map(), loaded = new Map();
   let transport = () => { throw new Error("Unexpected HTTP request"); };
+  const unregistered = [];
   let resets = 0, deviceToken = "ExponentPushToken[fixture-device]";
   const storage = { getItem: key => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, value), removeItem: key => memory.delete(key) };
   // AsyncStorage (lib/resumeDismissal, lib/candidateCount)
@@ -35,7 +36,7 @@ function fixture() {
       if (name === "./displayText") return load("lib/displayText.ts");
       if (name === "../constants/displayLabels") return load("constants/displayLabels.ts");
       if (name === "./districts.generated") return load("constants/districts.generated.ts");
-      if (name === "./notifications") return { thisDevicePushToken: async () => deviceToken };
+      if (name === "./notifications") return { thisDevicePushToken: async () => deviceToken, pushTokenUnregistered: async (...registration) => { unregistered.push(registration); } };
       if (name === "./firstSignup") return load("lib/firstSignup.ts");
       if (name === "./resumeDismissal" || name === "@/lib/resumeDismissal") return load("lib/resumeDismissal.ts");
       if (name === "@/lib/candidateCount") return load("lib/candidateCount.ts");
@@ -50,7 +51,7 @@ function fixture() {
   const { signOut } = load("lib/session.ts");
   const tokens = load("lib/tokenStorage.ts").tokenStorage;
   store.setState({ token: "expired-fixture", refreshToken: "refresh-fixture", user: { id: "member-a", nickname: "A", image: null }, isLoading: false });
-  return { store, retryTimedOutRefresh: load("store/auth.ts").retryTimedOutRefresh, api, ApiRequestError, resolveApplyUrl, boundedRead, signOut, tokens, memory, deviceMemory, setFetch: fn => { transport = fn; }, setDeviceToken: token => { deviceToken = token; }, resets: () => resets };
+  return { store, retryTimedOutRefresh: load("store/auth.ts").retryTimedOutRefresh, api, ApiRequestError, resolveApplyUrl, boundedRead, signOut, tokens, memory, deviceMemory, setFetch: fn => { transport = fn; }, setDeviceToken: token => { deviceToken = token; }, resets: () => resets, unregistered };
 }
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
@@ -141,6 +142,7 @@ test("sign-out with an expired access token never exchanges the refresh token", 
   assert.deepEqual(JSON.parse(calls[1].body), { refresh_token: "refresh-fixture", push_token: "ExponentPushToken[fixture-device]" });
   assert.equal(f.store.getState().user, null); assert.equal(f.store.getState().refreshToken, null);
   assert.equal(f.memory.get("mazimi_refresh_token"), undefined); assert.equal(f.resets(), 1);
+  assert.deepEqual(f.unregistered, [], "refused: the registration may still be there");
 });
 
 test("sign-out revokes the refresh token that a concurrent request rotated meanwhile", async () => {
@@ -156,6 +158,7 @@ test("sign-out revokes the refresh token that a concurrent request rotated meanw
   });
   await f.signOut();
   assert.deepEqual(revoked, ["rotated-fixture"], "the latest refresh token is the one revoked");
+  assert.deepEqual(f.unregistered, [["ExponentPushToken[fixture-device]", "member-a"]], "confirmed: nothing is left to release");
   assert.equal(f.store.getState().token, null); assert.equal(f.store.getState().user, null);
 });
 

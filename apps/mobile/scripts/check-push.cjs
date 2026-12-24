@@ -14,6 +14,7 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 require.extensions['.ts'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true } }).outputText, filename);
 
 const platform = { OS: 'ios' };
+class ApiRequestError extends Error { constructor(message, status) { super(message); this.status = status; } }
 let os, secure, disk, auth, server, calls, told, opened;
 /** The server's rule: a token moves to another account only with the secret its row holds. */
 function fakeServer({ old = false } = {}) {
@@ -23,14 +24,16 @@ function fakeServer({ old = false } = {}) {
     register(token, _platform, secret) {
       if (this.down) throw new Error('offline');
       const row = rows.get(token), user = auth.user.id;
-      if (row && row.user !== user && (old || !row.secret || row.secret !== secret)) throw Object.assign(new Error('taken'), { status: 409 });
+      if (row && row.user !== user && (old || !row.secret || row.secret !== secret)) throw new ApiRequestError('taken', 409);
       rows.set(token, { user, secret: old ? null : secret ?? (row?.user === user ? row.secret : null) });
     },
     release({ token, user_id, device_secret }) {
       if (this.down) throw new Error('offline');
       if (old) throw Object.assign(new Error('no route'), { status: 404 });
       const row = rows.get(token);
-      if (row && row.user === user_id && row.secret === device_secret) rows.delete(token);
+      const released = row?.user === user_id && row.secret === device_secret;
+      if (released) rows.delete(token);
+      return { success: true, released };
     },
   };
 }
@@ -42,13 +45,17 @@ function reset(options) {
   account = { deadline: true, alerts_on: true, push: true, available: false, proactive: false };
   delete require.cache[require.resolve('../lib/notifications.ts')];
   delete require.cache[require.resolve('../lib/pushNotice.ts')];
-  const N = require('../lib/notifications.ts'), P = require('../lib/pushNotice.ts');
-  P.setPushNoticeHost(notice => told.push(notice));
-  return { N, P };
+  delete require.cache[require.resolve('../lib/popups.ts')];
+  const N = require('../lib/notifications.ts'), P = require('../lib/pushNotice.ts'), U = require('../lib/popups.ts');
+  U.popups.gapMs = 0;
+  P.setPushNoticeHost({ ask: notice => told.push(notice), toast: text => told.push({ toast: text }) });
+  return { N, P, U };
 }
 let account;
 const called = (name, fn) => async (...args) => { calls.push(name); return fn(...args); };
+const later = (ms = 20) => new Promise(r => setTimeout(r, ms));
 const shims = {
+  react: { useEffect: () => {}, useState: v => [v, () => {}] },
   'react-native': { Platform: platform, Linking: { openSettings: async () => { opened++; } } },
   'expo-device': { get isDevice() { return os.device; } },
   'expo-crypto': { getRandomBytes: n => new Uint8Array(nodeCrypto.randomBytes(n)) },
@@ -68,8 +75,7 @@ const shims = {
   },
   '@react-native-async-storage/async-storage': { __esModule: true, default: { getItem: async k => disk.get(k) ?? null, setItem: async (k, v) => { disk.set(k, v); }, removeItem: async k => { disk.delete(k); } } },
   '@/store/auth': { useAuthStore: { getState: () => auth } },
-  './notify': { notify: title => told.push({ title }) },
-  './api': { api: {
+  './api': { ApiRequestError, api: {
     registerPushToken: called('register', (...a) => server.register(...a)),
     releasePushToken: called('release', a => server.release(a)),
     getNotificationPreferences: called('preferences', () => ({ deadline: account.deadline, alerts_on: account.alerts_on, channels: { push: account.push } })),
@@ -92,7 +98,7 @@ test('a refusal shows the way to the settings, on each switch and never again by
   const { P } = reset(); os.answer = 'denied';
   await P.checkPushAfterTurningOn();
   assert.deepEqual(told.map(n => n.confirm), ['설정 열기']);
-  told[0].onConfirm();
+  told[0].onConfirm(); await later();
   assert.equal(opened, 1);
   await P.checkPushAtStart('user-a'); await P.checkPushAtStart('user-a');
   assert.equal(told.length, 1, 'no start repeats it');
@@ -113,12 +119,75 @@ test('a reinstalled app or a new phone with an alert on is told once at start; t
   await P.checkPushAtStart('user-a');
   assert.equal(os.asked, 0);
   assert.deepEqual(told.map(n => n.confirm), ['허용하기']);
+  told[0].onCancel(); await later();
   await P.checkPushAtStart('user-a');
   assert.equal(told.length, 1);
-  told[0].onConfirm();
-  await new Promise(r => setTimeout(r, 20));
+  told[0].onConfirm(); await later();
   assert.equal(os.asked, 1);
   assert.equal(server.rows.size, 1);
+});
+
+test('told is what the person closed, for each account: a pop-up that was never drawn, or another account, does not count', async () => {
+  const { P } = reset();
+  P.setPushNoticeHost(null);
+  await P.checkPushAtStart('user-a');
+  P.setPushNoticeHost({ ask: notice => told.push(notice), toast: () => {} });
+  await P.checkPushAtStart('user-a');
+  assert.equal(told.length, 1, 'nothing was shown the first time');
+  await P.checkPushAtStart('user-a');
+  assert.equal(told.length, 2, 'the app was closed with the pop-up open');
+  told[1].onCancel(); await later();
+  await P.checkPushAtStart('user-a');
+  assert.equal(told.length, 2);
+  auth.user = { id: 'user-b' };
+  await P.checkPushAtStart('user-b');
+  assert.equal(told.length, 3, 'the second account on this phone');
+  told[2].onConfirm(); await later();
+  assert.equal(disk.has(P.TOLD_KEY), false, 'allowed: a later loss is told anew');
+});
+
+test('the notice waits until no other pop-up is up, and only for the account it is for', async () => {
+  const { P, U } = reset(); U.popups.gapMs = 30;
+  const close = U.popupOpened();
+  await P.checkPushAtStart('user-a'); await later(60);
+  assert.deepEqual(told, [], '이어 신청 is up');
+  close(); close();
+  assert.deepEqual(told, [], 'and is still fading out');
+  await later(60);
+  assert.equal(told.length, 1);
+  // The other way round: one that opens by itself waits for the notice.
+  let resumed = 0;
+  const closeNotice = U.popupOpened();
+  U.whenNoPopup(() => resumed++); await later(60);
+  assert.equal(resumed, 0);
+  closeNotice(); await later(60);
+  assert.equal(resumed, 1);
+  U.whenNoPopup(() => resumed++)(); await later(60);
+  assert.equal(resumed, 1, 'given up');
+  // Two that ask at the same moment do not both open.
+  const order = [];
+  U.whenNoPopup(() => order.push('a')); U.whenNoPopup(() => order.push('b')); await later(5);
+  assert.deepEqual(order, ['a']); await later(60);
+  assert.deepEqual(order, ['a', 'b']);
+  // Signed out, or allowed in the settings, while it waited.
+  for (const change of [() => { auth.user = { id: 'user-b' }; }, async () => { os.status = 'granted'; await P.recheckPush(); }]) {
+    auth.user = { id: 'user-a' }; os.status = 'undetermined'; told = []; disk.clear();
+    const other = U.popupOpened();
+    await P.checkPushAtStart('user-a'); await change(); other(); await later(60);
+    assert.deepEqual(told, []);
+  }
+});
+
+test('every Modal is counted, and what opens by itself waits its turn', () => {
+  const files = ['app', 'components'].flatMap(dir => fs.readdirSync(path.join(root, dir), { recursive: true }).map(f => path.join(dir, f)))
+    .filter(f => f.endsWith('.tsx') && f !== path.join('components', 'Modal.tsx'));
+  for (const file of files) {
+    for (const [, names] of read(file).matchAll(/import \{([^}]*)\} from ["']react-native["']/g)) assert.doesNotMatch(names, /\bModal\b/, file);
+  }
+  assert.match(read('components/Modal.tsx'), /useEffect\(\(\) => up \? popupOpened\(\) : undefined, \[up\]\)/);
+  assert.match(read('components/ResumeApplicationDialog.tsx'), /return whenNoPopup\(\(\) => \{ shownThisLaunch = true;/);
+  assert.match(read('components/QuickSurvey.tsx'), /cancel = whenNoPopup\(/);
+  assert.match(read('components/AiTrainingConsentDialog.tsx'), /usePopupTurn\(promptOnEntry\(/);
 });
 
 test('nothing on, or an older server that cannot say: no pop-up at start', async () => {
@@ -147,7 +216,8 @@ test('allowed but not registered is not "ready": it says so after a switch and t
 test('web and simulators register nothing', async () => {
   const { P } = reset(); platform.OS = 'web';
   await P.checkPushAfterTurningOn();
-  assert.deepEqual(told.map(n => n.title), ['푸시 알림은 마지미 앱으로 와요.']);
+  await P.checkPushAfterTurningOn();
+  assert.deepEqual(told, [{ toast: '푸시 알림은 마지미 앱으로 와요.' }], 'a toast, once');
   platform.OS = 'ios'; os.device = false;
   await P.checkPushAfterTurningOn(); await P.checkPushAtStart('user-a');
   assert.equal(told.length, 1); assert.deepEqual(calls, []);
@@ -166,6 +236,31 @@ test('a sign-out the server never saw is finished later, and the next account ge
   const before = calls.length;
   await N.releasePushWhenSignedOut();
   assert.equal(calls.length, before, 'done once');
+});
+
+test('a release that removed nothing is not done: asked again, but the screen is cleared once, and not for ever', async () => {
+  const { N, P } = reset(); os.status = 'granted';
+  await P.checkPushAtStart('user-a');
+  server.rows.get(os.token).secret = null; // registered while an older server was live
+  auth.user = null;
+  await N.releasePushWhenSignedOut(); await N.releasePushWhenSignedOut();
+  assert.equal(calls.filter(c => c === 'release').length, 2);
+  assert.equal(os.dismissed, 1, 'not the next notifications too');
+  const now = Date.now; Date.now = () => now() + 30 * 86_400_000;
+  try { await N.releasePushWhenSignedOut(); await N.releasePushWhenSignedOut(); } finally { Date.now = now; }
+  assert.equal(calls.filter(c => c === 'release').length, 2, 'the server gives it to the next account by now');
+  assert.equal(secure.has('mazimi_push_owners'), false);
+});
+
+test('an ordinary sign-out leaves nothing to release', async () => {
+  const { N, P } = reset(); os.status = 'granted';
+  await P.checkPushAtStart('user-a');
+  server.rows.clear();
+  await N.pushTokenUnregistered(os.token, 'user-a');
+  auth.user = null;
+  await N.releasePushWhenSignedOut();
+  assert.equal(calls.includes('release'), false);
+  assert.equal(os.dismissed, 1);
 });
 
 test('the next account takes the phone over at once when it signs in first', async () => {
@@ -196,7 +291,10 @@ test('an older server and a locked key store: registration works as before', asy
   await P.checkPushAtStart('user-a');
   assert.equal(server.rows.size, 1);
   auth.user = { id: 'user-b' };
-  assert.equal(await N.pushReach(false), 'unregistered', 'refused, and said so');
+  assert.equal(await N.pushReach(false), 'refused');
+  await P.checkPushAfterTurningOn();
+  assert.deepEqual(told.map(n => n.confirm), ['확인'], 'no useless retry');
+  assert.match(told[0].message, /^다른 계정에 등록된 기기예요\./);
   ({ N, P } = reset()); os.status = 'granted'; secure.broken = true;
   assert.equal(await N.pushReach(false), 'ready');
 });

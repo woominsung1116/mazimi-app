@@ -1,5 +1,6 @@
 import React, { useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from "react-native";
+import Modal from "./Modal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "./Text";
 import { fig } from "@/constants/theme";

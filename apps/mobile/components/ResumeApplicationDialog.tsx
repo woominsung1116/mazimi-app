@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from "react";
-import { Image, Modal, Pressable, StyleSheet, View } from "react-native";
+import { Image, Pressable, StyleSheet, View } from "react-native";
+import Modal from "./Modal";
 import { useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import Text from "./Text";
 import Tappable from "./Tappable";
 import { api, type ApplicationDetail } from "@/lib/api";
+import { whenNoPopup } from "@/lib/popups";
 import { dismissResume, readResumeDismissed } from "@/lib/resumeDismissal";
 import { resumeTarget } from "@/lib/resumeTarget";
 import { fig } from "@/constants/theme";
@@ -29,7 +31,10 @@ export default function ResumeApplicationDialog({ userId, items, inProgress }: {
   const [shown, setShown] = useState<ApplicationDetail | undefined>();
   const progress = useQuery({ queryKey: ["program-progress", userId, target?.program_id ?? shown?.program_id], queryFn: () => api.getProgramProgress((target ?? shown)!.program_id), enabled: !!(target ?? shown), retry: false });
   // Opens once the stage is known (or could not be read), so the card never grows while shown.
-  useEffect(() => { if (!target || shownThisLaunch || !progress.isFetched) return; shownThisLaunch = true; setShown(target); setOpen(true); }, [target, progress.isFetched]);
+  useEffect(() => {
+    if (!target || shownThisLaunch || !progress.isFetched) return;
+    return whenNoPopup(() => { shownThisLaunch = true; setShown(target); setOpen(true); });
+  }, [target, progress.isFetched]);
   const stage = progress.data?.stages.find(s => s.state === "current")?.label;
   const close = () => setOpen(false);
   const neverAgain = () => { if (userId && shown) void dismissResume(userId, shown.program_id); setOpen(false); };

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Image, Modal, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { Image, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import Modal from "./Modal";
 import { useIsFocused } from "@react-navigation/native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -7,6 +8,7 @@ import { fig } from "@/constants/theme";
 import { CATEGORY_STYLE } from "@/constants/categoryStyle";
 import { api, ApiRequestError, type Survey } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
+import { whenNoPopup } from "@/lib/popups";
 import { availableSurvey, surveyQuestion } from "@/lib/survey";
 import Text from "./Text";
 import Tappable from "./Tappable";
@@ -45,7 +47,8 @@ export function useQuickSurvey(surface: Surface, enabled: boolean, inView = fals
     // Verify the quiet interval again on the server immediately before display.
     // No popup while the user is in another screen or using search.
     let abandoned = false;
-    const timer = setTimeout(() => {
+    let cancel = () => {};
+    const timer = setTimeout(() => { cancel = whenNoPopup(() => {
       if (claiming.current || !value || seen.current === id) return;
       claiming.current = true;
       void api.surveyAction(id, "show").then(() => {
@@ -53,8 +56,8 @@ export function useQuickSurvey(surface: Surface, enabled: boolean, inView = fals
         seen.current = id;
         setSession({ survey: value, owner });
       }).catch(() => {}).finally(() => { claiming.current = false; });
-    }, 900);
-    return () => { abandoned = true; clearTimeout(timer); };
+    }); }, 900);
+    return () => { abandoned = true; clearTimeout(timer); cancel(); };
   }, [canRead, owner, surface, inView, id, session, value]);
   useEffect(() => {
     if (!id || !value || !canRead) return;
