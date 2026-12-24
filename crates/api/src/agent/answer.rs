@@ -520,7 +520,7 @@ fn condition_phrase(label: &str, region: Option<&str>) -> Option<String> {
         ("취업 상태", "취업 상태"),
     ];
     match label {
-        "필수 조건" | "공고 조건" => None,
+        "공고에 적힌 조건" | "공고 조건" => None,
         "지역" | "거주 지역" => {
             Some(region.map_or_else(|| "거주 지역".to_owned(), |r| format!("{r} 거주")))
         }

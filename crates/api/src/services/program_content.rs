@@ -177,6 +177,12 @@ pub fn details(p: &Program, conditions: Option<&str>) -> (Option<String>, Option
         "youth_center" => {
             add(&mut info, "", field("plcySprtCn"));
             add(&mut criteria, "추가 자격", field("addAplyQlfcCndCn"));
+            for line in &mut criteria {
+                if let Some(bonus) = line.strip_prefix("추가 자격 · ").filter(|l| is_bonus(l))
+                {
+                    *line = format!("{BONUS} · {bonus}");
+                }
+            }
             add(&mut criteria, "참여 제한", field("ptcpPrpTrgtCn"));
             add(&mut criteria, "소득 기준", field("earnEtcCn"));
         }
@@ -241,6 +247,34 @@ pub fn details(p: &Program, conditions: Option<&str>) -> (Option<String>, Option
     }
     let join = |v: Vec<String>| (!v.is_empty()).then(|| v.join("\n"));
     (join(info), join(criteria))
+}
+
+/// Label of a line that adds points or a preference.
+const BONUS: &str = "우대";
+
+/// Whether a line is one clause that ends in a bonus ("…에 가산점 적용"): it
+/// prefers someone and requires nothing. A line with anything more to it
+/// stays a condition.
+fn is_bonus(line: &str) -> bool {
+    let line = line.trim_end_matches(['.', ' ']);
+    let line = ["적용", "부여", "있음", "제공"]
+        .iter()
+        .find_map(|verb| line.strip_suffix(verb))
+        .unwrap_or(line)
+        .trim_end();
+    !line.contains([',', '(', ')', ';', ':', '.'])
+        && ["가산점", "가점", "우대"].iter().any(|w| line.ends_with(w))
+}
+
+/// Whether the notice writes out conditions nobody compared with a profile:
+/// any line [`details`] shows as one, a bonus aside.
+pub(crate) fn states_conditions(p: &Program) -> bool {
+    let coded = p.normalized_payload.as_ref();
+    let conditions = coded.and_then(|v| v["conditions"].as_str());
+    details(p, conditions).1.is_some_and(|text| {
+        text.lines()
+            .any(|line| !line.starts_with(&format!("{BONUS} · ")))
+    })
 }
 
 /// The source notice for display, never a reviewed intake or an
@@ -321,6 +355,25 @@ pub(crate) fn same_record(source: &str, id: &str, url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Production lines (2026-12-24): a bonus prefers someone, the rest are
+    /// conditions the person has to read.
+    #[test]
+    fn a_bonus_is_told_apart_from_a_condition() {
+        for bonus in [
+            "학습지원단의 성격상 교원양성전문대학에 가산점 적용",
+            "관련 자격증 소지자 우대",
+        ] {
+            assert!(is_bonus(bonus), "{bonus}");
+        }
+        for condition in [
+            "직전 학기 평균 B학점 이상",
+            "관내 거주자, 저소득층 우대",
+            "가점 신청자는 증빙 제출",
+        ] {
+            assert!(!is_bonus(condition), "{condition}");
+        }
+    }
+
     #[test]
     fn title_only_is_replaced_with_public_details_and_unsourced_dates_block_recommendation() {
         let mut p:Program=serde_json::from_value(serde_json::json!({

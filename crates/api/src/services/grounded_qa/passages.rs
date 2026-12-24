@@ -631,6 +631,7 @@ pub(crate) mod tests {
                 approved_at: Some(Utc::now()),
                 subject: None,
             },
+            rule_field: None,
         };
         let passages = build(
             &p,

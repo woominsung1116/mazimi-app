@@ -24,7 +24,7 @@ try {
     version: 1, program_id: 'fixture-program', title: '테스트 장학금', mode: 'rules', ai_available: true,
     amounts: { monthly: null, semester: 300000, once: null },
     notice: '현재 저장된 프로필 기준이며 질문만으로 설정을 변경하지 않아요.',
-    eligibility: { status: 'unknown', summary: '아직 확인할 조건이 있어요.', checks: [{ label: '필수 조건', status: 'unknown', detail: '소득 구간을 확인해 주세요.' }], missing_fields: ['income_bracket'], profile_version: 1 },
+    eligibility: { status: 'unknown', summary: '아직 확인할 조건이 있어요.', checks: [{ label: '소득', status: 'unknown', detail: '소득 구간을 입력해 주세요' }], missing_fields: ['income_bracket'], profile_version: 1 },
     preparation: { revision: 'fixture-revision', title: '테스트 장학금', tasks: [{ id: 'eligibility', title: '신청 조건 확인', detail: '공식 조건 확인', kind: 'eligibility' }, { id: 'document:재학증명서', title: '재학증명서', detail: '발급 형식 확인', kind: 'document' }], completed_tasks: [], progress_reset: false, selected_channel: 'online', materials: { documents: [], document_text: null, links: [], emails: [] }, policy: { can_prepare: true, workflow: { no_application_required: false, channels: [] }, destination: null } },
     remaining_task_ids: ['eligibility', 'document:재학증명서'], alert_enabled: false, deadline_at: null,
     source: { official_url: 'https://example.org/benefit', last_synced_at: null, program_updated_at: '2026-10-07T00:00:00Z', checked_at: '2026-10-07T00:00:00Z', note: '저장 자료이며 지금 원문을 재검증했다는 뜻은 아니에요.' },
