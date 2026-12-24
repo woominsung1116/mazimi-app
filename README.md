@@ -161,7 +161,7 @@ Windows PowerShell에서는 복사 명령을 `Copy-Item .env.example .env.local`
 ### 주요 명령어
 
 ```bash
-make dev          # 개발 환경 시작 (docker compose up --build)
+make dev          # 개발 환경 시작 (docker compose up --build). .env.production이 있으면 거부
 make dev-down     # 개발 환경 종료
 make dev-logs     # 로그 확인
 make db-shell     # PostgreSQL 접속

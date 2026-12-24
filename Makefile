@@ -1,11 +1,16 @@
-.PHONY: dev dev-up dev-down dev-logs prod prod-up prod-down prod-logs db-shell scrape clean differential-full \
+.PHONY: not-production dev dev-up dev-down dev-logs prod prod-up prod-down prod-logs db-shell scrape clean differential-full \
         deploy backup restore logs restart status
+
+# Both compose files name the project `mazimi`, so on a production host the
+# development file would replace or stop the production containers.
+not-production:
+	@test ! -e .env.production || { echo "Refused: .env.production is here, so this may be a production host. Nothing was changed." >&2; exit 1; }
 
 # Development
 dev: dev-up
-dev-up:
+dev-up: not-production
 	docker compose -f compose.dev.yml up --build
-dev-down:
+dev-down: not-production
 	docker compose -f compose.dev.yml down
 dev-logs:
 	docker compose -f compose.dev.yml logs -f
@@ -30,11 +35,8 @@ db-shell:
 differential-full:
 	DIFF_FULL=1 cargo test -p mazimi-worker --lib differential_gate -- --nocapture --test-threads=1
 
-# Cleanup of the development setup, its volumes included. Both compose files name
-# the project `mazimi`, so on a production host even the development file would
-# stop the production containers.
-clean:
-	@test ! -e .env.production || { echo "Refused: .env.production is here, so this may be a production host. Nothing was changed." >&2; exit 1; }
+# Cleanup of the development setup, its volumes included
+clean: not-production
 	docker compose -f compose.dev.yml down -v
 
 # ── Deployment ────────────────────────────────────────────────────────────────

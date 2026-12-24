@@ -230,17 +230,25 @@ class Deploy(HostScripts):
         self.assertIn('no previous version', done.stderr)
         self.assertEqual(len(self.called('network connect')), 2, 'after the start and on the way out')
 
-    def test_make_clean_never_touches_production(self):
+    def test_development_targets_never_touch_production(self):
         shutil.copy(REPO / 'Makefile', self.root)
-        make = lambda: subprocess.run(['make', '-C', str(self.root), 'clean'], capture_output=True, text=True,
-                                      env={'PATH': f'{self.bin}:/usr/bin:/bin'})
-        refused = make()
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn('Refused', refused.stderr)
-        self.assertFalse(self.called('docker'))
-        (self.root / '.env.production').unlink()
-        self.assertEqual(make().returncode, 0)
-        self.assertEqual(self.called('docker'), ['docker compose -f compose.dev.yml down -v'])
+        settings = self.root / '.env.production'
+        kept = settings.read_text()
+        for target, command in {'dev': 'up --build', 'dev-up': 'up --build', 'dev-down': 'down',
+                                'clean': 'down -v'}.items():
+            with self.subTest(target):
+                def make():
+                    self.calls.write_text('')
+                    return subprocess.run(['make', '-C', str(self.root), target], capture_output=True, text=True,
+                                          env={'PATH': f'{self.bin}:/usr/bin:/bin'})
+                settings.write_text(kept)
+                refused = make()
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn('Refused', refused.stderr)
+                self.assertFalse(self.called('docker'))
+                settings.unlink()
+                self.assertEqual(make().returncode, 0)
+                self.assertEqual(self.called('docker'), [f'docker compose -f compose.dev.yml {command}'])
 
     def test_no_make_target_starts_a_version_past_the_deploy_script(self):
         self.assertNotIn('--build', (REPO / 'Makefile').read_text().split('prod-up:')[1])
