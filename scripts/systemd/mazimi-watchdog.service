@@ -1,8 +1,12 @@
 [Unit]
-Description=Recover unhealthy Mazimi API and collection worker
+Description=Recover unhealthy Mazimi services and report
 After=docker.service
+OnFailure=mazimi-failure@%N.service
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/mazimi
 ExecStart=/bin/sh /opt/mazimi/scripts/worker-watchdog.sh
-TimeoutStartSec=120
+ExecStartPost=-/bin/bash /opt/mazimi/scripts/ops-notify.sh unit-ok %N
+StateDirectory=mazimi-watchdog
+# A restart waits for the service to stop, and each report starts a container.
+TimeoutStartSec=600
