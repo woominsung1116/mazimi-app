@@ -194,6 +194,7 @@ CANDIDATE="$COMPOSE -f $REPO_ROOT/infra/docker/compose.candidate.yml"
 ROLLBACK_TAG="rollback-$(date -u +%Y%m%d%H%M%S)"
 PREVIOUS=" "          # the services with an image to go back to
 SWITCHED=false        # true while the new version is started but not proven
+PROXY_KEEP=--no-recreate # until the deploy itself replaces the proxy
 FAILED=""
 
 # The containers of a service, stopped ones too, without one-off containers
@@ -201,6 +202,20 @@ FAILED=""
 containers() {
     docker ps -aq --filter label=com.docker.compose.project=mazimi \
         --filter label=com.docker.compose.oneoff=False --filter "label=com.docker.compose.service=$1"
+}
+
+# Compose replaces a container by a twin named <id>_mazimi-<service>-1, which
+# gets the right name once the old one is gone. An `up` that was interrupted
+# leaves both, and the next one fails on the name. The twin never ran.
+remove_twins() {
+    local service id ids
+    for service in "$@"; do
+        ids=$(containers "$service") || continue
+        [[ "$ids" == *$'\n'* ]] || continue
+        for id in $ids; do
+            [[ "$(docker inspect --format '{{.Name}}' "$id" 2>/dev/null)" != *_mazimi-"$service"-1 ]] || docker rm -f "$id" >/dev/null
+        done
+    done
 }
 
 # The image to go back to: the one that runs and is healthy; else the last one
@@ -501,10 +516,13 @@ put_back() {
             sick+=" $service"
         fi
     done
+    remove_twins "${APP_SERVICES[@]}" caddy
+    # Recreated in any case: an interrupted `up` may have told Docker to stop a
+    # container that still runs and has the right image, and it stops later.
     # shellcheck disable=SC2086 # a list of service names
-    $COMPOSE up -d --no-build --no-deps $back || sick+=" (docker compose up failed)"
-    # Started if it does not run, but not replaced: it may still be the old one.
-    $COMPOSE up -d --no-deps --no-recreate caddy || sick+=" caddy"
+    $COMPOSE up -d --no-build --no-deps --force-recreate $back || sick+=" (docker compose up failed)"
+    # The proxy serves other projects too, so it is left alone if it was so far.
+    $COMPOSE up -d --no-deps "$PROXY_KEEP" caddy || sick+=" caddy"
     keep_networks
     for service in $back; do
         _wait_healthy "$service" 120 || sick+=" $service"
@@ -524,6 +542,7 @@ for service in "${APP_SERVICES[@]}"; do
     docker tag "mazimi-$service:candidate" "mazimi-$service:latest" || die "The new ${service} image could not be tagged"
 done
 STARTED=true
+remove_twins "${APP_SERVICES[@]}" caddy
 $COMPOSE up -d "${SERVICES[@]}" || STARTED=false
 keep_networks
 
@@ -538,6 +557,7 @@ done
 # The proxy comes last and alone. In one `up` with the others, compose removes
 # it first and starts it only when api and web are healthy, and every site on
 # this host, those of other projects too, is away meanwhile.
+PROXY_KEEP=--force-recreate
 $COMPOSE up -d --no-deps caddy || die "Deployment aborted because the proxy did not start"
 keep_networks
 _wait_proxy || die "Deployment aborted because the proxy does not answer"

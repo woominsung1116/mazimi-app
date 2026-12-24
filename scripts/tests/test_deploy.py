@@ -1,9 +1,13 @@
 """deploy.sh puts the previous images back when the new ones do not work, and
 installs the host timers."""
+import fcntl
+import os
 import re
 import shutil
 import subprocess
+import termios
 from pathlib import Path
+from unittest.mock import patch
 
 from ops_stubs import REPO, HostScripts
 
@@ -15,9 +19,10 @@ back() { grep -q "docker tag mazimi-api:rollback-.* mazimi-api:latest" "%(calls)
 # Whether the container in question is a new one: networks connected by hand are gone.
 replaced() { if [ "$last" = id-caddy ]; then grep -q " up -d --no-deps caddy" "%(calls)s"; else switched; fi; }
 for last; do :; done
-case " $* " in *" up -d "*) ps -o pgid= -p $$ >> "%(calls)s.groups" ;; esac
+case " $* " in *" up -d "*) ps -o pgid=,tpgid= -p $$ >> "%(calls)s.groups" ;; esac
 case "$*" in
-  "ps -aq "*oneoff=False*) [ -z "${PS_FAILS:-}" ] || exit 1; last=${last##*=}; case " ${FIRST:-} ${MISSING:-} " in *" $last "*|*" all "*) ;; *) echo "id-$last" ;; esac ;;
+  "ps -aq "*oneoff=False*) [ -z "${PS_FAILS:-}" ] || exit 1; last=${last##*=}; case " ${FIRST:-} ${MISSING:-} " in *" $last "*|*" all "*) ;; *) echo "id-$last"; [ "${TWIN:-}" != "$last" ] || echo "id-$last-twin" ;; esac ;;
+  *"{{.Name}}"*) case "$last" in *-twin) echo /0123_mazimi-api-1 ;; *) echo "/mazimi-${last#id-}-1" ;; esac ;;
   *" ps -q "*) echo "id-$last" ;;
   *"image inspect"*) case " ${GOOD:-} " in *" $last "*) echo sha256:good ;; *) echo; exit 1 ;; esac ;;
   *psql*) [ -z "${PENDING:-}" ] && ls "%(root)s/infra/migrations" | sed 's/_.*//' ;;
@@ -33,7 +38,8 @@ case "$*" in
   *NetworkSettings*) echo mazimi_default
      for pair in ${DECLARED:-}; do [ "id-${pair%%%%:*}" != "$last" ] || echo "${pair#*:}"; done
      for pair in ${BY_HAND:-}; do [ "id-${pair%%%%:*}" != "$last" ] || replaced || echo "${pair#*:}"; done
-     [ -n "${CONNECT_FAILS:-}" ] || sed -n "s/^docker network connect \\(.*\\) $last$/\\1/p" "%(calls)s" ;;
+     [ -n "${CONNECT_FAILS:-}" ] || awk -v id="$last" 'id == "id-caddy" && / up -d .*caddy$/ && !/--no-recreate/ {n = ""}
+       / network connect / && $NF == id {n = n $(NF - 1) "\\n"} END {printf "%%s", n}' "%(calls)s" ;;
   "network inspect"*) case "$last" in mazimi_*) echo mazimi ;; *) echo ;; esac ;;
   *"network connect"*) [ -z "${CONNECT_FAILS:-}" ] || exit 1 ;;
   *"caddy validate"*) [ -z "${CADDYFILE_BAD:-}" ] || exit 1 ;;
@@ -68,11 +74,11 @@ class Deploy(HostScripts):
         return [m[1] for line in self.called('docker tag ')
                 if (m := re.fullmatch(rf'docker tag {source} mazimi-(\w+):{tag}', line))]
 
-    def assertPutBack(self, done, services=('api', 'worker', 'web')):
+    def assertPutBack(self, done, services=('api', 'worker', 'web'), proxy='--no-recreate'):
         self.assertNotEqual(done.returncode, 0, 'the deploy did fail')
         self.assertEqual(self.tagged(r'mazimi-\w+:rollback-\d+', 'latest'), list(services))
-        self.assertTrue(self.up()[-2].endswith(f"up -d --no-build --no-deps {' '.join(services)}"), self.up())
-        self.assertTrue(self.up()[-1].endswith('up -d --no-deps --no-recreate caddy'), self.up())
+        self.assertTrue(self.up()[-2].endswith(f"up -d --no-build --no-deps --force-recreate {' '.join(services)}"), self.up())
+        self.assertTrue(self.up()[-1].endswith(f'up -d --no-deps {proxy} caddy'), self.up())
         self.assertFalse(self.called('migrate revert'))
 
     def assertUntouched(self, done):
@@ -186,8 +192,7 @@ class Deploy(HostScripts):
         self.assertLess(order.index(' up -d'), order.index('caddy reload'))
         for name, env in {'down': {'PROXY_DOWN': '1'}, 'refused': {'RELOAD_FAILS': '1'}}.items():
             with self.subTest(name):
-                self.assertPutBack(self.deploy(**env))
-
+                self.assertPutBack(self.deploy(**env), proxy='--force-recreate')
 
     def test_a_site_of_another_project_is_never_dropped(self):
         other = 'other.example'
@@ -207,8 +212,8 @@ class Deploy(HostScripts):
         joined = 'docker network connect board id-caddy'
         self.assertEqual(self.deploy(**nets).returncode, 0)
         self.assertEqual(self.called('network connect'), [joined])
-        self.assertPutBack(self.deploy(**nets, RELOAD_FAILS='1'))
-        self.assertEqual(self.called('network connect'), [joined], 'after a rollback too')
+        self.assertPutBack(self.deploy(**nets, RELOAD_FAILS='1'), proxy='--force-recreate')
+        self.assertEqual(self.called('network connect'), [joined, joined], 'after a rollback too')
         self.assertEqual(self.deploy(BY_HAND='api:other web:other').returncode, 0)
         self.assertEqual(self.called('network connect'),
                          ['docker network connect other id-api', 'docker network connect other id-web'])
@@ -228,7 +233,7 @@ class Deploy(HostScripts):
         self.assertEqual(self.deploy(CONNECT_FAILS='1').returncode, 0)
         self.assertTrue(listed.exists(), 'not back yet')
         self.assertEqual(self.deploy().returncode, 0)
-        self.assertEqual(self.called('network connect'), joined)
+        self.assertEqual(self.called('network connect'), joined * 2, 'before and after the proxy is replaced')
         self.assertFalse(listed.exists())
 
     def test_networks_come_back_without_a_previous_version_too(self):
@@ -296,11 +301,32 @@ class Deploy(HostScripts):
         self.assertEqual(mine.read_text(), edited)
 
     def test_a_second_ctrl_c_does_not_reach_the_rollback(self):
-        """The terminal signals a process group, and Docker obeys although the script ignores it."""
-        self.assertPutBack(self.deploy(SICK='web', SIGNAL='INT'))
-        start, back, proxy = Path(f'{self.calls}.groups').read_text().split()
-        self.assertNotEqual(start, back)
-        self.assertEqual(back, proxy)
+        """The terminal signals its foreground process group, and Docker obeys
+        although the script ignores it."""
+        self.calls.write_text('')
+        terminal, end = os.openpty()
+        with patch('ops_stubs.subprocess.run', lambda *args, capture_output, **kwargs: subprocess.Popen(
+                *args, **kwargs, stdin=end, stdout=end, stderr=end, start_new_session=True,
+                preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))):
+            deploy = self.run_script('deploy.sh', SICK='web', SIGNAL='INT')
+        os.close(end)
+        try:
+            while os.read(terminal, 4096):
+                pass
+        except OSError:  # Linux: the other end is closed
+            pass
+        os.close(terminal)
+        self.assertNotEqual(deploy.wait(), 0)
+        foreground = [own == front for own, front in
+                      (line.split() for line in Path(f'{self.calls}.groups').read_text().splitlines())]
+        self.assertEqual(foreground, [True, False, False], 'the start, then the rollback')
+
+    def test_half_replaced_containers_are_removed_before_every_start(self):
+        """Compose leaves a twin when an `up` is interrupted, and fails on its name."""
+        self.assertPutBack(self.deploy(TWIN='api', SICK='web'))
+        calls = [line for line in self.called('docker ') if ' rm -f id-' in line or ' up -d ' in line]
+        twin = 'docker rm -f id-api-twin'
+        self.assertEqual([line if ' rm ' in line else 'up' for line in calls], [twin, 'up', twin, 'up', 'up'])
 
     def test_a_failed_version_never_replaces_the_proxy(self):
         """It serves other projects too."""
