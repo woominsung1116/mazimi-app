@@ -520,3 +520,20 @@ fn groups_with_their_part_of_one_benefit_share_a_slot() {
         }
     }
 }
+
+#[test]
+fn a_preference_reaches_only_the_list_it_announces() {
+    for (text, eligible) in [
+        ("신청자격\n○ 아래 중 하나에 해당하는 사람 중 차상위계층 우선 선발\n - 노인 : 65세 이상 성인\n - 장애인 : 등록장애인", "등록장애인"),
+        ("○ 경로우대 : 70세 이상\n - 병역명문가 : 병역명문가증\n - 다자녀 : 신분증", "다자녀"),
+        ("○ 교육복지우선지원 사업\n - 기초생활수급자 학생", "기초생활수급자"),
+    ] {
+        if let Some(lines) = sorted("지원 대상", text) {
+            let first = lines.split("우선 선발·가산점").nth(1).unwrap_or_default();
+            assert!(!first.contains(eligible), "{lines}");
+        }
+    }
+    let list = "관내 청년\n○ 우선선발 대상\n - 장애인\n - 국가유공자";
+    let lines = sorted("지원 대상", list).expect("a list with a title");
+    assert!(lines.contains("우선 선발·가산점\n"), "{lines}");
+}

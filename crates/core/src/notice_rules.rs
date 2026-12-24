@@ -169,6 +169,10 @@ re!(
     WHATEVER,
     r"(상관|관계) ?없이 .{0,16}(지원|가능)(합니다|함)?$"
 );
+re!(
+    PREFERRED_LABEL,
+    r"^[^%]{0,16}(우선 ?(순위|선발|선정|지원|공급|배정|입주|신청|대상)|우대 ?(사항|조건|대상|요건)|우대|가산점|가점)( ?(대상자?|기준|요건|조건|사항|순위|고려대상|선정기준|지원기준|부여|별 선정비율))*$"
+);
 re!(REFUSES, r"(제외|불가|제한|금지|배제)$");
 re!(HANDED_IN, r"(제출|첨부|지참)(함|하여야 함|해야 함)?$");
 re!(BARE_RANK, r"^[(\[<]?[1-9] ?순위[)\]>]?\s*:?$");
@@ -233,6 +237,44 @@ fn opens_exclusions(text: &str) -> bool {
 /// place in a law.
 fn points_on(bare: &str) -> bool {
     POINTS.is_match(&NOT_POINTING.replace_all(bare, ""))
+}
+
+/// Whether a title or line is about who comes first and leaves it to the
+/// lines under it to say whom. "우대금리" and "교육복지우선지원 사업" hold the word
+/// only, and "소득 100% 이하에 우선 공급" has said whom itself.
+fn puts_first(text: &str) -> bool {
+    let bare = unbracketed(text);
+    let said = LEAD_IN.replace(bare.trim_end_matches(['.', ':', ' ']), "");
+    let said = said.trim().trim_end_matches(['은', '는']);
+    RANK.is_match(text) || PREFERRED_LABEL.is_match(said)
+}
+
+/// Whether what a line says of its own people holds for the lines under it:
+/// only if it opens a list, or is itself in one.
+fn hands_down(
+    pieces: &[Piece],
+    over: &[Vec<usize>],
+    at: usize,
+    slot: Slot,
+    from_above: bool,
+) -> bool {
+    let titled = |opens: fn(&str) -> bool| over[at].iter().any(|up| opens(&pieces[*up].text));
+    let text = &pieces[at].text;
+    match slot {
+        Slot::Excluded => {
+            from_above
+                || field_slot(pieces[at].field) == Some(Slot::Excluded)
+                || titled(leaves_out)
+                || announces_excluded(text)
+        }
+        Slot::Preferred => {
+            from_above
+                || titled(puts_first)
+                || puts_first(text)
+                || name_of(text).0.is_some_and(puts_first)
+        }
+        _ => false,
+    }
 }
 
 /// Whether a title takes applicants out of this benefit. "소득 확인 불가 시",
@@ -477,6 +519,7 @@ pub fn sort(pieces: &[Piece]) -> Vec<Placed> {
         .iter()
         .map(|piece| heading_slot(&piece.text) == Some(Slot::Excluded))
         .collect();
+    let mut hands = vec![false; pieces.len()];
     for at in 0..pieces.len() {
         if placed[at].slot == Slot::Heading {
             continue;
@@ -562,7 +605,16 @@ pub fn sort(pieces: &[Piece]) -> Vec<Placed> {
                 || GOES_ON.is_match(&main_clause(over_it));
             match (above, own) {
                 (Slot::Excluded, _) if admits => own.filter(|own| *own == Slot::Required),
-                (Slot::Excluded | Slot::Preferred, _) if strong.is_none() => Some(above),
+                (Slot::Excluded | Slot::Preferred, _) if strong.is_none() => {
+                    // "단, …은 가능" is a remark to the exclusion it follows.
+                    let remark =
+                        above == Slot::Excluded && (EXCEPTION.is_match(&piece.text) || piece.note);
+                    if hands[up] || remark {
+                        Some(above)
+                    } else {
+                        own
+                    }
+                }
                 (_, Some(Slot::Excluded | Slot::Preferred)) => strong,
                 (Slot::Other, _) if piece.note => Some(Slot::Other),
                 (Slot::Target, Some(Slot::Target) | None) if together => Some(Slot::Required),
@@ -607,6 +659,8 @@ pub fn sort(pieces: &[Piece]) -> Vec<Placed> {
                 || own.is_some()
                 || (field == Some(Slot::Excluded) && slot == field),
         };
+        let from_above = up.is_some_and(|up| hands[up] && placed[up].slot == placed[at].slot);
+        hands[at] = hands_down(pieces, &over, at, placed[at].slot, from_above);
     }
     // "아래 요건을 모두 충족하는 자": who, and what they must meet, are one list.
     let heading: Vec<bool> = placed.iter().map(|p| p.slot == Slot::Heading).collect();
@@ -656,13 +710,12 @@ pub fn doubted(pieces: &[Piece], sorted: &[Sorted]) -> Option<usize> {
     let in_field = |at: usize| field_slot(pieces[at].field) == Some(Slot::Excluded);
     let left_out =
         |at: usize| in_field(at) || over[at].iter().any(|up| leaves_out(&pieces[*up].text));
-    // The excluded lines whose exclusion holds for the lines under them.
+    // The lines whose exclusion or preference holds for the lines under them.
     let mut gives = vec![false; pieces.len()];
     for at in 0..pieces.len() {
-        gives[at] = sorted[at].slot == Slot::Excluded
-            && (left_out(at)
-                || announces_excluded(&pieces[at].text)
-                || above(pieces, at).is_some_and(|up| gives[up]));
+        let from_above =
+            above(pieces, at).is_some_and(|up| gives[up] && sorted[up].slot == sorted[at].slot);
+        gives[at] = hands_down(pieces, &over, at, sorted[at].slot, from_above);
     }
     let agrees = |at: usize| {
         let text = &pieces[at].text;
@@ -672,6 +725,12 @@ pub fn doubted(pieces: &[Piece], sorted: &[Sorted]) -> Option<usize> {
         if heading(at) {
             let holds = |k: &usize| over[*k].contains(&at) && !heading(*k);
             if excluding(at) && !leaves_out(text) && !left_out(at) {
+                return false;
+            }
+            if heading_slot(text) == Some(Slot::Preferred)
+                && !puts_first(text)
+                && !over[at].iter().any(|up| puts_first(&pieces[*up].text))
+            {
                 return false;
             }
             // Its lines went elsewhere, and the title that explains them is
@@ -739,6 +798,14 @@ pub fn doubted(pieces: &[Piece], sorted: &[Sorted]) -> Option<usize> {
                     });
                 sorted[up].slot == Slot::Excluded && (!gives[up] || elsewhere)
             });
+        // Nor does a finished preference: "취약계층 우선 선발", then who may apply.
+        if parent.is_some_and(|up| sorted[up].slot == Slot::Preferred && !gives[up])
+            && own != Some(Slot::Preferred)
+            && !pieces[at].note
+            && !REFERS.is_match(&main)
+        {
+            return false;
+        }
         let let_back = EXCEPTION.is_match(text) && lets_in;
         if sorted[at].slot == Slot::Excluded && finished && own != Some(Slot::Excluded) && !let_back
         {
@@ -800,7 +867,13 @@ pub fn doubted(pieces: &[Piece], sorted: &[Sorted]) -> Option<usize> {
                     && !papers
                     && !reckoned
             }
-            Slot::Preferred => !under,
+            // "우대 창업기업 : …" is one kind of the benefit, not who comes first.
+            Slot::Preferred => {
+                let kind = name_of(text)
+                    .0
+                    .is_some_and(|name| NAME_PREFERRED.is_match(name) && !puts_first(name));
+                !under && (!kind || PREFERRED.is_match(&main))
+            }
             // The list of the excluded stays whole; only what sends the
             // reader on or explains a word ("* …") may leave it.
             Slot::Other if under => {

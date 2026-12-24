@@ -183,6 +183,8 @@ pub(crate) fn words(text: &str) -> String {
         ("금지급", "금 지급"),
         ("불가피", "부득이"),
         ("평가점", "평가 점"),
+        // The discount for the elderly, no preference among applicants.
+        ("경로우대", "경로 우 대"),
         ("국가산", "국가 산"),
         ("추가산", "추가 산"),
         ("공제외", "공제 외"),
