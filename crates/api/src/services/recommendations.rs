@@ -4589,7 +4589,6 @@ mod tests {
         for target in [
             "○ 장애인(지체, 뇌병변)",
             "○ 장애인 및 그 가족",
-            "○ 국가유공자 및 유족",
             "○ 40대 이상 중장년 구직자 및 재직자",
         ] {
             let item = list("생활 지원", target, &no).expect("listed").1;
@@ -4604,6 +4603,11 @@ mod tests {
         // A closed list answered "no": hidden. Answered "yes": pass.
         assert_eq!(
             list("장애인 보조기기 지원", "○ 등록 장애인", &no).err(),
+            Some(ExclusionReason::TargetGroup)
+        );
+        // The veteran question asks of the family too.
+        assert_eq!(
+            list("생활 지원", "○ 국가유공자 및 유족", &no).err(),
             Some(ExclusionReason::TargetGroup)
         );
         let mut yes = unanswered.clone();

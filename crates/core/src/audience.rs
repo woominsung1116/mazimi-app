@@ -644,7 +644,10 @@ fn lines_below(target: &str) -> Vec<&str> {
         .split(['\r', '\n'])
         .map(str::trim)
         .filter(|line| !line.is_empty());
-    let Some(level) = lines.next().map(mark) else {
+    // A heading alone on its line stands above the list.
+    let heading =
+        |line: &&str| !["대상", "지원대상", "신청대상"].contains(&line.trim_end_matches(':'));
+    let Some(level) = lines.find(heading).map(mark) else {
         return Vec::new();
     };
     lines.filter(|line| mark(line) == level).collect()
@@ -666,10 +669,14 @@ const OTHER_PEOPLE: &[&str] = &[
     "조손",
     "청소년",
     "노약자",
-    "만성질환",
     "만성질환자",
     "외국인",
     "외국인근로자",
+    "재외국민",
+    "영주권자",
+    "난민",
+    "내원환자",
+    "입원환자",
     "일반인",
     "시민",
     "군민",
@@ -696,21 +703,13 @@ fn starts_with_other_people(item: &str) -> bool {
                     || rest
                         .chars()
                         .next()
-                        .is_none_or(|c| "이을를은는과와등들의에".contains(c)))
+                        .is_none_or(|c| "이을를은는과와등들의에,·(".contains(c)))
         })
     })
 }
 
 /// Phrases that let in whoever is not of the group a text names.
-const ANYBODY_ELSE: &[&str] = &[
-    "포함한국민",
-    "비장애인누구나",
-    "일반시민",
-    "일반주민",
-    "나이제한없",
-    "연령제한없",
-    "초로기",
-];
+const ANYBODY_ELSE: &[&str] = &["포함한국민", "비장애인누구나", "일반시민", "일반주민"];
 
 /// Whom the lists of `text` name beside one of `own`: "노인, 임산부, 장애인들을
 /// 위하여", "저소득층 및 국가유공자". Only items of one list count, so a
@@ -720,7 +719,7 @@ fn named_beside(text: &str, own: &[Group]) -> LeadGroups {
         Regex::new(r"및|또는|혹은|(?:과|와)\s|[,，、·ㆍ・‧∙/.]").expect("static pattern compiles")
     });
     static END: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new("(?:들|등|세대|가구|가족|가정|본인|자녀|환자|대상자|이용자|소지자)+$")
+        Regex::new("(?:들|등|세대|가구|가족|가정|본인|자녀|대상자|이용자|소지자)+$")
             .expect("static pattern compiles")
     });
     // A way in by age alone, not a band the members of a group are in.
@@ -819,14 +818,17 @@ fn named_beside(text: &str, own: &[Group]) -> LeadGroups {
     }
     let all = squash(text);
     beside.open |= contains_any(&all, ANYBODY_ELSE);
-    // "노인, 장애인 등 부산광역시민 누구나"
-    static ANY_RESIDENT: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new("등[가-힣]{0,8}민누구나").expect("static pattern compiles"));
-    beside.open |= ANY_RESIDENT.is_match(&all);
+    // "노인, 장애인 등 부산광역시민 누구나", "장애인 등 거동불편자"
+    static AND_SUCH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("등[가-힣]{0,8}민누구나|등(?:거동불편자|취약계층|교통약자|저소득층)")
+            .expect("static pattern compiles")
+    });
+    beside.open |= AND_SUCH.is_match(&all);
     // "노인성 질병을 가진 65세 미만": the age that opens the row is not the
     // only way in.
     static BELOW: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new("[67][0-9]세미만|6[0-4]세이하|노인성질[병환]").expect("static pattern compiles")
+        Regex::new("[67][0-9]세미만|6[0-4]세이하|노인성질[병환]|초로기|(?:나이|연령)제한없")
+            .expect("static pattern compiles")
     });
     beside.open |= own.contains(&Group::Senior) && BELOW.is_match(&all);
     beside
@@ -843,6 +845,8 @@ fn two_age_bands(target: &str) -> bool {
 }
 
 /// The sentences of `text`, what stands in brackets and after a colon apart.
+/// Brackets right behind a group say which of its members ("등록장애인(만성
+/// 질환자 및 18세 미만)"), so they are left out.
 fn list_parts(text: &str) -> Vec<String> {
     let mut parts = Vec::new();
     // A footnote explains the list, it is none of its items.
@@ -859,7 +863,14 @@ fn list_parts(text: &str) -> Vec<String> {
         for c in line.chars() {
             match c {
                 '(' | '（' | '[' => open.push(String::new()),
-                ')' | '）' | ']' if open.len() > 1 => parts.extend(open.pop()),
+                ')' | '）' | ']' if open.len() > 1 => {
+                    let inside = open.pop();
+                    let before = squash(open.last().expect("the line itself"));
+                    let of_a_group = GROUP_TERMS
+                        .iter()
+                        .any(|(_, terms)| terms.iter().any(|term| before.ends_with(term)));
+                    parts.extend(inside.filter(|_| !of_a_group));
+                }
                 _ => open.last_mut().expect("the line itself").push(c),
             }
         }
@@ -1084,6 +1095,7 @@ pub fn classify(t: &AudienceText) -> Audience {
     } else {
         String::new()
     };
+    let whole_target = t.target.unwrap_or("");
     let t = &AudienceText {
         target: t.target.filter(|_| t.source_type != "national_welfare"),
         ..*t
@@ -1205,11 +1217,12 @@ pub fn classify(t: &AudienceText) -> Audience {
     // beside the group, in the title, the target or the summary.
     let mut names_others = false;
     if !groups.is_empty() {
-        for text in [t.title, t.target.unwrap_or(""), t.summary.unwrap_or("")] {
+        for text in [t.title, whole_target, t.summary.unwrap_or("")] {
             let beside = named_beside(text, &groups);
             names_others |= beside.open;
             for group in beside.groups {
-                if !groups.contains(&group) {
+                // The laws a central target cites name groups too.
+                if central.is_empty() && !groups.contains(&group) {
                     // What a youth row names beside its lead line is no
                     // closed list (below).
                     lead.open |= youth;
@@ -1221,13 +1234,12 @@ pub fn classify(t: &AudienceText) -> Audience {
         static SIDE_BY_SIDE: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new("장애인저소득(?:주민|층)").expect("static pattern compiles")
         });
-        let target = t.target.unwrap_or("");
         // Long-term care is for the old and for younger people with an
         // illness of old age (노인장기요양보험법 제2조), whatever the row says.
         names_others |= SIDE_BY_SIDE.is_match(&title)
             || groups.contains(&Group::Senior) && title.contains("장기요양")
-            || two_age_bands(target)
-            || lines_below(target)
+            || two_age_bands(whole_target)
+            || lines_below(whole_target)
                 .iter()
                 .map(|line| squash(first_line(line)))
                 // Who comes first among the members is no way in.
@@ -1717,7 +1729,12 @@ mod tests {
     fn a_row_goes_only_when_every_way_into_it_is_closed() {
         let read = |title: &str, target: &str, summary: &str, tags: Option<&str>, min_age| {
             classify(&AudienceText {
-                source_type: "local_welfare",
+                // A central row's target is read apart from the others.
+                source_type: if target.starts_with("권역") {
+                    "national_welfare"
+                } else {
+                    "local_welfare"
+                },
                 title,
                 target: Some(target).filter(|text| !text.is_empty()),
                 summary: Some(summary).filter(|text| !text.is_empty()),
@@ -1760,7 +1777,11 @@ mod tests {
             ("서구 저소득층 건강보험료 지원", "", "국민건강보험료 및 노인장기요양 보험료 지원", None, None),
             ("효도수당(진주시4세대이상가정) 지원", "○ 4세대 이상 가정(만70세 이상의 직계존속)", "경로효친 4세대 이상 노인 모시는 가정", None, None),
             ("입원환자 간병비 지원", "군립노인전문병원 입원환자", "", None, None),
-            // 923413ec
+            // 628a3bd1, ff1c168d
+            ("다문화가정 청소년 직업교육훈련", "대상\n- 전국의 다문화가정 청소년\n- 재외국민, 영주권자, 난민의 청소년 자녀", "", None, None),
+            ("권역재활병원 공공재활프로그램 운영지원", "권역재활병원 내원 환자 및 지역사회 장애인으로 공공재활 프로그램이 필요한 사람에게", "", tagged, None),
+            // e73f8d1f, 923413ec
+            ("장애인 등 거동불편자 우유 지원", "○ 저소득층 중 홀로 생활하는 장애인 등 거동불편자", "", None, None),
             ("장애인 및 지역주민 재활기구 무료대여", "○ 양구관내 장애인 및 지역주민", "", None, None),
             ("장애인 체력단련센터 운영", "", "○ 지원대상: 장애인 및 장애인가족, 수급자 등 저소득 시민", None, None),
             ("장애인 특별운송사업", "", "교통약자인 노인, 임산부, 장애인들을 위하여 정기적으로", None, None),
@@ -1789,6 +1810,14 @@ mod tests {
                 None,
             ),
             ("저소득층 청각장애인 재활지원", "", "", None, None),
+            // 5c33766f: which disabled people
+            (
+                "장애인 의료비 지원",
+                "○ 차상위 경감대상자인 등록장애인(만성질환자 및 18세 미만 등록장애인)",
+                "",
+                None,
+                None,
+            ),
             (
                 "자치회관 수강료 감면(국가유공자)",
                 "등록된 국가유공자 및 가족 중 성북구 주민",
