@@ -245,14 +245,15 @@ pub(crate) const PROGRAM_COLUMNS: &str =
 
 /// [`PROGRAM_COLUMNS`] for a list page: the payload columns, which the
 /// list never serializes, are not fetched wholesale (audit L7). Use only
-/// the scholarship intake key to apply the reviewed applicant deadline.
+/// the scholarship intake key to apply the reviewed applicant deadline, and
+/// the scope note the shown regions depend on ([`Program::shown_regions`]).
 static LIST_COLUMNS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     PROGRAM_COLUMNS.replacen(
         "raw_payload, normalized_payload,",
         "CASE WHEN source_type='scholarship' THEN jsonb_build_object( \
          '운영기관명',raw_payload->'운영기관명','상품명',raw_payload->'상품명', \
          '모집시작일',raw_payload->'모집시작일','모집종료일',raw_payload->'모집종료일') END AS raw_payload, \
-         NULL::jsonb AS normalized_payload,",
+         jsonb_build_object('scope_note',normalized_payload->'scope_note') AS normalized_payload,",
         1,
     )
 });
@@ -564,8 +565,10 @@ pub(crate) struct ListFilter {
     pub(crate) where_clause: String,
     pub(crate) binds: Vec<Bind>,
     search: Option<SearchOrder>,
-    /// Rows shown only because a disability or veteran flag is unanswered.
-    open_tier: String,
+    /// The first keys of a list without a search: under a region filter the
+    /// [`UNRESOLVED_REGION_SQL`] rows last, then the rows shown only because
+    /// a disability or veteran flag is unanswered.
+    lead: String,
     /// SQL list: the copy of a programme with the lowest value is listed.
     copy_rank: String,
 }
@@ -700,10 +703,13 @@ struct Ranking<'a> {
     /// the distance of its area from the place.
     here: Option<&'a str>,
     area: Option<&'a str>,
+    /// Under a region filter: [`UNRESOLVED_REGION_SQL`] rows come last.
+    unresolved_last: bool,
 }
 
 /// The order of a search whose patterns are bound at `$1`: closed rows after
-/// all others, however well they match; rows of a named
+/// all others, however well they match; under a region filter the rows whose
+/// region is open after those of it; rows of a named
 /// 시·군·구; how well the row matches (its whole title or a stored alias,
 /// the title, title and provider, the rest); rows demoted for the viewer
 /// after the others; the named 시·도 before the country; open intakes first;
@@ -731,12 +737,13 @@ fn search_order(ranking: &Ranking) -> String {
     };
     let key = |sql: Option<&str>| sql.map(|sql| format!("{sql} ASC, ")).unwrap_or_default();
     format!(
-        "({OPEN_STATE_SQL} = {CLOSED}) ASC, {here}CASE {named}{national}WHEN {whole} THEN 1 \
+        "({OPEN_STATE_SQL} = {CLOSED}) ASC, {unresolved}{here}CASE {named}{national}WHEN {whole} THEN 1 \
               WHEN {title} LIKE ALL($1::text[]) THEN 2 \
               WHEN {provider} LIKE ALL($1::text[]) THEN 3 ELSE 4 END ASC, \
          (SELECT count(*) FROM unnest($1::text[]) AS term WHERE {title} NOT LIKE term) ASC, \
          ({demoted}) ASC, {area}{OPEN_STATE_SQL} ASC, {usefulness} DESC, \
          LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
+        unresolved = key(ranking.unresolved_last.then_some(UNRESOLVED_REGION_SQL)),
         here = key(ranking.here),
         provider = read_sql(
             "concat_ws(chr(10), programs.title, programs.provider_name)",
@@ -927,6 +934,8 @@ pub(crate) fn list_filter(
     };
     let mut here = None;
     let mut area = None;
+    // A place named in the search orders by `area` instead.
+    let unresolved_last = region.is_some() && place.is_none();
     if let Some(v) = region {
         let p = bind(Bind::Static(v));
         let local = format!(
@@ -937,8 +946,10 @@ pub(crate) fn list_filter(
             // Only a place: what is there, not the whole country's rows.
             vec![local.clone()]
         } else {
+            // A row whose region the source leaves open is nobody's mismatch:
+            // it stays, after the region's own ([`UNRESOLVED_REGION_SQL`]).
             vec![format!(
-                "(regions IS NULL OR cardinality(regions) = 0 OR ${p} = ANY(regions))"
+                "(regions IS NULL OR cardinality(regions) = 0 OR ${p} = ANY(regions) OR {UNRESOLVED_REGION_SQL})"
             )]
         };
         // Of the whole sido: no district listed, or every one of them.
@@ -1056,17 +1067,23 @@ pub(crate) fn list_filter(
             demoted: &demoted,
             here: here.as_deref(),
             area: area.as_deref(),
+            unresolved_last,
         }),
         asked: vec![plain(&search.whole), plain(&search.text)],
     });
     // Which copy of a programme is listed after the member's own: an open
-    // one; without a region, the nationwide row (one area's desk must not
-    // stand for it).
+    // one; one that states its area before one that leaves it to check;
+    // without a region, the nationwide row (one area's desk must not stand
+    // for it).
+    let copy_rank = format!(
+        "{OPEN_STATE_SQL}, COALESCE(normalized_payload->>'scope_note' = '{}', false)",
+        mazimi_core::structural::NOTE_NATIONAL_AREA_CONDITION
+    );
     let copy_rank = if region.is_some() {
-        OPEN_STATE_SQL.to_string()
+        copy_rank
     } else {
         format!(
-            "{OPEN_STATE_SQL}, COALESCE(cardinality(regions), 0) BETWEEN 1 AND {}",
+            "{copy_rank}, COALESCE(cardinality(regions), 0) BETWEEN 1 AND {}",
             mazimi_core::structural::SIDO_COUNT - 1
         )
     };
@@ -1074,10 +1091,18 @@ pub(crate) fn list_filter(
         where_clause,
         binds,
         search,
-        open_tier,
+        lead: if unresolved_last {
+            format!("{UNRESOLVED_REGION_SQL} ASC, ({open_tier}) ASC")
+        } else {
+            format!("({open_tier}) ASC")
+        },
         copy_rank,
     })
 }
+
+/// A row whose region the source names no answer for (`['unknown']`,
+/// `mazimi_worker::regions`).
+const UNRESOLVED_REGION_SQL: &str = "COALESCE('unknown' = ANY(regions), false)";
 
 /// Look up a single percentile by its unique programme ID after filtering.
 /// A plain left join can make PostgreSQL scan the whole reach table for each
@@ -1169,8 +1194,8 @@ async fn list_page(
     let order = match (&filter.search, sort) {
         (Some(search), _) => search.sql.clone(),
         (None, sort) => format!(
-            "({}) ASC, {}",
-            filter.open_tier,
+            "{}, {}",
+            filter.lead,
             match sort {
                 Some("benefit_desc") => &*BENEFIT_ORDER,
                 Some("deadline") => &*DEADLINE_ORDER,

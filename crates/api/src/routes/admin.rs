@@ -364,14 +364,19 @@ pub async fn list_admin_programs(
                 SELECT id,lifecycle FROM matched ORDER BY created_at DESC,id DESC LIMIT $5 OFFSET $6
              ), cards AS (
                 SELECT p.id,p.title,p.provider_name,p.program_type,p.source_type,p.program_status,
-                       p.is_active,p.regions,p.deadline_at,p.application_end_at,p.benefit_valid_until,
+                       p.is_active,
+                       CASE WHEN p.regions='{{}}' AND p.normalized_payload->>'scope_note'='{area_note}'
+                            THEN ARRAY['unknown'] ELSE p.regions END AS regions,
+                       p.deadline_at,p.application_end_at,p.benefit_valid_until,
                        p.application_start_at,p.created_at,page.lifecycle
                   FROM programs p INNER JOIN page ON page.id=p.id
              )
              SELECT jsonb_build_object('total',(SELECT count(*) FROM matched),
                  'offset',$6::bigint,'limit',$5::bigint,
                  'items',coalesce(jsonb_agg(cards ORDER BY created_at DESC,id DESC),'[]'::jsonb))
-             FROM cards"
+             FROM cards",
+            // The label users are given (`Program::shown_regions`).
+            area_note = mazimi_core::structural::NOTE_NATIONAL_AREA_CONDITION
         )).bind(q).bind(&kind).bind(pagination.is_active).bind(&source)
           .bind(limit).bind(offset).bind(&pagination.lifecycle).fetch_one(&pool).await.map_err(crate::errors::internal_error)?;
         return Ok(Json(body));
@@ -431,10 +436,13 @@ pub async fn get_admin_program(
             )
         })?;
 
-    crate::routes::programs::load_program_detail(&pool, program)
+    let mut detail = crate::routes::programs::load_program_detail(&pool, program)
         .await
-        .map(Json)
-        .map_err(crate::errors::internal_error)
+        .map_err(crate::errors::internal_error)?;
+    // The edit form writes back the regions it reads: give it the stored
+    // list, not the one users are told (`Program::shown_regions`).
+    detail.program.normalized_payload = None;
+    Ok(Json(detail))
 }
 
 /// POST /api/v1/admin/programs

@@ -435,3 +435,52 @@ fn ids(body: &Value) -> Vec<Uuid> {
         .map(|item| item["id"].as_str().unwrap().parse().unwrap())
         .collect()
 }
+
+/// Of 행복주택's two rows the one that states the whole country stands for the
+/// programme, with a region, without one and in a search, whichever row it is.
+#[tokio::test]
+async fn the_nationwide_copy_stands_for_one_whose_area_is_left_to_check() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let c = Catalogue::new(&[("manual", "부산 행복주택", "부산광역시", &["busan"], &[])]).await;
+    let row = |source| (source, "행복주택 공급", "국토교통부", &[][..], &[][..]);
+    let copies = [
+        c.add(&row("gov_benefits")).await,
+        c.add(&row("national_welfare")).await,
+    ];
+    let mut connection = c.pool.acquire().await.unwrap();
+    mazimi_core::copies::refresh(&mut connection).await.unwrap();
+    drop(connection);
+    let mut wrong = Vec::new();
+    for (unsaid, stated) in [(copies[0], copies[1]), (copies[1], copies[0])] {
+        sqlx::query(
+            "UPDATE programs SET normalized_payload = CASE WHEN id = $1 THEN
+                 '{\"scope_note\":\"national_area_condition\"}'::jsonb END WHERE id = ANY($2)",
+        )
+        .bind(unsaid)
+        .bind(copies)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+        for query in [
+            &[][..],
+            &[("region", "busan")],
+            &[("q", "행복주택")],
+            &[("q", "행복주택"), ("region", "busan")],
+        ] {
+            let body = c.page(query, None).await;
+            let listed = ids(&body);
+            let shown = body["items"].as_array().unwrap();
+            if !listed.contains(&stated)
+                || listed.contains(&unsaid)
+                || body["total"] != 2
+                || shown
+                    .iter()
+                    .any(|item| item["regions"] == json!(["unknown"]))
+            {
+                wrong.push((query.to_vec(), body["total"].clone(), listed));
+            }
+        }
+    }
+    c.clean().await;
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

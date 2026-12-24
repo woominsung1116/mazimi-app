@@ -13,7 +13,7 @@ use mazimi_worker::source_monitoring;
 use mazimi_worker::sources::benefit_pages::BenefitPageFetcher;
 use mazimi_worker::sources::official_seeds::OfficialSeedDiscoverer;
 
-use crate::notifications::NotificationDispatcher;
+use crate::notifications::{Delivery, NotificationDispatcher, Notifier};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -805,8 +805,23 @@ async fn main() -> anyhow::Result<()> {
                 let pool = pool.clone();
                 let notifier = notifier.clone();
                 Box::pin(async move {
-                    match alerts::generate_deadline_alerts(&pool, &notifier).await {
-                        Ok(_) => resolve_job_incident(&pool, "job:deadline_alerts").await,
+                    match alerts::generate_deadline_alerts(&pool, &*notifier).await {
+                        Ok(run) => {
+                            resolve_job_incident(&pool, "job:deadline_alerts").await;
+                            if run.gave_up > 0 {
+                                open_job_incident(
+                                    &pool,
+                                    "job:deadline_alert_push",
+                                    operations::Severity::Warning,
+                                    "deadline_alert_push",
+                                    "Deadline pushes were given up; the in-app notices remain",
+                                    serde_json::json!({ "messages": run.gave_up }),
+                                )
+                                .await;
+                            } else if run.sent > 0 {
+                                resolve_job_incident(&pool, "job:deadline_alert_push").await;
+                            }
+                        }
                         Err(error) => {
                             tracing::error!(error = %error, "deadline alert generation failed");
                             open_job_incident(
@@ -1100,8 +1115,9 @@ async fn send_agent_messages(
             body: message.body.clone(),
             template_vars: std::collections::HashMap::new(),
         };
-        if let Err(error) = notifier.send(&payload).await {
-            tracing::warn!(error = %error, message = %mazimi_worker::assistant_agent::describe(&message), "agent push failed");
+        let outcome = notifier.deliver(&payload).await;
+        if matches!(outcome, Delivery::NotAccepted | Delivery::Failed) {
+            tracing::warn!(?outcome, message = %mazimi_worker::assistant_agent::describe(&message), "agent push failed");
         }
     }
 }

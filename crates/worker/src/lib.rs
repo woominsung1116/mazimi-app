@@ -20,6 +20,7 @@ pub mod enrichment;
 pub mod error_safety;
 pub mod form_auto;
 pub mod link_resolver;
+pub mod must_have;
 pub mod ollama;
 pub mod operations;
 pub mod ops_email;

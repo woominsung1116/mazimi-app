@@ -66,7 +66,7 @@ async fn fixture_program(pool: &sqlx::PgPool, title: &str, regions: Option<Vec<&
 }
 
 #[tokio::test]
-async fn region_replay_busan_excludes_yongin_and_unknown_but_keeps_nationwide_and_pagination() {
+async fn region_replay_busan_excludes_yongin_and_lists_unknown_last_with_pagination() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
     let base = start_test_server().await;
     let pool = PgPoolOptions::new()
@@ -83,7 +83,7 @@ async fn region_replay_busan_excludes_yongin_and_unknown_but_keeps_nationwide_an
     let legacy = fixture_program(&pool, &format!("{term} 전국 기존자료"), None).await;
     let fixture_ids = vec![busan, yongin, nationwide, unknown, legacy];
     let mut seen = Vec::new();
-    for page in 1..=3 {
+    for page in 1..=4 {
         let response = client
             .get(format!("{base}/api/v1/programs"))
             .query(&[
@@ -97,12 +97,14 @@ async fn region_replay_busan_excludes_yongin_and_unknown_but_keeps_nationwide_an
             .unwrap();
         assert_eq!(response.status(), 200);
         let body: Value = response.json().await.unwrap();
-        assert_eq!(body["total"], 3);
-        assert_eq!(body["has_next"], page < 3);
+        assert_eq!(body["total"], 4);
+        assert_eq!(body["has_next"], page < 4);
         let items = body["items"].as_array().unwrap();
         assert_eq!(items.len(), 1);
         seen.push(Uuid::parse_str(items[0]["id"].as_str().unwrap()).unwrap());
     }
+    // The row with an unresolved region is listed, after the region's own.
+    assert_eq!(seen.pop(), Some(unknown));
     seen.sort();
     let mut expected = vec![busan, nationwide, legacy];
     expected.sort();
@@ -657,4 +659,117 @@ async fn military_status_is_validated_kept_when_absent_and_cleared_by_null() {
     let (status, body) = save(json!({"military_status": null})).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["profile"]["military_status"], Value::Null);
+}
+
+/// A national row limited to a kind of area ("농촌지역 거주자") is listed and
+/// recommended for every region, but no client may be told it is 전국: an
+/// empty list reads as that. The administrator's form, which writes back
+/// what it reads, still gets the stored list.
+#[tokio::test]
+async fn an_area_left_to_check_is_listed_everywhere_and_never_told_as_nationwide() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let client = Client::new();
+    let term = format!("지역조건{}", Uuid::new_v4().simple());
+    let area = fixture_program(&pool, &format!("{term} 농촌"), Some(vec![])).await;
+    let nationwide = fixture_program(&pool, &format!("{term} 전국"), Some(vec![])).await;
+    sqlx::query("UPDATE programs SET normalized_payload='{\"scope_note\":\"national_area_condition\"}' WHERE id=$1")
+        .bind(area)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (user, token, _) = create_test_user(&base).await;
+    let (admin, admin_token) = create_test_admin(&base).await;
+    for id in [area, nationwide] {
+        sqlx::query(
+            "INSERT INTO user_program_states(user_id,program_id,state) VALUES($1,$2,'applied')",
+        )
+        .bind(user)
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let get = |url: String, token: String| {
+        let request = client.get(url).bearer_auth(token);
+        async move {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            response.json::<Value>().await.unwrap()
+        }
+    };
+    let list = get(
+        format!("{base}/api/v1/programs?q={term}&region=busan"),
+        token.clone(),
+    )
+    .await;
+    let told = |id: Uuid| {
+        let items = list["items"].as_array().unwrap();
+        let item = items.iter().find(|item| item["id"] == id.to_string());
+        item.map(|item| item["regions"].clone())
+    };
+    assert_eq!(told(area), Some(json!(["unknown"])));
+    assert_eq!(told(nationwide), Some(json!([])));
+    for (id, regions) in [(area, json!(["unknown"])), (nationwide, json!([]))] {
+        let detail = get(format!("{base}/api/v1/programs/{id}"), token.clone()).await;
+        assert_eq!(detail["regions"], regions);
+        let stored = get(
+            format!("{base}/api/v1/admin/programs/{id}"),
+            admin_token.clone(),
+        )
+        .await;
+        assert_eq!(stored["regions"], json!([]));
+    }
+    let cards = get(
+        format!("{base}/api/v1/admin/programs?q={term}&compact=true"),
+        admin_token.clone(),
+    )
+    .await;
+    let card = |id: Uuid| {
+        let items = cards["items"].as_array().unwrap();
+        let item = items.iter().find(|item| item["id"] == id.to_string());
+        item.unwrap()["regions"].clone()
+    };
+    assert_eq!(
+        (card(area), card(nationwide)),
+        (json!(["unknown"]), json!([]))
+    );
+    let applications = get(format!("{base}/api/v1/my/applications"), token.clone()).await;
+    let line = |id: Uuid| {
+        let items = applications["items"].as_array().unwrap();
+        let item = items
+            .iter()
+            .find(|item| item["program_id"] == id.to_string());
+        item.unwrap()["region_label"].clone()
+    };
+    assert_eq!((line(area), line(nationwide)), (Value::Null, json!("전국")));
+    let preview: Value = client
+        .post(format!(
+            "{base}/api/v1/recommend/preview?scope=all&limit=500"
+        ))
+        .json(&json!({"birth_year":2000,"region_code":"busan"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for id in [area, nationwide] {
+        assert!(response_contains_program(&preview, id));
+    }
+    sqlx::query("DELETE FROM users WHERE id=ANY($1)")
+        .bind(vec![user, admin])
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM programs WHERE id=ANY($1)")
+        .bind(vec![area, nationwide])
+        .execute(&pool)
+        .await
+        .unwrap();
 }

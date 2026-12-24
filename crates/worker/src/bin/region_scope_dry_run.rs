@@ -31,6 +31,7 @@ fn main() -> anyhow::Result<()> {
         let scope = match source {
             "gov_benefits" => regions::government_scope(raw),
             "youth_center" => regions::youth_scope(raw),
+            "scholarship" => regions::scholarship_scope(raw),
             _ => continue,
         };
         let before: Vec<String> = row["regions"]

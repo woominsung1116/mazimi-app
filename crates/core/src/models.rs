@@ -191,7 +191,10 @@ pub struct ProgramDocument {
 
 // ── Programs ──
 
+/// A programme row. Its JSON is what every client reads: `regions` there are
+/// [`Program::shown_regions`], not always the stored ones.
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow)]
+#[serde(remote = "Self")]
 pub struct Program {
     pub id: Uuid,
     pub program_type: String,
@@ -357,7 +360,38 @@ pub const GENDERS: &[&str] = &["male", "female"];
 /// `UserProfile::military_status` answers: 해당 없음, 복무 예정, 복무 중, 전역.
 pub const MILITARY_STATUSES: &[&str] = &["none", "planned", "serving", "discharged"];
 
+impl Serialize for Program {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if !crate::structural::area_left_to_check(self) {
+            return Program::serialize(self, serializer);
+        }
+        let shown = Program {
+            regions: self.shown_regions(),
+            ..self.clone()
+        };
+        Program::serialize(&shown, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Program {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Program::deserialize(deserializer)
+    }
+}
+
 impl Program {
+    /// The regions a user may be told. A national row limited to a kind of
+    /// area is stored with no region, so that every region lists it, but an
+    /// empty list reads as 전국: it is told as `["unknown"]`, which every
+    /// installed client labels as still to check. Never read it to decide
+    /// anything: [`crate::structural`] does that from the stored list.
+    pub fn shown_regions(&self) -> Option<Vec<String>> {
+        if crate::structural::area_left_to_check(self) {
+            return Some(vec!["unknown".to_owned()]);
+        }
+        self.regions.clone()
+    }
+
     /// The moment the program stops being available: the earliest of the
     /// explicit deadline, the application window end and the benefit
     /// validity. Scoring, ordering and display read this instead of
@@ -827,6 +861,47 @@ impl FilterSummary {
             })
             .collect();
         summary
+    }
+}
+
+#[cfg(test)]
+mod shown_regions_tests {
+    use super::Program;
+    use serde_json::json;
+
+    #[test]
+    fn an_area_left_to_check_is_never_told_as_nationwide() {
+        let row = |regions: serde_json::Value, note: Option<&str>| -> Program {
+            serde_json::from_value(json!({
+                "id": uuid::Uuid::nil(), "program_type": "policy", "source_type": "gov_benefits",
+                "title": "t", "program_status": "active", "is_active": true, "regions": regions,
+                "normalized_payload": {"scope_note": note},
+                "created_at": "2026-12-24T00:00:00Z", "updated_at": "2026-12-24T00:00:00Z"
+            }))
+            .unwrap()
+        };
+        #[derive(serde::Serialize)]
+        struct Detail {
+            #[serde(flatten)]
+            program: Program,
+        }
+        for (regions, note, told) in [
+            (
+                json!([]),
+                Some("national_area_condition"),
+                json!(["unknown"]),
+            ),
+            (json!([]), None, json!([])),
+            (json!([]), Some("participating_municipalities"), json!([])),
+            (json!(["busan"]), Some("stated_place"), json!(["busan"])),
+            (json!(null), None, json!(null)),
+        ] {
+            let program = row(regions.clone(), note);
+            assert_eq!(json!(program.regions), regions, "the stored list stays");
+            assert_eq!(json!(&program)["regions"], told);
+            assert!(json!(&program).get("normalized_payload").is_none());
+            assert_eq!(json!(Detail { program })["regions"], told);
+        }
     }
 }
 

@@ -291,12 +291,33 @@ make deploy
 
 ## 롤백
 
+이전 커밋을 체크아웃해 `make deploy`를 다시 돌리면 안 된다. 되돌릴 배포가 마이그레이션을 추가했다면
+이전 커밋의 `api-migrate`가 "previously applied but is missing in the resolved migrations"로 멈춘다.
+데이터베이스는 그대로 두고 이전 이미지로 컨테이너만 바꾼다.
+
 ```bash
-# 이전 Git 커밋으로 되돌리기
-git log --oneline -5
-git checkout <commit-hash>
-make deploy
+cd /opt/mazimi
+C="docker compose --env-file .env.production -f compose.yml"
+# deploy.sh가 planner/team 파일을 더했다면 여기에도 같은 -f 를 붙인다.
+# 배포 전: 실행 중인 이미지에 태그를 붙여 둔다
+OLD=rollback-$(date +%Y%m%d%H%M)
+for s in api worker web; do
+  docker tag "$(docker inspect -f '{{.Image}}' "$($C ps -q "$s")")" "mazimi-$s:$OLD"
+done
+echo "$OLD"; git rev-parse HEAD
+
+# 롤백: 그 태그를 latest로 되돌리고 빌드 없이 다시 띄운다
+OLD=<위에서 출력한 태그>
+for s in api worker web; do
+  docker tag "mazimi-$s:$OLD" "mazimi-$s:latest"
+done
+git checkout <이전 커밋>
+$C up -d --no-build --no-deps api worker web
 ```
+
+`_sqlx_migrations`의 행을 지우거나 추가된 컬럼을 지우지 않는다. 정규화 버전을 올린 배포를 되돌릴 때는
+이전 worker가 더 높은 버전의 행을 다시 정규화하지 않으므로, 해당 소스의 `source_snapshots.normalizer_version`을
+0으로 낮춰야 다음 수집에서 이전 규칙으로 돌아간다.
 
 ---
 

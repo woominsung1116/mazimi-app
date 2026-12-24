@@ -104,6 +104,17 @@ impl ExpoPushTicket {
     pub fn error_code(&self) -> &'static str {
         safe_error_code(self.details.as_ref())
     }
+
+    /// What this ticket says of its device. A device that is gone is no
+    /// receiver; a rate limit is the one refusal a retry can lift.
+    pub fn delivery(&self) -> super::Delivery {
+        match (self.status.as_str(), self.error_code()) {
+            ("ok", _) => super::Delivery::Accepted,
+            (_, "DeviceNotRegistered") => super::Delivery::NoChannel,
+            (_, "MessageRateExceeded") => super::Delivery::NotAccepted,
+            _ => super::Delivery::Failed,
+        }
+    }
 }
 
 // Provider messages can echo a recipient token or payload. Only known codes
@@ -206,8 +217,16 @@ impl ExpoPushClient {
         let mut all_tickets = Vec::with_capacity(messages.len());
 
         for chunk in messages.chunks(MAX_BATCH_SIZE) {
-            let tickets = self.send_chunk(chunk).await?;
-            all_tickets.extend(tickets);
+            match self.send_chunk(chunk).await {
+                Ok(tickets) => all_tickets.extend(tickets),
+                Err(error) if all_tickets.is_empty() => return Err(error),
+                // Earlier chunks were taken: the rest have no ticket, and the
+                // caller sees fewer tickets than messages.
+                Err(error) => {
+                    tracing::warn!(%error, "expo push stopped after a taken batch");
+                    break;
+                }
+            }
         }
 
         Ok(all_tickets)
@@ -226,16 +245,13 @@ impl ExpoPushClient {
             .json(messages)
             .send()
             .await
-            .context("expo push HTTP request failed")?;
+            .map_err(|e| super::request_error("expo push", e))?;
 
         let status = resp.status();
-        let raw = super::read_provider_response(resp, "expo push").await?;
-
-        tracing::debug!(http_status = %status, "expo push raw response");
-
         if !status.is_success() {
-            anyhow::bail!("expo push HTTP error: status={}", status);
+            return Err(super::status_error("expo push", status));
         }
+        let raw = super::read_provider_response(resp, "expo push").await?;
 
         let parsed: ExpoPushResponse =
             serde_json::from_str(&raw).context("expo push response parse failed")?;

@@ -516,12 +516,24 @@ fn evaluate_snapshot(
     }
     rank_items(&mut items, &indirect, section_enabled);
     let items: Vec<RecommendationItem> = items.into_iter().map(|(_, item)| item).collect();
-    // Of one programme's copies the best ranked is the row; the others are
-    // no programme of their own, so the summary counts the list's rows.
-    let mut listed: HashSet<usize> = HashSet::new();
-    let copies: HashSet<Uuid> = items
+    // Of one programme's copies the best ranked is the row, one that states
+    // its area before one that leaves it to check; the others are no
+    // programme of their own, so the summary counts the list's rows.
+    let area_unsaid: HashSet<Uuid> = snapshot
+        .rows
+        .iter()
+        .map(|cached| &cached.row.program)
+        .filter(|program| structural::area_left_to_check(program))
+        .map(|program| program.id)
+        .collect();
+    let (unsaid, said): (Vec<Uuid>, Vec<Uuid>) = items
         .iter()
         .map(|item| item.program_id)
+        .partition(|id| area_unsaid.contains(id));
+    let mut listed: HashSet<usize> = HashSet::new();
+    let copies: HashSet<Uuid> = said
+        .into_iter()
+        .chain(unsaid)
         .filter(|id| {
             snapshot
                 .copies
@@ -1680,6 +1692,8 @@ pub(crate) fn evaluate_assumed(
             })),
             // Reserved for a group the profile cannot confirm.
             (None, CheckKind::Audience) => Some(condition_review::labels::TARGET.to_owned()),
+            // A national row for one kind of area: nothing to ask, a check left.
+            (None, CheckKind::Region) => Some(explain_missing("region_code")),
             (None, _) => None,
         })
         .chain(income_missing)

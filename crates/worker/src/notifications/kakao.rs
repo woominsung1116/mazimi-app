@@ -107,17 +107,14 @@ impl KakaoClient {
             .json(&body)
             .send()
             .await
-            .map_err(|e| {
-                anyhow::anyhow!("kakao alimtalk HTTP request failed: {}", e.without_url())
-            })?;
+            .map_err(|e| super::request_error("kakao alimtalk", e))?;
 
         let status = resp.status();
-
-        let raw = super::read_provider_response(resp, "kakao alimtalk").await?;
         tracing::debug!(status = %status, "kakao alimtalk response received");
         if !status.is_success() {
-            anyhow::bail!("kakao alimtalk HTTP error: status={}", status);
+            return Err(super::status_error("kakao alimtalk", status));
         }
+        let raw = super::read_provider_response(resp, "kakao alimtalk").await?;
 
         let parsed: AlimtalkResponse =
             serde_json::from_str(&raw).context("kakao alimtalk response parse failed")?;

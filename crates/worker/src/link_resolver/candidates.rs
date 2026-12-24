@@ -106,6 +106,11 @@ pub(crate) fn is_public_sector(host: &str) -> bool {
     PUBLIC_SECTOR_SUFFIXES.iter().any(|s| host.ends_with(s))
 }
 
+/// `url` with the missing `?` put back; any other link unchanged.
+pub(crate) fn restore_query_mark(url: &str) -> String {
+    MISSING_QUERY_MARK.replace(url, "$1?$2").into_owned()
+}
+
 /// The audit's `norm`, then the repair rules, then the navigation rule:
 /// `None` unless the result is a public, credential-free HTTPS URL.
 pub fn normalize(raw: &str) -> Option<String> {
@@ -125,9 +130,7 @@ pub fn normalize(raw: &str) -> Option<String> {
     }
     value.replace_range(..8, "https://");
     value = SESSION_PATH.replace_all(&value, "").into_owned();
-    if let Some(found) = MISSING_QUERY_MARK.captures(&value) {
-        value = format!("{}?{}", &found[1], &found[2]);
-    }
+    value = restore_query_mark(&value);
     if is_admin_console(&value) || !public_url(&value) {
         return None;
     }
