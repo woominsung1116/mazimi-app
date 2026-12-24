@@ -1021,6 +1021,11 @@ mod tests {
             names("<공통제출서류>\n ① 임대 신청서(서식 1)\n ② 영농계획서(서식 2)"),
             ["임대 신청서(서식 1)", "영농계획서(서식 2)"]
         );
+        // Numbers after commas on one line are a list all the same.
+        assert_eq!(
+            names("① 신청서, ② 이력서, ③ 통장사본"),
+            ["신청서,", "이력서,", "통장사본"]
+        );
         // Hangul enumerators under a ○ intro: the intro is not a document.
         assert_eq!(
             names("○ 지원 시: 해당 서류(가~마) 모두 제출한 경우에만 접수 가능\n가. 우울증 치료비 지원 신청서 1부(서식 1)\n나. 개인정보 수집·이용·제공 동의서 1부(서식 2)"),

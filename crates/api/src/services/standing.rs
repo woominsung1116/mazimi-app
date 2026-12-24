@@ -171,7 +171,7 @@ async fn places(
             .map(|cached| {
                 if recommendations::outside_group(cached, &answers) {
                     Place::Outside
-                } else if recommendations::demoted(&cached.row, gate) {
+                } else if recommendations::demoted(cached, gate) {
                     Place::Demoted
                 } else if reserved(cached, &answers) {
                     Place::Open

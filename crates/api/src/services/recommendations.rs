@@ -559,7 +559,7 @@ fn evaluate_snapshot(
             &decision,
             &row.program,
             outside_group(cached, &audience_profile),
-            demoted(row, gate),
+            demoted(cached, gate),
             row.facts(None)
                 .holder
                 .map(|holder| audience_profile.holdings.verdict(&holder)),
@@ -1021,6 +1021,7 @@ fn row_gates(
         .classified
         .cloned()
         .unwrap_or_else(|| audience::classify(&facts.audience));
+    let demotion = youth_fit_gate(facts, &classified, input, profile, requested);
     let (youth, membership) = audience_gate(
         classified,
         facts.holder,
@@ -1032,7 +1033,7 @@ fn row_gates(
     if facts.applicant == Some(ReviewEffect::Hide) {
         return Err(ExclusionReason::NotIndividual);
     }
-    youth_fit_gate(facts, input, profile, requested)?;
+    demotion?;
     Ok((youth, membership))
 }
 
@@ -1040,6 +1041,7 @@ fn row_gates(
 /// list in every scope; a row without a stored verdict stays.
 fn youth_fit_gate(
     facts: &RowFacts,
+    audience: &audience::Audience,
     input: &ProfileInput,
     profile: &AudienceProfile,
     requested: &[youth_fit::Target],
@@ -1049,6 +1051,7 @@ fn youth_fit_gate(
     };
     let target = facts.youth_fit_target.and_then(youth_fit::Target::parse);
     let gate = youth_fit_gate_profile(input, profile);
+    let verdict = verdict_for(verdict, audience, gate);
     match youth_fit::recommendation_exclusion(verdict, target, gate, requested) {
         None => Ok(()),
         Some(youth_fit::Exclusion::NotIndividual) => Err(ExclusionReason::NotIndividual),
@@ -1115,8 +1118,9 @@ pub(crate) struct Decided {
 pub(crate) enum Listing {
     /// Hidden, for this reason.
     Hidden(ExclusionReason),
-    /// Listed as `pass`.
-    Pass,
+    /// Listed as `pass`; `verified` when a review read every condition of
+    /// the notice and each one passed.
+    Pass { verified: bool },
     /// Listed, not `pass`; `audience_open` when an audience check is the
     /// open one (an unanswered flag, an open list).
     Open { audience_open: bool },
@@ -1126,7 +1130,9 @@ impl Listing {
     pub(crate) fn of(decision: &Result<Decided, ExclusionReason>) -> Self {
         match decision {
             Err(reason) => Self::Hidden(*reason),
-            Ok(d) if d.item.eligibility_status == "pass" => Self::Pass,
+            Ok(d) if d.item.eligibility_status == "pass" => Self::Pass {
+                verified: d.item.verified,
+            },
             Ok(d) => Self::Open {
                 audience_open: d.audience_open,
             },
@@ -2159,11 +2165,41 @@ pub(super) fn outside_group(
     audience::outside_group(&cached.audience, cached.row.facts(None).tier(), profile)
 }
 
+/// The stored verdict as it reads for this user. A row for disabled children
+/// is one for children to somebody who is not disabled: a parent's "no" is
+/// about themselves.
+fn verdict_for(
+    verdict: youth_fit::Verdict,
+    audience: &audience::Audience,
+    gate: youth_fit::GateProfile,
+) -> youth_fit::Verdict {
+    let of_children = !audience.groups.is_empty()
+        && !audience.names_others
+        && audience
+            .groups
+            .iter()
+            .all(|group| *group == audience::Group::Child);
+    if verdict == youth_fit::Verdict::DisabilityOnly
+        && gate.has_disability == Some(false)
+        && of_children
+    {
+        youth_fit::Verdict::ChildOnly
+    } else {
+        verdict
+    }
+}
+
 /// Whether the stored verdict keeps a row out of the lists to browse
 /// ([`youth_fit::demoted`]).
-pub(super) fn demoted(row: &CatalogueRow, gate: youth_fit::GateProfile) -> bool {
-    row.facts(None)
+pub(super) fn demoted(
+    cached: &super::recommendation_cache::SnapshotRow,
+    gate: youth_fit::GateProfile,
+) -> bool {
+    cached
+        .row
+        .facts(None)
         .youth_fit_verdict()
+        .map(|verdict| verdict_for(verdict, &cached.audience, gate))
         .is_some_and(|verdict| youth_fit::demoted(verdict, gate))
 }
 
@@ -4706,7 +4742,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             control,
-            Some(Listing::Pass),
+            Some(Listing::Pass { verified: false }),
             "the same row passes a valid profile"
         );
         // The card reads `unknown` without a decision
@@ -4923,7 +4959,7 @@ mod tests {
             };
             let card_outcome = match card {
                 Listing::Hidden(_) => "hidden",
-                Listing::Pass => "pass",
+                Listing::Pass { .. } => "pass",
                 Listing::Open {
                     audience_open: true,
                 } => "open_audience",
@@ -4947,7 +4983,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-                assert_eq!(card, Some(Listing::Pass), "member card");
+                assert!(matches!(card, Some(Listing::Pass { .. })), "member card");
                 let item = member_list.items.iter().find(|item| item.program_id == *id);
                 assert_eq!(
                     item.map(|i| i.eligibility_status.as_str()),

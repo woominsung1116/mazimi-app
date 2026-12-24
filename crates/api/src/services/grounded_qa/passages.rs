@@ -341,8 +341,9 @@ fn kst(at: DateTime<Utc>) -> String {
         .to_string()
 }
 
-fn won(amount: i32) -> String {
-    let digits = amount.unsigned_abs().to_string();
+/// "1,234,567".
+pub(crate) fn grouped(amount: u64) -> String {
+    let digits = amount.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
         if i > 0 && (digits.len() - i).is_multiple_of(3) {
@@ -350,7 +351,12 @@ fn won(amount: i32) -> String {
         }
         out.push(c);
     }
-    format!("{}{out}원", if amount < 0 { "-" } else { "" })
+    out
+}
+
+fn won(amount: i32) -> String {
+    let sign = if amount < 0 { "-" } else { "" };
+    format!("{sign}{}원", grouped(amount.unsigned_abs().into()))
 }
 
 fn records(program: &Program) -> Vec<Passage> {
@@ -631,6 +637,7 @@ pub(crate) mod tests {
                 approved_at: Some(Utc::now()),
                 subject: None,
             },
+            rule_field: None,
         };
         let passages = build(
             &p,

@@ -1,6 +1,6 @@
 //! Display-only supplement to the brief list summary. Only documented public
 //! fields are allowed. None of this text establishes personal eligibility.
-use super::application_destination;
+use super::{application_destination, stated_conditions};
 use chrono::{DateTime, Datelike, Utc};
 use mazimi_core::{
     display_text,
@@ -176,9 +176,7 @@ pub fn details(p: &Program, conditions: Option<&str>) -> (Option<String>, Option
         }
         "youth_center" => {
             add(&mut info, "", field("plcySprtCn"));
-            add(&mut criteria, "추가 자격", field("addAplyQlfcCndCn"));
-            add(&mut criteria, "참여 제한", field("ptcpPrpTrgtCn"));
-            add(&mut criteria, "소득 기준", field("earnEtcCn"));
+            criteria.extend(stated_conditions::of(p).entries());
         }
         "local_welfare" if p.summary.as_deref().map(str::trim) == Some(p.title.trim()) => {
             for (label, key) in [
@@ -241,6 +239,31 @@ pub fn details(p: &Program, conditions: Option<&str>) -> (Option<String>, Option
     }
     let join = |v: Vec<String>| (!v.is_empty()).then(|| v.join("\n"));
     (join(info), join(criteria))
+}
+
+/// The items of the condition list [`details`] returns. A youth-centre item
+/// is a list of its own under one label, so it keeps its line breaks.
+pub fn condition_lines(p: &Program, conditions: Option<&str>) -> Vec<String> {
+    if p.source_type == "youth_center" {
+        return stated_conditions::of(p).entries();
+    }
+    display_text::normalize(conditions).lines
+}
+
+/// The condition lines the detail page shows for `p`.
+pub(crate) fn stated_lines(p: &Program) -> Vec<String> {
+    let coded = p.normalized_payload.as_ref();
+    let conditions = coded.and_then(|v| v["conditions"].as_str());
+    condition_lines(p, details(p, conditions).1.as_deref())
+}
+
+/// Whether the notice writes out conditions nobody compared with a profile:
+/// any line [`details`] shows as one, a bonus aside.
+pub(crate) fn states_conditions(p: &Program) -> bool {
+    if p.source_type == "youth_center" {
+        return stated_conditions::of(p).requires();
+    }
+    !stated_lines(p).is_empty()
 }
 
 /// The source notice for display, never a reviewed intake or an

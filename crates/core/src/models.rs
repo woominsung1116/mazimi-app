@@ -769,6 +769,9 @@ pub struct CheckEvidence {
     pub check: EvidenceCheck,
     #[serde(flatten)]
     pub evidence: Evidence,
+    /// The rule field a `hard_rule` citation is about.
+    #[serde(skip)]
+    pub rule_field: Option<String>,
 }
 
 /// Why a considered programme is not in a recommendation list. Each
@@ -1278,6 +1281,7 @@ mod tests {
                 approved_at: None,
                 subject: None,
             },
+            rule_field: None,
         };
         let json = serde_json::to_value(&item).unwrap();
         assert_eq!(
