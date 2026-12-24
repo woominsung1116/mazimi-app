@@ -97,10 +97,11 @@ const DEVICE_SECRET_KEY = "mazimi_push_device_secret";
 /** Accounts the server may still have this phone registered for. */
 const OWNERS_KEY = "mazimi_push_owners";
 const THIS_DEVICE = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-/** `at`: when it was registered. `cleared`: its shown notifications were taken off the screen. */
-interface Owner { token: string; userId: string; at: number; cleared?: boolean }
+/** `at`: when it was registered. `cleared`: its shown notifications were taken off the screen. `refusedAt`: when the server last turned the release down. */
+interface Owner { token: string; userId: string; at: number; cleared?: boolean; refusedAt?: number }
 /** The server gives a registration not renewed for this long to the next account (PUSH_TOKEN_STALE_DAYS). */
 const OWNER_MS = 30 * 86_400_000;
+const DAY_MS = 86_400_000;
 
 async function deviceSecret(): Promise<string> {
   const stored = await SecureStore.getItemAsync(DEVICE_SECRET_KEY, THIS_DEVICE);
@@ -120,8 +121,9 @@ const saveOwners = (list: Owner[]) => list.length
 
 /**
  * Ends the registrations of every account but `userId`. One that is not ended
- * stays listed for the next time: a failed request (offline, an older server),
- * or one the server does not know this phone's secret for.
+ * stays listed: a request that failed for now (offline, too many requests, a
+ * server error) is repeated the next time, one the server turned down (an older
+ * server, or one that does not know this phone's secret for it) a day later.
  */
 async function releaseOthers(userId: string | null): Promise<void> {
   const all = await owners();
@@ -133,9 +135,14 @@ async function releaseOthers(userId: string | null): Promise<void> {
   for (const owner of all) {
     if (owner.userId === userId) { kept.push(owner); continue; }
     if (Date.now() - owner.at >= OWNER_MS) continue;
-    const released = await api.releasePushToken({ token: owner.token, user_id: owner.userId, device_secret })
-      .then(answer => answer.released !== false, () => false);
-    if (!released) kept.push({ ...owner, cleared: true });
+    if (owner.refusedAt && Date.now() - owner.refusedAt < DAY_MS) { kept.push(owner); continue; }
+    try {
+      const answer = await api.releasePushToken({ token: owner.token, user_id: owner.userId, device_secret });
+      if (answer.released === false) kept.push({ ...owner, cleared: true, refusedAt: Date.now() });
+    } catch (error) {
+      const refused = error instanceof ApiRequestError && error.status >= 400 && error.status < 500 && error.status !== 429;
+      kept.push({ ...owner, cleared: true, ...(refused && { refusedAt: Date.now() }) });
+    }
   }
   await saveOwners(kept);
 }
@@ -175,6 +182,8 @@ async function registerForPushNotifications(): Promise<"ready" | "unregistered" 
         return await deviceSecret();
       })().catch(() => undefined);
       await api.registerPushToken(token, Platform.OS, secret);
+      // A token has one account on the server: no other is registered with it now.
+      await owners().then(list => saveOwners(list.filter(o => o.token !== token || o.userId === userId))).catch(() => {});
       return "ready";
     });
   } catch (err) {

@@ -278,13 +278,47 @@ test('a release that removed nothing is not done: asked again, but the screen is
   await P.checkPushAtStart('user-a');
   server.rows.get(os.token).secret = null; // registered while an older server was live
   auth.user = null;
+  const now = Date.now, day = 86_400_000, releases = () => calls.filter(c => c === 'release').length;
   await N.releasePushWhenSignedOut(); await N.releasePushWhenSignedOut();
-  assert.equal(calls.filter(c => c === 'release').length, 2);
-  assert.equal(os.dismissed, 1, 'not the next notifications too');
-  const now = Date.now; Date.now = () => now() + 30 * 86_400_000;
-  try { await N.releasePushWhenSignedOut(); await N.releasePushWhenSignedOut(); } finally { Date.now = now; }
+  assert.equal(releases(), 1, 'not at every return');
+  try {
+    Date.now = () => now() + day;
+    await N.releasePushWhenSignedOut(); await N.releasePushWhenSignedOut();
+    assert.equal(releases(), 2, 'once a day');
+    assert.equal(os.dismissed, 1, 'not the next notifications too');
+    Date.now = () => now() + 30 * day;
+    await N.releasePushWhenSignedOut(); await N.releasePushWhenSignedOut();
+  } finally { Date.now = now; }
   assert.equal(calls.filter(c => c === 'release').length, 2, 'the server gives it to the next account by now');
   assert.equal(secure.has('mazimi_push_owners'), false);
+});
+
+test('a release the server could not answer is repeated at the next return, not a day later', async () => {
+  const { N, P } = reset(); os.status = 'granted';
+  await P.checkPushAtStart('user-a');
+  auth.user = null;
+  const release = server.release;
+  for (const status of [0, 429, 503]) {
+    server.release = () => { throw new ApiRequestError('later', status); };
+    await N.releasePushWhenSignedOut();
+    assert.equal(server.rows.size, 1);
+  }
+  server.release = release;
+  await N.releasePushWhenSignedOut();
+  assert.equal(server.rows.size, 0);
+});
+
+test('a takeover ends the other account here: nothing of it is released later', async () => {
+  const { N, P } = reset(); os.status = 'granted';
+  await P.checkPushAtStart('user-a');
+  auth.user = { id: 'user-b' };
+  const release = server.release; server.release = () => { throw new Error('timeout'); };
+  assert.equal(await N.pushReach(false), 'ready');
+  server.release = release;
+  assert.deepEqual(JSON.parse(secure.get('mazimi_push_owners')).map(o => o.userId), ['user-b']);
+  const before = calls.filter(c => c === 'release').length;
+  await N.pushReach(false);
+  assert.equal(calls.filter(c => c === 'release').length, before);
 });
 
 test('an ordinary sign-out leaves nothing to release', async () => {
