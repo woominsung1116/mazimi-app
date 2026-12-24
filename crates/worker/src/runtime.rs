@@ -266,15 +266,30 @@ mod tests {
     /// One scheduler lock per database.
     static LOCK_TESTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-    async fn test_pool(connections: u32) -> PgPool {
+    /// All connections are open before the test begins: on a busy machine a new
+    /// one can take longer than the short limit the tests need.
+    async fn test_pool(connections: usize) -> PgPool {
         let url = std::env::var("TEST_DATABASE_URL")
             .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
-        sqlx::postgres::PgPoolOptions::new()
-            .max_connections(connections)
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(connections as u32)
             .acquire_timeout(Duration::from_millis(200))
-            .connect(&url)
-            .await
-            .expect("test database")
+            .connect_lazy(&url)
+            .expect("test database address");
+        let mut open = Vec::new();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while open.len() < connections {
+                match pool.acquire().await {
+                    Ok(connection) => open.push(connection),
+                    Err(sqlx::Error::PoolTimedOut) => {}
+                    Err(error) => panic!("test database: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("test database");
+        drop(open);
+        pool
     }
 
     /// A silent database is waited for, but not for ever.
