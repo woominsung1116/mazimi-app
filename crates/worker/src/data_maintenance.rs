@@ -64,6 +64,9 @@ pub async fn run(pool: &PgPool) -> Result<MaintenanceSummary> {
     if let Err(error) = crate::rule_health::monitor(pool).await {
         tracing::warn!(error = %error, "rule health check failed");
     }
+    if let Err(error) = crate::gate_report::monitor(pool).await {
+        tracing::warn!(error = %error, "consistency gate report failed");
+    }
     if let Err(error) = crate::must_have::monitor(pool).await {
         tracing::warn!(error = %error, "must-have benefit check failed");
     }

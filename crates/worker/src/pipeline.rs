@@ -68,7 +68,10 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // who work, study, are active in or will move to the area. A birth
         // range carries its cohort_year.
         // v12: an open band from 34 or later is an entry error, not an age.
-        "youth_center" => 12,
+        // v13: the consistency gate (crate::gate): a coded district, area or
+        // child's age the record itself contradicts becomes unknown, and a
+        // bare office is shown with its government.
+        "youth_center" => 13,
         // v3 preserves application guidance already present in official APIs.
         // v5 reads explicit dated windows out of the 신청기한 text.
         // v6 maps supportConditions (ages, target groups, applicant types),
@@ -111,7 +114,10 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // birth range that is one of several routes a label.
         // It no longer closes "신청불필요", nor "OOOO년 신규모집 계획 없음"
         // beyond its year (mazimi_core::intake).
-        "gov_benefits" => 13,
+        // v14: the consistency gate: a senior code on several groups, a
+        // child's age and a women's flag refuse nobody the text names, and
+        // 다자녀 asks for the number of children the text gives.
+        "gov_benefits" => 14,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
         // into the source rule and types a 상품구분 학자금대출 row as a
@@ -158,7 +164,8 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // whole sido: collected and sido-wide (an empty district list), not
         // "districts not collected".
         // v7 (local_welfare): the same award reading as national_welfare v4.
-        "local_welfare" => 7,
+        // v8: a record without sggNm takes the town its department names.
+        "local_welfare" => 8,
         _ => 1,
     }
 }

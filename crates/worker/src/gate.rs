@@ -23,23 +23,23 @@ macro_rules! re {
 }
 
 /// One contradiction inside a record.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Finding {
-    /// Which check found it; stable, the batch report groups by it.
-    pub check: &'static str,
+    /// Which check found it; stable, [`crate::gate_report`] groups by it.
+    pub check: std::borrow::Cow<'static, str>,
     /// The source's own value.
     pub source: String,
     /// What the record says against it.
     pub against: String,
     /// The stored value is still the source's.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_only: bool,
 }
 
 impl Finding {
     fn applied(check: &'static str, source: impl Into<String>, against: impl Into<String>) -> Self {
         Self {
-            check,
+            check: check.into(),
             source: source.into(),
             against: against.into(),
             review_only: false,
@@ -55,6 +55,7 @@ impl Finding {
 }
 
 pub const DISTRICT_AGAINST_OPERATOR: &str = "district_against_operator";
+pub const DISTRICT_AGAINST_TITLE: &str = "district_against_title";
 pub const REGION_AGAINST_OPERATOR: &str = "region_against_operator";
 pub const LOCAL_WITH_NATIONWIDE_LIST: &str = "local_with_nationwide_list";
 pub const NATIONWIDE_WITH_GAPS: &str = "nationwide_with_gaps";
@@ -153,8 +154,36 @@ pub fn youth_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
             scope.districts = None;
             vec![Finding::applied(DISTRICT_AGAINST_OPERATOR, coded, operator)]
         }
+        Some(districts) if !districts.is_empty() => {
+            another_town_in_title(payload, &scope.regions, districts)
+                .map(|town| Finding::review(DISTRICT_AGAINST_TITLE, coded, town))
+                .into_iter()
+                .collect()
+        }
         _ => Vec::new(),
     }
+}
+
+/// A town of `regions` whose full name starts a word of the title and which
+/// `districts` leave out. Only reviewed: a title may name a venue.
+fn another_town_in_title(
+    payload: &Value,
+    regions: &[String],
+    districts: &[String],
+) -> Option<&'static str> {
+    let title = payload["plcyNm"].as_str()?;
+    let words: Vec<&str> = title.split(|c: char| !c.is_alphanumeric()).collect();
+    crate::district_codes::DISTRICTS
+        .iter()
+        .find(|(code, _, town)| {
+            !town.contains(' ')
+                && words.iter().any(|word| word.starts_with(town))
+                && !districts.iter().any(|d| d == code)
+                && crate::regions::youth(&serde_json::json!({"zipCd": code}))
+                    .iter()
+                    .all(|region| regions.contains(region))
+        })
+        .map(|(_, _, town)| *town)
 }
 
 /// Whether the notice speaks of the area its list leaves out.
