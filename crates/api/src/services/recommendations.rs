@@ -2150,28 +2150,13 @@ fn for_children_only(
 }
 
 /// Whether the user is known to be outside the group a row is reserved for
-/// ([`audience::outside_group`]). An age group is only a word ("노인"), and
-/// it stands in rows for others too (a water discount for the old, for large
-/// families and for welfare recipients), so a person's age rules a row out
-/// only when they are below the lowest age the row itself states.
+/// ([`audience::outside_group`], which the card and the recommendations read
+/// too).
 pub(super) fn outside_group(
     cached: &super::recommendation_cache::SnapshotRow,
     profile: &AudienceProfile,
 ) -> bool {
-    let row = &cached.row;
-    let tier = row.facts(None).tier();
-    let outside =
-        |profile: &AudienceProfile| audience::outside_group(&cached.audience, tier, profile);
-    outside(profile)
-        && (outside(&AudienceProfile {
-            age: None,
-            youngest_age: None,
-            ..*profile
-        }) || row
-            .program
-            .min_age
-            .filter(|min| *min > 0)
-            .is_some_and(|min| profile.age.is_some_and(|age| age < min)))
+    audience::outside_group(&cached.audience, cached.row.facts(None).tier(), profile)
 }
 
 /// Whether the stored verdict keeps a row out of the lists to browse

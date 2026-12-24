@@ -1408,8 +1408,7 @@ pub const PARENT_AGE: i32 = 25;
 pub const PARENT_HOUSEHOLD: i32 = 3;
 
 /// Whether a recommendation list leaves out a row with this stored verdict.
-/// A 소상공인-only row stays for a self-employed user, a disability or
-/// veteran row unless the user answered that flag "no", a child-only row for a
+/// A 소상공인-only row stays for a self-employed user, a child-only row for a
 /// user aged [`PARENT_AGE`] or more (young parents apply for their
 /// children), and a row whose target the user asked for (`requested`, see
 /// [`requested_targets`]) stays.
@@ -1432,11 +1431,9 @@ pub fn recommendation_exclusion(
         },
         Verdict::ChildOnly if profile.likely_parent() => None,
         Verdict::ChildOnly => Some(Exclusion::TargetGroup),
-        // An unanswered flag is unknown and never hides its tier.
-        Verdict::DisabilityOnly if profile.has_disability != Some(false) => None,
-        Verdict::DisabilityOnly => Some(Exclusion::TargetGroup),
-        Verdict::VeteranOnly if profile.veteran_family != Some(false) => None,
-        Verdict::VeteranOnly => Some(Exclusion::TargetGroup),
+        // One group is all a verdict stores; the row may name more. Whom a
+        // "no" rules out is read with the text ([`audience::outside_group`]).
+        Verdict::DisabilityOnly | Verdict::VeteranOnly => None,
     }
 }
 
@@ -1522,11 +1519,9 @@ pub fn demoted(verdict: Verdict, viewer: GateProfile) -> bool {
 /// SQL predicate: the programme `id_expr` has a stored verdict [`demoted`]
 /// for this viewer: the same exemptions as the recommendation gate
 /// ([`recommendation_exclusion`] with no requested target), so a
-/// self-employed viewer keeps business rows, a likely parent child rows, a
-/// viewer who has not answered "no" to the disability or veteran flag those
-/// rows. A reviewed verdict
-/// wins over the computed one; a row with no stored verdict yet is not
-/// demoted. Binds nothing.
+/// self-employed viewer keeps business rows and a likely parent child rows.
+/// A reviewed verdict wins over the computed one; a row with no stored
+/// verdict yet is not demoted. Binds nothing.
 pub fn demoted_sql(id_expr: &str, viewer: GateProfile) -> String {
     let shown: Vec<String> = Verdict::ALL
         .into_iter()
@@ -1537,6 +1532,27 @@ pub fn demoted_sql(id_expr: &str, viewer: GateProfile) -> String {
         "EXISTS (SELECT 1 FROM program_youth_fit yf_d WHERE yf_d.program_id = {id_expr} \
          AND COALESCE(yf_d.reviewed_verdict, yf_d.verdict) NOT IN ({}))",
         shown.join(", ")
+    )
+}
+
+/// SQL predicate: the programme `id_expr` is stored as one for disabled
+/// people or veteran families, and `viewer` has not said they are one.
+pub fn flag_tier_sql(id_expr: &str, viewer: GateProfile) -> String {
+    let tiers: Vec<String> = [
+        (Verdict::DisabilityOnly, viewer.has_disability),
+        (Verdict::VeteranOnly, viewer.veteran_family),
+    ]
+    .into_iter()
+    .filter(|(_, flag)| *flag != Some(true))
+    .map(|(verdict, _)| format!("'{}'", verdict.as_str()))
+    .collect();
+    if tiers.is_empty() {
+        return "false".to_owned();
+    }
+    format!(
+        "EXISTS (SELECT 1 FROM program_youth_fit yf_t WHERE yf_t.program_id = {id_expr} \
+         AND COALESCE(yf_t.reviewed_verdict, yf_t.verdict) IN ({}))",
+        tiers.join(", ")
     )
 }
 
@@ -2056,19 +2072,15 @@ mod tests {
             None
         );
         let dis = Some(Target::Disability);
-        assert_eq!(
-            gate(Verdict::DisabilityOnly, dis, answered_no, &[]),
-            Some(TargetGroup)
-        );
+        // A "no" is read with the text, which may name more than the tier
+        // does (`audience::outside_group`).
+        assert_eq!(gate(Verdict::DisabilityOnly, dis, answered_no, &[]), None);
         assert_eq!(gate(Verdict::DisabilityOnly, dis, disabled, &[]), None);
         // Audit M5: an unanswered flag never hides its tier.
         assert_eq!(gate(Verdict::DisabilityOnly, dis, young, &[]), None);
         let vet = Some(Target::Veteran);
         assert_eq!(gate(Verdict::VeteranOnly, vet, young, &[]), None);
-        assert_eq!(
-            gate(Verdict::VeteranOnly, vet, answered_no, &[]),
-            Some(TargetGroup)
-        );
+        assert_eq!(gate(Verdict::VeteranOnly, vet, answered_no, &[]), None);
     }
 
     #[test]
@@ -2237,15 +2249,23 @@ mod tests {
         };
         let sql = demoted_sql("programs.id", answered_no);
         assert!(sql.contains("yf_d.program_id = programs.id"));
-        assert!(sql.contains("COALESCE(yf_d.reviewed_verdict, yf_d.verdict) NOT IN ('fit')"));
+        assert!(sql.contains(
+            "COALESCE(yf_d.reviewed_verdict, yf_d.verdict) \
+             NOT IN ('fit', 'disability_only', 'veteran_only')"
+        ));
         assert!(!sql.contains('$'));
         let disabled = GateProfile {
             has_disability: Some(true),
             ..answered_no
         };
-        assert!(demoted_sql("p.id", disabled).contains("NOT IN ('fit', 'disability_only')"));
-        // Audit M5: unanswered flags keep both tiers in the list.
-        assert!(demoted_sql("p.id", GateProfile::default())
-            .contains("NOT IN ('fit', 'disability_only', 'veteran_only')"));
+        // The tiers of a flag not answered "yes" come after the others.
+        assert!(flag_tier_sql("p.id", disabled).contains("IN ('veteran_only')"));
+        assert!(flag_tier_sql("p.id", GateProfile::default())
+            .contains("IN ('disability_only', 'veteran_only')"));
+        let both = GateProfile {
+            veteran_family: Some(true),
+            ..disabled
+        };
+        assert_eq!(flag_tier_sql("p.id", both), "false");
     }
 }
