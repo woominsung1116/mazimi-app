@@ -1011,30 +1011,21 @@ async fn main() -> anyhow::Result<()> {
                 let key = kakao_admin_key.clone();
                 Box::pin(async move {
                     use mazimi_worker::kakao_unlink;
-                    let failure = match kakao_unlink::run(
-                        &pool,
-                        kakao_unlink::KAKAO_API,
-                        key.as_deref(),
-                    )
-                    .await
-                    {
-                        Ok(summary) => {
-                            if summary != kakao_unlink::Summary::default() {
-                                tracing::info!(?summary, "kakao unlink pass");
+                    let failure =
+                        match kakao_unlink::run(&pool, kakao_unlink::KAKAO_API, key.as_deref())
+                            .await
+                        {
+                            Ok(summary) => {
+                                if summary != kakao_unlink::Summary::default() {
+                                    tracing::info!(?summary, "kakao unlink pass");
+                                }
+                                summary.problem(key.is_some())
                             }
-                            if summary.refused {
-                                Some("Kakao refuses KAKAO_ADMIN_KEY: check the key, its allowed APIs and its allowed IP addresses")
-                            } else if summary.expired > 0 {
-                                Some("Deleted Kakao accounts were not unlinked in time; their numbers are dropped")
-                            } else {
-                                None
+                            Err(error) => {
+                                tracing::error!(error = %error, "kakao unlink pass failed");
+                                Some("Kakao unlink job failed")
                             }
-                        }
-                        Err(error) => {
-                            tracing::error!(error = %error, "kakao unlink pass failed");
-                            Some("Kakao unlink job failed")
-                        }
-                    };
+                        };
                     match failure {
                         Some(message) => {
                             open_job_incident(
@@ -1047,11 +1038,7 @@ async fn main() -> anyhow::Result<()> {
                             )
                             .await;
                         }
-                        // Without a key nothing was asked: an open incident stays.
-                        None if key.is_some() => {
-                            resolve_job_incident(&pool, "job:kakao_unlink").await;
-                        }
-                        None => {}
+                        None => resolve_job_incident(&pool, "job:kakao_unlink").await,
                     }
                 })
             }

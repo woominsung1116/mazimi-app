@@ -34,6 +34,27 @@ pub struct Summary {
     pub expired: u64,
     /// Kakao refused the key, or the app's settings do not allow the call.
     pub refused: bool,
+    /// Still to be unlinked after this pass.
+    pub waiting: i64,
+}
+
+impl Summary {
+    /// What an operator has to act on; `None` closes the operational event.
+    pub fn problem(&self, has_key: bool) -> Option<&'static str> {
+        if !has_key {
+            // Closes when the last row leaves, by a key or by its period.
+            return (self.waiting > 0).then_some(
+                "Deleted Kakao accounts wait to be unlinked and KAKAO_ADMIN_KEY is not set; after 7 days they are not unlinked",
+            );
+        }
+        if self.refused {
+            Some("Kakao refuses KAKAO_ADMIN_KEY: check the key, its allowed APIs and its allowed IP addresses")
+        } else if self.expired > 0 {
+            Some("Deleted Kakao accounts were not unlinked in time; their numbers are dropped")
+        } else {
+            None
+        }
+    }
 }
 
 /// `KAKAO_ADMIN_KEY`; `None` when unset, empty or a placeholder.
@@ -102,9 +123,17 @@ pub async fn run(pool: &PgPool, api: &str, key: Option<&str>) -> Result<Summary>
         .rows_affected(),
         ..Summary::default()
     };
-    let Some(key) = key else {
-        return Ok(summary);
-    };
+    if let Some(key) = key {
+        unlink_due(pool, api, key, &mut summary).await?;
+    }
+    summary.waiting = sqlx::query_scalar("SELECT count(*) FROM kakao_unlink_jobs")
+        .fetch_one(pool)
+        .await
+        .context("kakao unlink count failed")?;
+    Ok(summary)
+}
+
+async fn unlink_due(pool: &PgPool, api: &str, key: &str, summary: &mut Summary) -> Result<()> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -152,7 +181,7 @@ pub async fn run(pool: &PgPool, api: &str, key: Option<&str>) -> Result<Summary>
             }
         }
     }
-    Ok(summary)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -332,12 +361,37 @@ mod tests {
         let rejoined = member(&pool, &back).await;
         let summary = run(&pool, "http://127.0.0.1:9", None).await.unwrap();
         assert_eq!((summary.expired, summary.rejoined), (1, 1));
+        assert_eq!(summary.waiting, 1);
         assert_eq!(waiting(&pool).await, [(recent, 0, false)]);
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(rejoined)
             .execute(&pool)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn the_event_opens_while_somebody_can_act_and_closes_after() {
+        let quiet = Summary::default();
+        assert!(quiet.problem(true).is_none() && quiet.problem(false).is_none());
+        let waiting = Summary {
+            waiting: 1,
+            ..Summary::default()
+        };
+        assert!(waiting.problem(false).unwrap().contains("not set"));
+        assert!(waiting.problem(true).is_none(), "retried by itself");
+        let expired = Summary {
+            expired: 1,
+            ..Summary::default()
+        };
+        assert!(expired.problem(true).is_some());
+        assert!(expired.problem(false).is_none(), "the last one has left");
+        let refused = Summary {
+            refused: true,
+            waiting: 1,
+            ..Summary::default()
+        };
+        assert!(refused.problem(true).unwrap().contains("refuses"));
     }
 
     #[tokio::test]

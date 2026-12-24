@@ -58,7 +58,10 @@ Kakao every ten minutes and deletes the row once Kakao has unlinked, or after
 7 days. Where the key limits its APIs or IP addresses ([사용 가능 API],
 [호출 허용 IP 주소]), allow 연결 해제 and the server's outgoing address. Without
 the key the worker warns once at start, deletions work as before, and nobody
-is unlinked. A refused key opens the operational event `job:kakao_unlink`.
+is unlinked. The operational event `job:kakao_unlink` opens when Kakao refuses
+the key, when a number was dropped without an unlink, and, without a key, while
+a deleted account waits. It closes by itself on the first pass without a
+problem.
 
 ### General financial products (금융 콘텐츠 운영 E안)
 
