@@ -337,7 +337,13 @@ async fn an_answer_takes_the_rows_of_other_groups_out_of_every_list_and_count() 
                 assert_eq!(list["total"], shown, "{case}{sort}: {list}");
                 assert_eq!(listed.contains(&reserved), !out, "{case}{sort}");
                 let at = |id: Uuid| listed.iter().position(|row| *row == id).unwrap();
-                assert!(at(general) < at(mixed), "{case}{sort}");
+                // Its list names a household with a disabled person: met by
+                // who says so, else one more row to check.
+                assert_eq!(
+                    at(mixed) < at(general),
+                    case == "has_disability_answer=true",
+                    "{case}{sort}"
+                );
                 // The met age band, the row for everybody, the open rows,
                 // the failed one.
                 assert!(at(mine) < at(general), "{case}{sort}");

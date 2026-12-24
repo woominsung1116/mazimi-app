@@ -86,8 +86,9 @@ pub struct Audience {
     /// the groups of a lead line that names nobody else.
     pub groups: Vec<Group>,
     /// `groups` is the whole list of who may apply. False when the lead
-    /// line also lists someone no [`Group`] models ("기초생활수급자,
-    /// 장애인"): the row is open to them, so it never hides.
+    /// line, or under a title that names no group the list below it, also
+    /// names someone no [`Group`] models ("기초생활수급자, 장애인"): the row
+    /// is open to them, so it never hides.
     pub groups_closed: bool,
     /// Groups a youth-relevant row names outside a closed lead line (in the
     /// title or the tags: "장애인 청년 취업지원"): an open reservation. A
@@ -445,6 +446,9 @@ fn inside_other_word(text: &str, at: usize, term: &str) -> bool {
     })
 }
 
+/// The words of [`Group::Multicultural`] for people from North Korea.
+const FROM_NORTH_KOREA: &[&str] = &["북한이탈", "탈북", "새터민"];
+
 /// 복지로 target tags that reserve a programme for a flagged group.
 const TAG_GROUPS: &[(&str, Group)] = &[
     ("장애인", Group::Disability),
@@ -553,7 +557,7 @@ fn list_items_and_conjunctions(raw: &str) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LeadGroups {
     pub groups: Vec<Group>,
-    /// Some list item names no [`GROUP_TERMS`] group.
+    /// Some list item of the line names no [`GROUP_TERMS`] group.
     pub open: bool,
 }
 
@@ -564,6 +568,47 @@ pub(crate) fn lead_groups(line: &str) -> LeadGroups {
             .iter()
             .any(|item| groups_in(item).is_empty());
     LeadGroups { groups, open }
+}
+
+/// How the list of `target` goes on below its first line: "○ 장애인 ○
+/// 국가유공자 ○ 의왕시민" names another group and somebody no group models.
+/// Only lines marked as the first one is are items of that list; what is
+/// indented under them explains an item.
+fn list_below(target: &str) -> LeadGroups {
+    let mut below = LeadGroups {
+        groups: Vec::new(),
+        open: false,
+    };
+    #[derive(PartialEq)]
+    enum Mark {
+        None,
+        Number,
+        Bullet(char),
+    }
+    let mark = |line: &str| {
+        let mut chars = line.chars();
+        match (chars.next(), chars.next()) {
+            (Some('0'..='9' | '가'..='하'), Some('.' | ')')) => Mark::Number,
+            (Some(first), _) if first.is_alphanumeric() || "「『([".contains(first) => Mark::None,
+            // The two circles sources use for one level.
+            (Some('ㅇ' | '○' | '◦' | 'o'), _) => Mark::Bullet('○'),
+            (Some(first), _) => Mark::Bullet(first),
+            (None, _) => Mark::None,
+        }
+    };
+    let mut lines = target
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let Some(level) = lines.next().map(mark) else {
+        return below;
+    };
+    for line in lines.filter(|line| mark(line) == level) {
+        let read = lead_groups(first_line(line));
+        below.open |= read.open || read.groups.is_empty();
+        below.groups.extend(read.groups);
+    }
+    below
 }
 
 pub(crate) fn first_line(text: &str) -> &str {
@@ -817,8 +862,23 @@ pub fn classify(t: &AudienceText) -> Audience {
     };
 
     let mut groups = Vec::new();
-    let lead = lead_groups(first_line(t.target.unwrap_or("")));
+    let mut lead = lead_groups(first_line(t.target.unwrap_or("")));
     let mut title_groups = groups_in(&title);
+    // Who learns about a group is not of it, nor, unless the target says so,
+    // who works with it or employs it.
+    static STAFF_AND_EMPLOYERS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("종사자|활동지원사(?:$|[^업])|고용(?:장려|촉진|증진|개선)|표준사업장|및[가-힣]*(?:외국인|주민)")
+            .expect("static pattern compiles")
+    });
+    lead.open |= !title_groups.is_empty()
+        && (contains_any(&title, &["인식개선", "이해교육"])
+            || lead.groups.is_empty() && STAFF_AND_EMPLOYERS.is_match(&title));
+    // A title that names the group says whose the list below it is.
+    if title_groups.is_empty() && !lead.groups.is_empty() {
+        let below = list_below(t.target.unwrap_or(""));
+        lead.open |= below.open;
+        lead.groups.extend(below.groups);
+    }
     if paid_service_to_others(&title, &summary) {
         title_groups.retain(|g| lead.groups.contains(g));
     }
@@ -827,6 +887,11 @@ pub fn classify(t: &AudienceText) -> Audience {
             groups.push(group);
         }
     }
+    // A tag is a way to find a programme: where the source describes it
+    // without a word about the group, the group is left to ask and rules
+    // nobody out.
+    let described = !(summary.is_empty() && target.is_empty() && central.is_empty());
+    let mut tagged_only = Vec::new();
     if let Some(tags) = t.target_tags {
         let tags: Vec<&str> = tags
             .split(',')
@@ -840,10 +905,25 @@ pub fn classify(t: &AudienceText) -> Audience {
             .filter_map(|tag| TAG_GROUPS.iter().find(|(t, _)| t == tag).map(|(_, g)| *g))
             .collect();
         if !tags.is_empty() && tagged.len() == tags.len() {
+            let words = groups_in(&format!("{all}\n{central}"));
             for group in tagged {
                 if !groups.contains(&group) {
                     groups.push(group);
+                    if described && !words.contains(&group) {
+                        tagged_only.push(group);
+                    }
                 }
+            }
+        }
+    }
+    // The question is about a multicultural family: a person from North Korea
+    // answers it either way, so a row for them stays to be asked about.
+    if let Some(at) = groups.iter().position(|g| *g == Group::Multicultural) {
+        let named = |terms: &[&str]| contains_any(&all, terms) || contains_any(&central, terms);
+        if named(FROM_NORTH_KOREA) {
+            groups.push(Group::Unmodelled);
+            if !named(&["다문화", "결혼이민"]) {
+                groups.remove(at);
             }
         }
     }
@@ -865,6 +945,9 @@ pub fn classify(t: &AudienceText) -> Audience {
             .partition(|group| !lead.open && lead.groups.contains(group));
         groups = closed;
         open_groups = open;
+    } else if !tagged_only.is_empty() {
+        groups.retain(|group| !tagged_only.contains(group));
+        open_groups = tagged_only;
     }
     // Read after the youth signal, which it does not change.
     let applicants = [&target, &central, &summary]
@@ -1284,6 +1367,106 @@ pub fn student_award(program_type: &str, title: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// 440a7f and 6f9d03: "다문화가정 여부" does not ask whether somebody comes
+    /// from North Korea, so neither answer decides a row for them.
+    #[test]
+    fn the_multicultural_answer_does_not_decide_rows_for_people_from_north_korea() {
+        let status = |title: &str, target: &str, answer| {
+            let profile = AudienceProfile {
+                multicultural_family: Some(answer),
+                ..NOBODY
+            };
+            reserved_checks(&classify(&gov(title, target, "개인")), None, &profile)[0].status
+        };
+        let title = "북한이탈주민 교육지원금 지원";
+        for answer in [true, false] {
+            assert_eq!(
+                status(title, "○ 북한이탈주민 대학생", answer),
+                RuleVerdict::Unknown
+            );
+        }
+        let family = "○ 다문화가족 학령기 자녀";
+        assert_eq!(status("진로설계 지원", family, false), RuleVerdict::Fail);
+        assert_eq!(status("진로설계 지원", family, true), RuleVerdict::Pass);
+        let both = "○ 다문화가족, 북한이탈주민";
+        assert_eq!(status("정착 지원", both, false), RuleVerdict::Unknown);
+        assert_eq!(status("정착 지원", both, true), RuleVerdict::Pass);
+    }
+
+    /// Texts of 2c0bb4 (주차장), 117f04 (의왕), 3cd473 (전형료), 454bb1 (공연),
+    /// 17702f (교통약자) and 1ad300 (산재): a "no" to disability and veteran
+    /// family rules nobody out of a list that goes on to name others, nor of
+    /// a row only a source's tag puts there. A list of those groups alone, and
+    /// a title that names the group, still do.
+    #[test]
+    fn a_list_that_names_others_below_its_first_line_is_open_to_them() {
+        let out = |title: &str, target: &str| {
+            outside_group(&classify(&gov(title, target, "개인")), None, &NOBODY)
+        };
+        for (title, target) in [
+            ("금은모래지구 주차장 요금 감면", "○ 장애인\r\n○ 경형자동차 소지자\r\n○ 국가유공자"),
+            ("공영주차장 요금 감면", "국가유공자\r\n경차\r\n저공해자동차\r\n장애인"),
+            (
+                "문화시설 이용요금 감면(의왕스카이레일)",
+                "○ 장애인복지 카드 소지자\n\n○ 국가유공자증 소지자\n\n○ 의왕시민, 의왕시 소재 기업체 종사자 임직원",
+            ),
+            (
+                "대학입학전형료 면제·감액",
+                "○ 「국가보훈 기본법」 제3조제2호에 따른 국가보훈대상자\n○ 「국민기초생활 보장법」 제2조제2호에 따른 수급자",
+            ),
+            (
+                "기획공연·전시 관람료 할인",
+                "○ 복지할인 100% : 장애인, 국가유공자, 상이군경\n○ 복지할인 50% : 장애인, 국가유공자, 기초생활수급자",
+            ),
+            (
+                "교통약자 이동지원",
+                "1. 장애의 정도가 심한 장애인\n2. 임산부로서 대중교통수단의 이용이 어려운 사람",
+            ),
+            // e0cc77, 03b7ec, 6c03bf, 3d8cfd: beside the group, not of it.
+            ("장애인활동지원사 종합건강검진비 지원", ""),
+            ("장애인고용장려금", ""),
+            (
+                "다문화 가족 및 국내체류 외국인 대상 운전면허교실 운영 지원",
+                "○ 이주여성, 외국인 근로자 중심",
+            ),
+            ("다문화 이해 교육 제공", "○ 다문화에 대한 관심을 갖고 있는 노원구 주민"),
+        ] {
+            assert!(!out(title, target), "{title}");
+        }
+        for (title, target) in [
+            (
+                "사회적약자 미술관 입장료 면제",
+                "국가유공자, 장애인, 중증장애인(보호자 1인 포함)",
+            ),
+            (
+                "문화시설 주차요금 감면",
+                "○ 장애인\n - 증명서를 지참한 사람\n○ 국가유공자",
+            ),
+            ("장애인 자립 지원", "○ 등록장애인\n○ 자립을 희망하는 사람"),
+            ("장애인 활동지원사업 추가시간 지원", "○ 중증장애인"),
+        ] {
+            assert!(out(title, target), "{title}");
+        }
+        let tagged = |title: &str, summary: &str| {
+            let audience = classify(&AudienceText {
+                source_type: "national_welfare",
+                title,
+                summary: Some(summary),
+                target_tags: Some("장애인"),
+                ..Default::default()
+            });
+            outside_group(&audience, None, &NOBODY)
+        };
+        assert!(!tagged(
+            "산재근로자 보험급여",
+            "업무상 재해를 당한 근로자와 그 유족을 지원합니다."
+        ));
+        assert!(tagged(
+            "직업능력개발운영",
+            "15세 이상 장애인의 훈련을 지원합니다."
+        ));
+    }
+
     /// A programme for victims is reserved for people no profile answer
     /// describes: it asks for the target and never hides, and its youth
     /// reading does not change.
