@@ -12,6 +12,7 @@ import { eligibilityLabels, profileFieldList, safeOfficialUrl, type AssistantTop
 import { finalSummary, followUpSuggestions, highlightSegments, verdictBadge } from '@/lib/grounding';
 import { streamBenefitAnswer } from '@/lib/answerStream';
 import { useAuthStore } from '@/store/auth';
+import UnavailableProgram, { isUnavailable } from '@/components/UnavailableProgram';
 import NonMemberState from '@/components/NonMemberState';
 import { dictatesOutsideForm, openFormContext, staysLocal } from '@/lib/formFill/chatFill';
 
@@ -92,7 +93,10 @@ function Guidance({ userId, programId }: { userId: string; programId: string }) 
     }, onError: (error: Error) => setMessage(error.message),
   });
   const data = query.data;
-  if (query.isError || !data) return <EmptyState loading={query.isLoading} title={query.isError ? '현재 안내를 불러올 수 없어요' : '내 조건과 남은 준비를 확인하고 있어요'} description={query.error?.message} action="다시 확인" onAction={() => void query.refetch()} />;
+  if (query.isError || !data) {
+    const problem = <EmptyState loading={query.isLoading} title={query.isError ? '현재 안내를 불러올 수 없어요' : '내 조건과 남은 준비를 확인하고 있어요'} description={query.error?.message} action="다시 확인" onAction={() => void query.refetch()} />;
+    return isUnavailable(query.error) ? <UnavailableProgram programId={programId}>{problem}</UnavailableProgram> : problem;
+  }
   const busy = turns.some(t => t.status === 'pending');
   const submit = (text: string) => {
     const trimmed = text.trim();

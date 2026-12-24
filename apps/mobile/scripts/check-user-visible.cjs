@@ -48,6 +48,37 @@ test("a date-only deadline is a KST calendar day", () => {
   assert.equal(deadlineLabel({ deadline_at: "2026-10-20" }, kst("2026-10-21", "00:30")), "마감");
 });
 
+test("a benefit that is not open yet says when it opens, never a D-day (M2)", () => {
+  const { deadlineTone, isImminent, notOpenYet } = load("lib/deadline.ts");
+  const now = kst("2026-12-24", "12:00");
+  const upcoming = { program_status: "upcoming", application_start_at: "2027-02-28T15:00:00Z", application_end_at: "2027-03-15T14:59:59Z" };
+  assert.equal(deadlineLabel(upcoming, now), "2027.03.01 모집 예정", "the KST day");
+  assert.equal(deadlineTone(upcoming, now), "none");
+  // The server's gate is the start too, whatever the status says (older rows).
+  const soon = { program_status: "active", application_start_at: "2026-12-25T15:00:00Z", application_end_at: "2026-12-28T14:59:59Z" };
+  assert.equal(notOpenYet(soon, now), true);
+  assert.equal(deadlineLabel(soon, now), "2026.12.26 모집 예정");
+  assert.equal(isImminent(soon, now), false);
+  assert.equal(deadlineLabel({ program_status: "upcoming" }, now), "모집 예정", "no date is invented");
+  // It opens by the clock, and a closed or withdrawn row stays closed.
+  assert.equal(deadlineLabel(soon, kst("2026-12-26", "00:01")), "D-2");
+  assert.equal(deadlineLabel({ ...upcoming, available: false }, now), "마감·종료");
+  assert.equal(deadlineLabel({ ...upcoming, program_status: "closed" }, now), "마감");
+  const { periodLine } = load("lib/displayCopy.ts");
+  const far = { ...upcoming, application_start_at: "2099-02-28T15:00:00Z", application_end_at: "2099-03-15T14:59:59Z", application_procedure: { lines: [{ source: "reviewed_period", value: "2099.03.01 ~ 2099.03.15" }] } };
+  assert.equal(periodLine(far), "2099.03.01 모집 예정");
+  assert.equal(periodLine({ ...far, program_status: "active", application_start_at: null }), "2099.03.01 ~ 2099.03.15");
+});
+
+test("no way to preparation or the assistant before the intake begins (M2)", () => {
+  const read = file => fs.readFileSync(path.resolve(__dirname, "..", file), "utf8");
+  const detail = read("app/programs/[id].tsx");
+  assert.match(detail, /upcoming \? setSummaryOpen\(true\) : application\(\)/);
+  assert.match(detail, /accepting \? \{ label: '내 조건·남은 준비 확인'/);
+  assert.match(detail, /!accepting \? undefined : agent\.data/);
+  for (const screen of ["app/apply-assistant.tsx", "app/benefit-assistant.tsx"]) assert.match(read(screen), /<UnavailableProgram programId=\{programId\}>/, screen);
+});
+
 test("the label reads the earliest end date, including benefit_valid_until", () => {
   const now = kst("2026-10-21", "12:00");
   const expiredOffer = { program_status: "always_open", benefit_valid_until: "2026-10-01T14:59:59Z" };
