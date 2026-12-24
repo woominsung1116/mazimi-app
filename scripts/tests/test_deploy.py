@@ -1,6 +1,8 @@
 """deploy.sh puts the previous images back when the new ones do not work, and
 installs the host timers."""
 import re
+import shutil
+import subprocess
 
 from ops_stubs import REPO, HostScripts
 
@@ -22,6 +24,10 @@ case "$*" in
      if switched && ! back && [ "$last" = "id-${SICK:-}" ]; then echo unhealthy
      elif [ -n "${OLD_SICK:-}" ] && back; then echo unhealthy
      else echo healthy; fi ;;
+  *2019/config*) [ -z "${PROXY_STOPPED:-}" ] || exit 1; echo "{\\"match\\":[{\\"host\\":[\\"app.example\\"${OTHER:+,\\"$OTHER\\"}]}]}" ;;
+  *"caddy adapt"*) echo "{\\"match\\":[{\\"host\\":[\\"app.example\\"]}${KEPT:+,{\\"host\\":[\\"$KEPT\\"]}}]}" ;;
+  *NetworkSettings*) echo mazimi_default; ! switched && ! back && [ -n "${BY_HAND:-}" ] && echo "$BY_HAND"; exit 0 ;;
+  *"network connect"*) [ -z "${CONNECT_FAILS:-}" ] || exit 1 ;;
   *"caddy validate"*) [ -z "${CADDYFILE_BAD:-}" ] || exit 1 ;;
   *"caddy reload"*) [ -z "${RELOAD_FAILS:-}" ] || exit 1 ;;
   *" build "*) [ -z "${BUILD_FAILS:-}" ] || exit 1 ;;
@@ -163,6 +169,62 @@ class Deploy(HostScripts):
         for name, env in {'down': {'PROXY_DOWN': '1'}, 'refused': {'RELOAD_FAILS': '1'}}.items():
             with self.subTest(name):
                 self.assertPutBack(self.deploy(**env))
+
+
+    def test_a_site_of_another_project_is_never_dropped(self):
+        other = 'other.example'
+        done = self.deploy(OTHER=other)
+        self.assertUntouched(done)
+        self.assertIn(other, done.stderr)
+        self.assertFalse(self.called(' build '))
+        for env in ({'KEPT': other}, {'DEPLOY_DROP_SITES': 'true'}, {'PROXY_STOPPED': '1'}):
+            with self.subTest(env):
+                done = self.deploy(OTHER=other, **env)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_networks_connected_by_hand_are_kept(self):
+        joined = 'docker network connect other-net id-caddy'
+        self.assertEqual(self.deploy(BY_HAND='other-net').returncode, 0)
+        self.assertEqual(self.called('network connect'), [joined])
+        self.assertPutBack(self.deploy(BY_HAND='other-net', SICK='api'))
+        self.assertEqual(self.called('network connect'), [joined, joined])
+        done = self.deploy(BY_HAND='other-net', CONNECT_FAILS='1')
+        self.assertEqual(done.returncode, 0, 'their network does not fail our deploy')
+        self.assertIn('other-net', done.stdout)
+
+    def test_a_proxy_file_edited_on_the_host_stops_pull_and_deploy(self):
+        """With real git: neither may overwrite sites somebody added by hand."""
+        def git(where, *args):
+            return subprocess.run(['git', '-C', str(where), '-c', 'user.name=t', '-c', 'user.email=t@example.test', *args],
+                                  capture_output=True, text=True)
+
+        origin = self.tmp / 'origin'
+        (origin / 'infra' / 'caddy').mkdir(parents=True)
+        shared = origin / 'infra' / 'caddy' / 'Caddyfile'
+        shared.write_text('app.example {\n}\n')
+        git(self.tmp, 'init', '-q', str(origin))
+        git(origin, 'add', '.')
+        self.assertEqual(git(origin, 'commit', '-qm', 'one').returncode, 0)
+        host = self.tmp / 'host'
+        self.assertEqual(git(self.tmp, 'clone', '-q', str(origin), str(host)).returncode, 0)
+        shutil.copytree(host / '.git', self.root / '.git')
+        (self.root / 'infra' / 'caddy').mkdir()
+        mine = self.root / 'infra' / 'caddy' / 'Caddyfile'
+        mine.write_text(shared.read_text())
+        self.assertEqual(self.deploy().returncode, 0)
+
+        edited = shared.read_text() + 'other.example {\n}\n'
+        mine.write_text(edited)
+        shared.write_text(shared.read_text() + 'import host/*.caddy\n')
+        git(origin, 'commit', '-qam', 'two')
+        pulled = git(self.root, 'pull', '--ff-only')
+        self.assertNotEqual(pulled.returncode, 0)
+        self.assertIn('infra/caddy/Caddyfile', pulled.stderr)
+        done = self.deploy()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('infra/caddy/host/', done.stderr)
+        self.assertFalse(self.called('docker compose --env-file'), 'nothing was touched')
+        self.assertEqual(mine.read_text(), edited)
 
 
 class Timers(HostScripts):

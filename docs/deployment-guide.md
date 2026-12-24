@@ -316,7 +316,8 @@ sudo make deploy
 `deploy.sh`는 빌드 전에 api, worker, web마다 되돌릴 이미지를 정해 `rollback-<UTC 시각>` 태그를 붙인다.
 정상으로 도는 이미지를 쓰고, 정상이 아니면 마지막으로 배포에 성공한 이미지(`last-good`)를 쓴다.
 api나 web에 되돌릴 이미지가 없으면 빌드 전에 멈춘다. 그래도 배포해야 하면
-`sudo DEPLOY_WITHOUT_ROLLBACK=true ./scripts/deploy.sh`를 쓴다. Caddyfile이 잘못돼도 빌드 전에 멈춘다.
+`sudo DEPLOY_WITHOUT_ROLLBACK=true ./scripts/deploy.sh`를 쓴다. Caddy 설정이 잘못됐거나 지금 도는 사이트가 새 설정에
+없어도 빌드 전에 멈춘다.
 
 새 이미지는 마이그레이션이 끝날 때까지 `candidate` 태그로만 있다. 그전에 실패하거나 중단하면 돌던 버전은
 그대로다. 그 뒤 새 버전이나 Caddy가 정상이 되지 않거나, Ctrl+C를 누르거나, 접속이 끊기면 이전 이미지를
@@ -335,9 +336,11 @@ for s in api worker web; do
   docker tag "mazimi-$s:$OLD" "mazimi-$s:latest"
   docker tag "mazimi-$s:$OLD" "mazimi-$s:last-good"
 done
-git checkout <이전 커밋>
 $C up -d --no-build --no-deps api worker web
 ```
+
+체크아웃은 그대로 둔다. 이전 커밋의 `compose.yml`과 Caddyfile은 `infra/caddy/host/`를 읽지 않아, 체크아웃하면
+같은 서버의 다른 사이트가 Caddy를 다시 만들 때 사라진다. 이전 이미지는 새 `compose.yml`에서도 돈다.
 
 `ops-notify`가 없는 worker 이미지(이 프로그램이 처음 들어간 배포보다 앞선 버전)로 되돌리면 서버 알림의
 메일과 운영 이벤트가 나가지 않는다. `OPS_ALERT_WEBHOOK_URL`이 있으면 웹훅만, `OPS_HOST_HEARTBEAT_URL`이

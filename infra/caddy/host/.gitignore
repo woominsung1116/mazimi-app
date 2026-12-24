@@ -1,0 +1,4 @@
+# Sites of other projects on this host, one or more *.caddy files. They stay
+# on the host: docs/oracle-runbook.md, "같은 서버의 다른 사이트".
+*
+!.gitignore

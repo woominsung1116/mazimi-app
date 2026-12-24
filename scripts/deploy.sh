@@ -49,6 +49,11 @@ fi
 
 ok ".env.production found"
 
+# Other projects on this host once added their sites to this file by hand. A
+# deploy, or the next pull, must not be what removes them.
+EDITED=$(git -c safe.directory="$REPO_ROOT" -C "$REPO_ROOT" status --porcelain -- infra/caddy/Caddyfile 2>/dev/null) || EDITED=""
+[[ -z "$EDITED" ]] || die "infra/caddy/Caddyfile was edited on this host. Nothing was changed. Move the added sites to infra/caddy/host/ first (docs/oracle-runbook.md, section 4); do not discard the edit"
+
 # Source env file for validation
 set -a
 # shellcheck disable=SC1090
@@ -267,7 +272,38 @@ trap 'exit 130' INT TERM HUP PIPE
 # Before the build: the proxy would refuse this file only at its next start.
 log "Checking the proxy configuration..."
 $COMPOSE run --rm -T --no-deps caddy caddy validate --config /etc/caddy/Caddyfile \
-    || die "infra/caddy/Caddyfile is not valid. Nothing was changed"
+    || die "infra/caddy/Caddyfile or a file in infra/caddy/host/ is not valid. Nothing was changed"
+
+# Every site the proxy serves now must be in the new configuration too, those
+# of other projects included.
+site_names() { { grep -o '"host":\[[^]]*\]' || true; } | cut -d: -f2- | tr -d '[]"' | tr ',' '\n' | sort -u; }
+if SERVED=$($COMPOSE exec -T caddy wget -qO- http://127.0.0.1:2019/config/ 2>/dev/null); then
+    CONFIGURED=$($COMPOSE run --rm -T --no-deps caddy caddy adapt --config /etc/caddy/Caddyfile) \
+        || die "The proxy configuration could not be read. Nothing was changed"
+    LOST=$(comm -23 <(site_names <<<"$SERVED") <(site_names <<<"$CONFIGURED") | tr '\n' ' ')
+    if [[ -n "$LOST" && "${DEPLOY_DROP_SITES:-false}" != true ]]; then
+        die "The proxy serves sites that the new configuration does not have: ${LOST}. Nothing was changed. Put them in infra/caddy/host/ (docs/oracle-runbook.md, section 4). If they are meant to go: DEPLOY_DROP_SITES=true ./scripts/deploy.sh"
+    fi
+else
+    warn "The proxy does not run, so its present sites could not be compared with the new configuration"
+fi
+
+# A new proxy container joins only the networks of the compose files. Other
+# projects may be reached over networks that were connected by hand.
+proxy_networks() {
+    local id
+    id=$($COMPOSE ps -aq caddy) && [[ -n "$id" ]] || return 0
+    docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$id"
+}
+PROXY_NETWORKS=$(proxy_networks) || die "The networks of the proxy could not be read"
+keep_proxy_networks() {
+    local network id present
+    id=$($COMPOSE ps -aq caddy) && present=$(proxy_networks) || { warn "The networks of the proxy could not be checked"; return 0; }
+    for network in $PROXY_NETWORKS; do
+        grep -qxF "$network" <<<"$present" || docker network connect "$network" "$id" \
+            || warn "The proxy could not join the network ${network}; sites of other projects may not answer"
+    done
+}
 
 log "Building Docker images (this may take a few minutes on first run)..."
 $CANDIDATE build --parallel
@@ -438,6 +474,7 @@ put_back() {
     done
     # shellcheck disable=SC2086 # a list of service names
     $COMPOSE up -d --no-build --no-deps $back caddy || sick+=" (docker compose up failed)"
+    keep_proxy_networks
     for service in $back; do
         _wait_healthy "$service" 120 || sick+=" $service"
     done
@@ -456,6 +493,7 @@ for service in "${APP_SERVICES[@]}"; do
 done
 STARTED=true
 $COMPOSE up -d "${SERVICES[@]}" || STARTED=false
+keep_proxy_networks
 
 log "Running health checks (up to 120s for each service)..."
 for service in "${APP_SERVICES[@]}"; do
@@ -467,8 +505,8 @@ done
 [[ "$STARTED" == true ]] || die "Deployment aborted because docker compose could not start every service"
 _wait_proxy || die "Deployment aborted because the proxy does not answer"
 # A changed Caddyfile does not recreate the container.
-$COMPOSE exec -T caddy caddy reload --config /etc/caddy/Caddyfile || die "Deployment aborted because the proxy refused infra/caddy/Caddyfile"
-_wait_proxy || die "Deployment aborted because the proxy does not answer with the new infra/caddy/Caddyfile"
+$COMPOSE exec -T caddy caddy reload --config /etc/caddy/Caddyfile || die "Deployment aborted because the proxy refused its configuration"
+_wait_proxy || die "Deployment aborted because the proxy does not answer with its new configuration"
 SWITCHED=false
 for service in "${APP_SERVICES[@]}"; do
     docker tag "mazimi-$service:latest" "mazimi-$service:last-good" || warn "${service} could not be tagged as the last good version"

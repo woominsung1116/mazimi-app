@@ -100,6 +100,63 @@ DNS를 바꾸기 전에 임시 hosts 레코드나 OCI IP로 다음을 확인한�
 - `docker compose logs --tail=200 worker`: 예약 작업 panic/DB 오류 없음
 - `docker stats`: 지속적인 OOM 또는 디스크 증가 없음
 
+### 같은 서버의 다른 사이트
+
+Caddy는 같은 서버에 있는 다른 프로젝트의 사이트도 내보낸다. 그 설정은 서버의 `infra/caddy/host/*.caddy`에만
+두고 저장소에 커밋하지 않는다(git이 무시한다. 비어 있어도 된다). 저장소의 Caddyfile은 고치지 않는다. 고친
+상태에서는 `deploy.sh`가 멈춘다. 그 프로젝트의 설치 스크립트가 Caddyfile 끝에 덧붙인다면 이 폴더에 쓰도록 바꾼다.
+
+`deploy.sh`는 빌드 전에 이 폴더까지 포함한 전체 설정을 검사하고, 지금 도는 사이트가 하나라도 빠지면 멈춘다.
+다른 프로젝트의 서버가 꺼져 있는 것은 배포를 막지 않는다. Caddy에 손으로 연결한 네트워크는 다시 연결한다.
+
+#### 한 번만: Caddyfile에 덧붙인 사이트 옮기기
+
+이 폴더가 들어온 버전을 처음 배포할 때 배포와 함께 한 번에 한다. 배포가 Caddy 컨테이너를 다시 만들어 **이
+서버의 모든 사이트가 잠깐 끊긴다. 약 5~15초를 예상한다**(열린 연결을 최대 10초 기다린 뒤 다시 뜬다). 인증서는
+`caddy_data` 볼륨에 있어 그대로 쓴다. 시작부터 끝까지 Caddy를 다시 시작하지 않고, `docker compose down`이나
+볼륨 삭제를 하지 않는다. `SITES`에는 다른 프로젝트까지 모든 사이트의 주소를 쓴다.
+
+```bash
+sudo -i
+cd /opt/mazimi
+C="docker compose --env-file .env.production -f compose.yml"
+SITES="https://<우리 주소>/api/ready https://<앱 주소>/ https://<다른 사이트>/ ..."
+check() { for u in $SITES; do echo "$u $(curl -s -o /dev/null -m 10 -w '%{http_code}' "$u")"; done; }
+check | tee /root/sites.before
+
+# 1. 덧붙인 줄만 꺼낸다. 마지막 줄이 "같음"을 출력해야 계속한다.
+cp -p infra/caddy/Caddyfile /root/Caddyfile.before
+git show HEAD:infra/caddy/Caddyfile > /root/Caddyfile.git
+tail -n +$(($(wc -l < /root/Caddyfile.git) + 1)) /root/Caddyfile.before > /root/other-sites.caddy
+cat /root/Caddyfile.git /root/other-sites.caddy | cmp - /root/Caddyfile.before && echo 같음
+
+# 2. 저장소 파일을 되돌리고 새 버전을 받은 뒤, 꺼낸 줄을 새 폴더에 둔다.
+git restore infra/caddy/Caddyfile
+git pull --ff-only origin main
+install -m 644 /root/other-sites.caddy infra/caddy/host/other-sites.caddy
+
+# 3. 전체 설정을 검사한다. "Valid configuration"이 나와야 한다.
+$C run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
+
+# 4. 배포한다. Caddy를 다시 만들고, 새 설정을 읽힌다.
+./scripts/deploy.sh
+
+# 5. 모든 사이트가 전과 같은 코드를 준다. 다르면 아래의 되돌리기를 한다.
+check | diff /root/sites.before - && echo 모두 같음
+```
+
+되돌리기: 옮기기 전 파일에는 모든 사이트가 있고 `host/`를 읽지 않으므로 그 파일 하나로 돌아간다. 4번 전이면
+첫 줄만 하면 된다. 돌고 있는 Caddy는 아직 아무것도 바뀌지 않았다.
+
+```bash
+cp /root/Caddyfile.before infra/caddy/Caddyfile
+$C exec caddy caddy reload --config /etc/caddy/Caddyfile
+check | diff /root/sites.before -
+```
+
+되돌린 동안에는 `deploy.sh`가 멈춘다. 502가 나오면 Caddy가 그 프로젝트의 네트워크에 연결됐는지 본다
+(`docker network connect <네트워크> $($C ps -q caddy)`).
+
 worker 이미지에는 다음 운영용 1회 실행 명령도 포함된다.
 
 ```bash
