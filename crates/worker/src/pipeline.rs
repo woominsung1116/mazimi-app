@@ -5311,9 +5311,10 @@ mod lifecycle_tests {
         }
     }
 
-    /// Title merging off: a 복지로 copy is still retired behind its
-    /// 온통청년 or 보조금24 row (as before this branch) and returns when that
-    /// row closes, but its users' rows never move.
+    /// Title merging off: the users' rows of a 복지로 copy retired earlier
+    /// never move, and the copy returns when the row it duplicates closes.
+    /// (A listed copy with users is not retired:
+    /// `a_saved_copy_is_not_retired_away_from_its_user`.)
     #[tokio::test]
     async fn a_retired_welfare_copy_keeps_its_users() {
         for (source, target_kind) in [
@@ -5323,6 +5324,13 @@ mod lifecycle_tests {
             let mut fx = DupFixture::new(source).await;
             fx.sync_with("v1", &DedupCaches::default()).await;
             let own = fx.own_id().await;
+            let target = if target_kind == "youth_center" {
+                fx.youth_target().await
+            } else {
+                fx.gov_target().await
+            };
+            fx.sync("v1").await;
+            assert_eq!(fx.state().await, retired_as(target), "{source}: retired");
             let user: Uuid = sqlx::query_scalar("INSERT INTO users DEFAULT VALUES RETURNING id")
                 .fetch_one(&fx.pool)
                 .await
@@ -5333,11 +5341,6 @@ mod lifecycle_tests {
                 .execute(&fx.pool)
                 .await
                 .unwrap();
-            let target = if target_kind == "youth_center" {
-                fx.youth_target().await
-            } else {
-                fx.gov_target().await
-            };
             let bookmarked = || {
                 let pool = fx.pool.clone();
                 async move {
@@ -5364,6 +5367,41 @@ mod lifecycle_tests {
                 .unwrap();
             fx.cleanup().await;
         }
+    }
+
+    /// A copy someone saved stays listed while their data does not move; a
+    /// copy nobody saved is retired.
+    #[tokio::test]
+    async fn a_saved_copy_is_not_retired_away_from_its_user() {
+        let mut fx = DupFixture::new("national_welfare").await;
+        let youth = fx.youth_target().await;
+        fx.sync_with("v1", &DedupCaches::default()).await;
+        assert_eq!(fx.state().await, LIVE);
+        let user = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id) VALUES($1)")
+            .bind(user)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO user_bookmarks(user_id,program_id) \
+             SELECT $1, id FROM programs WHERE source_type='national_welfare' AND source_id=$2",
+        )
+        .bind(user)
+        .bind(&fx.source_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        fx.sync("v2").await;
+        assert_eq!(fx.state().await, LIVE, "saved: stays");
+        sqlx::query("DELETE FROM users WHERE id=$1")
+            .bind(user)
+            .execute(&fx.pool)
+            .await
+            .unwrap();
+        fx.sync("v3").await;
+        assert_eq!(fx.state().await, retired_as(youth), "nobody's: retired");
+        fx.cleanup().await;
     }
 
     /// A run whose caches failed (`recheck` false) still upserts a changed
@@ -5715,8 +5753,15 @@ async fn process_record(
             ProcessOutcome::Unchanged
         });
     }
-    if let Some(dup) = caches.find_duplicate(source_name, &record.source_id, &record.payload, &norm)
+    let mut duplicate =
+        caches.find_duplicate(source_name, &record.source_id, &record.payload, &norm);
+    if duplicate.is_some()
+        && !TITLE_MERGE_ENABLED
+        && saved_by_users(pool, source_name, &record.source_id).await?
     {
+        duplicate = None;
+    }
+    if let Some(dup) = duplicate {
         let target = caches.root(dup.id());
         if let DuplicateOf::YouthCenter(entry) = dup {
             if target == entry.id {
@@ -6299,6 +6344,26 @@ async fn retire_as_duplicate(
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+/// Whether users saved, follow or are applying to a listed row. While their
+/// data does not move to the kept row ([`TITLE_MERGE_ENABLED`]), such a copy
+/// stays listed: retiring it would empty their bookmark and silence its
+/// deadline alert. A row already retired is not brought back.
+async fn saved_by_users(pool: &PgPool, source_name: &str, source_id: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM programs p \
+          WHERE p.source_type = $1 AND p.source_id = $2 AND p.is_active \
+            AND (EXISTS (SELECT 1 FROM user_bookmarks u WHERE u.program_id = p.id) \
+              OR EXISTS (SELECT 1 FROM alert_subscriptions u WHERE u.program_id = p.id) \
+              OR EXISTS (SELECT 1 FROM user_program_states u WHERE u.program_id = p.id) \
+              OR EXISTS (SELECT 1 FROM application_preparations u WHERE u.program_id = p.id) \
+              OR EXISTS (SELECT 1 FROM application_journeys u WHERE u.program_id = p.id)))",
+    )
+    .bind(source_name)
+    .bind(source_id)
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Undo [`retire_as_duplicate`]. A row whose own window ended (or whose
@@ -8989,12 +9054,12 @@ mod reco_ingestion_dry_run {
                     .as_ref()
                     .is_none_or(|a| a.iter().any(|t| t == "individual" || t == "household"));
                 if cur.is_active && personal && now != "unknown" {
-                    gov_cache.push(GovCacheEntry {
-                        id: cur.id,
-                        title_key: cross_source_title_key(&norm.title),
-                        provider: compact(norm.provider_name.as_deref().unwrap_or("")),
-                        regions: norm.regions.clone(),
-                    });
+                    gov_cache.push(GovCacheEntry::new(
+                        cur.id,
+                        &norm.title,
+                        norm.provider_name.as_deref().unwrap_or(""),
+                        norm.regions.clone(),
+                    ));
                 }
             }
             if src == "youth_center" {
@@ -9583,14 +9648,21 @@ impl DedupCaches {
                 return Some(DuplicateOf::YouthCenter(entry));
             }
         }
-        let entry = find_gov_benefits_duplicate(
-            &norm.title,
-            &jurisdiction,
-            &norm.regions,
-            self.gov.as_deref()?,
-        )?;
-        let shared = others()
-            .any(|p| gov_benefits_title_match(&p.title_key, &p.jurisdiction, &p.regions, entry));
+        let gov = self.gov.as_deref()?;
+        let entry = find_gov_benefits_duplicate(&norm.title, &jurisdiction, &norm.regions, gov)
+            .or_else(|| {
+                (source_name == "national_welfare")
+                    .then(|| find_agency_duplicate(&norm.title, payload, &norm.regions, gov))?
+            })?;
+        let shared = others().any(|p| {
+            gov_benefits_title_match(
+                &p.title_key,
+                &p.title_note,
+                &p.jurisdiction,
+                &p.regions,
+                entry,
+            )
+        });
         (!shared).then_some(DuplicateOf::GovBenefits(entry))
     }
 }
@@ -10171,11 +10243,33 @@ fn gov24_service_id(link: &str) -> Option<String> {
 // one record, or two rows of the record's source for one 보조금24 row, match
 // nothing. The 보조금24 copy wins because it carries supportConditions.
 
+#[derive(Clone)]
 struct GovCacheEntry {
     id: Uuid,
     title_key: String,
+    /// [`title_note`] of the title.
+    title_note: String,
+    /// The title with its notes, spacing aside.
+    title: String,
     provider: String,
     regions: Vec<String>,
+    /// [`phone_numbers`] of its 전화문의.
+    phones: Vec<String>,
+}
+
+impl GovCacheEntry {
+    fn new(id: Uuid, title: &str, provider: &str, mut regions: Vec<String>) -> Self {
+        regions.sort();
+        Self {
+            id,
+            title_key: cross_source_title_key(title),
+            title_note: title_note(title),
+            title: compact(title),
+            provider: compact(provider),
+            regions,
+            phones: Vec::new(),
+        }
+    }
 }
 
 async fn load_gov_benefits_cache(pool: &PgPool) -> Result<Vec<GovCacheEntry>> {
@@ -10186,8 +10280,10 @@ async fn load_gov_benefits_cache(pool: &PgPool) -> Result<Vec<GovCacheEntry>> {
         Option<String>,
         Option<Vec<String>>,
         Option<Vec<String>>,
+        Option<String>,
     )> = sqlx::query_as(&format!(
-        "SELECT p.id, p.title, p.provider_name, p.regions, p.applicant_types FROM programs p \
+        "SELECT p.id, p.title, p.provider_name, p.regions, p.applicant_types, \
+                p.raw_payload->>'전화문의' FROM programs p \
          WHERE p.source_type = $1 AND {}",
         WELFARE_TARGET_SQL
     ))
@@ -10196,8 +10292,10 @@ async fn load_gov_benefits_cache(pool: &PgPool) -> Result<Vec<GovCacheEntry>> {
     .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(id, title, provider, regions, applicants)| {
-            gov_cache_entry(id, &title, provider, regions, applicants)
+        .filter_map(|(id, title, provider, regions, applicants, phones)| {
+            let mut entry = gov_cache_entry(id, &title, provider, regions, applicants)?;
+            entry.phones = phone_numbers(phones.as_deref().unwrap_or(""));
+            Some(entry)
         })
         .collect())
 }
@@ -10211,19 +10309,49 @@ fn gov_cache_entry(
     regions: Option<Vec<String>>,
     applicants: Option<Vec<String>>,
 ) -> Option<GovCacheEntry> {
-    let mut regions = regions.unwrap_or_default();
+    let regions = regions.unwrap_or_default();
     let personal =
         applicants.is_none_or(|a| a.iter().any(|t| t == "individual" || t == "household"));
     if !personal || regions.iter().any(|r| r == crate::regions::UNKNOWN) {
         return None;
     }
-    regions.sort();
-    Some(GovCacheEntry {
+    Some(GovCacheEntry::new(
         id,
-        title_key: cross_source_title_key(title),
-        provider: compact(provider.as_deref().unwrap_or("")),
+        title,
+        provider.as_deref().unwrap_or(""),
         regions,
-    })
+    ))
+}
+
+/// What a title says in brackets, spacing and punctuation aside. The key
+/// drops it, but it can be all that tells two services apart: "의료급여
+/// (요양비)" and "의료급여(의료급여)", or a city's 연료비 and 안경구입비.
+fn title_note(title: &str) -> String {
+    let mut depth = 0;
+    title
+        .chars()
+        .filter(|c| {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = (depth - 1).max(0),
+                _ => return depth > 0 && c.is_alphanumeric(),
+            }
+            false
+        })
+        .collect()
+}
+
+/// Two notes that can belong to one service: one says no more than the other.
+fn notes_agree(a: &str, b: &str) -> bool {
+    a.contains(b) || b.contains(a)
+}
+
+/// The phone numbers in a contact line, digits only ("서민금융콜센터/1397").
+fn phone_numbers(text: &str) -> Vec<String> {
+    text.split(|c: char| !(c.is_ascii_digit() || c == '-'))
+        .map(|run| run.chars().filter(char::is_ascii_digit).collect::<String>())
+        .filter(|digits| (3..=11).contains(&digits.len()))
+        .collect()
 }
 
 fn compact(text: &str) -> String {
@@ -10253,6 +10381,11 @@ fn welfare_jurisdiction(
 ) -> Option<String> {
     match source_name {
         "national_welfare" => norm.provider_name.as_deref().map(compact),
+        // An education office is a jurisdiction of its own (소관기관명
+        // "울산광역시교육청"), not a department of the 시·도.
+        "local_welfare" if education_office(norm.provider_name.as_deref()).is_some() => {
+            education_office(norm.provider_name.as_deref())
+        }
         "local_welfare" => {
             let sido = payload["ctpvNm"].as_str()?.trim();
             let district = payload["sggNm"].as_str().unwrap_or("").trim();
@@ -10261,6 +10394,35 @@ fn welfare_jurisdiction(
         _ => None,
     }
     .filter(|j| !j.is_empty())
+}
+
+/// "울산광역시교육청" of "울산광역시교육청 행정국 재정복지과".
+fn education_office(provider: Option<&str>) -> Option<String> {
+    provider?
+        .split_whitespace()
+        .next()
+        .filter(|office| office.ends_with("교육청"))
+        .map(str::to_owned)
+}
+
+/// The 보조금24 row of the agency that runs a ministry's programme: 복지로
+/// names the ministry (금융위원회), 보조금24 the agency (서민금융진흥원).
+/// Nothing in either record says one belongs to the other, so both the
+/// whole title, notes included, and the phone line for enquiries must be the
+/// same, and no other row may have that title.
+fn find_agency_duplicate<'a>(
+    title: &str,
+    payload: &serde_json::Value,
+    regions: &[String],
+    cache: &'a [GovCacheEntry],
+) -> Option<&'a GovCacheEntry> {
+    let phones = phone_numbers(payload["rprsCtadr"].as_str()?);
+    let title = compact(title);
+    let mut same = cache
+        .iter()
+        .filter(|e| e.title == title && e.regions == regions);
+    let entry = same.next()?;
+    (same.next().is_none() && entry.phones.iter().any(|p| phones.contains(p))).then_some(entry)
 }
 
 fn find_gov_benefits_duplicate<'a>(
@@ -10273,18 +10435,29 @@ fn find_gov_benefits_duplicate<'a>(
     if key.chars().count() < 3 || regions.iter().any(|r| r == crate::regions::UNKNOWN) {
         return None;
     }
-    let mut matches = cache
+    let note = title_note(title);
+    let matches: Vec<&GovCacheEntry> = cache
         .iter()
-        .filter(|e| gov_benefits_title_match(&key, jurisdiction, regions, e));
-    let first = matches.next()?;
+        .filter(|e| gov_benefits_title_match(&key, &note, jurisdiction, regions, e))
+        .collect();
+    let exact: Vec<&GovCacheEntry> = matches
+        .iter()
+        .copied()
+        .filter(|e| e.title_note == note)
+        .collect();
     // Two 보조금24 rows for one welfare record: ambiguous, keep everything.
-    matches.next().is_none().then_some(first)
+    match (exact.as_slice(), matches.as_slice()) {
+        ([one], _) | ([], [one]) => Some(one),
+        _ => None,
+    }
 }
 
-/// Whether a welfare row (title key, jurisdiction, regions) names `entry`:
-/// the same key, jurisdiction and resolved regions, none unknown.
+/// Whether a welfare row (title key and note, jurisdiction, regions) names
+/// `entry`: the same key, jurisdiction and resolved regions, none unknown,
+/// and notes that agree.
 fn gov_benefits_title_match(
     key: &str,
+    note: &str,
     jurisdiction: &str,
     regions: &[String],
     entry: &GovCacheEntry,
@@ -10294,7 +10467,10 @@ fn gov_benefits_title_match(
     }
     let mut regions = regions.to_vec();
     regions.sort();
-    entry.title_key == key && entry.provider == jurisdiction && entry.regions == regions
+    entry.title_key == key
+        && notes_agree(&entry.title_note, note)
+        && entry.provider == jurisdiction
+        && entry.regions == regions
 }
 
 /// A stored row of the welfare source being synced, read the way its record
@@ -10302,6 +10478,7 @@ fn gov_benefits_title_match(
 pub(crate) struct WelfarePeer {
     source_id: String,
     title_key: String,
+    title_note: String,
     /// [`welfare_jurisdiction`] of the stored row.
     jurisdiction: String,
     regions: Vec<String>,
@@ -10333,15 +10510,18 @@ async fn load_welfare_peers(pool: &PgPool, source_name: &str) -> Result<Vec<Welf
         .filter_map(|(source_id, title, provider, sido, district, regions)| {
             let jurisdiction = match source_name {
                 "national_welfare" => compact(provider.as_deref().unwrap_or("")),
-                _ => compact(&format!(
-                    "{}{}",
-                    sido.as_deref().unwrap_or("").trim(),
-                    district.as_deref().unwrap_or("").trim()
-                )),
+                _ => education_office(provider.as_deref()).unwrap_or_else(|| {
+                    compact(&format!(
+                        "{}{}",
+                        sido.as_deref().unwrap_or("").trim(),
+                        district.as_deref().unwrap_or("").trim()
+                    ))
+                }),
             };
             (!jurisdiction.is_empty()).then(|| WelfarePeer {
                 source_id,
                 title_key: cross_source_title_key(&title),
+                title_note: title_note(&title),
                 jurisdiction,
                 regions: regions.unwrap_or_default(),
             })
@@ -10492,12 +10672,12 @@ mod cross_source_tests {
     use serde_json::json;
 
     fn gov(title: &str, provider: &str, regions: &[&str]) -> GovCacheEntry {
-        GovCacheEntry {
-            id: Uuid::new_v4(),
-            title_key: cross_source_title_key(title),
-            provider: compact(provider),
-            regions: regions.iter().map(|r| r.to_string()).collect(),
-        }
+        GovCacheEntry::new(
+            Uuid::new_v4(),
+            title,
+            provider,
+            regions.iter().map(|r| r.to_string()).collect(),
+        )
     }
 
     #[test]
@@ -10806,6 +10986,81 @@ mod cross_source_tests {
             find_gov_benefits_duplicate("2026년 청년월세 지원사업", "국토교통부", &[], &cache)
                 .is_some()
         );
+    }
+
+    /// Audit ING-6: notes in brackets were dropped, so the three 의료급여
+    /// rows were ambiguous, and 오산시's 연료비 was hidden behind its 안경구입비.
+    #[test]
+    fn a_note_in_brackets_tells_services_apart() {
+        let cache = [
+            gov("의료급여 (요양비)", "보건복지부", &[]),
+            gov("의료급여 (의료급여 건강생활 유지비)", "보건복지부", &[]),
+            gov("의료급여 (의료급여)", "보건복지부", &[]),
+        ];
+        for (title, at) in [
+            ("의료급여(요양비)", 0),
+            ("의료급여(의료급여건강생활유지비)", 1),
+            ("의료급여(의료급여)", 2),
+        ] {
+            let found = find_gov_benefits_duplicate(title, "보건복지부", &[], &cache);
+            assert_eq!(found.map(|e| e.id), Some(cache[at].id), "{title}");
+        }
+        assert!(find_gov_benefits_duplicate("의료급여", "보건복지부", &[], &cache).is_none());
+        let regions = ["gyeonggi".to_string()];
+        let cache = [gov(
+            "저소득 한부모가정 지원(안경구입비 지원)",
+            "경기도 오산시",
+            &["gyeonggi"],
+        )];
+        let find = |title| find_gov_benefits_duplicate(title, "경기도오산시", &regions, &cache);
+        assert!(find("저소득 한부모가정 지원 (연료비)").is_none());
+        assert!(find("저소득 한부모가정 지원 (안경구입비)").is_some());
+        assert!(find("저소득 한부모가정 지원").is_some());
+    }
+
+    /// 복지로 names the ministry, 보조금24 the agency that runs it.
+    #[test]
+    fn an_agency_row_matches_on_the_whole_title_and_the_phone_line() {
+        let row = |title: &str, provider: &str, phones: &str| {
+            let mut entry = gov(title, provider, &[]);
+            entry.phones = phone_numbers(phones);
+            entry
+        };
+        let cache = [
+            row("청년미래적금", "서민금융진흥원", "서민금융콜센터/1397"),
+            row(
+                "전기 요금 복지할인",
+                "한국전력공사",
+                "한전 고객센터 (국번없이)/123",
+            ),
+            row(
+                "근로·자녀장려금",
+                "국세청",
+                "해당지역 지자체(세무서)/관할 세무서",
+            ),
+        ];
+        let find = |title: &str, phone: &str| {
+            find_agency_duplicate(title, &json!({ "rprsCtadr": phone }), &[], &cache).map(|e| e.id)
+        };
+        assert_eq!(find("청년미래적금", "1397"), Some(cache[0].id));
+        assert_eq!(find("전기요금 복지할인", "123"), Some(cache[1].id));
+        // Another line, a line only one side names, another title.
+        assert_eq!(find("청년미래적금", "02-2100-2500"), None);
+        assert_eq!(find("근로·자녀장려금", "126"), None);
+        assert_eq!(find("청년미래적금(우대형)", "1397"), None);
+        let twice = [cache[0].clone(), row("청년미래적금", "금융감독원", "1332")];
+        let payload = json!({ "rprsCtadr": "1397" });
+        assert!(find_agency_duplicate("청년미래적금", &payload, &[], &twice).is_none());
+        assert_eq!(phone_numbers("상담센터/1800-0499"), ["18000499"]);
+    }
+
+    #[test]
+    fn an_education_office_is_its_own_jurisdiction() {
+        assert_eq!(
+            education_office(Some("울산광역시교육청 행정국 재정복지과")).as_deref(),
+            Some("울산광역시교육청")
+        );
+        assert_eq!(education_office(Some("울산광역시 교육청소년과")), None);
     }
 
     #[test]
@@ -11541,6 +11796,7 @@ mod duplicate_dry_run {
             provider: Option<String>,
             regions: Option<Vec<String>>,
             applicants: Option<Vec<String>>,
+            phones: Option<String>,
         },
     }
 
@@ -11588,7 +11844,13 @@ mod duplicate_dry_run {
                     provider,
                     regions,
                     applicants,
-                } => gov.extend(gov_cache_entry(id, &title, provider, regions, applicants)),
+                    phones,
+                } => gov.extend(
+                    gov_cache_entry(id, &title, provider, regions, applicants).map(|mut e| {
+                        e.phones = phone_numbers(phones.as_deref().unwrap_or(""));
+                        e
+                    }),
+                ),
                 Line::Welfare {
                     source,
                     source_id,
@@ -11605,16 +11867,7 @@ mod duplicate_dry_run {
         };
         let local = DedupCaches {
             youth: None,
-            gov: national.gov.as_ref().map(|g| {
-                g.iter()
-                    .map(|e| GovCacheEntry {
-                        id: e.id,
-                        title_key: e.title_key.clone(),
-                        provider: e.provider.clone(),
-                        regions: e.regions.clone(),
-                    })
-                    .collect()
-            }),
+            gov: national.gov.clone(),
             recheck: true,
             ..Default::default()
         };
