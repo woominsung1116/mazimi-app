@@ -378,8 +378,8 @@ mod tests {
         let rent = undated("youth_center", "20261030005400214649", None);
         assert!(!can_recommend(&rent, at("2026-12-23T03:00:00Z")));
         assert!(can_recommend(&rent, at("2026-04-10T03:00:00Z")));
-        assert!(!can_recommend(&rent, at("2026-12-31T14:59:59Z")));
-        assert!(can_recommend(&rent, at("2026-12-31T15:00:00Z")));
+        assert!(!can_recommend(&rent, at("2027-02-28T14:59:59Z")));
+        assert!(can_recommend(&rent, at("2027-02-28T15:00:00Z")));
         let grant = undated("national_welfare", "national_welfare_WLF00003197", None);
         assert!(can_recommend(&grant, at("2026-12-23T03:00:00Z")));
         assert!(!can_recommend(&grant, at("2027-01-08T03:00:00Z")));
@@ -395,7 +395,7 @@ mod tests {
         let at = |text: &str| text.parse::<DateTime<Utc>>().unwrap();
         for (id, period, back) in [
             ("GES000000120", "사업별 공고 확인", "2027-01-31T15:00:00Z"),
-            ("161300000099", "2026년 상반기", "2026-12-31T15:00:00Z"),
+            ("161300000099", "2026년 상반기", "2027-02-28T15:00:00Z"),
             ("B55370100044", "'26.6월 출시", "2026-12-31T15:00:00Z"),
         ] {
             let program = undated("gov_benefits", id, Some(period));
@@ -645,7 +645,9 @@ mod tests {
                 "예시",
                 None,
             ),
-            row("youth_center", "20261030005400214649", "예시", None),
+            row("youth_center", "20260406005400212495", "예시", None),
+            // 상시 was the text of 당진시's 청년월세 row while its round was shut.
+            row("gov_benefits", "B55370100044", "예시", Some("상시신청")),
             // A badge.
             row("gov_benefits", "1", "예시", Some("신청마감")),
             row("gov_benefits", "1", "예시 (접수마감)", Some("상시신청")),
@@ -665,7 +667,6 @@ mod tests {
                 "예시",
                 Some("2027.1.11.~1.22."),
             ),
-            row("gov_benefits", "B55370100044", "예시", Some("상시신청")),
             row("gov_benefits", "1", "예시", Some("상시신청")),
             row("gov_benefits", "1", "예시", None),
         ] {
