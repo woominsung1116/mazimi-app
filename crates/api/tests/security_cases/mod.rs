@@ -275,6 +275,53 @@ async fn an_admin_who_made_a_feed_can_delete_their_account() {
     assert_eq!((status, creator), (200, None));
 }
 
+/// Signs in to the admin from `address`. A server per call: the route's own
+/// rate limit is not what these tests look at.
+async fn admin_login(address: &str, login_id: &str, password: &str) -> (u16, Value) {
+    let base = start_test_server().await;
+    let response = Client::new()
+        .post(format!("{base}/api/v1/auth/admin/login"))
+        .header("x-forwarded-for", address)
+        .json(&json!({"login_id": login_id, "password": password}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap_or(Value::Null))
+}
+
+async fn set_password(pool: &sqlx::PgPool, admin: Uuid, login_id: &str, password: &str) {
+    let base = start_test_server().await;
+    let (status, grant) = admin_login_cases::proof(&base, pool, admin, "site").await;
+    assert_eq!(status, 200, "{grant}");
+    let body = json!({"login_id": login_id, "password": password, "proof": grant["setup"]});
+    let (status, body) = admin_login_cases::call(&base, "admin/setup", body).await;
+    assert_eq!(status, 200, "{body}");
+}
+
+#[tokio::test]
+async fn a_password_reset_ends_the_admins_sessions() {
+    let pool = pool().await;
+    let base = start_test_server().await;
+    let (admin, _) = create_test_admin(&base).await;
+    let id = format!("m.{}", Uuid::new_v4().simple());
+    let (old, new) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    set_password(&pool, admin, &id, &old).await;
+    let (status, session) = admin_login("192.0.2.8", &id, &old).await;
+    assert_eq!(status, 200);
+    let old_token = session["refresh_token"].as_str().unwrap().to_owned();
+
+    set_password(&pool, admin, &id, &new).await;
+    let (status, session) = admin_login("192.0.2.8", &id, &new).await;
+    assert_eq!(status, 200);
+    let client = Client::new();
+    assert_eq!(refresh_status(&base, &client, &old_token).await.0, 401);
+    // The refused old token does not take the new session with it.
+    let new_token = session["refresh_token"].as_str().unwrap();
+    assert_eq!(refresh_status(&base, &client, new_token).await.0, 200);
+    remove(&pool, &[admin], &[]).await;
+}
+
 #[tokio::test]
 async fn a_rate_limit_counts_one_ipv6_customer_once() {
     let base = start_test_server().await;

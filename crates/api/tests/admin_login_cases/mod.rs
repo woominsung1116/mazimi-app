@@ -1,7 +1,7 @@
 use super::*;
 use sha2::{Digest, Sha256};
 
-async fn proof(base: &str, pool: &sqlx::PgPool, user: Uuid, kind: &str) -> (u16, Value) {
+pub(super) async fn proof(base: &str, pool: &sqlx::PgPool, user: Uuid, kind: &str) -> (u16, Value) {
     let digest = |s: &str| format!("{:x}", Sha256::digest(s.as_bytes()));
     let code = digest(&Uuid::new_v4().to_string());
     let secret = digest(&Uuid::new_v4().to_string());
@@ -17,7 +17,7 @@ async fn proof(base: &str, pool: &sqlx::PgPool, user: Uuid, kind: &str) -> (u16,
     .await
 }
 
-async fn call(base: &str, path: &str, data: Value) -> (u16, Value) {
+pub(super) async fn call(base: &str, path: &str, data: Value) -> (u16, Value) {
     let res = Client::new()
         .post(format!("{base}/api/v1/auth/{path}"))
         .json(&data)

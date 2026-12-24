@@ -151,6 +151,18 @@ pub async fn setup(
     .await
     .map_err(internal_error)?
     .ok_or_else(expired)?;
+    // A reset ends every session the admin had: whoever knew the old password
+    // may hold one. The rows go instead of being revoked, because a revoked
+    // token presented later reads as theft and would end the new session too
+    // (routes::auth::refresh); a token without a row is only refused.
+    sqlx::query(
+        "DELETE FROM refresh_tokens WHERE user_id=$1
+           AND EXISTS (SELECT 1 FROM admin_passwords WHERE user_id=$1)",
+    )
+    .bind(user)
+    .execute(&mut *tx)
+    .await
+    .map_err(internal_error)?;
     sqlx::query("INSERT INTO admin_passwords(user_id,login_id,password_hash) VALUES ($1,$2,$3)
         ON CONFLICT (user_id) DO UPDATE SET login_id=excluded.login_id, password_hash=excluded.password_hash,
         failures=0, locked_until=NULL, updated_at=now()")
