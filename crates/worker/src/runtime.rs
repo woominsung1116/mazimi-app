@@ -49,6 +49,9 @@ pub fn init_tracing(app_env: &str) {
 /// worker to become healthy.
 const CHECK_WAIT: Duration = Duration::from_secs(15);
 const CHECK_WAITS: u32 = 4;
+/// So many checks in a row without a free pool connection, and the pool counts
+/// as stuck: the jobs wait for good. A long job may fill it for minutes.
+const CHECKS_WITHOUT_POOL: u32 = 10;
 
 /// The answer to one question, waited for at most [`CHECK_WAITS`] times
 /// `wait`. The question is not sent again: a database that wakes up answers
@@ -114,7 +117,12 @@ impl SchedulerLease {
     /// cannot delay. While it is silent the heartbeat is gone; the question
     /// stays, and its answer brings the heartbeat back. A lost connection has
     /// lost the lock too, so it is taken again. Returns only when another
-    /// scheduler holds it. `healthy` runs after each answer.
+    /// scheduler holds it. `healthy` runs after each heartbeat.
+    ///
+    /// A pool that gives no connection at [`CHECKS_WITHOUT_POOL`] checks in a
+    /// row takes the heartbeat away until it gives one. The heartbeat is written
+    /// before the pool is asked, so it never grows older than the pause and two
+    /// waits.
     pub async fn watch(
         &mut self,
         pool: &PgPool,
@@ -122,6 +130,7 @@ impl SchedulerLease {
         healthy: impl Fn(),
     ) -> anyhow::Error {
         let mut held = true;
+        let mut without_pool = 0;
         loop {
             tokio::time::sleep(period).await;
             if !held {
@@ -157,12 +166,26 @@ impl SchedulerLease {
                 }
             };
             match answer {
-                Ok(_) => match write_worker_heartbeat().await {
-                    Ok(()) => healthy(),
-                    Err(error) => {
-                        tracing::error!(error = %error, "worker heartbeat update failed")
+                Ok(_) => {
+                    let stuck = without_pool >= CHECKS_WITHOUT_POOL;
+                    if !stuck {
+                        heartbeat(&healthy).await;
                     }
-                },
+                    let free = tokio::time::timeout(CHECK_WAIT.min(period), pool.acquire()).await;
+                    if matches!(free, Ok(Ok(_))) {
+                        without_pool = 0;
+                        if stuck {
+                            tracing::warn!("the connection pool is free again");
+                            heartbeat(&healthy).await;
+                        }
+                    } else {
+                        without_pool += 1;
+                        if without_pool >= CHECKS_WITHOUT_POOL {
+                            remove_worker_heartbeat().await;
+                            tracing::error!(checks = without_pool, "the connection pool is stuck");
+                        }
+                    }
+                }
                 Err(error) => {
                     remove_worker_heartbeat().await;
                     tracing::error!(error = %error, "scheduler lock connection lost");
@@ -185,6 +208,13 @@ impl SchedulerLease {
         if let Err(error) = self.connection.close().await {
             tracing::warn!(error = %error, "failed to close scheduler lock connection");
         }
+    }
+}
+
+async fn heartbeat(healthy: &impl Fn()) {
+    match write_worker_heartbeat().await {
+        Ok(()) => healthy(),
+        Err(error) => tracing::error!(error = %error, "worker heartbeat update failed"),
     }
 }
 
@@ -276,6 +306,52 @@ mod tests {
         ));
         lease.check().await.unwrap();
         drop(busy);
+        lease.release().await;
+    }
+
+    /// `healthy` runs only with a written heartbeat. The file itself is one for
+    /// the whole machine, so other test runs may write it too.
+    #[tokio::test]
+    async fn a_stuck_pool_takes_the_heartbeat_until_it_gives_a_connection() {
+        let pool = test_pool(2).await;
+        let _alone = LOCK_TESTS.lock().await;
+        let mut lease = SchedulerLease::acquire(&pool).await.unwrap();
+        let beats = std::sync::atomic::AtomicU32::new(0);
+        let count = || beats.load(std::sync::atomic::Ordering::SeqCst);
+        let period = Duration::from_millis(50);
+        let until = |goal: u32| async move {
+            while count() < goal {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let script = async {
+            // Nine failures, one connection, and the count starts again.
+            let busy = pool.acquire().await.unwrap();
+            until(CHECKS_WITHOUT_POOL - 1).await;
+            tokio::time::sleep(period + period / 5).await;
+            drop(busy);
+            until(CHECKS_WITHOUT_POOL + 1).await;
+            let start = count();
+            let busy = pool.acquire().await.unwrap();
+            until(start + CHECKS_WITHOUT_POOL - 1).await;
+            tokio::time::sleep(period * 12).await;
+            let stuck = count();
+            assert!(stuck <= start + CHECKS_WITHOUT_POOL + 1, "{start} {stuck}");
+            tokio::time::sleep(period * 8).await;
+            assert_eq!(count(), stuck, "no heartbeat while the pool is stuck");
+            drop(busy);
+            until(stuck + 3).await;
+        };
+        tokio::time::timeout(Duration::from_secs(20), async {
+            tokio::select! {
+                error = lease.watch(&pool, period, || {
+                    beats.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }) => panic!("{error}"),
+                () = script => {}
+            }
+        })
+        .await
+        .expect("the heartbeat comes back");
         lease.release().await;
     }
 
