@@ -222,7 +222,11 @@ export interface VaultEntry { type: DocumentType; name: string; issuedAt?: strin
 /** The file: bytes the app holds (official form, filled PDF) or a picked file's URI. */
 export type VaultFileInput = { bytes: Uint8Array } | { sourceUri: string };
 /** Thrown by a caller's `refuse` check (duplicate) inside the queue; passes through unchanged. */
-export interface StoreOptions { extension: string; started?: number; refuse?: (docs: StoredDocument[]) => void }
+export interface StoreOptions {
+  extension: string; started?: number; refuse?: (docs: StoredDocument[]) => void;
+  /** Give this listed entry its file instead of adding a new entry. Refused when its file is already on this device. */
+  attachTo?: string;
+}
 
 const newEntry = (id: string, entry: VaultEntry, fileUri: string | null, now: string): StoredDocument => ({
   id, type: entry.type, name: cleanDocumentName(entry.name), fileUri, mimeType: fileUri ? entry.mimeType ?? null : null,
@@ -255,6 +259,8 @@ export async function storeVaultFile(userId: string, input: VaultFileInput, entr
     return await updateVault(userId, async (docs, run) => {
       const live = () => { if (run.cancelled || vaultGeneration(userId) !== started) throw new Error("Save no longer current"); };
       options.refuse?.(docs);
+      const listed = options.attachTo ? docs.find(d => d.id === options.attachTo) : undefined;
+      if (options.attachTo && (!listed || (listed.fileUri && !(await fileIsMissing(userId, listed))))) throw new Error("Entry not found or already has a file");
       const id = newDocumentId();
       live();
       const dir = await ensureVaultDir(userId);
@@ -270,6 +276,10 @@ export async function storeVaultFile(userId: string, input: VaultFileInput, entr
       try { live(); } catch (e) { await FileSystem.deleteAsync(encUri, { idempotent: true }).catch(() => {}); throw e; }
       const now = new Date().toISOString();
       const doc = newEntry(id, entry, encUri, now);
+      if (listed) {
+        const filled: StoredDocument = { ...listed, type: doc.type, name: doc.name, issuedAt: doc.issuedAt, expiresAt: doc.expiresAt, fileUri: encUri, mimeType: doc.mimeType, encrypted: true };
+        return { docs: docs.map(d => d.id === listed.id ? filled : d), result: filled };
+      }
       // The agency revised an official form: older copies stay (user data is never deleted) but show as expired.
       const src = entry.source;
       const older = (d: StoredDocument) => src?.kind === "official_form" && d.source?.kind === "official_form" && d.source.programId === src.programId && d.source.resourceId === src.resourceId && d.source.contentHash !== src.contentHash && !d.expiresAt;

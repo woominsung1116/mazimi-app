@@ -27,6 +27,7 @@ function load(relative) {
     if (name === "./apiBaseUrl") return load("lib/apiBaseUrl.ts");
     // errorCopy has no imports of its own; the real copy keeps api.ts error text honest here.
     if (name === "./errorCopy") return load("lib/errorCopy.ts");
+    if (name === "./profileCodes") return load("lib/profileCodes.ts");
     if (name === "./displayText") return load("lib/displayText.ts");
     if (name === "../constants/displayLabels") return load("constants/displayLabels.ts");
     if (name === "@/constants/districts.generated" || name === "./districts.generated") return load("constants/districts.generated.ts");
@@ -412,8 +413,8 @@ test("manage, vault and assistant buttons use the shared pressed-state Tappable 
   for (const file of ["app/(tabs)/manage.tsx", "app/assistant.tsx", "app/document-vault.tsx"]) assert.doesNotMatch(read(file), /TouchableOpacity/, `${file}: no bare TouchableOpacity`);
   assert.doesNotMatch(read("app/(tabs)/manage.tsx"), /<Pressable/);
   assert.doesNotMatch(read("app/assistant.tsx"), /<Pressable/);
-  // The vault keeps Pressable only for the sheet's backdrop and its tap-swallowing body.
-  assert.equal((read("app/document-vault.tsx").match(/<Pressable/g) ?? []).length, 2);
+  // The vault keeps Pressable only for the sheet's backdrop.
+  assert.equal((read("app/document-vault.tsx").match(/<Pressable/g) ?? []).length, 1);
 });
 
 test("비서: no tab of its own (tab bar 121:3977 has four); it opens from a home banner slide, guests see it with one nudge (item 3)", () => {

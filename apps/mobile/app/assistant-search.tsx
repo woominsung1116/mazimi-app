@@ -1,6 +1,7 @@
 import { deadlineLabel } from '@/lib/deadline';
 import React, { useState } from 'react';
-import { Pressable, ScrollView, TextInput, View, StyleSheet } from 'react-native';
+import { Pressable, ScrollView, View, StyleSheet } from 'react-native';
+import TextInput from '@/components/TextInput';
 import { useRouter } from 'expo-router';
 import { useMutation } from '@tanstack/react-query';
 import Text from '@/components/Text';

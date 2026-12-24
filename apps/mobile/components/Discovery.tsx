@@ -8,6 +8,7 @@ import { api, displayTitle, type ApiProgram } from "@/lib/api";
 import { noteDetailEntry } from "@/lib/analytics";
 import { nearby, suggestions, topicFor } from "@/lib/discovery";
 import { CategoryIcon, deadlineLabel, EmptyState, FigmaIcon, ui } from "./FigmaUI";
+import MetaLine from "./MetaLine";
 import Text from "./Text";
 import Tappable from "./Tappable";
 
@@ -71,7 +72,7 @@ export function MiniBenefit({ item, note, onOpen }: { item: ApiProgram; note?: s
     <CategoryIcon style={categoryStyleOf(item)} />
     <View style={s.miniBody}>
       <Text numberOfLines={2} style={s.miniTitle}>{displayTitle(item)}</Text>
-      <Text style={s.caption} numberOfLines={1}>{[item.provider_name || item.company_name, deadlineLabel(item)].filter(Boolean).join(" · ")}</Text>
+      <MetaLine provider={item.provider_name || item.company_name} date={deadlineLabel(item)} separator={"\u00a0·\u00a0"} style={s.caption} />
       {note ? <Text style={s.note}>{note}</Text> : null}
     </View>
     <FigmaIcon name="arrow" size={14} color={C.gray99} />

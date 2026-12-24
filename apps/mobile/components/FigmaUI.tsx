@@ -1,6 +1,8 @@
 import React, { useRef, useState } from "react";
-import { ActivityIndicator, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View, type ImageSourcePropType, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import { ActivityIndicator, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type ImageSourcePropType, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 import Modal from "./Modal";
+import MetaLine from "./MetaLine";
+import TextInput from "@/components/TextInput";
 import { usePathname, useRouter } from "expo-router";
 import { noteDetailEntry, sourceOfPath } from "@/lib/analytics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -174,7 +176,7 @@ export function BenefitCard({ program, saved, onSave, eligibility, home = false 
         <CategoryIcon style={category} />
         <View style={{ flex: 1, gap: 2 }}>
           <View style={ui.cardTitleRow}><Text style={[ui.cardTitle, { flex: 1 }]} numberOfLines={2}>{displayTitle(program)}</Text><View style={[ui.typeBadge, { backgroundColor: category.tile }]}><Text style={[ui.typeBadgeText, { color: category.accent }]}>{fieldLabelOf(program, programTypeLabel(program.program_type))}</Text></View></View>
-          <Text style={ui.muted} numberOfLines={1}>{provider ? <>{provider}<Text style={ui.metaDot}>・</Text></> : null}<Text style={urgent ? { color: DEADLINE_TONE_COLORS.urgent.text } : undefined}>{deadlineLabel(program)}</Text></Text>
+          <MetaLine provider={provider} date={deadlineLabel(program)} separator="・" style={ui.muted} separatorStyle={ui.metaDot} dateStyle={urgent && { color: DEADLINE_TONE_COLORS.urgent.text }} />
         </View>
         {onSave && <Tappable hitSlop={12} accessibilityRole="button" accessibilityLabel={saved ? "관심 혜택 해제" : "관심 혜택 저장"} style={ui.cardSave} onPress={e => { e.stopPropagation(); onSave(); }}><FigmaIcon name={saved ? "close" : "bookmarkMono"} size={16} color={C.grayC8} /></Tappable>}
       </View>

@@ -5,16 +5,19 @@ import { useQuery } from "@tanstack/react-query";
 import Text from "@/components/Text";
 import Tappable from "@/components/Tappable";
 import LockedSection from "@/components/LockedSection";
+import ConditionsState from "@/components/ConditionsState";
 import DeadlineBadge from "@/components/DeadlineBadge";
 import { BenefitCard, CategoryTabs, EmptyState, figmaAssets, FigmaIcon, ScreenHeader, SectionTitle, ui } from "@/components/FigmaUI";
 import { useLoginPrompt } from "@/components/LoginPromptDialog";
 import { useMemberAction } from "@/components/MemberAction";
 import { useSchoolSelection } from "@/lib/useSchoolSelection";
 import { api, ApiRequestError, displayTitle, programTypeLabel, summaryLine } from "@/lib/api";
+import { usePullToRefresh } from "@/lib/usePullToRefresh";
 import { PROFILE_RETRY_TOAST, useBenefitProfile, useProfileStatus } from "@/lib/useBenefitProfile";
 import { useAuthStore } from "@/store/auth";
 import { useIsGuest } from "@/lib/guest";
 import { SessionErrorBanner, useSessionProblem } from "@/components/SessionProblem";
+import { errorCopy } from "@/lib/errorCopy";
 import { IMMINENT_DAYS, isImminent, notShown } from "@/lib/deadline";
 import { recommendationCardProgram } from "@/components/RecommendationCard";
 import { useQuickSurvey } from "@/components/QuickSurvey";
@@ -30,7 +33,7 @@ import { FSS_FINLIFE_URL, openOfficialInfo } from "@/lib/externalInfo";
 import { notify } from "@/lib/notify";
 import { largestStatedAmount } from "@/lib/displayCopy";
 import { noteDetailEntry } from "@/lib/analytics";
-import { readCandidateCount, saveCandidateCount } from "@/lib/candidateCount";
+import { countFor, readCandidateCount, saveCandidateCount, type StoredCount } from "@/lib/candidateCount";
 import { HomeBenefitListSkeleton, HomeTileRowSkeleton } from "@/components/Skeleton";
 
 /** Application states still in progress (이어 신청 팝업 174:896). */
@@ -99,17 +102,18 @@ export default function HomeScreen() {
   const cardsQuery = activeCategory === CAMPUS_TAB ? campus : showRecommended ? recommend : browse;
   const cardsFailed = cardsQuery.isError;
   const candidateCount = recommend.isError ? undefined : recommend.data?.total_available;
-  // The member's last count on this device, shown while the count is read again (none yet: 찾는 중이에요, same line height).
+  // The member's last count on this device, shown while the count is read again (none yet, or changed conditions: 찾는 중이에요, same line height).
+  const profileVersion = profileStatus.version;
   const userId = user?.id;
-  const [lastCount, setLastCount] = useState<{ userId: string; count: number | null }>();
+  const [lastCount, setLastCount] = useState<{ userId: string; count: StoredCount | null }>();
   useEffect(() => { if (!userId) { setLastCount(undefined); return; } let live = true; void readCandidateCount(userId).then(count => { if (live) setLastCount({ userId, count }); }); return () => { live = false; }; }, [userId]);
-  useEffect(() => { if (userId && candidateCount != null) void saveCandidateCount(userId, candidateCount); }, [userId, candidateCount]);
-  const storedCount = lastCount && lastCount.userId === userId ? lastCount.count : null;
+  useEffect(() => { if (userId && candidateCount != null) void saveCandidateCount(userId, candidateCount, profileVersion); }, [userId, candidateCount, profileVersion]);
+  const storedCount = lastCount && lastCount.userId === userId ? countFor(lastCount.count, profileVersion) : null;
   const countPending = candidateCount == null && (recommend.isFetching || restoring || (!!user && profileStatus.state === "loading"));
   const heroCount = candidateCount != null ? `${candidateCount.toLocaleString()}건` : !countPending ? "어떤 혜택이 있을까요?" : storedCount != null ? `${storedCount.toLocaleString()}건` : "찾는 중이에요";
   // 34065:6176 "지원금 최대": only from an amount a 조건 확인됨 candidate states; otherwise the hero keeps the count.
   const largest = recommend.isError ? null : largestStatedAmount(recommend.data);
-  const refresh = () => { survey.refresh(); void deadlines.refetch(); if (user && profile) void recommend.refetch(); void cardsQuery.refetch(); };
+  const pull = usePullToRefresh(() => { survey.refresh(); if (user && profile) void recommend.refetch(); void cardsQuery.refetch(); return deadlines.refetch(); });
   // 166:1156: the list's own name, the selected tab's when one is chosen ("장학금 혜택 전체 보기")
   const tabName = TAB_NAMES.get(activeCategory);
   const moreLabel = `${tabName ? (tabName.endsWith("혜택") ? tabName : `${tabName} 혜택`) : showRecommended ? "추천 혜택" : "혜택 둘러보기"} 전체 보기`;
@@ -155,13 +159,13 @@ export default function HomeScreen() {
     <ScrollView showsVerticalScrollIndicator={false}
       onLayout={e => { viewport.current.height = e.nativeEvent.layout.height; checkVisibility(); }}
       onScroll={e => { viewport.current.top = e.nativeEvent.contentOffset.y; checkVisibility(); }} scrollEventThrottle={120}
-      refreshControl={<RefreshControl refreshing={deadlines.isRefetching} onRefresh={refresh} />} contentContainerStyle={{ paddingTop: 8, paddingBottom: 16, gap: 8 }}>
+      refreshControl={<RefreshControl {...pull} />} contentContainerStyle={{ paddingTop: 8, paddingBottom: 16, gap: 8 }}>
       <View style={s.heroSection}>
         <LockedSection locked={isGuest} message="로그인하면 내 조건에 맞는 혜택 수를 알려드려요">
           <Tappable accessibilityRole="button" accessibilityLabel="맞춤 혜택 확인" onPress={openRecommendation} style={s.hero}>
             <View style={{ flex: 1, gap: 8 }}>
               {largest ? <View style={{ gap: 4 }}><View><Text style={s.heroLabel}>지원금 최대</Text><Text style={s.heroAmount}>{largest}</Text></View><Text style={s.heroBody}>놓치지 말고{"\n"}간편하게 신청해보세요 !</Text></View>
-                : <View style={{ gap: 4 }}><View><Text style={s.heroLabel}>나에게 맞는 혜택 후보</Text><Text style={s.heroAmount}>{heroCount}</Text></View><Text style={s.heroBody}>조건과 준비 서류를{"\n"}함께 확인해보세요!</Text></View>}
+                : <View style={{ gap: 4 }}><View><Text style={s.heroLabel}>나에게 맞는 혜택 후보</Text><Text lineBreakStrategyIOS="hangul-word" style={s.heroAmount}>{heroCount}</Text></View><Text style={s.heroBody}>조건과 준비 서류를{"\n"}함께 확인해보세요!</Text></View>}
               {largest ? <View style={s.heroNoteRow}><FigmaIcon name="info" size={12} color={fig.color.secondary32} /><Text style={s.heroNote}>실제 수령 금액은 달라질 수 있어요</Text></View> : null}
             </View>
             <Image source={figmaAssets.gift} style={{ width: 124, height: 124 }} resizeMode="contain" />
@@ -197,7 +201,7 @@ export default function HomeScreen() {
           <View style={ui.sectionChevron}><FigmaIcon name="arrow" size={12} color={fig.color.primary} /></View>
         </Tappable>
         <CategoryTabs value={activeCategory} showCampus={school.showCampus} onChange={setCategory} line={fig.color.grayF1} />
-        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>{cards.map(p => { const match = recommendationById.get(p.id); return <BenefitCard key={p.id} home program={p} eligibility={match ? cardEligibility(match, sectionEnabled) : undefined} />; })}{!cards.length && (!cardsFailed && (cardsQuery.isLoading || categories === undefined || (showRecommended && (recommend.isLoading || topPrograms.isFetching))) ? <HomeBenefitListSkeleton /> : <EmptyState title={cardsFailed ? "혜택을 불러오지 못했어요" : "이 조건에 맞는 혜택이 아직 없어요"} description={cardsFailed ? "연결을 확인한 뒤 다시 시도해 주세요." : undefined} action={cardsFailed ? "다시 시도" : "전체 혜택 보기"} onAction={() => { if (cardsFailed) void cardsQuery.refetch(); else router.push("/explore"); }} />)}</View>
+        <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>{cards.map(p => { const match = recommendationById.get(p.id); return <BenefitCard key={p.id} home program={p} eligibility={match ? cardEligibility(match, sectionEnabled) : undefined} />; })}{!cards.length && (!!user && !profile && activeCategory !== CAMPUS_TAB ? <ConditionsState state={profileStatus.state} onRetry={profileStatus.retry} onEnter={openRecommendation} /> : !cardsFailed && (cardsQuery.isLoading || categories === undefined || (showRecommended && (recommend.isLoading || topPrograms.isFetching))) ? <HomeBenefitListSkeleton /> : <EmptyState title={cardsFailed ? "혜택을 불러오지 못했어요" : "이 조건에 맞는 혜택이 아직 없어요"} description={cardsFailed ? errorCopy(cardsQuery.error) : undefined} action={cardsFailed ? "다시 시도" : "전체 혜택 보기"} onAction={() => { if (cardsFailed) void cardsQuery.refetch(); else router.push("/explore"); }} />)}</View>
         {/* 166:1156: a text button with the small arrow (166:1036) opens the full list */}
         <Tappable accessibilityRole="button" accessibilityLabel={moreLabel} onPress={browseAll} style={s.more}><Text style={s.moreText}>{moreLabel}</Text><View style={s.moreArrow}><FigmaIcon name="arrow" size={8} color={fig.color.primary} /></View></Tappable>
       </View>

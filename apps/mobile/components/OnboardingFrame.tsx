@@ -1,6 +1,6 @@
-import React, { useEffect } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, View } from "react-native";
-import { useRouter } from "expo-router";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "./Text";
 import { FigmaIcon, ui } from "./FigmaUI";
@@ -8,29 +8,39 @@ import { colors, fig } from "@/constants/theme";
 import { useGuest } from "@/lib/guest";
 import { SessionErrorState, useSessionProblem } from "./SessionProblem";
 import { bottomGap } from "@/lib/bottomGap";
+import { createStepLock } from "@/lib/stepLock";
 
 /** `onBlocked`: called when the person taps 다음 while `disabled` (to show why). Without it a disabled button ignores taps. */
+/** `error`: why the last save failed, above the button that was pressed. */
 /** `onSkip`: the header's 건너뛰기 (166:1518), only on a step whose every field is optional. */
-export default function OnboardingFrame({ title, description, children, next, disabled = false, label = "다음", busy = false, onBlocked, onSkip }: { title: string; description: string; children: React.ReactNode; next: () => void; disabled?: boolean; label?: string; busy?: boolean; onBlocked?: () => void; onSkip?: () => void }) {
+export default function OnboardingFrame({ title, description, children, next, disabled = false, label = "다음", busy = false, onBlocked, onSkip, error = "" }: { title: string; description: string; children: React.ReactNode; next: () => void; disabled?: boolean; label?: string; busy?: boolean; onBlocked?: () => void; onSkip?: () => void; error?: string }) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   // 조건 입력은 회원만 한다. 비회원이 링크로 들어오면 로그인 화면으로 보낸다
   // 저장된 로그인이 있는데 서버에 닿지 못했으면 로그인 화면이 아니라 다시 시도를 보여 준다
   const { isGuest } = useGuest();
   const sessionProblem = useSessionProblem();
+  const [lock] = useState(createStepLock);
+  useFocusEffect(useCallback(() => lock.arrive(performance.now()), [lock]));
+  const step = (go: () => void) => { if (lock.tap(performance.now())) go(); };
   useEffect(() => { if (isGuest) router.replace("/login"); }, [isGuest, router]);
   if (isGuest) return <View style={styles.root} />;
   if (sessionProblem) return <View style={[styles.root, { paddingTop: insets.top }]}><SessionErrorState /></View>;
   return <KeyboardAvoidingView behavior="padding" style={[styles.root, { paddingTop: insets.top }]}>
-    <View style={styles.header}><Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => router.canGoBack() ? router.back() : router.replace("/login")} style={ui.iconButton}><FigmaIcon name="back" size={24} color={fig.color.secondary} /></Pressable>{onSkip && <Pressable accessibilityRole="button" accessibilityLabel="건너뛰기" disabled={busy} onPress={onSkip} style={styles.skip}><Text style={styles.skipText}>건너뛰기</Text></Pressable>}</View>
+    <View style={styles.header}><Pressable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={() => router.canGoBack() ? router.back() : router.replace("/login")} style={ui.iconButton}><FigmaIcon name="back" size={24} color={fig.color.secondary} /></Pressable>{onSkip && <Pressable accessibilityRole="button" accessibilityLabel="건너뛰기" disabled={busy} onPress={() => step(onSkip)} style={styles.skip}><Text style={styles.skipText}>건너뛰기</Text></Pressable>}</View>
     <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={styles.content}>
       <View style={{ gap: 4 }}><Text style={onboardingStyle.title}>{title}</Text><Text style={onboardingStyle.description}>{description}</Text></View>
       {children}
     </ScrollView>
     <View style={[styles.footer, { paddingBottom: footerBottom(insets.bottom) }]}>
-      <Pressable accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, busy }} disabled={busy || (disabled && !onBlocked)} onPress={disabled ? onBlocked : next} style={({ pressed }) => [styles.button, (disabled || busy) && styles.disabled, pressed && !disabled && styles.pressed]}>{busy ? <ActivityIndicator color={fig.color.white} /> : <Text style={styles.buttonText}>{label}</Text>}</Pressable>
+      <SaveError text={error} />
+      <Pressable accessibilityRole="button" accessibilityState={{ disabled: disabled || busy, busy }} disabled={busy || (disabled && !onBlocked)} onPress={disabled ? onBlocked : () => step(next)} style={({ pressed }) => [styles.button, (disabled || busy) && styles.disabled, pressed && !disabled && styles.pressed]}>{busy ? <ActivityIndicator color={fig.color.white} /> : <Text style={styles.buttonText}>{label}</Text>}</Pressable>
     </View>
   </KeyboardAvoidingView>;
+}
+/** The reason a save failed, beside its button (the footer never scrolls away). */
+export function SaveError({ text }: { text: string }) {
+  return text ? <Text accessibilityRole="alert" style={styles.saveError}>{text}</Text> : null;
 }
 export function OnboardingNote({ children }: { children: React.ReactNode }) {
   return <View style={styles.note}><FigmaIcon name="info" size={12} color={fig.color.skyblue} /><Text style={onboardingStyle.note}>{children}</Text></View>;
@@ -46,6 +56,7 @@ const styles = StyleSheet.create({
   skip: { justifyContent: "center", minHeight: 44, paddingHorizontal: 12 }, skipText: { ...T.bold14, color: C.secondary }, // 166:1519
   content: { paddingHorizontal: 16, paddingTop: 24, gap: 24, paddingBottom: 32 },
   footer: { paddingHorizontal: 16, paddingTop: 16, backgroundColor: C.white },
+  saveError: { ...T.body12, color: C.orange, marginBottom: 8 },
   button: { height: K.button.height, borderRadius: K.button.radius, backgroundColor: C.primary, alignItems: "center", justifyContent: "center" },
   buttonText: { ...T.bold16, color: C.white }, // 166:1597
   disabled: { backgroundColor: C.disabled },

@@ -176,7 +176,7 @@ test('the sheet cannot be closed while it saves', async () => {
   const screen = read('app/document-vault.tsx');
   assert.match(screen, /function handleClose\(\) \{\s*if \(saving\.current\) return;/, 'backdrop, back button and 취소 wait for the save');
   assert.match(screen, /onRequestClose=\{handleClose\}/);
-  assert.match(screen, /<Pressable style=\{modalStyles\.overlay\} onPress=\{handleClose\}>/);
+  assert.match(screen, /<Pressable style=\{StyleSheet\.absoluteFill\} onPress=\{handleClose\}/);
   assert.match(screen, /saving\.current = true;\s*setIsSaving\(true\);/);
 
   // The order the screen relies on, run with the real cleanup: a close during the
