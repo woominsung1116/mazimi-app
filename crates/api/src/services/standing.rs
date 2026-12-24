@@ -214,7 +214,7 @@ async fn placed(
             Err(_) => tracing::warn!("a saved profile gives no list; its answers alone gate it"),
         }
     }
-    let places = snapshot.rows.iter().map(|cached| {
+    recommendations::places_by_answers(snapshot, &answers, gate, |cached| {
         if recommendations::outside_group(cached, &answers) {
             Place::Outside
         } else if let Some(place) = recommendations::demoted_place(cached, gate) {
@@ -229,8 +229,7 @@ async fn placed(
         } else {
             Place::General
         }
-    });
-    Arc::new(Placed::of(snapshot, places))
+    })
 }
 
 /// The rows the viewer's own answers rule out, read without a snapshot.

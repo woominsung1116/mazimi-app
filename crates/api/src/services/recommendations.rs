@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use uuid::Uuid;
 
+use super::recommendation_cache::{ResultCache, ResultKey};
 use mazimi_core::applicant_review::{ReviewEffect, INDIRECT_NOTE};
 use mazimi_core::audience::{self, AudienceExclusion, AudienceProfile, AudienceText, Persona};
 use mazimi_core::benefit_signal::Kind;
@@ -279,9 +280,6 @@ pub(super) async fn places(
     snapshot: &super::recommendation_cache::Snapshot,
     input: ProfileInput,
 ) -> Result<std::sync::Arc<Placed>, (StatusCode, Json<Value>)> {
-    use super::recommendation_cache::{ResultCache, ResultKey};
-    static PLACES: std::sync::LazyLock<ResultCache<Placed>> =
-        std::sync::LazyLock::new(ResultCache::new);
     let now = Utc::now();
     let mut connection = pool
         .acquire()
@@ -310,6 +308,30 @@ pub(super) async fn places(
     let places = std::sync::Arc::new(placed);
     PLACES.put(key, request, snapshot.valid_until(now), places.clone());
     Ok(places)
+}
+
+/// The places of one profile are read by every list that person opens.
+static PLACES: std::sync::LazyLock<ResultCache<Placed>> =
+    std::sync::LazyLock::new(ResultCache::new);
+
+/// The places for a viewer whose answers are too few for the full decision,
+/// a guest above all: decided once per snapshot and set of answers.
+pub(super) fn places_by_answers(
+    snapshot: &super::recommendation_cache::Snapshot,
+    answers: &AudienceProfile,
+    gate: youth_fit::GateProfile,
+    place: impl Fn(&super::recommendation_cache::SnapshotRow) -> Place,
+) -> std::sync::Arc<Placed> {
+    let now = Utc::now();
+    let request = format!("{answers:?}|{gate:?}");
+    let key = ResultKey::new(&request, snapshot.generation, mazimi_core::seoul_date(now));
+    if let Some(hit) = PLACES.get(&key, &request, now) {
+        return hit;
+    }
+    let places = snapshot.rows.iter().map(|cached| place(cached));
+    let placed = std::sync::Arc::new(Placed::of(snapshot, places));
+    PLACES.put(key, request, snapshot.valid_until(now), placed.clone());
+    placed
 }
 
 /// The rows of a snapshot by their [`Place`] for one profile. A list asks for
@@ -531,7 +553,6 @@ fn evaluated(
     now: DateTime<Utc>,
     cached: bool,
 ) -> std::sync::Arc<Evaluated> {
-    use super::recommendation_cache::{ResultCache, ResultKey};
     static RESULTS: std::sync::LazyLock<ResultCache<Evaluated>> =
         std::sync::LazyLock::new(ResultCache::new);
     let section_enabled = verified_section_enabled();
