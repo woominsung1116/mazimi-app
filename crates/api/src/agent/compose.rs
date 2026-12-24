@@ -1504,7 +1504,7 @@ mod tests {
             fallback.data[key] = value;
             assert!(!recommend(&fallback).answer.starts_with("추천 혜택 "));
         }
-        let bundle = json!({"label": "필수 조건", "status": "unknown", "bundle": true});
+        let bundle = json!({"label": "공고에 적힌 조건", "status": "unknown", "bundle": true});
         let check = |i: usize, checks: Value| {
             let mut r = tool_result(
                 ToolName::CheckEligibility,

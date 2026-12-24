@@ -1,8 +1,12 @@
 use super::wording::{self, Words};
-use crate::services::profile_validation::School;
+use crate::services::{profile_validation::School, program_content};
 use mazimi_core::{
     applicant_review::ReviewEffect,
-    condition_review::{self, overrides::CodeOverride},
+    audience::{self, Group},
+    condition_review::{
+        self,
+        overrides::{Action, CodeOverride},
+    },
     eligibility_text::EligibilityText,
     income::IncomeCondition,
     models::{
@@ -91,6 +95,9 @@ pub struct Check {
     /// check by itself; the assessment's missing profile fields do (the
     /// 비서's answer says those, never this row's label).
     pub bundle: bool,
+    /// The notice's one short condition, shown in place of the label. It is
+    /// the very line the detail page lists, which leaves it out below.
+    title: Option<String>,
 }
 
 impl Check {
@@ -104,6 +111,7 @@ impl Check {
             cites: None,
             fields: Vec::new(),
             bundle: false,
+            title: None,
         }
     }
 
@@ -127,7 +135,7 @@ impl Serialize for Check {
             evidence: &'a [Evidence],
         }
         Row {
-            label: self.label,
+            label: self.title.as_deref().unwrap_or(self.label),
             status: self.status,
             detail: self.words.shown(self.status),
             evidence: &self.evidence,
@@ -156,10 +164,18 @@ fn add(checks: &mut Vec<Check>, check: Check) {
 /// Label of the row for conditions only the notice states.
 const STATED: &str = "공고에 적힌 조건";
 
-fn stated_row(kind: Kind) -> Check {
+/// Characters of a notice line that still reads as the title of a row.
+const TITLE: usize = 60;
+
+fn stated_row(kind: Kind, program: &Program) -> Check {
     let words = Words::note("공고에서 직접 확인해 주세요");
+    let title = match program_content::stated_lines(program).as_slice() {
+        [only] if !only.contains('\n') && only.chars().count() <= TITLE => Some(only.clone()),
+        _ => None,
+    };
     Check {
         bundle: true,
+        title: title.filter(|_| program_content::states_conditions(program)),
         ..Check::new(kind, STATED, RuleVerdict::Unknown, words)
     }
 }
@@ -484,7 +500,7 @@ pub fn assess_with_overrides(
             program
                 .region_districts
                 .as_deref()
-                .and_then(wording::districts)
+                .and_then(|codes| wording::districts(codes, profile))
         };
         // Region and 시·군·구 of one status are one row, which names the
         // 시·군·구 and the person's own.
@@ -492,10 +508,8 @@ pub fn assess_with_overrides(
         if let (CheckKind::District, Some(region), Some(districts)) =
             (check.kind, checks.iter_mut().find(|c| same(c)), districts())
         {
-            region.words.condition = vec![districts];
-            if let Some(city) = mine("city_code") {
-                region.words.mine = vec![city];
-            }
+            let place = mine("city_code").or_else(|| mine("region_code"));
+            region.words.condition = Words::asks(districts).mine(place).condition;
             region.words.enter.extend(
                 check
                     .missing_field
@@ -507,22 +521,33 @@ pub fn assess_with_overrides(
             CheckKind::Age => {
                 // Ages the text states otherwise than the code: the stated
                 // ones ("만 6~23세, 만 65세 이상").
-                let bounds = match EligibilityText::of(program).and_then(|t| t.age) {
-                    Some(age) => age
-                        .stated
-                        .iter()
-                        .filter_map(|band| wording::ages(band.min, band.max))
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                    None => wording::ages(program.min_age, program.max_age).unwrap_or_default(),
+                let bands = match EligibilityText::of(program).and_then(|t| t.age) {
+                    Some(age) => age.stated.iter().map(|b| (b.min, b.max)).collect(),
+                    None => vec![(program.min_age, program.max_age)],
                 };
+                let bounds = bands
+                    .iter()
+                    .filter_map(|(min, max)| wording::ages(*min, *max))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                // Another reference day moves the age by a year at most.
+                let day_decides = facts.birth_year.is_some_and(|year| {
+                    let today = rule_engine::AgeBasis::today();
+                    let (age, _) = rule_engine::ages(year, facts.birth_date, &today);
+                    let inside = |age: i32| {
+                        bands.iter().any(|(min, max)| {
+                            min.is_none_or(|min| age >= min) && max.is_none_or(|max| age <= max)
+                        })
+                    };
+                    inside(age - 1) != inside(age) || inside(age + 1) != inside(age)
+                });
                 let mut words = match bounds.is_empty() {
                     true => Words::default(),
                     false => Words::asks(bounds),
                 }
                 .mine(mine("age"));
                 // The birthday is known and still does not settle it.
-                if facts.birth_date.is_some() && !check.exception {
+                if facts.birth_date.is_some() && !check.exception && day_decides {
                     words
                         .notes
                         .push("공고의 나이 기준일을 확인해 주세요".into());
@@ -535,7 +560,11 @@ pub fn assess_with_overrides(
                     .filter(|_| !check.unresolved_scope)
                     .and_then(|r| mazimi_core::regions_display(r.iter().map(String::as_str)));
                 let words = match regions {
-                    Some(regions) => Words::asks(regions.replace(" · ", "·")),
+                    Some(regions) => {
+                        let values = regions.split(" · ").map(str::to_owned).collect();
+                        let text = regions.replace(" · ", "·");
+                        Words::asks(wording::Condition::any_of(text, values))
+                    }
                     None => Words::note("대상 지역을 공고에서 확인해 주세요"),
                 };
                 ("지역", words.mine(mine("region_code")))
@@ -560,17 +589,20 @@ pub fn assess_with_overrides(
             ),
             CheckKind::Enrollment => (
                 "학적",
-                Words::asks(wording::condition(&rule_engine::RuleNode::Condition {
-                    field: "enrollment_status".into(),
-                    op: rule_engine::RuleOp::In,
-                    value: structural::enrollment_statuses(program)
-                        .cloned()
-                        .unwrap_or_default()
-                        .into(),
-                    weight: 1.0,
-                    severity: Default::default(),
-                    cohort_year: None,
-                }))
+                Words::asks(wording::asked(
+                    &rule_engine::RuleNode::Condition {
+                        field: "enrollment_status".into(),
+                        op: rule_engine::RuleOp::In,
+                        value: structural::enrollment_statuses(program)
+                            .cloned()
+                            .unwrap_or_default()
+                            .into(),
+                        weight: 1.0,
+                        severity: Default::default(),
+                        cohort_year: None,
+                    },
+                    None,
+                ))
                 .mine(mine("enrollment_status")),
             ),
             CheckKind::Audience => unreachable!("structural_checks has no audience check"),
@@ -613,42 +645,54 @@ pub fn assess_with_overrides(
     let membership =
         crate::services::recommendations::program_membership(program, tier, &audience_profile);
     let audience = mazimi_core::youth_fit::program_audience(program);
-    let groups: Vec<_> = audience
+    let groups: Vec<Group> = audience
         .groups
         .iter()
         .chain(&audience.open_groups)
+        .copied()
         .collect();
-    // What the text and the classifier say of the group, left out where the
-    // rule names it more exactly.
-    let mut reserved = String::new();
+    // Everything that decides the check, each with the groups it means: the
+    // text's groups, what must be held, and the classifier's own group.
+    let mut reserved: Vec<(String, Vec<Group>)> = Vec::new();
+    let outside_service = audience.outside_service(&audience_profile);
+    if outside_service {
+        reserved.push((wording::service(&audience.service), Vec::new()));
+    } else {
+        if !groups.is_empty() {
+            let mut names: Vec<_> = groups.iter().map(|g| wording::group(*g)).collect();
+            names.dedup();
+            reserved.push((names.join(", "), groups.clone()));
+        }
+        if let Some(holder) = &audience.holder {
+            let held = rule_engine::field_label(holder.field.name());
+            reserved.push((format!("{held} 조건"), Vec::new()));
+        }
+        if let Some((tier, group)) = tier.and_then(|t| Some((t, audience::tier_group(t)?))) {
+            // Beside groups the text names, only where they alone would not
+            // give this answer.
+            let of_text = audience::membership(&audience, None, &audience_profile);
+            let first = |m: &audience::Membership| m.checks().first().map(|c| c.status);
+            let explained = !groups.is_empty() && first(&of_text) == first(&membership);
+            let label = tier.verdict.label().filter(|_| !explained);
+            reserved.extend(label.map(|label| (label.to_owned(), vec![group])));
+        }
+    }
     for check in membership.checks() {
         if let Some(field) = check.missing_field {
             missing.insert(field.to_owned());
         }
-        let mut names: Vec<String> = groups
-            .iter()
-            .map(|g| wording::group(**g).to_owned())
-            .collect();
-        if let Some(holder) = &audience.holder {
-            let held = rule_engine::field_label(holder.field.name());
-            names.push(format!("{held} 조건"));
-        }
-        names.dedup();
-        reserved = match names.is_empty() {
-            true => tier.and_then(|t| t.verdict.label()).unwrap_or("").into(),
-            false => names.join(", "),
-        };
-        let mut words = match reserved.is_empty() {
-            true => Words::default(),
-            false => Words::asks(reserved.clone()),
-        };
-        if check.status != RuleVerdict::Unknown {
-            for answer in groups
-                .iter()
-                .filter_map(|g| wording::group_answer(**g, profile?))
-            {
-                words = words.mine(Some(answer));
+        let mut words = Words::default();
+        for (text, groups) in &reserved {
+            let mut one = Words::asks(text.as_str());
+            if let Some(p) = profile.filter(|_| check.status != RuleVerdict::Unknown) {
+                for group in groups {
+                    one = one.mine(wording::group_answer(*group, p));
+                }
+                if outside_service {
+                    one = one.mine(wording::service_answer(p));
+                }
             }
+            words.merge(one);
         }
         match check.missing_field.map(|f| wording::enter(f, profile)) {
             Some(Some(enter)) => words.enter.push(enter),
@@ -661,16 +705,17 @@ pub fn assess_with_overrides(
     }
     // Overrides the profile is listed through (the code rule hides it): the
     // card names the exception with the list's wording.
+    let columns = condition_review::overrides::CodeColumns::of(
+        program,
+        rule.and_then(|r| r.hard_filter_json.as_ref()),
+    );
     let admitted = condition_review::overrides::admitting(
         program,
         program_university_id,
         &facts,
         &optional,
         overrides,
-        &condition_review::overrides::CodeColumns::of(
-            program,
-            rule.and_then(|r| r.hard_filter_json.as_ref()),
-        ),
+        &columns,
         mazimi_core::seoul_date(chrono::Utc::now()),
     );
     for o in overrides {
@@ -716,9 +761,20 @@ pub fn assess_with_overrides(
             .iter()
             .find(|(k, _)| *k == o.check_kind)
             .map_or("추가 자격 조건 확인이 필요해요", |(_, label)| label);
-        words
-            .notes
-            .extend(exception.into_iter().chain([note]).map(str::to_owned));
+        // An age band widened for some ("군 복무 기간만큼 연장") asks nothing
+        // more of a person the plain band already admits.
+        let inside = o.structural_kind() == Some(CheckKind::Age)
+            && o.action == Action::Widen
+            && condition_review::overrides::target_rule(&o.target, &columns)
+                .and_then(|band| rule_engine::parse_rule_json(&band).ok())
+                .is_some_and(|band| {
+                    rule_engine::evaluate(&optional, &band, &basis).verdict == RuleVerdict::Pass
+                });
+        if !inside {
+            words
+                .notes
+                .extend(exception.into_iter().chain([note]).map(str::to_owned));
+        }
         // The note names the check.
         words.notice = false;
         add(
@@ -779,41 +835,37 @@ pub fn assess_with_overrides(
                 },
             );
         }
-        // The rule names the group more exactly: a required part whose every
-        // way in is a kind of the groups (any part, when only the
-        // classifier's hedged reading reserves the row).
+        // Left out with its answer where the rule names the same groups more
+        // exactly: required parts whose every way in is a kind of them.
         let parts = required_parts(&node);
-        let kinds = |part: &RuleNode| {
-            let codes = wording::target_codes(part);
-            let ways = wording::leaves(part).len();
-            let known = |code| {
+        for (text, groups) in reserved.iter().filter(|(_, groups)| !groups.is_empty()) {
+            let known = |code: &String| {
                 let code = std::slice::from_ref(code);
-                groups.iter().any(|g| wording::names(code, **g))
+                groups.iter().any(|g| wording::names(code, *g))
             };
-            if groups.is_empty() || (codes.len() >= ways && codes.iter().all(known)) {
-                codes
-            } else {
-                Vec::new()
-            }
-        };
-        let codes: Vec<_> = parts.iter().flat_map(|part| kinds(part)).collect();
-        if !codes.is_empty()
-            && groups.iter().all(|g| wording::names(&codes, **g))
-            && !parts
+            let exact: Vec<_> = parts
                 .iter()
-                .any(|part| wording::condition(part) == reserved)
-        {
-            for row in checks.iter_mut().filter(|c| c.kind == Kind::Audience) {
-                if row.words.condition.iter().any(|c| *c != reserved) {
-                    row.words.condition.retain(|c| *c != reserved);
+                .map(|part| (part, wording::target_codes(part)))
+                .filter(|(part, codes)| {
+                    codes.len() >= wording::leaves(part).len() && codes.iter().all(known)
+                })
+                .collect();
+            let codes: Vec<String> = exact.iter().flat_map(|(_, c)| c.clone()).collect();
+            let Some((part, _)) = exact.first() else {
+                continue;
+            };
+            let part = wording::condition(part);
+            if part != *text && groups.iter().all(|g| wording::names(&codes, *g)) {
+                for row in checks.iter_mut().filter(|c| c.kind == Kind::Audience) {
+                    row.words.say_once(text, &part);
                 }
             }
         }
-        if crate::services::program_content::states_conditions(program) {
-            add(&mut checks, stated_row(Kind::Stated));
+        if program_content::states_conditions(program) {
+            add(&mut checks, stated_row(Kind::Stated, program));
         }
     } else {
-        add(&mut checks, stated_row(Kind::HardRule));
+        add(&mut checks, stated_row(Kind::HardRule, program));
     }
     // A coded income condition is named and never decided, as on the
     // recommendation card ([`mazimi_core::income`]).
@@ -977,7 +1029,7 @@ fn part_words(
     basis: &rule_engine::AgeBasis,
 ) -> Words {
     let group = matches!(part, RuleNode::Any { .. });
-    let mut words = Words::asks(wording::condition(part));
+    let mut words = Words::asks(wording::asked(part, profile));
     for (field, leaf) in wording::leaves(part) {
         let shown = !group
             || match result.verdict {
@@ -989,7 +1041,7 @@ fn part_words(
                 }
             };
         let answer = profile.filter(|_| shown);
-        words.merge(Words::default().mine(answer.and_then(|p| wording::mine(field, p, basis))));
+        words = words.mine(answer.and_then(|p| wording::mine(field, p, basis)));
     }
     for open in &result.unknown_rules {
         match wording::enter(&open.field, profile).filter(|_| open.actual.is_none()) {
@@ -2522,8 +2574,18 @@ mod tests {
         profile.city_code = Some("44150".into());
         let card = assess(&p, None, Some(&profile), None, hard.as_ref());
         assert_eq!(card.status, RuleVerdict::Pass);
+        // A short one is the row itself, in the very words of the detail
+        // page's line; the model's row keeps the plain label.
         assert_eq!(
-            row(&card, STATED),
+            row(&card, "필수 자격: 직전 학기 평균 B학점 이상"),
+            is("unknown", "공고에서 직접 확인해 주세요")
+        );
+        assert!(card.checks.iter().any(|c| c.label == STATED));
+        p.raw_payload =
+            Some(json!({"addAplyQlfcCndCn": "- 직전 학기 평균 B학점 이상\n- 중복지원 불가"}));
+        let long = assess(&p, None, Some(&profile), None, hard.as_ref());
+        assert_eq!(
+            row(&long, STATED),
             is("unknown", "공고에서 직접 확인해 주세요")
         );
         let mut reviewed = assess(&p, None, Some(&profile), None, hard.as_ref());
@@ -2532,6 +2594,101 @@ mod tests {
         }));
         assert!(reviewed.checks.iter().all(|c| c.label != STATED));
         assert_eq!(reviewed.status, RuleVerdict::Pass);
+    }
+
+    /// Everything that decides the 지원 대상 row is named in it, and an
+    /// answer never outlives the text it answers (production rows cb5a4f45,
+    /// 9080f97f).
+    #[test]
+    fn the_target_row_names_what_decides_it() {
+        use mazimi_core::youth_fit::Tier;
+        let card = |tier: Option<Tier>, group: &str, title: &str, profile: &UserProfile| {
+            let mut p = program("policy", None, None, (None, None));
+            p.title = title.into();
+            let hard = rule(Some(
+                json!({"field": "target_group", "op": "in", "value": [group]}),
+            ));
+            assess_with_overrides(&p, None, Some(profile), None, hard.as_ref(), &[], tier)
+        };
+        let mut profile = saved(&input(2000, "busan", None, None));
+        profile.has_disability = Some(false);
+        profile.employment_status = Some("self_employed".into());
+        let detail = |card: &Assessment| row(card, "지원 대상").1;
+        // The classifier decides, the rule names another group: both stay.
+        let disability = Tier::parse("disability_only", None);
+        let shown = detail(&card(disability, "patient", "의료비 지원", &profile));
+        assert!(shown.contains("장애인 대상일 수 있음"), "{shown}");
+        assert!(shown.contains("내 정보: 장애 없음"), "{shown}");
+        // The text's own group already gives this answer: no second guess.
+        let child = Tier::parse("child_only", None);
+        let shown = detail(&card(child, "patient", "장애인 의료비 지원", &profile));
+        assert!(!shown.contains("수 있음"), "{shown}");
+        // The rule names the same group: its words stand alone.
+        let shown = detail(&card(disability, "disabled", "의료비 지원", &profile));
+        assert!(!shown.contains("수 있음"), "{shown}");
+        assert_eq!(shown.matches("장애 없음").count(), 1, "{shown}");
+        // A pass shows the answer that passed.
+        let business = Tier::parse("business_only", None);
+        let shown = detail(&card(business, "patient", "융자 지원", &profile));
+        assert!(shown.contains("내 정보: 자영업"), "{shown}");
+        // Military service: the stage and the saved answer.
+        profile.military_status = Some("none".into());
+        let shown = detail(&card(None, "patient", "군인 금연 지원", &profile));
+        assert!(shown.contains("군 복무 중"), "{shown}");
+        assert!(shown.contains("내 정보: 군 복무 해당 없음"), "{shown}");
+    }
+
+    /// The reference day is named only where a year could change the answer,
+    /// and a band widened for service says nothing to those inside anyway.
+    #[test]
+    fn an_age_row_asks_only_what_could_change_it() {
+        let year = mazimi_core::seoul_year(chrono::Utc::now());
+        let age = |age: i32, bounds, overrides: &[&CodeOverride]| {
+            let p = program("policy", None, None, bounds);
+            let mut profile = saved(&input(year - age, "busan", None, None));
+            profile.birth_date = chrono::NaiveDate::from_ymd_opt(year - age, 1, 1);
+            let card = assess_with_overrides(&p, None, Some(&profile), None, None, overrides, None);
+            row(&card, "연령")
+        };
+        let day = "공고의 나이 기준일을 확인해 주세요";
+        assert!(!age(27, (Some(65), None), &[]).1.contains(day));
+        assert!(age(64, (Some(65), None), &[]).1.contains(day));
+        assert!(age(35, (Some(19), Some(34)), &[]).1.contains(day));
+        // 03163bd8: 18~34, up to 39 with service.
+        let wider: CodeOverride = serde_json::from_value(json!({
+            "target": "S-age", "action": "widen", "check_kind": "military_service",
+            "replacement": {"field": "age", "op": "between", "value": [18, 39]},
+            "evidence": "군 경력자는 복무기간에 비례하여 참여 제한 연령을 연동하여 적용"
+        }))
+        .unwrap();
+        let service = |years| age(years, (Some(18), Some(34)), &[&wider]);
+        assert_eq!(
+            service(29),
+            is(
+                "unknown",
+                "만 18~39세\n내 정보: 만 29세\n공고에서 확인해 주세요"
+            )
+        );
+        assert!(service(37).1.contains("병역 조건 확인이 필요해요"));
+    }
+
+    /// A long region list names the person's own first, on their screen only.
+    #[test]
+    fn a_long_place_list_shows_the_persons_own() {
+        let mut p = program("policy", Some(vec!["gyeonggi"]), None, (None, None));
+        let codes = [
+            "41150", "41210", "41220", "41250", "41310", "41360", "41370", "41390", "41410",
+            "41430", "41450", "41480",
+        ];
+        p.region_districts = Some(codes.map(str::to_owned).to_vec());
+        let mut profile = saved(&input(2000, "gyeonggi", None, None));
+        profile.city_code = Some("41480".into());
+        let card = assess(&p, None, Some(&profile), None, None);
+        let (status, shown) = row(&card, "지역");
+        assert_eq!(status, "pass");
+        assert!(shown.starts_with("경기 파주시·"), "{shown}");
+        let region = card.checks.iter().find(|c| c.label == "지역").unwrap();
+        assert!(!region.detail().contains("파주시"), "{}", region.detail());
     }
 
     /// An OR group is one row that lists the ways in; a way that fails is

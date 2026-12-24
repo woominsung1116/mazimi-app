@@ -244,7 +244,7 @@ export default function ProgramDetail() {
         <View style={styles.box}>
           {(checked?.rows ?? stated.map(title => ({ title, note: null, mark: 'unknown' as RowMark }))).map((row, index, rows) => <View key={index} style={[styles.item, index === rows.length - 1 && styles.itemLast]}>{mark(row.mark)}<View style={{ flex: 1, gap: 4 }}><Text style={styles.itemText}>{row.title}</Text>{row.note ? <Text style={styles.itemNote}>{row.note}</Text> : null}</View></View>)}
           {/* The notice's own conditions, compared with nobody's profile: under the server's row that says so, else under a heading */}
-          {noticeLines.length ? <View style={{ gap: 8 }}>{checked?.rows.some(row => row.title === '공고에 적힌 조건') ? null : <Text style={styles.itemText}>공고에서 직접 확인</Text>}{noticeLines.map((line, i) => <Text key={i} style={styles.body}>{line}</Text>)}</View> : null}
+          {noticeLines.length ? <View style={{ gap: 8 }}>{checked?.rows.some(row => row.title === '공고에 적힌 조건') ? null : <Text style={styles.itemText}>공고에 적힌 조건</Text>}{noticeLines.map((line, i) => <Text key={i} style={styles.body}>{line}</Text>)}</View> : null}
           {/* 자격 안내 보충 174:1158 */}
           <View style={styles.notes}><Text style={styles.note}>지역과 거주 요건은 공식 공고를 확인해 주세요.</Text><Text style={styles.note}>최종 자격은 담당 기관에서 확인해요.</Text></View>
           <Tappable accessibilityRole="button" hitSlop={3} onPress={() => editConditions()} style={styles.outline}><Text style={styles.small}>자격 조건 수정</Text></Tappable>

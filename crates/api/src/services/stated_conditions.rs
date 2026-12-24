@@ -24,10 +24,10 @@ pub(crate) enum Stated {
 impl Stated {
     fn label(self) -> &'static str {
         match self {
-            Self::Eligible => "지원 자격",
-            Self::Income => "소득·재산 기준",
-            Self::Excluded => "참여 제한",
-            Self::Other => "공고 내용",
+            Self::Eligible => "필수 자격",
+            Self::Income => "소득 기준",
+            Self::Excluded => "제외 대상",
+            Self::Other => "공고의 추가 조건",
             Self::Bonus => "우대·가산점",
         }
     }
@@ -68,6 +68,8 @@ re!(
     INCOME_WORD,
     r"소득|재산|자산|매출|보험료|급여|수급|차상위|중위|\d ?%|만 ?원|억"
 );
+// A bare bound: in the exclusion field it may be either side of the line.
+re!(BOUND, r"(이상|이하|미만|이내|가입|무주택)$");
 // Says who may apply, even in the exclusion field.
 re!(
     ADMITS,
@@ -249,6 +251,9 @@ pub(crate) fn of(p: &Program) -> Groups {
                 (_, Some(Stated::Excluded)) if !item.sub && ADMITS.is_match(&item.text) => {
                     Stated::Eligible
                 }
+                (_, Some(Stated::Excluded)) if !item.sub && BOUND.is_match(&item.text) => {
+                    Stated::Other
+                }
                 // The income field also holds who may apply.
                 (own @ (Stated::Eligible | Stated::Excluded), Some(Stated::Income))
                     if !INCOME_WORD.is_match(&item.text) =>
@@ -321,29 +326,29 @@ mod tests {
         for (text, label, checked) in [
             ("학습지원단의 성격상 교원양성전문대학에 가산점 적용", "우대·가산점", false),
             ("2026년 신규 신청자 우선 선정", "우대·가산점", false),
-            ("인천시 거주 청년", "지원 자격", true),
+            ("인천시 거주 청년", "필수 자격", true),
             // A requirement that mentions a bonus in brackets is one.
             (
                 "예비청년창업가 및 3년 이내 청년창업기업(북구 청년창업가 우대)",
-                "지원 자격",
+                "필수 자격",
                 true,
             ),
-            ("본인 자산 및 부모 자산 요건 있음", "소득·재산 기준", true),
+            ("본인 자산 및 부모 자산 요건 있음", "소득 기준", true),
             // More than one clause, or not a condition: no kind is claimed.
             (
                 "30세 이상 성인 재직자를 우선 선발하되, 운영기관별 상황에 따라 이직을 위한 구직자 등 선발 가능",
-                "공고 내용",
+                "공고의 추가 조건",
                 true,
             ),
             (
                 "가입 후 승인과 동시에 활동 시작(승인일로부터 2년)",
-                "공고 내용",
+                "공고의 추가 조건",
                 true,
             ),
             // An age limit that is extended is not an exclusion.
             (
                 "군 경력자는 복무기간에 비례하여 참여 제한 연령을 연동하여 적용(최고 만 39세로 한정)",
-                "공고 내용",
+                "공고의 추가 조건",
                 true,
             ),
         ] {
@@ -362,17 +367,17 @@ mod tests {
                 "○ (사업 대상) 보호아동 및 자립준비청년\n - (연령 기준) 18세 ~ 29세\n - (소득 기준) 중위소득 100% 이하"
             )
             .0,
-            "지원 자격\n· (사업 대상) 보호아동 및 자립준비청년\n  - (연령 기준) 18세 ~ 29세\n\
-             소득·재산 기준\n· (소득 기준) 중위소득 100% 이하"
+            "필수 자격\n· (사업 대상) 보호아동 및 자립준비청년\n  - (연령 기준) 18세 ~ 29세\n\
+             소득 기준\n· (소득 기준) 중위소득 100% 이하"
         );
         assert_eq!(
             added(
                 "- 남성의 경우 병역을 필하였거나 면제된 자\n- 본 사업과 유사한 장학사업과의 중복지원 불가\n- 대학 졸업 후 인천의료원 간호사로 2년간 의무 근무"
             )
             .0,
-            "지원 자격: 남성의 경우 병역을 필하였거나 면제된 자\n\
-             참여 제한: 본 사업과 유사한 장학사업과의 중복지원 불가\n\
-             공고 내용: 대학 졸업 후 인천의료원 간호사로 2년간 의무 근무"
+            "필수 자격: 남성의 경우 병역을 필하였거나 면제된 자\n\
+             제외 대상: 본 사업과 유사한 장학사업과의 중복지원 불가\n\
+             공고의 추가 조건: 대학 졸업 후 인천의료원 간호사로 2년간 의무 근무"
         );
     }
 
@@ -382,25 +387,21 @@ mod tests {
     fn the_other_fields_follow_the_same_labels() {
         let field = |key: &str, text: &str| shown(json!({ key: text }));
         for (key, text, label, checked) in [
-            ("ptcpPrpTrgtCn", "기존 사업 수혜자", "참여 제한", true),
+            ("ptcpPrpTrgtCn", "기존 사업 수혜자", "제외 대상", true),
             (
                 "ptcpPrpTrgtCn",
                 "동구 거주자 우선선정",
                 "우대·가산점",
                 false,
             ),
-            (
-                "earnEtcCn",
-                "부부합산 1.3억 원 이하",
-                "소득·재산 기준",
-                true,
-            ),
-            ("earnEtcCn", "가정위탁 보호종료아동", "지원 자격", true),
+            ("earnEtcCn", "부부합산 1.3억 원 이하", "소득 기준", true),
+            ("ptcpPrpTrgtCn", "40세 미만", "공고의 추가 조건", true),
+            ("earnEtcCn", "가정위탁 보호종료아동", "필수 자격", true),
         ] {
             assert_eq!(field(key, text), (format!("{label}: {text}"), checked));
         }
         let twice = json!({ "addAplyQlfcCndCn": "군복무 청년", "ptcpPrpTrgtCn": "군복무 청년" });
-        assert_eq!(shown(twice).0, "지원 자격: 군복무 청년");
+        assert_eq!(shown(twice).0, "필수 자격: 군복무 청년");
     }
 
     fn program(raw: serde_json::Value) -> Program {

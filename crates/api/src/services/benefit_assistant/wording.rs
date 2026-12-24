@@ -2,7 +2,7 @@
 //! asks, the person's own answer, and what is left to do. Never a stored
 //! code, a field name or how the comparison works.
 use mazimi_core::{
-    audience::Group,
+    audience::{Group, ServiceStage},
     education,
     models::UserProfile,
     rule_engine::{self, AgeBasis, RuleNode, RuleOp},
@@ -12,17 +12,75 @@ use serde_json::Value;
 /// Values one condition lists before the rest is counted.
 const LISTED: usize = 10;
 
-/// Opens the text of an OR group.
-const ANY_OF: &str = "다음 중 하나: ";
+/// What one condition accepts or leaves out, compared when two rows merge.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum List {
+    /// Not a list: only the same text says the same.
+    One,
+    Of(Vec<String>),
+    Except(Vec<String>),
+}
+
+/// One condition of a row and the person's own answers to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Condition {
+    pub text: String,
+    /// The text of the person's own screen where the plain one counts their
+    /// value among the rest ("외 6개"). It tells the value, so never part of
+    /// [`Words::detail`].
+    own: Option<String>,
+    list: List,
+    mine: Vec<String>,
+}
+
+impl<T: Into<String>> From<T> for Condition {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            own: None,
+            list: List::One,
+            mine: Vec::new(),
+        }
+    }
+}
+
+impl Condition {
+    /// Any of `values`, each already in plain words.
+    pub fn any_of(text: String, values: Vec<String>) -> Self {
+        Self {
+            list: List::Of(values),
+            ..Self::from(text)
+        }
+    }
+
+    /// Whether this one alone says all that both say: the shorter of two
+    /// lists of accepted values, the longer of two lists of excluded ones.
+    fn covers(&self, other: &Self) -> bool {
+        let all_in = |a: &[String], b: &[String]| a.iter().all(|v| b.contains(v));
+        self.text == other.text
+            || match (&self.list, &other.list) {
+                (List::Of(narrow), List::Of(wide)) => all_in(narrow, wide),
+                (List::Except(more), List::Except(fewer)) => all_in(fewer, more),
+                _ => false,
+            }
+    }
+}
+
+fn union<T: PartialEq>(into: &mut Vec<T>, from: Vec<T>) {
+    for item in from {
+        if !into.contains(&item) {
+            into.push(item);
+        }
+    }
+}
 
 /// The text of a row, kept in parts so that rows about the same thing merge.
 #[derive(Default, Clone)]
 pub struct Words {
-    /// What the notice asks, one entry per condition.
-    pub condition: Vec<String>,
-    /// The person's own answers. For the person's screen only: never part of
-    /// [`Words::detail`], which the assistant model and its answers read.
-    pub mine: Vec<String>,
+    /// What the notice asks, each with the person's own answers. Those are
+    /// for the person's screen only: never part of [`Words::detail`], which
+    /// the assistant model and its answers read.
+    pub condition: Vec<Condition>,
     /// Fixed notes on what to check.
     pub notes: Vec<String>,
     /// Answers the app asks that would settle the row.
@@ -32,7 +90,7 @@ pub struct Words {
 }
 
 impl Words {
-    pub fn asks(condition: impl Into<String>) -> Self {
+    pub fn asks(condition: impl Into<Condition>) -> Self {
         Self {
             condition: vec![condition.into()],
             ..Self::default()
@@ -46,49 +104,75 @@ impl Words {
         }
     }
 
+    /// An answer to the last condition; without one there is nothing it
+    /// answers.
     pub fn mine(mut self, mine: Option<String>) -> Self {
-        self.mine.extend(mine.filter(|m| !self.mine.contains(m)));
+        if let Some(condition) = self.condition.last_mut() {
+            union(&mut condition.mine, mine.into_iter().collect());
+        }
         self
     }
 
+    fn answers(&self) -> Vec<&str> {
+        let mut answers = Vec::new();
+        let mine = self.condition.iter().flat_map(|c| &c.mine);
+        union(&mut answers, mine.map(String::as_str).collect());
+        answers
+    }
+
     pub fn merge(&mut self, other: Self) {
-        fn union<T: PartialEq>(into: &mut Vec<T>, from: Vec<T>) {
-            for item in from {
-                if !into.contains(&item) {
-                    into.push(item);
-                }
-            }
-        }
-        for condition in other.condition {
+        for mut condition in other.condition {
             // Both hold, so of two lists the narrower one says it all.
-            if self.condition.iter().any(|c| within(c, &condition)) {
+            if let Some(have) = self.condition.iter_mut().find(|c| c.covers(&condition)) {
+                union(&mut have.mine, condition.mine);
                 continue;
             }
-            self.condition.retain(|c| !within(&condition, c));
+            self.condition.retain(|c| {
+                let covered = condition.covers(c);
+                if covered {
+                    union(&mut condition.mine, c.mine.clone());
+                }
+                !covered
+            });
             self.condition.push(condition);
         }
-        union(&mut self.mine, other.mine);
         union(&mut self.notes, other.notes);
         union(&mut self.enter, other.enter);
         self.notice |= other.notice;
     }
 
+    /// Leave out the condition `text` where `exact` says the same: the
+    /// answers to one answer the other.
+    pub fn say_once(&mut self, text: &str, exact: &str) {
+        if !self.condition.iter().any(|c| c.text == exact) {
+            return;
+        }
+        if let Some(at) = self.condition.iter().position(|c| c.text == text) {
+            let answers = self.condition.remove(at).mine;
+            if let Some(exact) = self.condition.iter_mut().find(|c| c.text == exact) {
+                union(&mut exact.mine, answers);
+            }
+        }
+    }
+
     /// The row without the person's own answers.
     pub fn detail(&self, status: rule_engine::RuleVerdict) -> String {
-        self.lines(status, None)
+        let conditions = self.condition.iter().map(|c| c.text.clone());
+        conditions
+            .chain(self.left(status))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     /// The row as the person's own screen shows it.
     pub fn shown(&self, status: rule_engine::RuleVerdict) -> String {
-        let mine = (!self.mine.is_empty()).then(|| format!("내 정보: {}", self.mine.join(", ")));
-        self.lines(status, mine)
-    }
-
-    fn lines(&self, status: rule_engine::RuleVerdict, mine: Option<String>) -> String {
-        self.condition
+        let answers = self.answers();
+        let conditions = self
+            .condition
             .iter()
-            .cloned()
-            .chain(mine)
+            .map(|c| c.own.as_ref().unwrap_or(&c.text).clone());
+        conditions
+            .chain((!answers.is_empty()).then(|| format!("내 정보: {}", answers.join(", "))))
             .chain(self.left(status))
             .collect::<Vec<_>>()
             .join("\n")
@@ -102,63 +186,47 @@ impl Words {
             Fail | Unknown => self.notes.clone(),
         };
         if status == Fail {
-            if !self.mine.is_empty() {
+            if !self.answers().is_empty() {
                 left.push("내 정보가 다르면 수정해 주세요".into());
             }
             return left;
         }
+        // One line sends to the notice: a note that does stands for all.
+        let notice = self.notice && !left.iter().any(|note| note.contains("확인"));
         let enter = self.enter.join("·");
         if !enter.is_empty() {
             let particle = object_particle(&enter);
-            left.push(if self.notice {
+            left.push(if notice {
                 format!("{enter}{particle} 입력하고 공고도 확인해 주세요")
             } else {
                 format!("{enter}{particle} 입력해 주세요")
             });
-        } else if left.is_empty() || self.notice {
+        } else if left.is_empty() || notice {
             left.push("공고에서 확인해 주세요".into());
         }
         left
     }
 }
 
-/// Whether every value `narrow` lists is one `wide` lists.
-fn within(narrow: &str, wide: &str) -> bool {
-    let values = |text: &str| -> Vec<String> {
-        text.split(", ")
-            .flat_map(|v| v.split('·'))
-            .map(str::to_owned)
-            .collect()
-    };
-    let wide_values = values(wide);
-    narrow == wide
-        || (![narrow, wide].iter().any(|t| t.starts_with(ANY_OF))
-            && values(narrow).iter().all(|v| wide_values.contains(v)))
-}
-
 /// `을` after a final consonant, `를` after a vowel.
 fn object_particle(word: &str) -> &'static str {
-    let closed = word
-        .chars()
-        .last()
-        .filter(|c| ('가'..='힣').contains(c))
-        .is_some_and(|c| !(c as u32 - '가' as u32).is_multiple_of(28));
-    if closed {
+    if crate::agent::answer::batchim(word) {
         "을"
     } else {
         "를"
     }
 }
 
+fn unique(values: Vec<String>) -> Vec<String> {
+    let mut unique = Vec::new();
+    union(&mut unique, values);
+    unique
+}
+
 /// Values side by side; a value that itself holds "·" ("석·박사") takes
 /// commas.
 fn listed(values: Vec<String>, separator: &str) -> String {
-    let mut unique: Vec<String> = Vec::new();
-    for value in values {
-        if !unique.contains(&value) {
-            unique.push(value);
-        }
-    }
+    let mut unique = unique(values);
     let more = unique.len().saturating_sub(LISTED);
     unique.truncate(LISTED);
     let separator = if unique.iter().any(|v| v.contains('·')) {
@@ -217,33 +285,75 @@ pub fn leaves(node: &RuleNode) -> Vec<(&str, &RuleNode)> {
 /// What a rule part asks. Alternatives are one list ("다음 중 하나: …"): a
 /// listed value is a way in wherever its field sits.
 pub fn condition(node: &RuleNode) -> String {
-    match node {
+    asked(node, None).text
+}
+
+/// [`condition`] with what it takes to compare it and, for the person's own
+/// screen, their value first when the list is too long to show it.
+pub fn asked(node: &RuleNode, p: Option<&UserProfile>) -> Condition {
+    let leaf = |node: &RuleNode| match node {
         RuleNode::Condition {
             field, op, value, ..
-        } => listed(values(field, op, value), "·"),
-        RuleNode::All { all } => all
-            .iter()
-            .map(condition)
-            .collect::<Vec<_>>()
-            .join(", 그리고 "),
-        RuleNode::Any { any } => {
-            let ways: Vec<String> = any
-                .iter()
-                .flat_map(|way| match way {
-                    RuleNode::Condition {
-                        field, op, value, ..
-                    } => values(field, op, value),
-                    group => vec![condition(group)],
-                })
-                .collect();
-            let several = ways.iter().any(|way| *way != ways[0]);
-            let ways = listed(ways, ", ");
-            if several {
-                format!("다음 중 하나: {ways}")
-            } else {
-                ways
-            }
+        } => values(field, op, value),
+        group => vec![condition(group)],
+    };
+    let (ways, separator) = match node {
+        RuleNode::Condition {
+            op: RuleOp::Ne | RuleOp::NotIn | RuleOp::IsFalse,
+            ..
         }
+        | RuleNode::Condition {
+            value: Value::Bool(false),
+            ..
+        } => {
+            let text = leaf(node).join("");
+            return Condition {
+                list: List::Except(excluded(node)),
+                ..text.into()
+            };
+        }
+        RuleNode::Condition { .. } => (leaf(node), "·"),
+        RuleNode::All { all } => {
+            let parts: Vec<String> = all.iter().map(condition).collect();
+            return parts.join(", 그리고 ").into();
+        }
+        RuleNode::Any { any } => (any.iter().flat_map(leaf).collect(), ", "),
+    };
+    let answers: Vec<String> = leaves(node)
+        .into_iter()
+        .filter_map(|(field, _)| mine(field, p?, &AgeBasis::today()))
+        .collect();
+    let (mut own, rest): (Vec<String>, Vec<String>) =
+        ways.iter().cloned().partition(|way| answers.contains(way));
+    own.extend(rest);
+    let any = matches!(node, RuleNode::Any { .. }) && ways.iter().any(|way| *way != ways[0]);
+    let write = |ways: Vec<String>| match any {
+        true => format!("다음 중 하나: {}", listed(ways, separator)),
+        false => listed(ways, separator),
+    };
+    Condition {
+        own: (unique(ways.clone()).len() > LISTED && own != ways).then(|| write(own)),
+        // Ways in through several fields are not one list of values.
+        list: if any {
+            List::One
+        } else {
+            List::Of(ways.clone())
+        },
+        ..write(ways).into()
+    }
+}
+
+/// The values a negated condition leaves out.
+fn excluded(node: &RuleNode) -> Vec<String> {
+    match node {
+        RuleNode::Condition {
+            field,
+            op: RuleOp::Ne | RuleOp::NotIn,
+            value,
+            ..
+        } => values(field, &RuleOp::In, value),
+        RuleNode::Condition { field, .. } => vec![yes_label(field).to_owned()],
+        _ => Vec::new(),
     }
 }
 
@@ -308,12 +418,16 @@ fn amount(field: &str, value: &Value) -> String {
 
 fn range(field: &str, low: &Value, high: &Value) -> String {
     let (before, after) = unit(field);
+    if low == high {
+        return amount(field, low);
+    }
     format!("{before}{}~{}{after}", number(low), number(high))
 }
 
 /// "만 19~34세", "만 19세 이상".
 pub fn ages(min: Option<i32>, max: Option<i32>) -> Option<String> {
     match (min, max) {
+        (Some(min), Some(max)) if min == max => Some(format!("만 {min}세")),
         (Some(min), Some(max)) => Some(format!("만 {min}~{max}세")),
         (Some(min), None) => Some(format!("만 {min}세 이상")),
         (None, Some(max)) => Some(format!("만 {max}세 이하")),
@@ -324,15 +438,8 @@ pub fn ages(min: Option<i32>, max: Option<i32>) -> Option<String> {
 /// "연소득 3,000만원 이하" from bounds in 만원.
 pub fn annual_income(min: Option<i64>, max: Option<i64>) -> String {
     let won = |n: i64| {
-        let digits = n.to_string();
-        let split = digits.len() % 3;
-        let (head, tail) = digits.split_at(split);
-        let groups = tail.as_bytes().chunks(3).map(String::from_utf8_lossy);
-        let parts: Vec<_> = std::iter::once(head.into())
-            .chain(groups)
-            .filter(|g: &std::borrow::Cow<str>| !g.is_empty())
-            .collect();
-        format!("{}만원", parts.join(","))
+        let grouped = crate::services::grounded_qa::passages::grouped(n.unsigned_abs());
+        format!("{grouped}만원")
     };
     match (min.filter(|n| *n > 0), max.filter(|n| *n > 0)) {
         (Some(min), Some(max)) => format!("연소득 {}~{}", won(min), won(max)),
@@ -497,6 +604,29 @@ pub fn group_answer(group: Group, p: &UserProfile) -> Option<String> {
     }
 }
 
+/// The stages of military service a row is reserved for.
+pub fn service(stages: &[ServiceStage]) -> String {
+    let stage = |stage: &ServiceStage| match stage {
+        ServiceStage::Joining => "입영 예정",
+        ServiceStage::Serving => "군 복무 중",
+        ServiceStage::Leaving => "전역 예정",
+        ServiceStage::Discharged => "제대군인",
+    };
+    listed(stages.iter().map(|s| stage(s).to_owned()).collect(), "·")
+}
+
+/// The saved 군 복무 answer.
+pub fn service_answer(p: &UserProfile) -> Option<String> {
+    let answer = match p.military_status.as_deref()? {
+        "none" => "해당 없음",
+        "planned" => "복무 예정",
+        "serving" => "복무 중",
+        "discharged" => "전역",
+        _ => return None,
+    };
+    Some(format!("군 복무 {answer}"))
+}
+
 fn major(code: &str) -> String {
     education::canonical_major_category(code)
         .map_or("기타 전공", education::major_category_label)
@@ -516,9 +646,30 @@ fn district(code: &str) -> Option<(&'static str, &'static str)> {
     Some((sido, name.trim()))
 }
 
-/// "충남 공주시·천안시": the sido once, before its first 시·군·구; a sido or a
-/// 시 with 구 listed whole is named alone. `None` when no code is a 시·군·구.
-pub fn districts(codes: &[String]) -> Option<String> {
+/// The row's 시·군·구 ("충남 공주시·천안시"), with the person's own first on
+/// their screen when the list is too long to show it. `None` when no code is
+/// a 시·군·구.
+pub fn districts(codes: &[String], p: Option<&UserProfile>) -> Option<Condition> {
+    let names = district_names(codes);
+    let own = |code: &str| {
+        let city = p?.city_code.as_deref()?;
+        mazimi_core::structural::district_covers(code, city)
+    };
+    let (mut first, rest): (Vec<String>, Vec<String>) = codes
+        .iter()
+        .cloned()
+        .partition(|code| own(code) == Some(true));
+    let hidden = names.len() > LISTED && !first.is_empty();
+    first.extend(rest);
+    (!names.is_empty()).then(|| Condition {
+        own: hidden.then(|| listed(district_names(&first), "·")),
+        ..listed(names, "·").into()
+    })
+}
+
+/// The sido once, before its first 시·군·구; a sido or a 시 with 구 listed
+/// whole is named alone.
+fn district_names(codes: &[String]) -> Vec<String> {
     static TABLE: std::sync::LazyLock<Vec<(&str, &str)>> = std::sync::LazyLock::new(|| {
         let codes = mazimi_worker::district_codes::DISTRICTS.iter();
         codes.filter_map(|(code, ..)| district(code)).collect()
@@ -562,7 +713,7 @@ pub fn districts(codes: &[String]) -> Option<String> {
         });
         before = sido;
     }
-    (!names.is_empty()).then(|| listed(names, "·"))
+    names
 }
 
 /// "만 19~24세" for an `age_band` such as "19-24", "만 35세 이상" for "35+";
@@ -700,8 +851,10 @@ mod tests {
 
     #[test]
     fn districts_name_the_sido_once_and_a_whole_city_by_its_name() {
-        let named =
-            |codes: &[&str]| districts(&codes.iter().map(|c| c.to_string()).collect::<Vec<_>>());
+        let named = |codes: &[&str]| {
+            let codes: Vec<_> = codes.iter().map(|c| c.to_string()).collect();
+            districts(&codes, None).map(|c| c.text)
+        };
         assert_eq!(
             named(&["41111", "41113", "41115", "41117", "44150", "44131"]).as_deref(),
             Some("경기 수원시·충남 공주시·천안시 동남구")
@@ -721,17 +874,40 @@ mod tests {
 
     #[test]
     fn of_two_required_lists_the_narrower_one_stays() {
-        let both = |a: &str, b: &str| {
-            let mut words = Words::asks(a);
-            words.merge(Words::asks(b));
-            words.condition
+        let both = |op: &str, a: &[&str], b: &[&str]| {
+            let words = |values: &[&str]| {
+                let leaf = serde_json::json!(
+                    {"field": "employment_status", "op": op, "value": values});
+                Words::asks(asked(&serde_json::from_value(leaf).unwrap(), None))
+            };
+            let mut one = words(a);
+            one.merge(words(b));
+            one.condition
+                .into_iter()
+                .map(|c| c.text)
+                .collect::<Vec<_>>()
         };
-        assert_eq!(both("재학·휴학", "재학"), ["재학"]);
-        assert_eq!(both("재학", "재학·휴학"), ["재학"]);
-        assert_eq!(both("재학·휴학", "휴학·졸업"), ["재학·휴학", "휴학·졸업"]);
+        let (worker, own) = ("employed", "self_employed");
+        assert_eq!(both("in", &[worker, own], &[own]), ["자영업"]);
+        assert_eq!(both("in", &[own], &[worker, own]), ["자영업"]);
         assert_eq!(
-            both("다음 중 하나: 학생, 장애인", "장애인"),
-            ["다음 중 하나: 학생, 장애인", "장애인"]
+            both("in", &[worker, own], &[own, "student"]),
+            ["재직·자영업", "자영업·학생"]
+        );
+        // Of two exclusions the longer one says it all.
+        assert_eq!(both("not_in", &[worker, own], &[own]), ["재직·자영업 제외"]);
+        assert_eq!(both("not_in", &[own], &[worker, own]), ["재직·자영업 제외"]);
+    }
+
+    #[test]
+    fn one_age_and_one_line_to_the_notice() {
+        assert_eq!(ages(Some(90), Some(90)).as_deref(), Some("만 90세"));
+        let mut words = Words::asks("만 65세 이상");
+        words.notes = vec!["공고의 나이 기준일을 확인해 주세요".into()];
+        words.notice = true;
+        assert_eq!(
+            words.detail(rule_engine::RuleVerdict::Unknown),
+            "만 65세 이상\n공고의 나이 기준일을 확인해 주세요"
         );
     }
 

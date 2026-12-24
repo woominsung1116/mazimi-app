@@ -250,15 +250,20 @@ pub fn condition_lines(p: &Program, conditions: Option<&str>) -> Vec<String> {
     display_text::normalize(conditions).lines
 }
 
+/// The condition lines the detail page shows for `p`.
+pub(crate) fn stated_lines(p: &Program) -> Vec<String> {
+    let coded = p.normalized_payload.as_ref();
+    let conditions = coded.and_then(|v| v["conditions"].as_str());
+    condition_lines(p, details(p, conditions).1.as_deref())
+}
+
 /// Whether the notice writes out conditions nobody compared with a profile:
 /// any line [`details`] shows as one, a bonus aside.
 pub(crate) fn states_conditions(p: &Program) -> bool {
     if p.source_type == "youth_center" {
         return stated_conditions::of(p).requires();
     }
-    let coded = p.normalized_payload.as_ref();
-    let conditions = coded.and_then(|v| v["conditions"].as_str());
-    details(p, conditions).1.is_some()
+    !stated_lines(p).is_empty()
 }
 
 /// The source notice for display, never a reviewed intake or an
