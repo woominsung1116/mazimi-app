@@ -1139,7 +1139,7 @@ pub fn has_vicinity_wording(text: &str) -> bool {
 fn names_a_place(text: &str) -> bool {
     use crate::district_codes::DISTRICTS;
     static LAW: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"['‘「｢][^'‘’「」｢｣\n]{2,80}(?:법|법률)\s*['’」｣]")
+        regex::Regex::new(r"['‘「｢][^'‘’「」｢｣\n]{1,80}(?:[^방]법|법률)\s*['’」｣]")
             .expect("static pattern")
     });
     let text = &LAW.replace_all(text, " ");
@@ -1237,6 +1237,7 @@ mod tests {
         }
         for text in [
             "농촌지역에 거주하는 수급권자",
+            "「농촌지역에 거주하는 청년 신청방법」 참고",
             "농촌 지역 월 10만원, 1인당 최대 50만원",
             "연소득 5천만원 이하인 자(단, 농촌 지역 거주자)",
             "대도시 6,900만 원, 농어촌 3,500만 원 이하\n인구감소지역에 주소를 둔 자",

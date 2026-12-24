@@ -551,21 +551,57 @@ pub fn seniors_are_one_of_several(texts: &[&str]) -> Option<String> {
 }
 
 re!(UNDER, r"(?:만\s?)?(\d\d)\s?세\s?(?:미만|이하)");
-// "65세 미만은 제외", "65세 미만 연령에서 접종했다면".
-re!(NOT_ADMITTED, r"제외|불가|했다면|않");
+// "65세 미만은 제외", "65세 미만 연령에서 접종했다면", "65세 미만자는 타 사업
+// 이용", "65세 미만은 문의": left out, or sent elsewhere.
+re!(
+    NOT_ADMITTED,
+    r"제외|불가|했다면|않|없|아님|아닌|아니|타\s?사업|다른|별도|문의"
+);
+// "65세 이상 노인 및 노인성 질병을 가진 (65세 미만)".
+re!(
+    JOINED_TO_SENIORS,
+    r"이상[^.※\n]{0,30}(?:및|또는|혹은|거나)[^.※(\n]{0,45}$"
+);
+// "만 60세 미만인 자도 입소가능", "(만 60세 미만으로 … 경우 포함)".
+re!(LET_IN, r"^[^.\n]{0,60}(?:가능|포함)");
+/// "○ 지원 제외 대상자" is a heading; a longer line above is an item.
+const HEADING: usize = 20;
+// "65세 미만은", "65세 미만인 자는": says something about them.
+re!(TOPIC, r"^(?:\s?인?\s?(?:자|사람|분))?(?:은|는)");
 
-/// The words that let in people below a senior's coded bound: "65세 이상 노인
-/// 및 노인성 질병을 가진 65세 미만의 국민", "만 60세 미만인 자도 입소가능".
-/// About the applicant and the same age, not an exclusion.
+/// The words that let in people below a senior's coded bound: joined to the
+/// seniors, let in by name, or an item of the list of their own. "65세 이하"
+/// beside no "65세 이상" says the code is an upper bound. About the applicant
+/// and the same age, with no word that leaves them out before or after.
 pub fn younger_admitted(texts: &[&str], min: i32) -> Option<String> {
     texts.iter().find_map(|text| {
+        let seniors = Regex::new(&format!(r"{min}\s?세\s?이상")).expect("a number");
         UNDER
             .captures_iter(text)
             .filter(|c| c[1].parse() == Ok(min))
             .filter_map(|c| c.get(0))
             .find(|m| {
-                let next = after(text, m.end(), 40);
-                !NOT_ADMITTED.is_match(next)
+                let mut lines = text[..m.start()].rsplit('\n');
+                let line = lines.next().unwrap_or_default();
+                // The heading, or the item, above an item.
+                let above = lines.next().unwrap_or_default();
+                // A bracket or a new sentence speaks of something else.
+                let same = |c: char| !matches!(c, '(' | ')' | '.' | '※');
+                let next = after(text, m.end(), 60);
+                let next = &next[..next.find(|c| !same(c)).unwrap_or(next.len())];
+                let lead = before(line, line.len(), 20);
+                let lead = &lead[lead.rfind(|c| !same(c)).unwrap_or(0)..];
+                let item = line.chars().all(|c| !c.is_alphanumeric() && c != '※');
+                let under_exclusion =
+                    item && above.chars().count() <= HEADING && NOT_ADMITTED.is_match(above);
+                let let_in = JOINED_TO_SENIORS.is_match(line)
+                    || LET_IN.is_match(next)
+                    || (item && !TOPIC.is_match(next))
+                    || (m.as_str().ends_with("이하") && !seniors.is_match(text));
+                let_in
+                    && !NOT_ADMITTED.is_match(next)
+                    && !NOT_ADMITTED.is_match(lead)
+                    && !under_exclusion
                     && !OTHER_PERSON.is_match(before(text, m.start(), 8))
                     && !OTHER_PERSON.is_match(after(text, m.end(), 6))
             })
