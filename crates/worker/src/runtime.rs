@@ -90,6 +90,38 @@ pub async fn write_worker_heartbeat() -> Result<()> {
         .context("failed to update worker heartbeat")
 }
 
+/// Tells an outside service that the worker runs and has its database
+/// (`OPS_WORKER_HEARTBEAT_URL`, off when unset). The service raises the alarm
+/// when the calls stop: a dead worker cannot report itself. The address is a
+/// secret and never logged.
+pub async fn ping_outside_heartbeat() {
+    let url = std::env::var("OPS_WORKER_HEARTBEAT_URL").unwrap_or_default();
+    if url.trim().is_empty() {
+        return;
+    }
+    if let Err(error) = ping(url.trim(), "https").await {
+        tracing::warn!(error = %error, "outside worker heartbeat failed");
+    }
+}
+
+async fn ping(url: &str, scheme: &str) -> Result<()> {
+    let url = reqwest::Url::parse(url)
+        .map_err(|_| anyhow::anyhow!("OPS_WORKER_HEARTBEAT_URL is not an address"))?;
+    anyhow::ensure!(
+        url.scheme() == scheme,
+        "OPS_WORKER_HEARTBEAT_URL must be {scheme}"
+    );
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()?
+        .get(url)
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(reqwest::Error::without_url)?;
+    Ok(())
+}
+
 pub async fn remove_worker_heartbeat() {
     if Path::new(WORKER_HEARTBEAT_PATH).exists() {
         if let Err(error) = tokio::fs::remove_file(WORKER_HEARTBEAT_PATH).await {
@@ -122,4 +154,29 @@ pub async fn shutdown_signal() {
 
     #[cfg(not(unix))]
     ctrl_c.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ping;
+
+    #[tokio::test]
+    async fn the_heartbeat_reports_a_refusal_without_its_address() {
+        use axum::{http::StatusCode, routing::get, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let router = Router::new()
+            .route("/good-token", get(|| async { "ok" }))
+            .route("/bad-token", get(|| async { StatusCode::NOT_FOUND }));
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        ping(&format!("{base}/good-token"), "http").await.unwrap();
+        for (url, scheme) in [
+            (format!("{base}/bad-token"), "http"),
+            (format!("{base}/bad-token"), "https"),
+            ("bad-token".to_string(), "https"),
+        ] {
+            let error = format!("{:#}", ping(&url, scheme).await.unwrap_err());
+            assert!(!error.contains("bad-token"), "{error}");
+        }
+    }
 }

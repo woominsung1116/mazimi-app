@@ -85,7 +85,7 @@ where
     // of a new day resets it to 1. Retries wait 50 minutes, not an hour: a
     // claim made a few seconds after an hourly tick would otherwise miss the
     // next tick by those seconds and retry two hours later.
-    let claimed=sqlx::query_scalar::<_,String>("INSERT INTO worker_daily_jobs(job_name,last_attempt_at,status,attempts,lease_token,lease_until)
+    let claimed=sqlx::query_scalar::<_,Option<chrono::DateTime<chrono::Utc>>>("INSERT INTO worker_daily_jobs(job_name,last_attempt_at,status,attempts,lease_token,lease_until)
       VALUES($1,$4,'running',1,$2,$4+interval '35 minutes')
       ON CONFLICT(job_name) DO UPDATE SET last_attempt_at=$4,status='running',
           attempts=CASE WHEN worker_daily_jobs.last_attempt_at IS NULL
@@ -98,10 +98,10 @@ where
         AND (worker_daily_jobs.last_attempt_at IS NULL
              OR worker_daily_jobs.last_attempt_at < (date_trunc('day',$4 AT TIME ZONE 'Asia/Seoul') AT TIME ZONE 'Asia/Seoul')
              OR worker_daily_jobs.attempts < $3)
-      RETURNING job_name").bind(name).bind(token).bind(MAX_ATTEMPTS_PER_DAY).bind(now).fetch_optional(pool).await?;
-    if claimed.is_none() {
+      RETURNING last_success_at").bind(name).bind(token).bind(MAX_ATTEMPTS_PER_DAY).bind(now).fetch_optional(pool).await?;
+    let Some(last_success) = claimed else {
         return Ok(());
-    }
+    };
     // A panic inside one source (for example a parser fed unexpected upstream
     // text) is contained here so the remaining jobs of this pass still run.
     let runs = std::sync::Arc::default();
@@ -168,6 +168,9 @@ where
             tracing::warn!(job = name, error = %crate::error_safety::persisted_error(&error), "failed to resolve job timeout incident");
         }
     }
+    if let Err(error) = report_disabled(pool, name, status == "disabled", last_success).await {
+        tracing::warn!(job = name, error = %crate::error_safety::persisted_error(&error), "failed to report a switched-off job");
+    }
     // A failed run keeps the last source reading (`source`, `output`) so the
     // next day's drop check still has yesterday's count.
     sqlx::query("UPDATE worker_daily_jobs SET status=$3,
@@ -176,6 +179,56 @@ where
       last_success_at=CASE WHEN $3 IN ('success','degraded') THEN now() ELSE last_success_at END WHERE job_name=$1 AND lease_token=$2")
       .bind(name).bind(token).bind(status).bind(details).execute(pool).await?;
     tracing::info!(job = name, status, "daily collection recorded");
+    Ok(())
+}
+
+/// A job that worked before and is off now lost its key or its switch, which
+/// looks the same as never having been set up: `job_disabled:<job>` opens and
+/// stays until the job runs again. A person who answers it (it was switched
+/// off on purpose) is not asked again until the job has worked once more.
+pub(crate) async fn report_disabled(
+    pool: &PgPool,
+    name: &str,
+    disabled: bool,
+    last_success: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<()> {
+    let fingerprint = format!("job_disabled:{name}");
+    if !disabled {
+        crate::operations::resolve_event(pool, &fingerprint, None, Some("the job runs again"))
+            .await?;
+        return Ok(());
+    }
+    let Some(last_success) = last_success else {
+        return Ok(());
+    };
+    let answered: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM operational_events
+                        WHERE fingerprint = $1 AND status <> 'open'
+                          AND coalesce(resolved_at, acknowledged_at) > $2)",
+    )
+    .bind(&fingerprint)
+    .bind(last_success)
+    .fetch_one(pool)
+    .await?;
+    if answered {
+        return Ok(());
+    }
+    crate::operations::record_event(
+        pool,
+        &crate::operations::EventCommand {
+            fingerprint: &fingerprint,
+            severity: crate::operations::Severity::Error,
+            component: "worker",
+            event_type: "job_disabled",
+            subject_type: Some("worker_daily_job"),
+            subject_id: Some(name),
+            message: &format!(
+                "전에 돌던 작업 {name}이(가) 꺼졌습니다. 키나 설정이 빠졌는지 확인하세요. 일부러 껐다면 이 이벤트를 해결 처리하세요."
+            ),
+            details: json!({ "job": name, "last_success_at": last_success }),
+        },
+    )
+    .await?;
     Ok(())
 }
 
@@ -714,6 +767,9 @@ pub async fn run_due(pool: &PgPool) -> Result<()> {
         Ok(serde_json::to_value(summary)?)
     })
     .await?;
+    if let Err(error) = crate::backup_health::check(pool, chrono::Utc::now()).await {
+        tracing::warn!(error = %crate::error_safety::persisted_error(&error), "backup age check failed");
+    }
     run_ops_digest_at(pool, chrono::Utc::now()).await?;
     // This is an actual database read/write even on a day with no new benefits.
     sqlx::query("INSERT INTO worker_daily_jobs(job_name,last_success_at,status,details) VALUES('worker:activity',now(),'success',jsonb_build_object('active_programs',(SELECT count(*) FROM programs WHERE is_active))) ON CONFLICT(job_name) DO UPDATE SET last_success_at=now(),status='success',details=excluded.details")
@@ -1466,8 +1522,58 @@ mod tests {
                 .0,
             "open"
         );
+        let (message, details): (String, Value) = sqlx::query_as(
+            "SELECT message, details FROM operational_events WHERE fingerprint = $1",
+        )
+        .bind(format!("ingestion_failed:{source}"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(message.contains("빈 목록"), "{message}");
+        assert_eq!(details["error_class"], "empty");
         let (job_status, _, _) = job_row(&pool, &job_name).await;
         assert_eq!(job_status, "failed", "the daily job retries within the day");
+        forget_source(&pool, source).await;
+        pool.close().await;
+    }
+
+    /// Before: a key lost in a settings edit reported `disabled` like a source
+    /// that was never set up, and nobody heard of it.
+    #[tokio::test]
+    async fn a_job_that_worked_before_and_is_off_is_reported() {
+        let pool = test_pool().await;
+        let source = unique_source();
+        let name = format!("test:{source}");
+        let event = format!("job_disabled:{name}");
+        let run = |details: Value| {
+            let (pool, name) = (pool.clone(), name.clone());
+            async move {
+                sqlx::query("UPDATE worker_daily_jobs SET last_attempt_at = now() - interval '2 days', last_success_at = last_success_at - interval '2 days' WHERE job_name = $1")
+                    .bind(&name).execute(&pool).await.unwrap();
+                job(&pool, &name, || async { Ok(details) }).await.unwrap();
+            }
+        };
+        let state = || async { event_state(&pool, &event).await.map(|(status, _)| status) };
+
+        run(disabled()).await;
+        assert_eq!(state().await, None, "never set up is a choice");
+        run(json!({})).await;
+        run(disabled()).await;
+        assert_eq!(state().await.as_deref(), Some("open"));
+
+        // Answered by a person: quiet, until the job has worked again.
+        crate::operations::resolve_event(&pool, &event, None, Some("on purpose"))
+            .await
+            .unwrap();
+        run(disabled()).await;
+        assert_eq!(state().await.as_deref(), Some("resolved"));
+        run(json!({})).await;
+        sqlx::query("UPDATE operational_events SET resolved_at = now() - interval '5 days' WHERE fingerprint = $1")
+            .bind(&event).execute(&pool).await.unwrap();
+        run(disabled()).await;
+        assert_eq!(state().await.as_deref(), Some("open"));
+        run(json!({})).await;
+        assert_eq!(state().await.as_deref(), Some("resolved"));
         forget_source(&pool, source).await;
         pool.close().await;
     }

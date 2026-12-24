@@ -109,12 +109,14 @@ pub async fn build(pool: &PgPool, now: DateTime<Utc>) -> Result<Digest> {
     )
     .fetch_all(pool)
     .await?;
-    let approvals: (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE approval_expires_at <= now() + interval '7 days'),
-                count(*)
+    let approvals: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE approval_expires_at > now()
+                                   AND approval_expires_at <= now() + interval '7 days'),
+                count(*) FILTER (WHERE approval_expires_at > now()),
+                count(*) FILTER (WHERE approval_expires_at <= now())
          FROM benefit_source_domains
          WHERE is_active AND crawl_allowed AND compliance_status = 'approved'
-           AND approval_expires_at > now() AND approval_expires_at <= now() + interval '30 days'",
+           AND approval_expires_at <= now() + interval '30 days'",
     )
     .fetch_one(pool)
     .await?;
@@ -165,6 +167,7 @@ pub async fn build(pool: &PgPool, now: DateTime<Utc>) -> Result<Digest> {
             "success" => "완료",
             "degraded" => "성공했지만 결과 이상",
             "failed" => "실패",
+            "disabled" if job.last_success_at.is_some() => "꺼짐(전에는 돌던 작업)",
             "disabled" => "꺼짐(설정 없음)",
             "running" => "진행 중",
             other => other,
@@ -202,6 +205,7 @@ pub async fn build(pool: &PgPool, now: DateTime<Utc>) -> Result<Digest> {
         Some(free) => text.push_str(&format!("- 서버 디스크 여유: {free} GB\n")),
         None => text.push_str("- 서버 디스크 여유: 측정 불가\n"),
     }
+    text.push_str(&crate::backup_health::digest_text(pool).await?);
     text.push_str(&format!(
         "\n■ 열린 운영 이벤트: 심각 {} · 오류 {} · 경고 {} · 정보 {}\n",
         open("critical"),
@@ -236,8 +240,8 @@ pub async fn build(pool: &PgPool, now: DateTime<Utc>) -> Result<Digest> {
         ));
     }
     text.push_str(&format!(
-        "\n■ 도메인 수집 승인 만료 예정: 30일 안 {}건, 7일 안 {}건\n",
-        approvals.1, approvals.0
+        "\n■ 도메인 수집 승인: 만료됨(수집 멈춤) {}건, 30일 안 만료 {}건, 7일 안 만료 {}건\n",
+        approvals.2, approvals.1, approvals.0
     ));
     if let Some(verified) = &verified {
         text.push_str(&format!(
@@ -258,6 +262,7 @@ pub async fn build(pool: &PgPool, now: DateTime<Utc>) -> Result<Digest> {
         "host_disk_free_gb": disk_free_gb,
         "self_healing_actions": healing.len(),
         "approvals_expiring_30d": approvals.1,
+        "approvals_expired": approvals.2,
         "verified": verified,
         "corporate_weekly_audit": corporate_audit.as_ref().map(|audit| json!({
             "audited": audit["audited"], "agrees": audit["agrees"],

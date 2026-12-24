@@ -83,6 +83,7 @@ API_UNREACHABLE_WORKER_FILES = {
     "crates/worker/src/main.rs",
     "crates/worker/src/bin/",
     "crates/worker/src/daily.rs",
+    "crates/worker/src/runtime.rs",  # outside heartbeat: worker main
     "crates/worker/src/storage.rs",  # StorageConfig::from_env: daily.rs
     "crates/worker/src/source_health.rs",  # OutputPolicy::from_env: daily.rs
     "crates/worker/src/source_monitoring.rs",  # freshness_policy_from_env: main, daily, corporate health
