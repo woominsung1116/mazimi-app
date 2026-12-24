@@ -1,5 +1,6 @@
 """scripts/backup.sh: an off-host copy that is switched on and not made fails."""
 import os
+import re
 import time
 
 from ops_stubs import HostScripts
@@ -18,8 +19,8 @@ class Backup(HostScripts):
         self.remote.mkdir()
         self.command('rclone', f'''
 case "$1" in
-  copyto) cp "$2" "{self.remote}/$(basename "$3")" ;;
-  lsf) for last; do :; done; wc -c < "{self.remote}/$(basename "$last")" | tr -d " " ;;
+  copyto) mkdir -p "{self.remote}/settings"; cp "$2" "{self.remote}/${{3#offsite:bucket/mazimi/}}" ;;
+  lsf) for last; do :; done; wc -c < "{self.remote}/${{last#offsite:bucket/mazimi/}}" | tr -d " " ;;
 esac''')
 
     def backups(self):
@@ -45,9 +46,12 @@ esac''')
         self.settings(*REMOTE)
         done = self.run_script('backup.sh')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        there = sorted(p.name.split('_')[0] + ''.join(p.suffixes) for p in self.remote.iterdir())
-        self.assertEqual(there, ['settings.env.age', 'wello.sql.gz.age', 'wello.sql.gz.sha256'])
-        for sealed in self.remote.glob('*.age'):
+        there = sorted(re.sub(r'_\d+(_\d+)?', '_N', str(p.relative_to(self.remote)))
+                       for p in self.remote.rglob('*') if p.is_file())
+        self.assertEqual(there, ['settings/settings_N.env.age', 'wello_N.sql.gz.age', 'wello_N.sql.gz.sha256'])
+        deleted, = (line for line in self.called('rclone delete') if line.startswith('rclone'))
+        self.assertNotIn('settings', deleted, 'they are needed after the last backup is gone')
+        for sealed in self.remote.rglob('*.age'):
             self.assertTrue(sealed.read_bytes().startswith(b'sealed'))
         self.assertTrue(self.called('rclone delete offsite:bucket/mazimi --min-age 7d'))
         self.assertEqual(self.reported(), ['backup ok'])
@@ -105,6 +109,33 @@ case "$1" in copyto) wc -c < "$2" | tr -d " " > "{self.tmp}/size" ;; lsf) cat "{
         self.run_script('backup.sh')
         self.assertNotIn('wello_old.sql.gz', self.backups())
         self.assertIn('wello_kept.sql.gz', self.backups())
+
+    def test_old_copies_go_before_the_upload(self):
+        self.settings(*REMOTE)
+        folder = self.root / 'backups'
+        folder.mkdir()
+        old = folder / 'wello_old.sql.gz'
+        old.write_text('x')
+        os.utime(old, (time.time() - 8 * 24 * 3600,) * 2)
+        self.command('rclone', f'[ ! -e "{old}" ] || echo STILL-THERE >> "{self.calls}"; exit 1')
+        self.assertEqual(self.run_script('backup.sh').returncode, 3)
+        self.assertFalse(old.exists() or self.called('STILL-THERE'))
+
+    def test_all_uploads_share_one_time_limit(self):
+        self.settings(*REMOTE)
+        self.command('timeout', 'exit 124')
+        done = self.run_script('backup.sh')
+        self.assertEqual(done.returncode, 3)
+        limits = [int(line.split()[1]) for line in self.called('timeout ') if 'rclone' in line]
+        self.assertTrue(limits and max(limits) <= 600)
+
+    def test_the_password_is_not_in_the_process_list(self):
+        self.settings('DATABASE_URL=postgres://user:p%40ss%25w\\\\x@db.example:5432/app?sslmode=require')
+        self.command('docker', f'case "$*" in *pg_dump*) echo "$PGPASSWORD" > "{self.tmp}/pw"; echo data;; esac')
+        self.assertEqual(self.run_script('backup.sh').returncode, 0)
+        self.assertEqual((self.tmp / 'pw').read_text(), 'p@ss%w\\x\n')
+        self.assertNotIn('ss%25w', self.calls.read_text())
+        self.assertTrue(self.called('-e PGPASSWORD db-tools pg_dump --dbname=postgres://user@db.example:5432/app?sslmode=require'))
 
     def test_a_failed_report_does_not_fail_the_backup(self):
         self.command('docker', 'case "$*" in *pg_dump*) echo data;; *ops-notify*) exit 1;; esac')

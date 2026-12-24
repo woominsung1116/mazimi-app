@@ -43,6 +43,9 @@ else
     die ".env.production not found at $ENV_FILE"
 fi
 
+# shellcheck source=scripts/pg-client.sh
+source "$REPO_ROOT/scripts/pg-client.sh"
+
 # Resolve settings after loading the file so scheduled runs honor it too.
 BACKUP_DIR="${1:-${BACKUP_DIR:-$REPO_ROOT/backups}}"
 RETENTION_DAYS="${BACKUP_RETENTION_DAYS:-7}"
@@ -84,8 +87,7 @@ done
 # application data in `public`; dumping the whole Supabase database would also
 # capture provider-managed schemas and extensions that cannot be restored to a
 # standard PostgreSQL server.
-$COMPOSE run --rm -T --no-deps db-tools pg_dump \
-    --dbname="$DATABASE_URL" \
+pg_client pg_dump \
     --format=plain \
     --schema=public \
     --data-only \
@@ -110,6 +112,25 @@ BACKUP_SIZE=$(du -sh "$BACKUP_FILE" | cut -f1)
 ok "Backup written: $BACKUP_FILE ($BACKUP_SIZE)"
 
 # -----------------------------------------------------------------------------
+# Prune old backups. Before the upload, which may fail or be stopped: old copies
+# go on time whatever becomes of it.
+# -----------------------------------------------------------------------------
+log "Pruning backups older than ${RETENTION_DAYS} days..."
+PRUNED=0
+while IFS= read -r old_file; do
+    rm -f "$old_file"
+    rm -f "$old_file.sha256"
+    log "  Removed: $(basename "$old_file")"
+    PRUNED=$((PRUNED + 1))
+done < <(find "$BACKUP_DIR" -name "wello_*.sql.gz" -mmin "+$((RETENTION_DAYS * 1440))" 2>/dev/null || true)
+
+if [[ $PRUNED -eq 0 ]]; then
+    ok "No old backups to prune"
+else
+    ok "Pruned $PRUNED old backup(s)"
+fi
+
+# -----------------------------------------------------------------------------
 # Optional: off-host copy
 # -----------------------------------------------------------------------------
 OFFSITE_TARGET="${OFFSITE_BACKUP_TARGET:-}"
@@ -117,7 +138,18 @@ OFFSITE_TARGET="${OFFSITE_TARGET%/}"
 OFFSITE_KEY="${OFFSITE_BACKUP_AGE_RECIPIENT:-}"
 OFFSITE_DAYS="${OFFSITE_BACKUP_RETENTION_DAYS:-7}"
 
+# For all uploads together. mazimi-backup.service allows more than this on top of
+# the dump, so a hanging upload ends here and is reported, not killed there.
+OFFSITE_SECONDS=600
+
 offsite_error() { echo -e "${RED}[error]${NC} off-host copy: $*" >&2; }
+
+# Runs a command for as long as the uploads may still take.
+in_time() {
+    local left=$((OFFSITE_DEADLINE - SECONDS))
+    ((left > 0)) || { offsite_error "the uploads took longer than $OFFSITE_SECONDS seconds"; return 1; }
+    timeout "$left" "$@"
+}
 
 # offsite_put <file> <name>: one upload, checked against what was sent. The
 # target may be an upload link, which is a secret: curl reads it from stdin.
@@ -127,12 +159,12 @@ offsite_put() {
         # The server refuses a body that does not match Content-MD5.
         printf 'url = "%s/%s"\nheader = "Content-MD5: %s"\n' "$OFFSITE_TARGET" "$name" \
             "$(openssl md5 -binary "$file" | openssl base64)" \
-            | curl --config - --fail --silent --show-error --retry 3 --max-time 900 \
+            | in_time curl --config - --fail --silent --show-error --retry 3 \
                 --output /dev/null --upload-file "$file"
     else
-        rclone copyto "$file" "$OFFSITE_TARGET/$name" || return 1
+        in_time rclone copyto "$file" "$OFFSITE_TARGET/$name" || return 1
         size=$(wc -c < "$file" | tr -d ' ')
-        sent=$(rclone lsf --format s "$OFFSITE_TARGET/$name") || return 1
+        sent=$(in_time rclone lsf --format s "$OFFSITE_TARGET/$name") || return 1
         [[ "$sent" == "$size" ]]
     fi
 }
@@ -170,17 +202,21 @@ offsite_copy() {
     command -v age >/dev/null 2>&1 || { offsite_error "age is not installed"; return 1; }
     command -v "$tool" >/dev/null 2>&1 || { offsite_error "$tool is not installed"; return 1; }
 
+    OFFSITE_DEADLINE=$((SECONDS + OFFSITE_SECONDS))
+    # The settings hold secrets but no user data, and a new host needs them long
+    # after the last backup is gone. So they have a folder of their own, outside
+    # the 7-day rule: one file a month, replaced daily.
+    offsite_put_sealed "$ENV_FILE" "settings/settings_$(date +%Y%m).env.age" || return 1
     offsite_put_sealed "$BACKUP_FILE" "$(basename "$BACKUP_FILE").age" || return 1
     # Of the plain file: restore.sh checks it after decryption.
     offsite_put "$CHECKSUM_FILE" "$(basename "$CHECKSUM_FILE")" \
         || { offsite_error "the checksum was not uploaded"; return 1; }
-    offsite_put_sealed "$ENV_FILE" "settings_${TIMESTAMP}.env.age" || return 1
 
     # Only after a good copy, so the last good one is never the one removed.
     # An upload link cannot delete: there the storage's own rule must.
     if [[ "$tool" == rclone ]]; then
-        rclone delete "$OFFSITE_TARGET" --min-age "${OFFSITE_DAYS}d" --max-depth 1 \
-            --include 'wello_*.sql.gz.age' --include 'wello_*.sql.gz.sha256' --include 'settings_*.env.age' \
+        in_time rclone delete "$OFFSITE_TARGET" --min-age "${OFFSITE_DAYS}d" --max-depth 1 \
+            --include 'wello_*.sql.gz.age' --include 'wello_*.sql.gz.sha256' \
             || { offsite_error "copies older than $OFFSITE_DAYS days could not be deleted"; return 1; }
     fi
 }
@@ -194,24 +230,6 @@ if [[ -n "$OFFSITE_TARGET" || "${USE_S3:-false}" == "true" ]]; then
     else
         OFFSITE_STATE=failed
     fi
-fi
-
-# -----------------------------------------------------------------------------
-# Prune old backups
-# -----------------------------------------------------------------------------
-log "Pruning backups older than ${RETENTION_DAYS} days..."
-PRUNED=0
-while IFS= read -r old_file; do
-    rm -f "$old_file"
-    rm -f "$old_file.sha256"
-    log "  Removed: $(basename "$old_file")"
-    PRUNED=$((PRUNED + 1))
-done < <(find "$BACKUP_DIR" -name "wello_*.sql.gz" -mmin "+$((RETENTION_DAYS * 1440))" 2>/dev/null || true)
-
-if [[ $PRUNED -eq 0 ]]; then
-    ok "No old backups to prune"
-else
-    ok "Pruned $PRUNED old backup(s)"
 fi
 
 # -----------------------------------------------------------------------------

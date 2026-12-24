@@ -30,6 +30,8 @@ source "$ENV_FILE"
 set +a
 
 [[ -n "${DATABASE_URL:-}" ]] || die "DATABASE_URL is not configured"
+# shellcheck source=scripts/pg-client.sh
+source "$REPO_ROOT/scripts/pg-client.sh"
 command -v gzip >/dev/null 2>&1 || die "gzip is required"
 
 log "Verifying gzip stream"
@@ -52,8 +54,11 @@ else
     die "Checksum file not found: $CHECKSUM_FILE"
 fi
 
+# Host, port and database name; no user, password or options.
+TARGET="${PG_TARGET#*://}"
+TARGET="${TARGET##*@}"
+log "All application data in ${TARGET%%\?*} will be replaced by $(basename "$BACKUP_FILE")"
 if [[ "${RESTORE_CONFIRM:-}" != "RESTORE" ]]; then
-    printf '\nTarget DATABASE_URL host will be replaced using:\n  %s\n\n' "$(basename "$BACKUP_FILE")"
     read -r -p "Type RESTORE to continue: " confirmation
     [[ "$confirmation" == "RESTORE" ]] || die "Restore cancelled"
 fi
@@ -87,8 +92,7 @@ if ! {
         printf '\n\\.\n;\nDO $$ BEGIN RAISE EXCEPTION %s; END $$;\n' "'the backup could not be read to its end'"
         false
     }
-} | $COMPOSE run --rm -T --no-deps db-tools psql \
-        --dbname="$DATABASE_URL" \
+} | pg_client psql \
         --set=ON_ERROR_STOP=on \
         --single-transaction; then
     die "Restore failed. Application services remain stopped; inspect PostgreSQL before restarting them."

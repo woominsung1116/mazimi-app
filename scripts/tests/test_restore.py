@@ -35,6 +35,12 @@ class Restore(HostScripts):
         self.assertNotIn('did not finish', done.stdout)
         self.assertTrue(self.called(' up -d api worker web caddy'))
 
+    def test_it_says_which_database_is_replaced_and_hides_the_password(self):
+        self.settings('DATABASE_URL=postgres://user:s3cret@db.example:5432/app?sslmode=require')
+        done = self.restore(psql=0)
+        self.assertIn('data in db.example:5432/app will be replaced', done.stdout)
+        self.assertNotIn('s3cret', done.stdout + done.stderr + self.calls.read_text())
+
     def test_a_missing_off_host_copy_does_not_stop_a_restore(self):
         self.settings('USE_S3=true')  # switched on, no target: backup.sh ends with 3
         done = self.restore(psql=0)

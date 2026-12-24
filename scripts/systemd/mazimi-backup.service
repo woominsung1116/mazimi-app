@@ -7,4 +7,4 @@ Type=oneshot
 WorkingDirectory=/opt/mazimi
 ExecStart=/bin/bash /opt/mazimi/scripts/backup.sh
 ExecStartPost=-/bin/bash /opt/mazimi/scripts/ops-notify.sh unit-ok %N
-TimeoutStartSec=15m
+TimeoutStartSec=30m
