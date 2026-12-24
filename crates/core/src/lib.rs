@@ -218,7 +218,32 @@ pub fn canonical_enrollment_status(value: &str) -> Option<&'static str> {
         "research_student" | "수료후연구생" | "수료 후 연구생" => {
             Some("research_student")
         }
+        NOT_STUDENT => Some(NOT_STUDENT),
         _ => None,
+    }
+}
+
+/// "해당 없음": the user says they are no student now. A profile answer only,
+/// never a status a programme lists (those are [`agent::ENROLLMENT_CODES`]).
+pub const NOT_STUDENT: &str = "not_student";
+
+/// Every enrollment answer a profile may hold; served to clients, which offer
+/// an answer only when the server lists it.
+pub const PROFILE_ENROLLMENT_CODES: &[&str] = &[
+    "enrolled",
+    "on_leave",
+    "graduated",
+    "research_student",
+    NOT_STUDENT,
+];
+
+/// The listed statuses a profile's answer may stand for, the answer itself
+/// first; empty when the answer is unrecognised. Someone who is no student now
+/// may have graduated, so a list with 졸업 is open for them, not contradicted.
+pub fn enrollment_status_candidates(value: &str) -> Vec<&'static str> {
+    match canonical_enrollment_status(value) {
+        Some(NOT_STUDENT) => vec![NOT_STUDENT, "graduated"],
+        other => other.into_iter().collect(),
     }
 }
 
@@ -254,6 +279,7 @@ pub fn enrollment_status_label(value: &str) -> &'static str {
         Some("on_leave") => "휴학",
         Some("graduated") => "졸업",
         Some("research_student") => "수료 후 연구생",
+        Some(NOT_STUDENT) => "해당 없음",
         _ => "기타",
     }
 }
@@ -491,7 +517,7 @@ mod tests {
             for (name, codes, label) in [
                 (
                     "ENROLLMENT_LABELS",
-                    crate::agent::ENROLLMENT_CODES,
+                    crate::PROFILE_ENROLLMENT_CODES,
                     enrollment_status_label as fn(&str) -> &'static str,
                 ),
                 (
@@ -685,7 +711,11 @@ mod tests {
             canonical_enrollment_status("수료후연구생"),
             Some("research_student")
         );
-        for value in ["", "취업준비생", "학생아님", "typo"] {
+        assert_eq!(
+            canonical_enrollment_status("not_student"),
+            Some("not_student")
+        );
+        for value in ["", "취업준비생", "학생아님", "해당 없음", "typo"] {
             assert_eq!(canonical_enrollment_status(value), None, "{value}");
         }
 

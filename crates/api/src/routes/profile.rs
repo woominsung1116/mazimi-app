@@ -57,6 +57,14 @@ pub(crate) const KEEP_WHEN_ABSENT: [&str; 14] = [
     "military_status",
 ];
 
+/// GET /api/v1/profile-options
+///
+/// The enrollment answers this server takes. Public and the same for everyone:
+/// an app that knows a newer answer sends it only to a server that lists it.
+pub async fn options() -> Json<Value> {
+    Json(json!({ "enrollment_statuses": mazimi_core::PROFILE_ENROLLMENT_CODES }))
+}
+
 /// POST /api/v1/profile
 ///
 /// Upserts the authenticated user's profile.

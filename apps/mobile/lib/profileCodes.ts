@@ -2,7 +2,7 @@
 // Clients SEND these codes and DISPLAY the Korean labels. Values persisted by
 // older builds (Korean labels, legacy English keys) are mapped before sending.
 
-export const ENROLLMENT_CODES = ["enrolled", "on_leave", "graduated", "research_student"] as const;
+export const ENROLLMENT_CODES = ["enrolled", "on_leave", "graduated", "research_student", "not_student"] as const;
 export type EnrollmentCode = (typeof ENROLLMENT_CODES)[number];
 
 export const EMPLOYMENT_CODES = ["employed", "new_hire", "unemployed", "preparing", "self_employed", "student", "other"] as const;
@@ -28,7 +28,7 @@ export function militaryLabel(value: string | null | undefined): string {
 }
 
 export const ENROLLMENT_LABELS: Record<EnrollmentCode, string> = {
-  enrolled: "재학", on_leave: "휴학", graduated: "졸업", research_student: "수료 후 연구생",
+  enrolled: "재학", on_leave: "휴학", graduated: "졸업", research_student: "수료 후 연구생", not_student: "해당 없음",
 };
 
 export const EMPLOYMENT_LABELS: Record<EmploymentCode, string> = {

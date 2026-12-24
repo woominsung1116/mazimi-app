@@ -194,6 +194,40 @@ async fn korean_enrollment_and_employment_answers_pass_seeded_hard_filters() {
     .unwrap();
     assert_eq!(stored, (None, Some("preparing".to_owned())));
 
+    // "해당 없음" is offered, stored as it is, and outside a list of students.
+    let options: Value = client
+        .get(format!("{base}/api/v1/profile-options"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        options["enrollment_statuses"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("not_student")),
+        "{options}"
+    );
+    let body: Value = client
+        .post(format!("{base}/api/v1/profile"))
+        .bearer_auth(&token)
+        .json(&profile("not_student", "재직"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(body["profile"]["enrollment_status"], "not_student");
+    let body: Value = preview(&client, &base, profile("not_student", "재직"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert!(find_item(&body, id).is_none(), "a student-only programme");
+
     // The campus catalogue accepts the mobile vocabulary and rejects garbage.
     let campus = format!("{base}/api/v1/campus/programs");
     let korean: Value = client
