@@ -671,13 +671,16 @@ pub(crate) fn search_sql(param: &str, alias: &str) -> String {
     )
 }
 
-/// Whether the intake of the row is over or has not begun, for the order of
-/// a search: such a row stays findable by name, after the open ones of the
-/// same match. The one place the shared intake state plugs into the search
-/// order; until a row stores it, only the source's own status is known.
-fn not_open_sql() -> &'static str {
-    "(programs.program_status = 'upcoming')"
-}
+/// The open state of the row `programs`, the one place the lists read it
+/// for their order: 0 open or not known, 1 not begun or out of season, 2
+/// ([`CLOSED`]) proven over. Until the view gives the shared intake phase
+/// (`mazimi_core::intake`), only the source's own status is known and no row
+/// is 2. With it: `CASE programs.intake_phase WHEN 'closed' THEN 2
+/// WHEN 'upcoming' THEN 1 WHEN 'off_season' THEN 1 ELSE 0 END`.
+const OPEN_STATE_SQL: &str = "(CASE programs.program_status WHEN 'upcoming' THEN 1 ELSE 0 END)";
+
+/// [`OPEN_STATE_SQL`] of a row that is listed after every other.
+const CLOSED: i32 = 2;
 
 /// How a search orders its rows; every field is SQL or a parameter number.
 struct Ranking<'a> {
@@ -692,7 +695,8 @@ struct Ranking<'a> {
     area: Option<&'a str>,
 }
 
-/// The order of a search whose patterns are bound at `$1`: rows of a named
+/// The order of a search whose patterns are bound at `$1`: closed rows after
+/// all others, however well they match; rows of a named
 /// 시·군·구; how well the row matches (its whole title or a stored alias,
 /// the title, title and provider, the rest); rows demoted for the viewer
 /// after the others; the named 시·도 before the country; open intakes first;
@@ -720,11 +724,11 @@ fn search_order(ranking: &Ranking) -> String {
     };
     let key = |sql: Option<&str>| sql.map(|sql| format!("{sql} ASC, ")).unwrap_or_default();
     format!(
-        "{here}CASE {named}{national}WHEN {whole} THEN 1 \
+        "({OPEN_STATE_SQL} = {CLOSED}) ASC, {here}CASE {named}{national}WHEN {whole} THEN 1 \
               WHEN {title} LIKE ALL($1::text[]) THEN 2 \
               WHEN {provider} LIKE ALL($1::text[]) THEN 3 ELSE 4 END ASC, \
          (SELECT count(*) FROM unnest($1::text[]) AS term WHERE {title} NOT LIKE term) ASC, \
-         ({demoted}) ASC, {area}{not_open} ASC, {usefulness} DESC, \
+         ({demoted}) ASC, {area}{OPEN_STATE_SQL} ASC, {usefulness} DESC, \
          LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC",
         here = key(ranking.here),
         provider = read_sql(
@@ -733,7 +737,6 @@ fn search_order(ranking: &Ranking) -> String {
         ),
         demoted = ranking.demoted,
         area = key(ranking.area),
-        not_open = not_open_sql(),
         usefulness = &*USEFULNESS_SCORE,
     )
 }
@@ -1049,14 +1052,14 @@ pub(crate) fn list_filter(
         }),
         asked: vec![plain(&search.whole), plain(&search.text)],
     });
-    // Which copy of a programme is listed: an open one; without a region,
-    // the nationwide row (one area's desk must not stand for it).
+    // Which copy of a programme is listed after the member's own: an open
+    // one; without a region, the nationwide row (one area's desk must not
+    // stand for it).
     let copy_rank = if region.is_some() {
-        not_open_sql().to_string()
+        OPEN_STATE_SQL.to_string()
     } else {
         format!(
-            "{}, COALESCE(cardinality(regions), 0) BETWEEN 1 AND {}",
-            not_open_sql(),
+            "{OPEN_STATE_SQL}, COALESCE(cardinality(regions), 0) BETWEEN 1 AND {}",
             mazimi_core::structural::SIDO_COUNT - 1
         )
     };
@@ -1142,7 +1145,8 @@ fn used_copy_sql(param: usize) -> String {
 }
 
 /// One page of the rows `filter` keeps and the total. Of one programme's
-/// copies one row is listed, before paging: the member's own, else by
+/// copies one row is listed, before paging: never a closed one while another
+/// is not; the member's own, else by
 /// [`ListFilter::copy_rank`], else the first in the order.
 async fn list_page(
     pool: &PgPool,
@@ -1187,7 +1191,7 @@ async fn list_page(
     let items_sql = format!(
         "WITH matched AS MATERIALIZED ( \
             SELECT programs.id AS page_id, copy.programme, \
-                   ROW(NOT {own}, {copy_rank}) AS copy_rank, \
+                   ROW({OPEN_STATE_SQL} = {CLOSED}, NOT {own}, {copy_rank}) AS copy_rank, \
                    row_number() OVER (ORDER BY {order}) AS page_order \
               FROM current_programs programs {COPIES_JOIN} {where_clause} \
          ), page AS MATERIALIZED ( \
