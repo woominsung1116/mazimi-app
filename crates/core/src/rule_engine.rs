@@ -1215,6 +1215,14 @@ fn walk<P: EligibilityProfile>(
                     .collect::<Vec<_>>()
                     .join("~"),
             });
+            // 해당 없음 is an answer, though it names no stage: nothing to ask.
+            let actual = actual.or_else(|| {
+                (field == "education_stage")
+                    .then(|| profile.eligibility_value("enrollment_status"))
+                    .flatten()
+                    .filter(|answer| answer == crate::NOT_STUDENT)
+                    .map(|answer| answer.to_string())
+            });
             let mut detail = EvalDetail {
                 field: field.clone(),
                 op: op.as_str().to_string(),
@@ -1876,6 +1884,31 @@ mod tests {
         let e = evaluate(&profile, &rule, &AgeBasis::today());
         assert_eq!(e.verdict, RuleVerdict::Unknown);
         assert_eq!(e.unknown_rules.len(), 1);
+    }
+
+    /// "해당 없음" leaves the education stage unknown for good: a check to make
+    /// at the notice, as for a graduate, never the question asked again.
+    #[test]
+    fn a_person_who_is_no_student_is_not_asked_for_the_education_stage() {
+        let rule = parse_rule_json(&json!({"all": [
+            {"field": "education_stage", "op": "in", "value": ["univ_graduate"]}
+        ]}))
+        .unwrap();
+        let read = |enrollment| {
+            let e = evaluate(
+                &make_profile("busan", None, enrollment),
+                &rule,
+                &AgeBasis::today(),
+            );
+            assert_eq!(e.verdict, RuleVerdict::Unknown);
+            let asked = fields_to_ask(&e.unknown_rules).count();
+            (e.explain_reasons, asked)
+        };
+        let check = vec!["학력 조건은 공고에서 확인해 주세요".to_string()];
+        assert_eq!(read(Some("not_student")), (check.clone(), 0));
+        assert_eq!(read(Some("graduated")), (check, 0));
+        let (reasons, asked) = read(None);
+        assert_eq!((reasons[0].contains("입력하면"), asked), (true, 1));
     }
 
     /// The same reading as the structural list: not a student, perhaps a
