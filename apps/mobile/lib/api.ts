@@ -316,6 +316,8 @@ export interface SavedProgram extends ApiProgram {
   available: boolean;
   /** No longer provided at all (a general financial product, 금융 콘텐츠 운영 E안); absent on older servers. */
   withheld?: boolean;
+  /** Applied to or given up, also when hidden from the history; absent on older servers. */
+  done?: boolean;
   /** The approved official page a withheld row points to instead of its detail. */
   external_info?: ExternalInfo;
   effective_deadline: string | null;

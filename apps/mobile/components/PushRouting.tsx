@@ -32,7 +32,7 @@ export default function PushRouting() {
       void recheckPush().catch(() => {});
       void syncVaultReminders(userId).catch(() => {});
     });
-    const replan = (write: WriteKind) => { if (userId && REMINDER_WRITES.includes(write)) void replanReminders(userId).catch(() => {}); };
+    const replan = (write: WriteKind, programId: string | null) => { if (userId && REMINDER_WRITES.includes(write)) replanReminders(userId, programId); };
     writeListeners.add(replan);
     return () => { sub.remove(); writeListeners.delete(replan); };
   }, [userId]);

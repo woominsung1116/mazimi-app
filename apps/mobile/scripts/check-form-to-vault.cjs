@@ -63,8 +63,8 @@ const fsShim = {
 };
 // The API the 서류 준비 알림 reads (public programme data only). `calls` counts reads.
 const auth = { user: null };
-const apiState = { prefs: { deadline: true }, saved: [], alerts: {}, applications: [], programs: {}, fail: false, calls: 0 };
-const apiRead = fn => async (...args) => { apiState.calls++; if (apiState.fail) throw new Error('offline'); return fn(...args); };
+const apiState = { prefs: { deadline: true }, saved: [], alerts: {}, applications: [], programs: {}, fail: false, calls: 0, read: [] };
+const apiRead = (name, fn) => async (...args) => { apiState.calls++; apiState.read.push([name, ...args].join(' ')); if (apiState.fail) throw new Error('offline'); return fn(...args); };
 const shims = {
   'react-native': { Platform: platform },
   'expo-crypto': {
@@ -93,11 +93,11 @@ const shims = {
   './api': {
     displayTitle: p => p.title,
     api: {
-      getNotificationPreferences: apiRead(() => apiState.prefs),
-      getSaved: apiRead(() => ({ items: apiState.saved })),
-      getMyApplications: apiRead(() => ({ items: apiState.applications })),
-      getAlertPreference: apiRead(id => ({ program_id: id, enabled: !!apiState.alerts[id] })),
-      getProgram: apiRead(id => apiState.programs[id]),
+      getNotificationPreferences: apiRead('getNotificationPreferences', () => apiState.prefs),
+      getSaved: apiRead('getSaved', () => ({ items: apiState.saved })),
+      getMyApplications: apiRead('getMyApplications', () => ({ items: apiState.applications })),
+      getAlertPreference: apiRead('getAlertPreference', id => ({ program_id: id, enabled: !!apiState.alerts[id] })),
+      getProgram: apiRead('getProgram', id => apiState.programs[id]),
     },
   },
   './notifications': { scheduleLocalNotification: async (title, body, data, date) => { const id = `n${++notif.seq}`; notif.scheduled.push({ id, title, body, data, date }); return id; } },
@@ -979,13 +979,48 @@ test('reminder sync: 서류 준비 alerts only for saved programmes whose deadli
   await R.syncVaultReminders(USER);
   assert.equal(notif.scheduled.filter(n => n.data.type === DD.DEADLINE_DOCS_TYPE).length, 2, 'an unread list cancels nothing');
   apiState.fail = false;
-  // Applied to or given up: the preparation is over, at once and not after the cache's 6 hours.
-  for (const [status, left] of [['applied', 0], ['waiting', 0], ['received', 0], ['abandoned', 0], ['applying', 2]]) {
+  await R.syncVaultReminders(USER);
+  const planned = () => [...new Set(notif.scheduled.filter(n => n.data.type === DD.DEADLINE_DOCS_TYPE).map(n => n.data.programId))].sort();
+  const change = async (...ids) => {
+    apiState.read = [];
+    for (const id of ids) R.replanReminders(USER, id);
+    assert.deepEqual(apiState.read, [], 'waits for the last change');
+    await new Promise(r => setTimeout(r, 80));
+    return apiState.read;
+  };
+  R.deadlineCache.settleMs = 20;
+  // Applied to or given up: the preparation is over, not only after the cache's 6 hours.
+  // An older server does not say "done": its application list does.
+  for (const [status, left] of [['applied', []], ['waiting', []], ['received', []], ['abandoned', []], ['applying', ['on']]]) {
     apiState.applications = [{ program_id: 'on', current_status: status }];
-    await R.replanReminders(USER);
-    assert.equal(notif.scheduled.filter(n => n.data.type === DD.DEADLINE_DOCS_TYPE).length, left, status);
+    await change('on');
+    assert.deepEqual(planned(), left, status);
   }
+  // The server's flag also counts an application hidden from the history.
   apiState.applications = [];
+  apiState.saved = apiState.saved.map(p => ({ ...p, done: p.id === 'on' }));
+  assert.deepEqual(await change('on'), ['getSaved']);
+  assert.deepEqual(planned(), []);
+  apiState.saved = apiState.saved.map(p => ({ ...p, done: false }));
+  // Several quick taps: one read of the list and of the changed programme only.
+  assert.deepEqual(await change('on', 'on', 'on'), ['getSaved', 'getAlertPreference on', 'getProgram on']);
+  assert.deepEqual(planned(), ['on']);
+  apiState.alerts.off = true;
+  assert.deepEqual(await change('off'), ['getSaved', 'getAlertPreference off', 'getProgram off']);
+  assert.deepEqual(planned().length > 0 && R.deadlineCache.entry.programs.map(p => p.id).sort(), ['off', 'on']);
+  // A change that could not be read is read at the next sync.
+  apiState.alerts.off = false; apiState.fail = true;
+  await change('off');
+  apiState.fail = false; apiState.read = [];
+  await R.syncVaultReminders(USER);
+  assert.deepEqual(apiState.read, ['getSaved', 'getAlertPreference off']);
+  assert.deepEqual(planned(), ['on']);
+  // Signed out while it waited: the account that left gets nothing scheduled.
+  apiState.read = []; R.replanReminders(USER, 'on'); auth.user = null;
+  await new Promise(r => setTimeout(r, 80));
+  assert.deepEqual(apiState.read, []);
+  auth.user = { id: USER };
+  await R.syncVaultReminders(USER);
   // Ready now: the vault holds a fresh 등본, so the next sync drops the reminders.
   await V.addVaultEntry(USER, { type: 'resident_register', name: '등본', issuedAt: D.issuedAtIso(D.todayVaultDate()) });
   const list = JSON.parse(storage.get(V.vaultStorageKey(USER)));
