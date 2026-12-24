@@ -9,6 +9,7 @@
 use mazimi_core::{canonical_region_code, structural};
 use mazimi_worker::district_codes::DISTRICTS;
 use sqlx::PgPool;
+use std::time::Duration;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
@@ -277,15 +278,21 @@ async fn named(pool: &PgPool, search: &Search) -> sqlx::Result<Vec<Uuid>> {
     .await
 }
 
+/// Corrections that scan at one time. Anyone may send unknown words: many
+/// wait for each other here, not in the pool every other request uses.
+static SCANS: Semaphore = Semaphore::const_new(2);
+
+/// How long a search waits for its turn; then it has no correction.
+const SCAN_WAIT: Duration = Duration::from_secs(2);
+
 /// The search with the one word the catalogue does not have replaced by the
 /// nearest one its titles do. `None` when it has all of them, lacks more than
-/// one (that is another subject, not a slip) or nothing is near. Two scans of
-/// the catalogue at most, whatever the number of words.
+/// one (that is another subject, not a slip), nothing is near or
+/// [`SCAN_WAIT`] is over. Two scans of the catalogue at most, whatever the number of words.
 pub(crate) async fn corrected(pool: &PgPool, search: &Search) -> sqlx::Result<Option<Search>> {
-    // Anyone may send unknown words: the scans of many wait for each other
-    // here, not in the pool every other request uses.
-    static SCANS: Semaphore = Semaphore::const_new(2);
-    let _scan = SCANS.acquire().await;
+    let Ok(Ok(_scan)) = tokio::time::timeout(SCAN_WAIT, SCANS.acquire()).await else {
+        return Ok(None);
+    };
     let words: Vec<&str> = search.text.split(' ').collect();
     let columns: Vec<String> = (1..=words.len())
         .map(|n| {
@@ -621,6 +628,23 @@ mod tests {
         ] {
             assert_eq!(near(word), None, "{word}");
         }
+    }
+
+    /// The pool points nowhere: a search that gave up waiting asks nothing.
+    #[tokio::test]
+    async fn a_search_does_not_wait_long_for_a_correction() {
+        let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap();
+        let search = Search {
+            text: "국가장항금".into(),
+            ..Search::default()
+        };
+        let busy = SCANS.acquire_many(2).await.unwrap();
+        let start = std::time::Instant::now();
+        assert!(corrected(&pool, &search).await.unwrap().is_none());
+        let waited = start.elapsed();
+        assert!(waited >= SCAN_WAIT && waited < SCAN_WAIT * 2, "{waited:?}");
+        drop(busy);
+        assert_eq!(SCANS.available_permits(), 2);
     }
 
     #[test]

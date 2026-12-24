@@ -18,7 +18,7 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 /// Bump on any change to the reading below; every row is then read again.
-pub const RULES_VERSION: &str = "benefit_signal_v3";
+pub const RULES_VERSION: &str = "benefit_signal_v4";
 
 /// The version stored with each row: [`RULES_VERSION`] with a digest of the
 /// code tables and word lists.
@@ -470,11 +470,11 @@ pattern!(
     r"(?:기업|업체|사업장|기관|시설|단체|법인)(?:들)?(?:에게|에\s*(?:월|연|최대|인당|1인당|지원|지급|[0-9]))|채용\s*(?:시|하는|한\s*(?:기업|업체))"
 );
 // An item of the 지원대상 that is itself an organisation or a building
-// ("북한이탈주민 고용사업체", "생산자단체 또는 개인"), not a
-// person of one ("중소기업 재직자", "아동복지시설 퇴소 아동").
+// ("북한이탈주민 고용사업체", "생산자단체 또는 개인", "법인 및 단체: …"), not one
+// in a sentence ("특수법인 및 법정협회 등이 주관하는 대회") and not a person of one ("중소기업 재직자", "아동복지시설 퇴소 아동").
 pattern!(
     NOT_A_PERSON,
-    r"(?m)(?:기업|업체|사업장|사업주|법인|단체|건축물|건물)\s*(?:$|및\s|또는\s)"
+    r"(?m)(?:기업|업체|사업장|사업주|법인|단체|건축물|건물)\s*(?:(?:및|또는)\s+[^\s:：]+\s*)?(?:$|[:：])"
 );
 // The sums are a building's: "단독주택(최대 1,200만원)", "1동당 700만원".
 pattern!(
@@ -1035,6 +1035,11 @@ mod tests {
                 "(지원금액) 단독주택(최대1,200만원), 공동주택(최대 공용1,600만원, 전유500만원) 지원",
             ),
             ("가구", "", "(일반가구) 1동당 최대 700만원 지원(소규모 우선지원)"),
+            (
+                "개인",
+                "- 법인 및 단체: 할인 구매 대상 제외",
+                "지류형(1천원권·5천원권·1만원권·5만원권)과 모바일형으로 제공",
+            ),
             ("개인", "", "월 20만원 지원(일시금)"),
         ] {
             assert_eq!(row(who, target, support), None, "{support}");
@@ -1059,6 +1064,17 @@ mod tests {
                 "아동복지시설 퇴소 아동",
                 "자립정착금 1,500만원 지급",
                 1_250_000,
+            ),
+            // An organisation inside a sentence about a person.
+            (
+                "- 특기장학생 : 공공기관, 특수법인 및 법정협회 등이 주관하는 대회에서 3위 이내에 입상한 자",
+                "- 초·중학생 30만원 / 고등학생 60만원 지급",
+                50_000,
+            ),
+            (
+                "2. 취창업 정착: 산림·임업 분야 기업 및 단체 취·창업자\r\n※ 3개월 이상 유지 중인 자(또는 단체)에 한함",
+                "- (고등학생) 도서문화상품권 30만원 지급",
+                25_000,
             ),
             (
                 "전문예술인 및 전문예술단체",
