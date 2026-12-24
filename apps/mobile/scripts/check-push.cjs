@@ -179,6 +179,40 @@ test('the notice waits until no other pop-up is up, and only for the account it 
   }
 });
 
+test('the survey on 탐색 does not open over a pop-up that came up while the server was asked', async () => {
+  reset(); const U = require('../lib/popups.ts'); U.popups.gapMs = 20;
+  let answer, opened = [], asked = 0;
+  const jsx = require.extensions['.tsx'];
+  require.extensions['.tsx'] = (module, filename) => module._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true, jsx: ts.JsxEmit.ReactJSX } }).outputText, filename);
+  const fakes = {
+    react: { __esModule: true, default: {}, useEffect: run => { run(); }, useRef: current => ({ current }), useState: v => [v, next => { if (next) opened.push(next); }] },
+    'react/jsx-runtime': {}, 'react-native': { StyleSheet: { create: x => x }, Platform: platform }, '@react-navigation/native': { useIsFocused: () => true },
+    '@tanstack/react-query': { useQueryClient: () => ({}), useQuery: () => ({ isError: false, data: { survey: { id: 's1' } }, dataUpdatedAt: 0 }) },
+    'react-native-safe-area-context': {}, '@/constants/theme': { fig: { color: {}, text: {} } }, '@/constants/categoryStyle': { CATEGORY_STYLE: { education: {}, employment: {} } },
+    '@/lib/api': { api: { surveyAction: () => { asked++; return new Promise(r => { answer = r; }); } } }, '@/store/auth': { useAuthStore: Object.assign(pick => pick(auth), { getState: () => auth }) },
+    '@/lib/survey': { availableSurvey: s => s }, '@/lib/popups': U, './Text': {}, './Tappable': {}, './Modal': {}, './FigmaUI': { figmaAssets: {} },
+    '../assets/categories/policy.png': 0,
+  };
+  const before = { ...shims }; Object.assign(shims, fakes);
+  const setTimer = global.setTimeout;
+  try {
+    const { useQuickSurvey } = require('../components/QuickSurvey.tsx');
+    global.setTimeout = (run, ms) => ms === 900 ? setTimer(run, 60) : 0; // the quiet interval; not the end-of-day recheck
+    useQuickSurvey('interest', true, true);
+    global.setTimeout = setTimer;
+    await later(100);
+    assert.equal(asked, 1);
+    const close = U.popupOpened(); // the push notice, while the server is slow
+    answer(); await later(60);
+    assert.deepEqual(opened, []);
+    close(); await later(60);
+    assert.deepEqual(opened.map(s => s.survey.id), ['s1']);
+  } finally {
+    global.setTimeout = setTimer; require.extensions['.tsx'] = jsx;
+    for (const k of Object.keys(shims)) delete shims[k]; Object.assign(shims, before);
+  }
+});
+
 test('every Modal is counted, and what opens by itself waits its turn', () => {
   const files = ['app', 'components'].flatMap(dir => fs.readdirSync(path.join(root, dir), { recursive: true }).map(f => path.join(dir, f)))
     .filter(f => f.endsWith('.tsx') && f !== path.join('components', 'Modal.tsx'));

@@ -52,9 +52,13 @@ export function useQuickSurvey(surface: Surface, enabled: boolean, inView = fals
       if (claiming.current || !value || seen.current === id) return;
       claiming.current = true;
       void api.surveyAction(id, "show").then(() => {
-        if (abandoned || owner !== useAuthStore.getState().user?.id) return;
-        seen.current = id;
-        setSession({ survey: value, owner });
+        if (abandoned) return;
+        // The answer may take longer than the turn lasts: another pop-up may be up by now.
+        cancel = whenNoPopup(() => {
+          if (owner !== useAuthStore.getState().user?.id) return;
+          seen.current = id;
+          setSession({ survey: value, owner });
+        });
       }).catch(() => {}).finally(() => { claiming.current = false; });
     }); }, 900);
     return () => { abandoned = true; clearTimeout(timer); cancel(); };
