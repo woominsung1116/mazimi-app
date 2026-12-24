@@ -718,9 +718,14 @@ static NOT_SOLDIERS: LazyLock<Regex> = LazyLock::new(|| {
 /// The stages of service a programme is reserved for, read from its title:
 /// target lines name soldiers only among others, in age extensions, bonuses
 /// and exclusions. Empty when the title or the first target line lists other
-/// people too, or the benefit is a family's (유족, 자녀교육): the applicant's
-/// own service does not decide those.
+/// people too, or the benefit is a family's (유족, 자녀), an employer's or a
+/// pension's: the applicant's own service does not decide those.
 fn service_stages(title: &str, target: &str) -> Vec<ServiceStage> {
+    // The word soldiers only qualify: "제대군인 채용기업", "군인연금".
+    static HELD_BY_OTHERS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:군인|장병|현역병|요원)\s?(?:연금|[가-힣]*(?:기업|기관))")
+            .expect("static pattern compiles")
+    });
     let named = |text: &str| SERVICE_TITLES.iter().any(|(_, words)| words.is_match(text));
     let others = |text: &str| {
         let mut text = text.to_owned();
@@ -736,7 +741,20 @@ fn service_stages(title: &str, target: &str) -> Vec<ServiceStage> {
         .map(|(stage, _)| *stage)
         .collect();
     if stages.is_empty()
-        || contains_any(title, &["유족", "제외", "우대", "가점"])
+        || contains_any(
+            title,
+            &[
+                "유족",
+                "자녀",
+                "가족",
+                "배우자",
+                "부모",
+                "제외",
+                "우대",
+                "가점",
+            ],
+        )
+        || HELD_BY_OTHERS.is_match(title)
         || contains_any(&squash(target), &["유족", "자녀교육"])
         || others(title)
         || contains_any(&squash(first_line(target)), &["일반국민", "일반인"])
@@ -2544,6 +2562,14 @@ mod tests {
                 "장기복무제대군인수업료지원",
                 "(자녀교육지원) 고등학교에 재학하는 자녀",
             ),
+            // c7a8c8f7
+            ("군인및군인자녀대학학자금대부", ""),
+            ("군인 자녀 장학금", ""),
+            ("현역병 부모 심리상담", ""),
+            // An employer, an institution, a pension's holders
+            ("제대군인 채용기업 지원", ""),
+            ("사회복무요원 배치기관 지원", ""),
+            ("군인연금 수급자 대부", ""),
             // 5a2b921f, b64ee130, 9de8f683
             ("성북구 평생학습센터 수강료 감면(병역명문가)", ""),
             (
