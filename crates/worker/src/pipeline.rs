@@ -2490,6 +2490,154 @@ mod lifecycle_tests {
         pool.close().await;
     }
 
+    /// A row whose period ended on 31 December is closed by the expiry job.
+    /// The new year's period in the same row, with nothing else changed, opens
+    /// it again through ingestion, and the stored intake follows. The old
+    /// period is two years back, so that no day of the year finds it held as
+    /// a business year.
+    #[tokio::test]
+    async fn a_new_years_period_reopens_a_row_closed_at_year_end() {
+        use chrono::Datelike;
+        let pool = test_pool().await;
+        let year = mazimi_core::seoul_date(Utc::now()).year();
+        let key = Uuid::new_v4().simple().to_string();
+        let old = format!("{0}0801 ~ {0}1231", year - 2);
+        let rounds = [
+            ("open", format!("{year}0101 ~ {year}1231")),
+            ("upcoming", format!("{0}0801 ~ {0}1231", year + 1)),
+        ];
+        let mut runs = vec![];
+        for _ in 0..2 {
+            runs.push(
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind) \
+                     VALUES(gen_random_uuid(),'youth_center','running',now(),'ingestion') RETURNING id",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            );
+        }
+        let ingest = |run: Uuid, source_id: String, period: String| {
+            let pool = pool.clone();
+            async move {
+                let payload = youth_payload("0057001", &period);
+                let record = RawRecord {
+                    source_id,
+                    content_hash: crate::sources::content_hash(&payload),
+                    payload,
+                };
+                process_record(
+                    &pool,
+                    "youth_center",
+                    run,
+                    &record,
+                    &DedupCaches::default(),
+                    &HashSet::new(),
+                    RecordOrigin::FreshFetch,
+                )
+                .await
+                .unwrap();
+            }
+        };
+        // (id, is_active, retirement_reason, in current_programs, stored phase
+        // now and on 2 January of the next year, stored opening day)
+        type Row = (
+            Uuid,
+            bool,
+            Option<String>,
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<DateTime<Utc>>,
+        );
+        let row = |source_id: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, Row>(
+                    "SELECT p.id, p.is_active, p.retirement_reason, \
+                            EXISTS (SELECT 1 FROM current_programs c WHERE c.id = p.id), \
+                            i.phases[width_bucket(now(), i.from_at)], \
+                            i.phases[width_bucket(make_timestamptz($2,1,2,0,0,0,'Asia/Seoul'), i.from_at)], \
+                            i.opens_at[width_bucket(now(), i.from_at)] \
+                     FROM programs p LEFT JOIN program_intakes i ON i.program_id = p.id AND p.is_active \
+                     WHERE p.source_type='youth_center' AND p.source_id=$1",
+                )
+                .bind(source_id)
+                .bind(year + 1)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+
+        for (phase, _) in &rounds {
+            let id = format!("{phase}-{key}");
+            ingest(runs[0], id.clone(), old.clone()).await;
+            // As it was stored while the period ran.
+            sqlx::query("UPDATE programs SET program_status='active' WHERE source_type='youth_center' AND source_id=$1")
+                .bind(&id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        crate::intake::refresh(&pool, Utc::now()).await.unwrap();
+        sqlx::query("SELECT expire_all_programs()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut closed = vec![];
+        for (phase, _) in &rounds {
+            closed.push(row(format!("{phase}-{key}")).await);
+        }
+        let mut reopened = vec![];
+        for (phase, period) in &rounds {
+            ingest(runs[1], format!("{phase}-{key}"), period.clone()).await;
+        }
+        crate::intake::refresh(&pool, Utc::now()).await.unwrap();
+        for (phase, _) in &rounds {
+            reopened.push(row(format!("{phase}-{key}")).await);
+        }
+        let ids: Vec<Uuid> = closed.iter().map(|row| row.0).collect();
+        sqlx::query("DELETE FROM programs WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_runs WHERE id = ANY($1)")
+            .bind(&runs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM source_snapshots WHERE source_name='youth_center' AND source_id LIKE '%-' || $1")
+            .bind(&key)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        for row in &closed {
+            assert_eq!(
+                (row.1, row.2.as_deref(), row.3),
+                (false, Some("expired"), false),
+                "{row:?}"
+            );
+        }
+        for (row, before) in reopened.iter().zip(&closed) {
+            assert_eq!(row.0, before.0, "the row and its bookmarks stay");
+            assert_eq!(
+                (row.1, row.2.as_deref(), row.3),
+                (true, None, true),
+                "{row:?}"
+            );
+        }
+        assert_eq!(reopened[0].4.as_deref(), Some("open"));
+        assert_eq!(reopened[1].4.as_deref(), Some("upcoming"));
+        assert_eq!(reopened[1].5.as_deref(), Some("upcoming"));
+        let first = NaiveDate::from_ymd_opt(year + 1, 8, 1).unwrap();
+        assert_eq!(reopened[1].6, Some(kst_start_of_day(first)));
+    }
+
     #[test]
     fn gov_benefits_windows_cover_whole_korean_days() {
         let raw = json!({"서비스명": "청년 지원", "신청기한": "2026. 3. 9.(월) 09:00 ~ 3. 23.(월) 18:00"});
