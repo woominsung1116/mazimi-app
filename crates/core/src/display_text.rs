@@ -7,6 +7,8 @@
 //! text is never changed.
 //!
 //! Rules, applied in order:
+//! 0. Character codes (`&#9312;`, `&lsquo;`) become their characters, and
+//!    characters that print nothing are dropped ([`readable`]).
 //! 1. Line breaks (`\r\n`, `\r`, `\n`) split the text into lines, and an
 //!    inline bullet (`○` and the like, `※`, `①`…`⑳`) in the middle of a line
 //!    starts a new piece there.
@@ -15,12 +17,15 @@
 //!    any symbol, every line is its own item.
 //! 3. Each item loses its leading symbols and enumerators (`1.`, `1)`,
 //!    `(1)`, `가.`, `가)`, when a space follows), and its whitespace
-//!    collapses to single spaces. Empty items are dropped.
+//!    collapses to single spaces. Items without a letter or a digit ("-+",
+//!    ".") are dropped.
 //! 4. A single item without symbols is split into sentences after `.`
 //!    following a Hangul syllable ("…다.", "…함."), or after `!` / `?`,
 //!    when whitespace follows. Dates and decimals ("26. 1. 1.", "1.5")
 //!    never split.
+use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 /// The cleaned form of one text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +232,83 @@ fn sentences(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// `text` with its HTML character codes decoded once and without characters
+/// that print nothing: controls, zero-width characters, and the private-use
+/// symbols of a word processor's font. One of those at the start of a line is
+/// a bullet and stays one.
+pub(crate) fn readable(text: &str) -> String {
+    static CODE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-z]{2,6}));").unwrap()
+    });
+    let decoded = CODE.replace_all(text, |code: &Captures| {
+        let number = |group: usize, radix| {
+            let digits = code.get(group)?.as_str();
+            char::from_u32(u32::from_str_radix(digits, radix).ok()?)
+        };
+        let named = || {
+            Some(match code.get(3)?.as_str() {
+                "lsquo" => '‘',
+                "rsquo" => '’',
+                "ldquo" => '“',
+                "rdquo" => '”',
+                "middot" => '·',
+                "bull" => '•',
+                "hellip" => '…',
+                "sim" | "tilde" => '~',
+                "ndash" | "mdash" => '–',
+                "nbsp" => ' ',
+                "quot" => '"',
+                "apos" => '\'',
+                "lt" => '<',
+                "gt" => '>',
+                "amp" => '&',
+                _ => return None,
+            })
+        };
+        number(1, 10)
+            .or_else(|| number(2, 16))
+            .or_else(named)
+            .map_or_else(|| code[0].to_owned(), String::from)
+    });
+    let mut out = String::with_capacity(decoded.len());
+    let mut line_is_blank = true;
+    for c in decoded.chars() {
+        let shown = match c {
+            '\u{AD}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2060}' | '\u{FEFF}' => continue,
+            '\u{E000}'..='\u{F8FF}' if line_is_blank => c,
+            '\u{F0000}'..='\u{10FFFD}' if line_is_blank => '•',
+            '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFD}' => ' ',
+            '\n' | '\r' | '\t' => c,
+            c if c.is_control() => ' ',
+            c => c,
+        };
+        line_is_blank = shown == '\n' || (line_is_blank && shown.is_whitespace());
+        out.push(shown);
+    }
+    out
+}
+
+/// Whether a collected value tells the reader nothing: no letter or digit,
+/// or "see elsewhere". The name of a field is not here: among other lines
+/// "신청 기한" is the heading of the next one.
+pub fn says_nothing(value: &str) -> bool {
+    let word: String = value.chars().filter(|c| !c.is_whitespace()).collect();
+    !word.chars().any(char::is_alphanumeric)
+        || matches!(
+            word.as_str(),
+            "해당없음"
+                | "없음"
+                | "미정"
+                | "기타"
+                | "기관확인필요"
+                | "자세한사항은홈페이지참고"
+                | "null"
+                | "홈페이지참고"
+                | "첨부파일참고"
+                | "자세한사항은첨부파일또는홈페이지참고"
+        )
+}
+
 /// Clean `text` for display (see the module rules).
 pub fn normalize(text: Option<&str>) -> DisplayText {
     normalize_traced(text).0
@@ -234,7 +316,7 @@ pub fn normalize(text: Option<&str>) -> DisplayText {
 
 /// Rules 1 and 2: the items of `text`, and whether any has a list symbol.
 fn items(text: &str) -> (bool, Vec<String>) {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let text = readable(text).replace("\r\n", "\n").replace('\r', "\n");
     // (piece, continues a line: indented or after an inline split)
     let raw: Vec<(&str, bool)> = text
         .lines()
@@ -383,7 +465,7 @@ fn normalize_traced(text: Option<&str>) -> (DisplayText, Vec<String>) {
             removed.push(gone.to_owned());
             line
         })
-        .filter(|s| !s.is_empty())
+        .filter(|s| s.chars().any(char::is_alphanumeric))
         .collect();
     if !marked && lines.len() == 1 {
         lines = sentences(&lines[0]);
@@ -615,5 +697,29 @@ mod tests {
     fn absent_or_blank_text_has_nothing_to_show() {
         assert_eq!(normalize(None), DisplayText::default());
         assert_eq!(normalize(Some("  \n ○ \n")), DisplayText::default());
+    }
+
+    #[test]
+    fn character_codes_and_unprintable_symbols_are_not_shown() {
+        assert_eq!(lines("&#9312; 신청 &#9313; 심사"), ["신청", "심사"]);
+        assert_eq!(
+            lines("&lsquo;26년 1&sim;3월 &amp; 상시"),
+            ["‘26년 1~3월 & 상시"]
+        );
+        assert_eq!(lines("AT&T; &unknown;"), ["AT&T; &unknown;"]);
+        assert_eq!(
+            lines("\u{F0A0} 청년\u{F09E}신혼\u{200B}부부"),
+            ["청년 신혼부부"]
+        );
+        assert_eq!(lines("\u{F02FC} 만 19세\u{1E} 이상"), ["만 19세 이상"]);
+    }
+
+    #[test]
+    fn a_text_without_words_is_no_text() {
+        for text in ["-+", ".", "- \n -", "()"] {
+            assert_eq!(normalize(Some(text)), DisplayText::default(), "{text:?}");
+        }
+        assert!(says_nothing(" 해당 없음") && says_nothing("-") && says_nothing("미정"));
+        assert!(!says_nothing("상시") && !says_nothing("신청 기한"));
     }
 }

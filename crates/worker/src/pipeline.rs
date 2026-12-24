@@ -8002,7 +8002,8 @@ fn normalize_youth_center(
         .or_else(|| p["plcyExplnCn"].as_str())
         .map(|s| s.to_string());
 
-    let provider_name = p["sprvsnInstCdNm"].as_str().map(|s| s.to_string());
+    let office = crate::gate::office_with_government(p);
+    let provider_name = office.or_else(|| p["sprvsnInstCdNm"].as_str().map(|s| s.to_string()));
 
     // URL selection: prefer the most "specific" (non-homepage) candidate.
     // aplyUrlAddr is populated on only ~19% of records and is often just the
@@ -8410,7 +8411,9 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
     let source_status = p["신청기한"]
         .as_str()
         .is_some_and(crate::sources::gov_benefits::declares_not_open)
-        .then_some("closed");
+        .then_some("closed")
+        // Held from every list, kept for review.
+        .or(crate::gate::is_test_entry(p).then_some("review_required"));
     let scope = crate::regions::government_scope(p);
     let mut conditions = crate::eligibility_codes::gov_conditions(p);
     let gate = crate::gate::gov_groups(p, &mut conditions);

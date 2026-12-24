@@ -125,7 +125,14 @@ fn period(program: &Program) -> Option<(String, &'static str)> {
         )),
         (None, Some(end)) => Some((format!("~ {}", shown(end)), "application_period")),
         (Some(start), None) => Some((format!("{} ~", shown(start)), "application_period")),
-        (None, None) => raw(program, &["신청기한"]).map(|t| (t.to_owned(), "신청기한")),
+        (None, None) => raw(program, &["신청기한"])
+            // "신청기간" alone is the field's name typed into it.
+            .filter(|t| {
+                let word: String = t.split_whitespace().collect();
+                !mazimi_core::display_text::says_nothing(&word)
+                    && !matches!(word.as_str(), "신청기간" | "신청기한")
+            })
+            .map(|t| (t.to_owned(), "신청기한")),
     }
 }
 
@@ -183,7 +190,14 @@ pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProce
     }
     let contact = raw(program, &["전화문의"])
         .map(|t| (t.replace('/', " "), "전화문의"))
-        .or_else(|| raw(program, &["rprsCtadr"]).map(|t| (t.to_owned(), "rprsCtadr")));
+        .or_else(|| raw(program, &["rprsCtadr"]).map(|t| (t.to_owned(), "rprsCtadr")))
+        // "주소지 관할 보건소 -" has an office and no number; "0" and "()"
+        // have neither.
+        .map(|(t, source)| (t.trim_end_matches([' ', '-']).to_owned(), source))
+        .filter(|(t, _)| {
+            t.chars().any(char::is_alphabetic)
+                || t.chars().filter(char::is_ascii_digit).count() >= 3
+        });
     if let Some((value, source)) = contact {
         lines.push(Line {
             label: "전화 문의",
@@ -540,6 +554,23 @@ pub(crate) mod tests {
         // "기타 온라인신청" is a channel code, not a procedure: no 심사, no 지급.
         assert!(d.steps.is_empty());
         assert_eq!(d.organization, None);
+    }
+
+    #[test]
+    fn a_period_that_names_only_its_field_is_no_line() {
+        for (stated, shown) in [
+            ("신청 기간", false),
+            ("-", false),
+            ("상시신청", true),
+            ("신청 기한: 매월 말", true),
+        ] {
+            let mut program = gijang();
+            program.application_start_at = None;
+            program.application_end_at = None;
+            program.deadline_at = None;
+            program.raw_payload.as_mut().unwrap()["신청기한"] = stated.into();
+            assert_eq!(period(&program).is_some(), shown, "{stated}");
+        }
     }
 
     /// An intake that closes at midnight ends on the day before, as the

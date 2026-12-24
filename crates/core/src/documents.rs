@@ -26,7 +26,9 @@
 //! often left at that value, so alone it is "not stated": the notice says
 //! nothing is to be submitted only when its application text agrees
 //! ([`denies`]), and that text may list documents itself ([`in_application`]).
-use crate::display_text::{clean, enumerator_len, is_circled_number, leading_symbol, pieces};
+use crate::display_text::{
+    clean, enumerator_len, is_circled_number, leading_symbol, pieces, readable,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentItem {
@@ -797,7 +799,7 @@ fn group_kind(pieces: &[(&str, Option<Mark>)]) -> Option<Mark> {
 
 /// The checklist of a documents text, or `None` when it is not a list.
 pub fn split(text: Option<&str>) -> Option<DocumentList> {
-    let text = text?.replace("\r\n", "\n").replace('\r', "\n");
+    let text = readable(text?).replace("\r\n", "\n").replace('\r', "\n");
     // (piece, split off inside a line, first after a blank line)
     let mut raw: Vec<(&str, bool, bool)> = Vec::new();
     let mut blank = false;

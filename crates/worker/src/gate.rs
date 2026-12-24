@@ -194,15 +194,14 @@ pub fn welfare_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
     let (Some(first), Some(town)) = (words.next(), words.next()) else {
         return Vec::new();
     };
-    if first != sido {
+    if first != sido || !town.ends_with(['시', '군', '구']) {
         return Vec::new();
     }
     let mut named = payload.clone();
     named["sggNm"] = town.into();
+    // A town the current table does not know (인천 동구, split in 2026) leaves
+    // the district to check.
     let mut place = crate::regions::local_welfare_scope(&named);
-    if place.districts.is_none() {
-        return Vec::new();
-    }
     let title = payload["servNm"].as_str().unwrap_or("");
     let names_sido = title.contains(sido)
         || crate::regions::SIDO_PREFIXES.iter().any(|(short, region)| {
@@ -212,10 +211,37 @@ pub fn welfare_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
     let names_town = title.contains(town) || (stem.chars().count() > 1 && title.contains(stem));
     if names_sido && !names_town {
         place.districts = None;
+    }
+    if place.districts.is_none() {
         place.regions = std::mem::take(&mut scope.regions);
     }
     *scope = place;
     vec![Finding::applied(DISTRICT_FROM_DEPARTMENT, "", department)]
+}
+
+/// The institution shown for an 온통청년 record whose label is only an office
+/// ("건강증진과"): the government the operator's code belongs to goes before
+/// it ("충청남도 서산시 건강증진과"). A label that names the sido or the town
+/// already is kept.
+pub fn office_with_government(payload: &Value) -> Option<String> {
+    let office = payload["sprvsnInstCdNm"].as_str()?.trim();
+    let government = government(payload, "sprvsnInstCd")?;
+    let sidos = sidos(government);
+    let named = government.split(' ').any(|part| office.contains(part))
+        || crate::regions::SIDO_PREFIXES
+            .iter()
+            .any(|(short, region)| sidos.iter().any(|r| r == region) && office.contains(short));
+    (!office.is_empty() && !named).then(|| format!("{government} {office}"))
+}
+
+// A benefit that says it is a test ("신청 테스트 입니다").
+re!(TEST_ENTRY, r"테스트\s?입니다");
+
+/// Whether a 보조금24 record is the provider's own trial entry: its title and
+/// its benefit both say so. A 테스트베드 programme says it in neither form.
+pub fn is_test_entry(payload: &Value) -> bool {
+    let text = |field: &str| payload[field].as_str().unwrap_or("");
+    text("서비스명").contains("테스트") && TEST_ENTRY.is_match(text("지원내용"))
 }
 
 // ── who a 보조금24 record is for ────────────────────────────────────────────
@@ -697,28 +723,68 @@ mod tests {
         };
         let incheon = vec!["incheon".to_owned()];
         let (regions, districts, found) =
-            place("산후조리비용 지원", "인천광역시 동구 보건소 건강증진과");
+            place("산후조리비용 지원", "인천광역시 미추홀구 보건소 건강증진과");
         assert_eq!((regions, found), (incheon.clone(), 1));
-        assert!(districts.unwrap().contains(&"28140".to_owned()));
-        assert!(place("인천 동구 청년 응시료", "인천광역시 동구 경제과")
-            .1
-            .is_some_and(|d| !d.is_empty()));
-        // The sido's name alone: whose programme it is, is left open.
+        assert!(districts.unwrap().contains(&"28177".to_owned()));
+        assert!(
+            place("인천 미추홀구 청년 응시료", "인천광역시 미추홀구 경제과")
+                .1
+                .is_some_and(|d| !d.is_empty())
+        );
+        // 동구 is no current district of 인천.
         assert_eq!(
-            place("인천형 산후조리비", "인천광역시 동구 보건소"),
+            place("산후조리비용 지원", "인천광역시 동구 보건소"),
             (incheon.clone(), None, 1)
         );
-        for department in [
-            "인천광역시 여성가족국",
-            "인천광역시",
-            "동구 보건소",
-            "인천광역시 수원시",
-        ] {
+        // The sido's name alone: whose programme it is, is left open.
+        assert_eq!(
+            place("인천형 산후조리비", "인천광역시 미추홀구 보건소"),
+            (incheon.clone(), None, 1)
+        );
+        for department in ["인천광역시 여성가족국", "인천광역시", "동구 보건소"]
+        {
             assert_eq!(
                 place("지원", department),
                 (incheon.clone(), Some(vec![]), 0),
                 "{department}"
             );
         }
+    }
+
+    #[test]
+    fn an_office_is_shown_with_its_government() {
+        let shown = |office: &str, code: &str| {
+            office_with_government(&json!({"sprvsnInstCdNm": office, "sprvsnInstCd": code}))
+        };
+        assert_eq!(
+            shown("건강증진과", "4530135").as_deref(),
+            Some("충청남도 서산시 건강증진과")
+        );
+        assert_eq!(
+            shown("인재양성과", "6440200").as_deref(),
+            Some("충청남도 인재양성과")
+        );
+        for (office, code) in [
+            ("충청남도 서산시 건강증진과", "4530135"),
+            ("제주도청 청년정책담당관", "6500010"),
+            ("재단법인경기도일자리재단", "B553687"),
+            ("보건복지부", "1352000"),
+            ("", "4530135"),
+        ] {
+            assert_eq!(shown(office, code), None, "{office}");
+        }
+    }
+
+    #[test]
+    fn a_trial_entry_is_known_by_its_title_and_its_benefit() {
+        let entry = |title: &str, benefit: &str| {
+            is_test_entry(&json!({"서비스명": title, "지원내용": benefit}))
+        };
+        assert!(entry(
+            "온라인 신청 시연 테스트(운영)1",
+            "신청 테스트 입니다.test"
+        ));
+        assert!(!entry("스마트 테스트베드 지원", "실증 비용 지원"));
+        assert!(!entry("코딩 테스트 응시료 지원", "응시료 5만원"));
     }
 }
