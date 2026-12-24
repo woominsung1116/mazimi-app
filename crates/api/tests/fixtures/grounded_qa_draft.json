@@ -164,7 +164,7 @@
     {"program": "youth_rent", "question": "등본 떼야 돼?", "expect": ["documents.0"]},
     {"program": "youth_rent", "question": "소득 기준은?", "expect": ["raw.sprtTrgtCn.0"]},
     {"program": "youth_rent", "question": "직장 다니면 못 받아?", "expect": ["raw.sprtTrgtCn.0"]},
-    {"program": "youth_rent", "question": "신청 기간 언제야?", "expect": ["method.0"]},
+    {"program": "youth_rent", "question": "신청 기간 언제야?", "expect": ["method.1"]},
     {"program": "youth_rent", "question": "방문 신청도 돼?", "not_found": true},
     {"program": "youth_rent", "question": "통장 사본 필요해?", "not_found": true}
   ]

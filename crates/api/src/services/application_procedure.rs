@@ -54,6 +54,47 @@ fn raw<'a>(program: &'a Program, path: &[&str]) -> Option<&'a str> {
     })
 }
 
+/// Longest application text read into steps (characters); a longer one is
+/// cut, never in the middle of the lines every notice has.
+const METHOD_TEXT_MAX_CHARS: usize = 4_000;
+
+/// The notice's own application text and the field it is in. 보조금24: the
+/// serviceDetail row's 신청방법 (the list's is channel codes); elsewhere the
+/// collected method. The one text the steps, the documents and the
+/// assistant's passages are read from.
+pub fn method_text(program: &Program) -> Option<(&str, &'static str)> {
+    let detail = (program.source_type == "gov_benefits")
+        .then(|| {
+            program
+                .raw_payload
+                .as_ref()?
+                .pointer("/detail/신청방법")?
+                .as_str()
+        })
+        .flatten()
+        .map(|text| (text, "serviceDetail.신청방법"));
+    let collected = program.application_method.as_deref().map(|text| {
+        let source = if program.source_type == "youth_center" {
+            "plcyAplyMthdCn"
+        } else {
+            "application_method"
+        };
+        (text, source)
+    });
+    [detail, collected]
+        .into_iter()
+        .flatten()
+        .map(|(text, source)| (text.trim(), source))
+        .find(|(text, _)| !text.is_empty())
+        .map(|(text, source)| {
+            let end = text
+                .char_indices()
+                .nth(METHOD_TEXT_MAX_CHARS)
+                .map_or(text.len(), |(at, _)| at);
+            (&text[..end], source)
+        })
+}
+
 /// A site named in the upstream payload, as a destination (validated public
 /// HTTPS). Its URL is never linked by itself: see [`derive`].
 fn upstream_site(url: &str) -> Option<application_destination::Destination> {
@@ -91,26 +132,14 @@ fn period(program: &Program) -> Option<(String, &'static str)> {
 /// 신청 방법 of one programme. `policy` is the detail page's own policy, so
 /// the online line links only where the 신청하기 button does.
 pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProcedure {
-    let youth = program.source_type == "youth_center";
-    let (method_source, screening_source) = if youth {
-        ("plcyAplyMthdCn", "srngMthdCn")
+    let screening_source = if program.source_type == "youth_center" {
+        "srngMthdCn"
     } else {
-        ("application_method", "screening_method")
+        "screening_method"
     };
-    // An enumerated channel list ("기타 온라인신청||방문신청") is not a procedure.
-    // 보조금24: the serviceDetail row's own 신청방법 is the procedure text; the
-    // list's is channel codes. An enumerated channel list ("기타
-    // 온라인신청||방문신청") is never a procedure.
-    let method = raw(program, &["detail", "신청방법"])
-        .filter(|_| program.source_type == "gov_benefits")
-        .map(|m| (m, "serviceDetail.신청방법"))
-        .or_else(|| {
-            program
-                .application_method
-                .as_deref()
-                .map(|m| (m, method_source))
-        })
-        .filter(|(m, _)| !application_workflow::enumerated_only(m));
+    // An enumerated channel list ("기타 온라인신청||방문신청") is never a
+    // procedure.
+    let method = method_text(program).filter(|(m, _)| !application_workflow::enumerated_only(m));
     let screening = program
         .screening_method
         .as_deref()
@@ -266,6 +295,47 @@ pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProce
     }
 }
 
+impl ApplicationProcedure {
+    /// The body as text lines, each with the field it was read from: the
+    /// contact and channel lines, the intro, then the steps. The checklist's
+    /// procedure task and the assistant's passages say these words, so they
+    /// say what the detail page shows. The application period is left out:
+    /// both state it from the intake dates.
+    pub fn text_lines(&self) -> Vec<(String, &'static str)> {
+        let lines = self
+            .lines
+            .iter()
+            .filter(|line| !PERIOD_SOURCES.contains(&line.source))
+            .map(|line| {
+                let text = match &line.value {
+                    Some(value) => format!("{}: {value}", line.label),
+                    None => line.label.to_owned(),
+                };
+                (text, line.source)
+            });
+        let source = self
+            .steps
+            .first()
+            .map_or("application_method", |s| s.source);
+        let intro = self.intro.iter().map(|intro| (intro.clone(), source));
+        let steps = self.steps.iter().map(|step| {
+            let text = match &step.detail {
+                // A title that is a whole sentence takes no colon.
+                Some(detail) if step.title.ends_with(['.', '!', '?']) => {
+                    format!("{} {detail}", step.title)
+                }
+                Some(detail) => format!("{}: {detail}", step.title),
+                None => step.title.clone(),
+            };
+            (text, step.source)
+        });
+        lines.chain(intro).chain(steps).collect()
+    }
+}
+
+/// Sources of the application period line ([`period`]).
+const PERIOD_SOURCES: &[&str] = &["reviewed_period", "application_period", "신청기한"];
+
 /// The 신청 방법 line label of a channel; `None` for one without a line.
 fn channel_label(id: &str) -> Option<&'static str> {
     Some(match id {
@@ -387,12 +457,12 @@ pub fn guest_stages() -> Vec<StageView> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::services::application_policy::with_resources;
     use serde_json::json;
 
-    fn program(source_type: &str, fields: Value) -> Program {
+    pub(crate) fn program(source_type: &str, fields: Value) -> Program {
         let now = Utc::now();
         let mut base = json!({
             "id": Uuid::nil(), "program_type": "policy", "source_type": source_type,

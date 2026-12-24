@@ -568,28 +568,43 @@ fn documents_sentence(documents: &Value, title: &str) -> String {
     if documents["none_required"].as_bool().unwrap_or(false) {
         return format!("‘{title}’ 공고상 별도 제출 서류는 없어요.");
     }
-    let items: Vec<String> = documents["items"]
+    let items: Vec<&Value> = documents["items"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|d| {
-            let name = d["name"].as_str()?;
-            Some(if d["required"] == false {
-                format!("{name}(선택)")
-            } else {
-                name.to_owned()
-            })
-        })
         .collect();
-    let list: String = items
+    let required = items.iter().filter(|d| d["required"] != false).count();
+    let others = items.len() - required;
+    // The count is of what every applicant submits; the rest is listed with
+    // the words that limit it.
+    let mut line = match (required, others) {
+        (0, others) => format!("‘{title}’ 공고에 해당하는 경우에만 내는 서류가 {others}개 있어요."),
+        (required, 0) => format!("‘{title}’ 제출 서류는 공고 기준 {required}개예요."),
+        (required, others) => format!(
+            "‘{title}’ 제출 서류는 공고 기준 {required}개이고, 해당하는 경우에만 내는 서류가 {others}개 있어요."
+        ),
+    };
+    let ordered = items
         .iter()
-        .enumerate()
-        .map(|(i, name)| format!("\n{}. {name}", i + 1))
-        .collect();
-    let mut line = format!(
-        "‘{title}’ 제출 서류는 공고 기준 {}개예요.{list}",
-        items.len()
-    );
+        .filter(|d| d["required"] != false)
+        .chain(items.iter().filter(|d| d["required"] == false));
+    for (i, document) in ordered.enumerate() {
+        let name = document["name"].as_str().unwrap_or_default();
+        line.push_str(&format!("\n{}. {name}", i + 1));
+        if let Some(group) = document["qualifier"].as_str() {
+            line.push_str(&format!(" · {group}"));
+        } else if document["required"] == false && !name.contains('(') {
+            line.push_str(if document["role"] == "conditional" {
+                "(해당 시)"
+            } else {
+                "(선택)"
+            });
+        }
+    }
+    // The notice's own words on papers officials look up or nobody needs.
+    for statement in documents["statements"].as_array().into_iter().flatten() {
+        line.push_str(&format!("\n※ {}", statement.as_str().unwrap_or_default()));
+    }
     if documents["notes"].as_array().is_some_and(|n| !n.is_empty()) {
         // The notice's own notes, not an example of what they might say
         // (PR #20 review M3).

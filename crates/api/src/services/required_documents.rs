@@ -7,11 +7,17 @@
 //! - otherwise the notice's own documents field split into items
 //!   ([`mazimi_core::documents::split`], `source: official_text`), with its
 //!   `※` notes;
-//! - [`RequiredDocuments::none_required`]: no items, and the notice states
-//!   that nothing is to be submitted ([`mazimi_core::documents::states_none`]).
+//! - when that field holds no more than "해당없음" or "-", the documents the
+//!   row's own application text lists ([`mazimi_core::documents::in_application`]);
+//! - [`RequiredDocuments::none_required`]: no items, and two places of the
+//!   notice agree that nothing is to be submitted. The field alone is often
+//!   an unfilled box, so then the documents are unknown.
 //!
+//! Papers officials look up and lines saying that nothing is needed are not
+//! items; the notice's words about them are [`RequiredDocuments::statements`].
 //! The notice's documents text is kept as [`RequiredDocuments::text`]: the
 //! evidence a documents answer quotes.
+use mazimi_core::documents::{self, Role};
 use mazimi_core::models::Program;
 use serde::Serialize;
 use uuid::Uuid;
@@ -22,12 +28,18 @@ pub struct RequiredDocument {
     pub document_name: String,
     pub description: Option<String>,
     /// `Some(false)`: the notice marks it optional ("(선택)"); `None`: not
-    /// stated (counted as required).
+    /// stated (counted as required). Also `Some(false)` for a paper only
+    /// some applicants submit ([`Role::Conditional`]).
     pub is_required: Option<bool>,
     pub sort_order: Option<i32>,
     /// `curated` (a reviewed `program_documents` row) or `official_text`
-    /// (split from the notice's own documents field).
+    /// (split from the notice's own documents field) or `application_text`
+    /// (listed in its application text).
     pub source: &'static str,
+    pub role: Role,
+    /// The group title the paper is listed under, when it qualifies it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qualifier: Option<String>,
 }
 
 impl RequiredDocument {
@@ -41,39 +53,129 @@ pub struct RequiredDocuments {
     pub items: Vec<RequiredDocument>,
     /// `※` notes of the documents text the list was split from.
     pub notes: Vec<String>,
-    /// No items, and the notice's documents field states that nothing is to
-    /// be submitted.
+    /// What the notice says about papers that are not items: those officials
+    /// look up, lines saying nothing is needed, and the application line a
+    /// list was read from.
+    pub statements: Vec<String>,
+    /// No items, and the notice states that nothing is to be submitted.
     pub none_required: bool,
-    /// The notice's own documents text (blank: `None`).
+    /// The notice's own documents text; `None` when blank or no more than
+    /// an unconfirmed "해당없음".
     pub text: Option<String>,
 }
 
-/// The list split from the programme's own documents field, with its notes.
-/// Ids are stable: derived from the programme and the item.
-fn official(program: &Program) -> (Vec<RequiredDocument>, Vec<String>) {
+impl RequiredDocuments {
+    /// Every line shown under the list: the `※` notes, then the statements.
+    pub fn all_notes(&self) -> Vec<String> {
+        self.notes.iter().chain(&self.statements).cloned().collect()
+    }
+}
+
+/// The text is the channel code itself ("신청불필요"), not a description.
+fn application_code_only(program: &Program, application: &str) -> bool {
+    program.application_method.as_deref().map(str::trim) == Some(application)
+        && mazimi_core::application_workflow::enumerated_only(application)
+}
+
+/// The documents of one notice, from its documents field and its own
+/// application text. Ids are stable: derived from the programme and the item.
+fn official(program: &Program, application: Option<&str>) -> RequiredDocuments {
     use sha2::{Digest, Sha256};
-    let Some(list) = mazimi_core::documents::split(program.submission_documents.as_deref()) else {
-        return (Vec::new(), Vec::new());
+    let field = program
+        .submission_documents
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let unfilled = documents::states_none(field);
+    let application = application.unwrap_or_default();
+    let (list, source) = if unfilled {
+        (documents::in_application(application), "application_text")
+    } else {
+        (documents::split(field), "official_text")
     };
-    let items = list
+    let list = list.unwrap_or_default();
+    let mut statements: Vec<String> = Vec::new();
+    let mut looked_up: Vec<(Option<String>, Vec<String>)> = Vec::new();
+    let mut items = Vec::new();
+    // "온라인 신청: 서류 없음" speaks for one channel, not for the notice.
+    let general = |line: &str| {
+        line.split_once([':', '：'])
+            .is_none_or(|(label, _)| label.contains("서류"))
+    };
+    let nothing_needed = list
         .items
-        .into_iter()
-        .enumerate()
-        .map(|(index, item)| {
-            let digest = Sha256::digest(format!("{}\0{index}\0{}", program.id, item.name));
-            let mut bytes = [0u8; 16];
-            bytes.copy_from_slice(&digest[..16]);
-            RequiredDocument {
-                id: uuid::Builder::from_sha1_bytes(bytes).into_uuid(),
-                document_name: item.name,
-                description: item.description,
-                is_required: item.is_required,
-                sort_order: Some(index as i32 + 1),
-                source: "official_text",
+        .iter()
+        .any(|i| i.role == Role::NotNeeded && general(&i.name))
+        && list
+            .items
+            .iter()
+            .all(|i| matches!(i.role, Role::NotNeeded | Role::OfficialCheck));
+    for (index, item) in list.items.into_iter().enumerate() {
+        let qualifier = item.qualifier().map(str::to_owned);
+        match item.role {
+            // A bare "해당없음" says what it is about only with its title.
+            Role::NotNeeded if documents::states_none(Some(&item.name)) => {
+                statements.extend(item.group.map(|g| format!("{g}: {}", item.name)))
             }
-        })
-        .collect();
-    (items, list.notes)
+            Role::NotNeeded => statements.push(item.name),
+            Role::OfficialCheck if documents::states_none(Some(&item.name)) => {}
+            Role::OfficialCheck => match looked_up.iter_mut().find(|(g, _)| *g == item.group) {
+                Some((_, names)) => names.push(item.name),
+                None => looked_up.push((item.group, vec![item.name])),
+            },
+            Role::Applicant | Role::Conditional => {
+                let digest = Sha256::digest(format!("{}\0{index}\0{}", program.id, item.name));
+                let mut bytes = [0u8; 16];
+                bytes.copy_from_slice(&digest[..16]);
+                items.push(RequiredDocument {
+                    id: uuid::Builder::from_sha1_bytes(bytes).into_uuid(),
+                    document_name: item.name,
+                    description: item.description,
+                    is_required: if item.role == Role::Conditional {
+                        Some(false)
+                    } else {
+                        item.is_required
+                    },
+                    sort_order: Some(items.len() as i32 + 1),
+                    source,
+                    role: item.role,
+                    qualifier,
+                });
+            }
+        }
+    }
+    statements.extend(looked_up.into_iter().map(|(group, names)| {
+        let names = names.join(", ");
+        match group {
+            Some(group) => format!("{}: {names}", group.trim_end_matches(':').trim_end()),
+            None => names,
+        }
+    }));
+    let mut notes = list.notes;
+    if source == "application_text" {
+        statements.append(&mut notes);
+    }
+    // "해당없음" counts only with a second place that agrees: the application
+    // text denies documents, or the notice takes no application at all (its
+    // channel code, and its text when it has one).
+    let confirmed = documents::denies(application)
+        || (!documents::mentions_documents(application)
+            && (application.is_empty()
+                || documents::states_none(Some(application))
+                || documents::needs_no_application(application)
+                || application_code_only(program, application))
+            && mazimi_core::application_workflow::classify(program.application_method.as_deref())
+                .no_application_required);
+    let none_required = nothing_needed || (unfilled && items.is_empty() && confirmed);
+    RequiredDocuments {
+        none_required,
+        items,
+        notes,
+        statements,
+        text: field
+            .filter(|_| !unfilled || none_required)
+            .map(str::to_owned),
+    }
 }
 
 /// The programme's required documents (module docs).
@@ -99,26 +201,21 @@ pub async fn load(
                 is_required,
                 sort_order,
                 source: "curated",
+                role: Role::Applicant,
+                qualifier: None,
             },
         )
         .collect();
-    let (items, notes) = if curated.is_empty() {
-        official(program)
+    let application = super::application_procedure::method_text(program).map(|(text, _)| text);
+    let stated = official(program, application);
+    Ok(if curated.is_empty() {
+        stated
     } else {
-        (curated, Vec::new())
-    };
-    let text = program
-        .submission_documents
-        .as_deref()
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(str::to_owned);
-    Ok(RequiredDocuments {
-        none_required: items.is_empty()
-            && mazimi_core::documents::states_none(program.submission_documents.as_deref()),
-        items,
-        notes,
-        text,
+        RequiredDocuments {
+            items: curated,
+            text: stated.text,
+            ..Default::default()
+        }
     })
 }
 
@@ -142,12 +239,31 @@ pub async fn names(
     {
         curated.entry(program_id).or_default().push(name);
     }
+    // List rows carry no raw payload: the application text of the rows whose
+    // documents field is empty of content is read here.
+    let unfilled: Vec<Uuid> = programs
+        .iter()
+        .filter(|p| documents::states_none(p.submission_documents.as_deref()))
+        .map(|p| p.id)
+        .collect();
+    let applications: std::collections::HashMap<Uuid, Option<String>> = sqlx::query_as(
+        "SELECT id, CASE WHEN source_type = 'gov_benefits'
+                    THEN COALESCE(NULLIF(btrim(raw_payload #>> '{detail,신청방법}'), ''), application_method)
+                    ELSE application_method END
+         FROM programs WHERE id = ANY($1)",
+    )
+    .bind(&unfilled)
+    .fetch_all(&mut *connection)
+    .await?
+    .into_iter()
+    .collect();
     Ok(programs
         .iter()
         .map(|program| {
             let names = curated.remove(&program.id).unwrap_or_else(|| {
-                official(program)
-                    .0
+                let application = applications.get(&program.id).cloned().flatten();
+                official(program, application.as_deref())
+                    .items
                     .into_iter()
                     .map(|item| item.document_name)
                     .collect()
@@ -155,4 +271,136 @@ pub async fn names(
             (program.id, names)
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stated(field: &str, method: &str, detail: &str) -> RequiredDocuments {
+        let program = super::super::application_procedure::tests::program(
+            "gov_benefits",
+            serde_json::json!({
+                "application_method": method,
+                "submission_documents": field,
+                "raw_payload": {"detail": {"신청방법": detail}},
+            }),
+        );
+        let text = super::super::application_procedure::method_text(&program).map(|(t, _)| t);
+        official(&program, text)
+    }
+
+    fn names(documents: &RequiredDocuments, required: bool) -> Vec<&str> {
+        documents
+            .items
+            .iter()
+            .filter(|i| i.required() == required)
+            .map(|i| i.document_name.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn a_lone_none_is_unknown_until_the_application_text_agrees() {
+        // The application text lists papers: they are the list.
+        let d = stated(
+            "해당없음",
+            "방문신청",
+            "○ 방문 신청\r\n - 구비서류 : 신분증, 신청서, 재학증명서(해당자)",
+        );
+        assert!(!d.none_required);
+        assert_eq!(names(&d, true), ["신분증", "신청서"]);
+        assert_eq!(names(&d, false), ["재학증명서(해당자)"]);
+        assert!(d.items.iter().all(|i| i.source == "application_text"));
+        assert_eq!(
+            d.all_notes(),
+            ["구비서류 : 신분증, 신청서, 재학증명서(해당자)"]
+        );
+        // It names papers without a list, or says nothing: unknown.
+        for detail in ["○ 신청서를 작성하여 방문 제출", "○ 방문 신청"] {
+            let d = stated("해당없음", "방문신청", detail);
+            assert!(!d.none_required && d.items.is_empty(), "{detail}");
+            assert_eq!(d.text, None, "{detail}");
+        }
+        // A second statement, or no application at all: none.
+        for (method, detail) in [
+            ("방문신청", "○ 방문 신청\r\n - 구비서류 : 없음"),
+            (
+                "신청불필요",
+                "해당 서비스는 신청없이 자동적으로 제공됩니다.",
+            ),
+        ] {
+            assert!(stated("해당없음", method, detail).none_required, "{detail}");
+        }
+        assert!(!stated("", "신청불필요", "").none_required);
+        // The code says nobody applies, the text describes an application.
+        assert!(!stated("해당없음", "신청불필요", "○ 온라인 신청 : 전북시민대학").none_required);
+        // Nothing from the applicant, the rest looked up by officials.
+        let d = stated(
+            "○ 신청인 제출서류\n- 별도 구비서류 없음\n○ 공무원 확인가능 서류(신청인 미제출 서류)\n- 장애인증명서",
+            "방문신청",
+            "방문 신청",
+        );
+        assert!(d.none_required && d.items.is_empty());
+        // 무인항공이용 공동방제: online needs nothing, a visit needs an ID.
+        let d = stated(
+            "1. 온라인 신청: 별도 구비서류 없음\n2. 방문신청\n○ 필수 : 신분증",
+            "방문신청",
+            "방문 신청",
+        );
+        assert!(!d.none_required, "{:?}", d.statements);
+    }
+
+    #[test]
+    fn only_what_the_applicant_submits_is_listed() {
+        let d = stated(
+            "○ 신청인 제출서류\n- 신분증\n- 신청서\n- 온라인신청:별도구비서류없음\n○ 공무원 확인가능 서류(신청인 미제출 서류)\n- 주민등록등본\n- 가족관계증명서",
+            "방문신청",
+            "방문 신청",
+        );
+        assert_eq!(names(&d, true), ["신분증", "신청서"]);
+        assert_eq!(names(&d, false), Vec::<&str>::new());
+        assert_eq!(
+            d.statements,
+            [
+                "온라인신청:별도구비서류없음",
+                "공무원 확인가능 서류(신청인 미제출 서류): 주민등록등본, 가족관계증명서"
+            ]
+        );
+        assert!(!d.none_required);
+    }
+
+    /// One JSON line per row of a catalogue export, for a before/after
+    /// comparison: `DOCUMENTS_EXPORT` (rows as `to_jsonb(programs)`) and
+    /// `DOCUMENTS_OUT`.
+    #[test]
+    #[ignore = "needs DOCUMENTS_EXPORT and DOCUMENTS_OUT"]
+    fn documents_coverage() {
+        use std::io::{BufRead, Write};
+        let export = std::fs::File::open(std::env::var("DOCUMENTS_EXPORT").unwrap()).unwrap();
+        let mut out = std::fs::File::create(std::env::var("DOCUMENTS_OUT").unwrap()).unwrap();
+        for line in std::io::BufReader::new(export).lines() {
+            let mut row: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let raw = row["raw_payload"].take();
+            let mut program: Program = serde_json::from_value(row).unwrap();
+            program.raw_payload = Some(raw);
+            let policy =
+                crate::services::application_policy::with_resources(&program, Default::default());
+            let procedure = super::super::application_procedure::derive(&program, &policy);
+            let method = super::super::application_procedure::method_text(&program).map(|(t, _)| t);
+            let field = program.submission_documents.as_deref();
+            let listed = documents::split(field).unwrap_or_default().items;
+            let now = official(&program, method);
+            let line = serde_json::json!({
+                "id": program.id, "source": program.source_type, "title": program.title,
+                "field": field, "method": method,
+                "listed": listed.iter().map(|i| &i.name).collect::<Vec<_>>(),
+                "states_none": documents::states_none(field),
+                "items": now.items, "statements": now.statements, "notes": now.notes,
+                "none": now.none_required,
+                "procedure": procedure.text_lines().iter().map(|(t, _)| t).collect::<Vec<_>>(),
+                "steps": procedure.steps,
+            });
+            writeln!(out, "{line}").unwrap();
+        }
+    }
 }

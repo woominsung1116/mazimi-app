@@ -431,8 +431,10 @@ pub async fn answer_from_notice(
         json!({
             "items": d.items.iter().map(|i| json!({
                 "name": i.document_name, "description": i.description, "required": i.required(),
+                "role": i.role, "qualifier": i.qualifier,
             })).collect::<Vec<_>>(),
             "notes": d.notes,
+            "statements": d.statements,
             "none_required": d.none_required,
         })
     });

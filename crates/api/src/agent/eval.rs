@@ -451,7 +451,7 @@ pub async fn evaluate_with(
         // Production routing: with a model the fast path answers only its
         // confident shapes, and the rules' answer stands in when the model
         // cannot plan (`run::plan`).
-        let rules = || goals::decide(&goal, case.context);
+        let rules = || goals::on_screen(&goal, case.context, goals::decide(&goal, case.context));
         let mut classified = None;
         let mut classifier_row = Value::Null;
         // The classifier leans to refuse, below its bar: no write is planned.
@@ -561,6 +561,19 @@ pub async fn evaluate_with(
             }),
             (Mode::ModelOnly, _) => None,
         };
+        // As `run::route_decision`: the screen is weighed last, except for
+        // a goal left to the model.
+        let fast = fast.map(|decision| match decision {
+            Decision::Unrecognized if provider.is_some() => decision,
+            decision => goals::on_screen(&goal, case.context, decision),
+        });
+        let about_screen = |produced: Produced| match produced {
+            Produced::Plan(plan) => {
+                Produced::Plan(super::run::about_screen(plan, &goal, case.context))
+            }
+            produced => produced,
+        };
+        let classified = classified.map(about_screen);
         // The route's goal kind, for `observe::expand` as `run::drive` passes it.
         let kind = std::cell::Cell::new(goals::GoalKind::Model);
         let from_rules = |decision: Decision| match decision {
@@ -616,7 +629,7 @@ pub async fn evaluate_with(
                                         usize::from(result.produced == Produced::ProviderError);
                                     (fallback, "model")
                                 }
-                                None => (result.produced, "model"),
+                                None => (about_screen(result.produced), "model"),
                             }
                         }
                     }

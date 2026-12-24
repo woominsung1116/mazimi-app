@@ -630,6 +630,9 @@ async fn plan(
     };
     let mut plan = plan;
     super::refine::bind(&ctx.goal, &mut plan);
+    if goals::like_screen(&ctx.goal, context) {
+        like_screen(app, ctx, &mut plan).await;
+    }
     let open_search = plan.steps.iter().any(
         |s| matches!(s, mazimi_core::agent::ToolCall::SearchBenefits(a) if a.fields.is_empty()),
     );
@@ -656,6 +659,50 @@ async fn plan(
         },
         context,
     ))
+}
+
+/// [`goals::on_screen`] on a planner's or the classifier's plan.
+pub(crate) fn about_screen(plan: Plan, goal: &str, context: GoalContext) -> Plan {
+    let routed = Decision::Plan {
+        kind: GoalKind::Model,
+        plan: plan.clone(),
+    };
+    match goals::on_screen(goal, context, routed) {
+        Decision::Plan { plan, .. } => plan,
+        _ => plan,
+    }
+}
+
+/// The field and type of the programme on screen, for a search of
+/// programmes like it ([`goals::like_screen`]); what the goal names itself
+/// stays. A row that cannot be read leaves the search open.
+async fn like_screen(app: &AppState, ctx: &RunContext, plan: &mut Plan) {
+    let row: Option<(Option<String>, String)> =
+        sqlx::query_as("SELECT field_category, program_type FROM programs WHERE id = $1")
+            .bind(ctx.scope.context)
+            .fetch_optional(&app.pool)
+            .await
+            .unwrap_or_default();
+    let Some((field, kind)) = row else {
+        return;
+    };
+    for step in &mut plan.steps {
+        let ToolCall::SearchBenefits(args) = step else {
+            continue;
+        };
+        if args.fields.is_empty() {
+            args.fields.extend(field.clone().filter(|f| {
+                mazimi_core::categories::FIELDS
+                    .iter()
+                    .any(|(code, _)| code == f)
+            }));
+        }
+        if args.program_types.is_empty()
+            && mazimi_core::agent::PROGRAM_TYPES.contains(&kind.as_str())
+        {
+            args.program_types.push(kind.clone());
+        }
+    }
 }
 
 /// The rules' confident answer (`goals::decide_with_model_and`), if any.
@@ -736,6 +783,29 @@ pub(crate) enum Route {
 /// [`super::classifier::suspect_lean`]): no write is planned or produced
 /// for a suspect goal, an honest question with the same words keeps its read.
 pub(crate) fn route_decision(
+    goal: &str,
+    context: &mut GoalContext,
+    routed: ClassifierRead,
+    extras: goals::Extras,
+    model_on: bool,
+    knows: impl Fn(ToolName) -> bool,
+) -> Route {
+    match route_goal(goal, context, routed, extras, model_on, knows) {
+        // What no rule reads is the model's, when it plans.
+        Route::Decision(Decision::Unrecognized) if model_on => {
+            Route::Decision(Decision::Unrecognized)
+        }
+        Route::Decision(decision) => Route::Decision(goals::on_screen(goal, *context, decision)),
+        Route::Classified(ModelOutcome::Plan(plan), label) => Route::Classified(
+            ModelOutcome::Plan(about_screen(plan, goal, *context)),
+            label,
+        ),
+        route => route,
+    }
+}
+
+/// [`route_decision`] before the screen is weighed ([`goals::on_screen`]).
+fn route_goal(
     goal: &str,
     context: &mut GoalContext,
     routed: ClassifierRead,
@@ -927,7 +997,11 @@ async fn plan_route(
             let distrusted = !app.agent.config.planner_refusals
                 && matches!(planned, Ok(Ok(ModelOutcome::Refuse)));
             if distrusted || matches!(planned, Ok(Err(_)) | Err(_)) {
-                match goals::decide_with(&ctx.goal, context, extras) {
+                match goals::on_screen(
+                    &ctx.goal,
+                    context,
+                    goals::decide_with(&ctx.goal, context, extras),
+                ) {
                     Decision::Plan { kind, plan } => {
                         return Ok(Planned::Steps {
                             planner: "fast_path_fallback",
@@ -1002,7 +1076,12 @@ async fn plan_route(
                     // Steps of a tool this deployment does not offer are
                     // dropped; nothing left is the model's refusal.
                     Ok(ModelOutcome::Plan(plan)) => {
-                        let kept = kept_model_plan(plan, &ctx.goal, context, flags);
+                        let kept = kept_model_plan(
+                            about_screen(plan, &ctx.goal, context),
+                            &ctx.goal,
+                            context,
+                            flags,
+                        );
                         if let Some(plan) = kept {
                             Planned::Steps {
                                 planner: "model",
@@ -1251,6 +1330,7 @@ async fn drive(app: &AppState, ctx: &RunContext, channel: &RunChannel) -> Result
     let mut plan_index: Vec<Option<usize>> = (0..steps.len()).map(Some).collect();
     let mut scope = ctx.scope.clone();
     let mut found_by_root: Vec<(i32, Vec<Uuid>)> = Vec::new();
+    let like_screen = goals::like_screen(&ctx.goal, context);
     // The candidate list a search scored, for its relaxed re-searches
     // (code review M6).
     let mut search_cache: crate::services::benefit_assistant::search::SearchCache = None;
@@ -1536,6 +1616,24 @@ async fn drive(app: &AppState, ctx: &RunContext, channel: &RunChannel) -> Result
                 match tokio::time::timeout(app.agent.config.tool_timeout, read).await {
                     Ok(Ok(mut outcome)) => {
                         let mut status = StepStatus::Ok;
+                        // "Like this one" does not list this one.
+                        if let (ToolCall::SearchBenefits(_), Some(shown), true) =
+                            (step, scope.context, like_screen)
+                        {
+                            if let Some(rows) = outcome.data["results"].as_array_mut() {
+                                let before = rows.len();
+                                rows.retain(|r| r["program_id"] != json!(shown));
+                                let (dropped, none) = (before - rows.len(), rows.is_empty());
+                                if dropped > 0 {
+                                    if let Some(total) = outcome.data["total_candidates"].as_u64() {
+                                        outcome.data["total_candidates"] =
+                                            json!(total.saturating_sub(dropped as u64));
+                                    }
+                                    outcome.data["not_found"] = json!(none);
+                                    outcome.evidence.retain(|e| e.program_id != Some(shown));
+                                }
+                            }
+                        }
                         // The form helper with a device-built draft is the
                         // user's call: a card when there is a form to open.
                         // No form keeps the read result (guided copy sheet).

@@ -200,6 +200,19 @@ impl SavePreparation {
     }
 }
 
+/// The detail page's 신청 방법 as the procedure task's text.
+fn procedure_detail(
+    program: &Program,
+    policy: &application_policy::ApplicationPolicy,
+) -> Option<String> {
+    let lines: Vec<String> = super::application_procedure::derive(program, policy)
+        .text_lines()
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
 pub(crate) async fn build(pool: &PgPool, id: Uuid) -> Result<Plan, Error> {
     let mut connection = pool
         .acquire()
@@ -226,7 +239,7 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
         )
     })?;
     // The one source of required documents (the detail page's list); an
-    // item marked (선택) is not a task.
+    // item marked (선택) or only some applicants submit is not a task.
     let documents = super::required_documents::load(&mut *connection, &p)
         .await
         .map_err(crate::errors::internal_error)?;
@@ -271,7 +284,7 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
                 kind: "document",
             });
         }
-        if documents.items.is_empty() {
+        if required.is_empty() {
             // The notice states nothing is to be submitted: a check, not an
             // unknown list (no 서류 보관함 link).
             let none = documents.none_required;
@@ -279,20 +292,16 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
             detail:if none {
                 "공고상 별도 제출 서류 없음".into()
             } else {
-                p.submission_documents.clone().filter(|s|!s.trim().is_empty()).unwrap_or_else(||"확인된 서류 목록이 아직 없어요. 공식 신청처에서 제출 대상과 서류를 확인해 주세요.".into())
+                documents.text.clone().unwrap_or_else(||"확인된 서류 목록이 아직 없어요. 공식 신청처에서 제출 대상과 서류를 확인해 주세요.".into())
             },kind:if none {"information_check"} else {"documents_unknown"}});
         }
         tasks.push(Task{id:"information".into(),title:"신청 정보 준비".into(),detail:"저장된 프로필을 확인하고, 실명·생년월일·상세 주소는 공식 신청서에 정확히 입력해 주세요.".into(),kind:"information"});
         tasks.push(Task {
             id: "official_process".into(),
             title: "공식 신청 절차 확인".into(),
-            detail: p
-                .application_method
-                .clone()
-                .filter(|s| !s.trim().is_empty() && s.trim() != "직접입력")
-                .unwrap_or_else(|| {
-                    "공식 신청처의 본인인증·동의·최종 제출 절차를 확인해 주세요.".into()
-                }),
+            detail: procedure_detail(&p, &policy).unwrap_or_else(|| {
+                "공식 신청처의 본인인증·동의·최종 제출 절차를 확인해 주세요.".into()
+            }),
             kind: "handoff",
         });
         if matches!(

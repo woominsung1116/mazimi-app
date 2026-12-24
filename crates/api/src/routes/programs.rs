@@ -94,10 +94,11 @@ pub struct ProgramDetail {
     pub deadline_date: Option<chrono::NaiveDate>,
     pub eligibility_rules: Vec<EligibilityRule>,
     pub required_documents: Vec<ProgramDocument>,
-    /// `※` notes of the documents text the list was split from.
+    /// `※` notes of the documents text, then the notice's words about papers
+    /// that are not to be submitted.
     pub required_document_notes: Vec<String>,
-    /// No document rows, and the notice's documents field states that
-    /// nothing is to be submitted ([`mazimi_core::documents::states_none`]):
+    /// No document rows, and two places of the notice agree that nothing
+    /// is to be submitted ([`crate::services::required_documents`]):
     /// the app says "공고상 별도 제출 서류 없음" instead of the unknown copy.
     pub no_documents_required: bool,
     pub brands: Vec<ProgramBrandSummary>,
@@ -354,6 +355,14 @@ pub(crate) async fn load_program_detail(
         crate::services::application_policy::with_resources(&program, resources);
     let application_procedure =
         crate::services::application_procedure::derive(&program, &application_policy);
+    // An unconfirmed "해당없음" is not served: installed apps print this text
+    // when the list is empty and the flag is off, which would still deny
+    // documents.
+    let unfilled = mazimi_core::documents::states_none(program.submission_documents.as_deref());
+    if unfilled && !documents.none_required {
+        program.submission_documents = None;
+    }
+    let required_document_notes = documents.all_notes();
     Ok(ProgramDetail {
         application_procedure,
         application_progress: crate::services::application_procedure::guest_stages(),
@@ -371,7 +380,7 @@ pub(crate) async fn load_program_detail(
         eligibility_rules,
         no_documents_required: documents.none_required,
         required_documents: documents.items,
-        required_document_notes: documents.notes,
+        required_document_notes,
         brands,
         evidence,
     })

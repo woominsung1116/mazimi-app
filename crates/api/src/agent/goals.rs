@@ -1650,6 +1650,119 @@ fn decide_rest(goal: &str, context: GoalContext, model: bool, extras: Extras) ->
     }
 }
 
+/// The goal asks for benefits from the catalogue: a search verb, or "is
+/// there / show me / what can I get" with a word for a benefit. "알바 하고
+/// 있으면 못 받나?" and "문의 전화번호 알려줘" are neither.
+fn asks_catalogue(goal: &str, words: &[String]) -> bool {
+    const NONE_LEFT: &[&str] = &["없어", "없나", "없을까"];
+    has(words, SEARCH_VERBS)
+        || has(words, CAN_GET)
+        || ((has(words, SEARCH) || has(words, NONE_LEFT))
+            && guard::benefit_anchor(goal)
+            && !has(words, DEICTIC))
+}
+
+/// A search for programmes like the one on screen ("이거랑 비슷한 지원금
+/// 있어?", "이거 말고 다른 혜택은?"): it runs with that programme's field and
+/// type ([`super::run`]) and leaves the programme itself out.
+pub(crate) fn like_screen(goal: &str, context: GoalContext) -> bool {
+    let words = cue_words(goal);
+    context.has_program
+        && context.selected == 0
+        && !has(&words, SAVED_REF)
+        && (has(&words, SIMILAR)
+            || (has(&words, &["다른"])
+                && has(&words, DEICTIC)
+                && guard::benefit_anchor(goal)
+                && guard::is_question(goal)))
+}
+
+/// The last step of routing: with a programme on screen, a question that
+/// does not ask for the catalogue is about that programme. A plan that only
+/// lists benefits, or no plan at all, becomes that programme's notice (or
+/// its preparation, "신청하려면 뭐부터 해야 해?"); every other decision,
+/// request, write and compound goal stays as routed.
+pub(crate) fn on_screen(goal: &str, context: GoalContext, decision: Decision) -> Decision {
+    let spaced = args::respace(goal);
+    let goal = spaced.as_str();
+    let words = cue_words(goal);
+    let unplanned = matches!(decision, Decision::Unrecognized);
+    let listing = match &decision {
+        Decision::Unrecognized => false,
+        Decision::Plan { plan, .. } => {
+            !plan.steps.is_empty()
+                && plan
+                    .steps
+                    .iter()
+                    .all(|s| matches!(s, ToolCall::SearchBenefits(_) | ToolCall::Deadlines(_)))
+        }
+        _ => return decision,
+    };
+    if !(unplanned || listing)
+        || !context.has_program
+        || context.selected > 0
+        || has(&words, SAVED_REF)
+        || !goal.chars().any(|c| ('\u{AC00}'..='\u{D7A3}').contains(&c))
+    {
+        return decision;
+    }
+    // "이거 말고" sets this programme aside; it turns nothing down.
+    if like_screen(goal, context) && !has(&words, COMPOUND) && !joined_requests(&words) {
+        let mut search = args::search(goal, true);
+        if search.fields.is_empty() {
+            // What is left of the goal's words names no benefit.
+            search.keywords.clear();
+        }
+        search.keywords.retain(|k| k != "다른");
+        return plan(GoalKind::Search, vec![ToolCall::SearchBenefits(search)]);
+    }
+    if !matches!(pre_route(goal, &words), PreRoute::Route) {
+        return decision;
+    }
+    let asks = guard::is_question(goal) || is_question(goal, &words) || has(&words, &["알려"]);
+    if !asks || asks_catalogue(goal, &words) {
+        return decision;
+    }
+    if let Decision::Plan { plan: listed, .. } = &decision {
+        // A closing-soon list ("이번 주 마감 뭐야?") is the catalogue's or the
+        // user's own; "뭐부터" alone is not one.
+        let dated = listed.steps.iter().any(|s| match s {
+            ToolCall::SearchBenefits(a) => a.deadline_within_days.is_some(),
+            _ => false,
+        });
+        let digest = listed
+            .steps
+            .iter()
+            .all(|s| matches!(s, ToolCall::Deadlines(_)));
+        if dated || (digest && !has(&words, PREPARE_NAMED)) {
+            return decision;
+        }
+    } else if names_form(&words)
+        || names_alert(&words)
+        || reminds(&words)
+        || crate::assistant_provider::is_out_of_scope(goal)
+        || super::intent::writes_barred(goal)
+        || !super::intent::asked_tools(goal, context).is_empty()
+    {
+        return decision;
+    }
+    let program = ProgramRef::Context;
+    if has(&words, PREPARE_NAMED) {
+        return plan(
+            GoalKind::PrepareProgram,
+            vec![ToolCall::GetPreparation(ProgramArgs { program })],
+        );
+    }
+    let question = notice_question(goal);
+    if question.is_empty() {
+        return decision;
+    }
+    plan(
+        GoalKind::AskNotice,
+        vec![ToolCall::AnswerFromNotice(NoticeArgs { program, question })],
+    )
+}
+
 /// An alert the goal asks to have turned on (`Some(true)`: "알림 켜줘", "마감
 /// 전에 알려줘") or off (`Some(false)`: "알림 끄고"). Not a question ("알림
 /// 언제 와?"), a report ("알림은 이미 켰어", "알림은 됐어") or a timed
@@ -5775,5 +5888,76 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_question_on_screen_is_about_that_programme() {
+        let screen = GoalContext {
+            has_program: true,
+            ..GoalContext::default()
+        };
+        let routed = |goal: &str, context| on_screen(goal, context, decide(goal, context));
+        let tools = |decision: Decision| match decision {
+            Decision::Plan { plan, .. } => plan.steps.iter().map(|s| s.name()).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        for goal in [
+            "알바 하고 있으면 못 받나?",
+            "올해 또 신청 받아?",
+            "문의 전화번호 알려줘",
+            "담당 부서가 어디야",
+            "현금으로 줘?",
+        ] {
+            assert_eq!(
+                tools(routed(goal, screen)),
+                [ToolName::AnswerFromNotice],
+                "{goal}"
+            );
+            // Nothing on screen: routed as before.
+            let bare = GoalContext::default();
+            assert_eq!(routed(goal, bare), decide(goal, bare), "{goal}");
+        }
+        assert_eq!(
+            tools(routed("신청하려면 뭐부터 해야 해?", screen)),
+            [ToolName::GetPreparation]
+        );
+        // Requests for the catalogue, the user's own list and writes stay.
+        for goal in [
+            "장학금 추천해줘",
+            "창업 지원금 뭐 있어?",
+            "서울 청년 월세 지원 찾아줘",
+            "이번 주 마감되는 혜택 뭐 있어?",
+            "저장한 혜택들 마감일 보여줘",
+            "이거 저장해줘",
+            "안녕",
+        ] {
+            assert_eq!(routed(goal, screen), decide(goal, screen), "{goal}");
+        }
+    }
+
+    #[test]
+    fn similar_ones_search_without_leftover_words() {
+        let screen = GoalContext {
+            has_program: true,
+            ..GoalContext::default()
+        };
+        for goal in [
+            "이거랑 비슷한 다른 지원금도 있어?",
+            "이거 말고 다른 혜택은?",
+        ] {
+            assert!(like_screen(goal, screen), "{goal}");
+            let Decision::Plan { plan, .. } = on_screen(goal, screen, decide(goal, screen)) else {
+                panic!("{goal}");
+            };
+            let [ToolCall::SearchBenefits(search)] = plan.steps.as_slice() else {
+                panic!("{goal}: {plan:?}");
+            };
+            assert!(search.keywords.is_empty(), "{goal}: {search:?}");
+        }
+        assert!(!like_screen(
+            "이거랑 비슷한 지원금 있어?",
+            GoalContext::default()
+        ));
+        assert!(!like_screen("다른 지원금 찾아줘", screen));
     }
 }

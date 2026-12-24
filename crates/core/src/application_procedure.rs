@@ -55,7 +55,7 @@ const LEADING_ARROWS: &[&str] = &["→", "⇒", "➡", "->"];
 /// Arrows that chain steps inside a line. `▷`/`▶` chain only mid-line; at
 /// the start of a line they are bullets. A spaced `>` is a menu path
 /// ("고용24 > 취업지원"), a location rather than steps, so it does not chain.
-const INLINE_ARROWS: &[&str] = &["→", "⇒", "➡", "▷", "▶", "->"];
+const INLINE_ARROWS: &[&str] = &["→", "⇒", "⇨", "➡", "▷", "▶", "->"];
 
 fn mark(piece: &str) -> Option<Mark> {
     let s = piece.trim_start();
@@ -127,20 +127,49 @@ fn line_pieces(line: &str) -> Vec<&str> {
     out
 }
 
+/// The byte ranges of `text` inside matched brackets. An arrow or a colon
+/// there belongs to the words it is in ("제출(학교 → 읍·면)", "보험사(콜센터 :
+/// 1522-3556)"). A bracket the source never closed holds nothing.
+fn bracketed(text: &str) -> Vec<(usize, usize)> {
+    let (mut open, mut out) = (Vec::new(), Vec::new());
+    for (at, c) in text.char_indices() {
+        match c {
+            '(' | '[' => open.push((at, c)),
+            ')' | ']' => {
+                let pair = if c == ')' { '(' } else { '[' };
+                if let Some(i) = open.iter().rposition(|(_, o)| *o == pair) {
+                    out.push((open[i].0, at));
+                    open.truncate(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Pieces of a line between inline arrows, empty ones dropped.
 fn arrow_segments(line: &str) -> Vec<String> {
-    let mut parts = vec![line.to_owned()];
-    for arrow in INLINE_ARROWS {
-        parts = parts
-            .iter()
-            .flat_map(|p| p.split(arrow).map(str::to_owned).collect::<Vec<_>>())
-            .collect();
+    let inside = bracketed(line);
+    let mut cuts: Vec<(usize, usize)> = INLINE_ARROWS
+        .iter()
+        .flat_map(|arrow| line.match_indices(arrow))
+        .map(|(at, arrow)| (at, at + arrow.len()))
+        .filter(|(at, _)| {
+            !inside
+                .iter()
+                .any(|(open, close)| (open..close).contains(&at))
+        })
+        .collect();
+    cuts.sort_unstable();
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (at, end) in cuts.into_iter().chain([(line.len(), line.len())]) {
+        out.push(clean(&line[start..at]));
+        start = end;
     }
-    parts
-        .into_iter()
-        .map(|p| clean(&p))
-        .filter(|p| !p.is_empty())
-        .collect()
+    out.retain(|p| !p.is_empty());
+    out
 }
 
 /// An enumerator kind used at least twice (first by appearance), else the
@@ -159,12 +188,17 @@ fn choose(marks: &[Mark]) -> Option<Mark> {
 }
 
 /// "신청·접수: 신보 영업점 …" → ("신청·접수", "신보 영업점 …"). The label
-/// is at most 20 characters; a URL scheme or a time is not a label.
+/// is at most 20 characters; a URL scheme, a time or a colon inside brackets
+/// is not a label.
 fn split_label(text: &str) -> (String, Option<String>) {
     let chars: Vec<char> = text.chars().collect();
-    let at = chars.iter().enumerate().find(|(i, c)| {
+    let inside = bracketed(text);
+    let at = text.char_indices().enumerate().find(|(i, (byte, c))| {
         matches!(c, ':' | '：')
             && *i <= 20
+            && !inside
+                .iter()
+                .any(|(open, close)| (open..close).contains(&byte))
             && chars.get(i + 1) != Some(&'/')
             && !(*i > 0 && chars[i - 1].is_ascii_digit())
     });
@@ -1078,5 +1112,52 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(states(&p), [D, D, C, U]);
+    }
+
+    #[test]
+    fn arrows_and_colons_inside_brackets_do_not_split() {
+        let titles = |text: &str| {
+            segment(text, "m")
+                .steps
+                .into_iter()
+                .map(|s| s.title)
+                .collect::<Vec<_>>()
+        };
+        // 저소득주민자녀 장학금 지원
+        assert_eq!(
+            titles("○ 학생 신청(학교)→ 신청자 중 추천대상 선별 제출(학교 →읍·면) → 읍·면장 추천 대상자 제출(읍·면 →군)"),
+            [
+                "학생 신청(학교)",
+                "신청자 중 추천대상 선별 제출(학교 →읍·면)",
+                "읍·면장 추천 대상자 제출(읍·면 →군)"
+            ]
+        );
+        // 지역화폐(동작사랑상품권)
+        assert_eq!(
+            segment("○ 동작사랑상품권 구매 시 자동 연계되며, 개인별 별도 신청절차 없음\r\n     (신한컨소시엄 → 동작구청 경제정책과로 구매정보 전달, 주민 개별신청 없음)", "m")
+                .steps
+                .len(),
+            1
+        );
+        let one = segment("전화 및 팩스 신청(보험사 콜센터 : 1522-3556)", "m");
+        assert_eq!(
+            one.steps[0].title,
+            "전화 및 팩스 신청(보험사 콜센터 : 1522-3556)"
+        );
+        assert_eq!(one.steps[0].detail, None);
+        // An unclosed bracket does not swallow the chain after it.
+        assert_eq!(titles("인터넷 접수(홈페이지 → 모집 → 신청").len(), 3);
+        assert_eq!(titles("신청 -> 심사 ⇒ 지급"), ["신청", "심사", "지급"]);
+        // 사립휴양시설 조성·보완·운영 사업비 융자
+        assert_eq!(
+            titles(
+                "집행지침 시행(산림청→산림조합중앙회) ⇨ 대출심사(산림조합) ⇨ 사후관리(산림조합)"
+            ),
+            [
+                "집행지침 시행(산림청→산림조합중앙회)",
+                "대출심사(산림조합)",
+                "사후관리(산림조합)"
+            ]
+        );
     }
 }
