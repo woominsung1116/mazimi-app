@@ -38,16 +38,17 @@ pub async fn get_saved(
     auth_user: AuthUser,
     State(pool): State<PgPool>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let mut programs = sqlx::query_as::<_, SavedProgram>(
+    let mut programs = sqlx::query_as::<_, SavedProgram>(&format!(
         r#"
-        SELECT p.*, EXISTS (SELECT 1 FROM catalogue_programs c WHERE c.id = p.id) AS available,
+        SELECT p.*, {}, EXISTS (SELECT 1 FROM catalogue_programs c WHERE c.id = p.id) AS available,
                (SELECT w.reason FROM withheld_program_sources w WHERE w.source_type = p.source_type) AS withheld_reason
         FROM programs p
         INNER JOIN user_bookmarks ub ON ub.program_id = p.id
         WHERE ub.user_id = $1
         ORDER BY ub.created_at DESC
         "#,
-    )
+        mazimi_core::intake::STORED_SQL
+    ))
     .bind(auth_user.id)
     .fetch_all(&pool)
     .await

@@ -1169,8 +1169,9 @@ async fn program_state(app: &AppState, ctx: &RunContext) -> Option<compose::Prog
         // A withheld source's row (금융 콘텐츠 운영 E안) gives the answer no
         // facts, as if it did not exist.
         let mut program = sqlx::query_as::<_, mazimi_core::models::Program>(&format!(
-            "SELECT * FROM programs WHERE id=$1 AND NOT {}",
-            mazimi_core::withheld::withheld_sql("programs")
+            "SELECT p.*, {} FROM programs p WHERE id=$1 AND NOT {}",
+            mazimi_core::intake::STORED_SQL,
+            mazimi_core::withheld::withheld_sql("p")
         ))
         .bind(id)
         .fetch_optional(&mut *connection)
