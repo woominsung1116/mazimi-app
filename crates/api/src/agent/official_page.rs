@@ -266,11 +266,13 @@ async fn snapshot(pool: &PgPool, program: Uuid) -> Result<Snapshot, ToolError> {
     // Review M5: the same publication rule as the public programme page
     // (this round's review, unexpired, unchanged file, approved host).
     let (resources, start, end) = async {
-        let p: Option<mazimi_core::models::Program> =
-            sqlx::query_as("SELECT * FROM programs WHERE id=$1")
-                .bind(program)
-                .fetch_optional(pool)
-                .await?;
+        let p: Option<mazimi_core::models::Program> = sqlx::query_as(&format!(
+            "SELECT p.*, {} FROM programs p WHERE id=$1",
+            mazimi_core::intake::STORED_SQL
+        ))
+        .bind(program)
+        .fetch_optional(pool)
+        .await?;
         let Some(mut p) = p else {
             return Ok(Default::default());
         };
@@ -315,7 +317,7 @@ async fn snapshot(pool: &PgPool, program: Uuid) -> Result<Snapshot, ToolError> {
         official_url,
         urls,
         start: start.map(kst_date),
-        end: end.map(kst_date),
+        end: end.map(mazimi_core::deadline_date),
         attachments,
         captured_at: row.updated_at,
     })

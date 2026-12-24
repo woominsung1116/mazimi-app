@@ -589,6 +589,12 @@ pub struct SourceDates {
     pub valid_until: Option<DateTime<Utc>>,
 }
 
+/// The stored timeline of a row read from `programs` (alias `p`), for
+/// [`Program::apply_intake`]. The row's own evidence cannot replace it: a
+/// silent row may be closed by its copies.
+pub const STORED_SQL: &str =
+    "(SELECT stored.intake FROM catalogue_programs stored WHERE stored.id = p.id) AS intake";
+
 /// `current_programs.intake`: the stored timeline, one array per field, and
 /// the dates the view's own replaced.
 #[derive(Debug, Clone, Deserialize)]
@@ -690,7 +696,8 @@ impl Program {
     }
 
     /// Put the intake at `now` in the fields clients read, as
-    /// `current_programs` does, on a published row read from `programs`.
+    /// `current_programs` does, on a published row read from `programs` with
+    /// [`STORED_SQL`].
     pub fn apply_intake(&mut self, now: DateTime<Utc>) {
         let published = OPEN_PROGRAM_STATUSES.contains(&self.program_status.as_str())
             || self.program_status == "upcoming";
