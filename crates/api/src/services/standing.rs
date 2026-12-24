@@ -249,3 +249,44 @@ fn answers(profile: &UserProfile) -> AudienceProfile {
         holdings: Default::default(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2d9213dc: before the first snapshot its title alone rules the row out
+    /// for who answered "none"; no answer, or a title about no group, rules
+    /// nothing out.
+    #[tokio::test]
+    async fn answers_rule_rows_out_without_a_snapshot() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .expect("isolated test database required (TEST_DATABASE_URL)");
+        let pool = PgPool::connect(&url).await.unwrap();
+        let mut ids = Vec::new();
+        for title in ["제대군인 주택우선공급", "주거비 지원"] {
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,raw_payload)
+                 VALUES('policy','gov_benefits',gen_random_uuid()::text,$1,'active',true,$2) RETURNING id",
+            )
+            .bind(title)
+            .bind(serde_json::json!({"지원대상": title, "사용자구분": "개인"}))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+        let none = AudienceProfile {
+            military_status: Some("none"),
+            ..Default::default()
+        };
+        let answered = ruled_out(&pool, &none).await;
+        let silent = ruled_out(&pool, &AudienceProfile::default()).await;
+        sqlx::query("DELETE FROM programs WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(answered.contains(&ids[0]) && !answered.contains(&ids[1]));
+        assert!(!silent.contains(&ids[0]));
+    }
+}
