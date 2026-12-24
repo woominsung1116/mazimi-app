@@ -14,28 +14,52 @@ const FINGERPRINT: &str = "push_credentials";
 
 /// A platform is broken from its first refused push until a later push to
 /// the same platform arrives: Apple and Google have separate credentials, so
-/// a good push to one proves nothing about the other.
+/// a good push to one proves nothing about the other. Only when the phone is
+/// gone, and its platform with it, does any good push count.
 const BROKEN_SQL: &str = "
-    WITH receipts AS (
+    WITH receipts AS MATERIALIZED (
         SELECT coalesce(p.platform, 'unknown') AS platform, t.status, t.error_detail,
                t.created_at, t.checked_at
         FROM expo_push_tickets t
         LEFT JOIN push_tokens p ON p.token = t.expo_token
         WHERE t.status IN ('ok', 'error')
+    ), good AS MATERIALIZED (
+        SELECT platform, max(created_at) AS last FROM receipts WHERE status = 'ok' GROUP BY 1
     )
     SELECT r.platform, r.error_detail, count(*), max(r.checked_at)
     FROM receipts r
     WHERE r.error_detail IN ('InvalidCredentials', 'MismatchSenderId')
-      AND NOT EXISTS (SELECT 1 FROM receipts good
-                      WHERE good.platform = r.platform AND good.status = 'ok'
-                        AND good.created_at > r.created_at)
+      AND NOT EXISTS (SELECT 1 FROM good
+                      WHERE (good.platform = r.platform OR r.platform = 'unknown')
+                        AND good.last > r.created_at)
     GROUP BY 1, 2 ORDER BY 1, 2";
+
+/// Whether every platform the incident names has a good receipt. Receipts are
+/// deleted after 30 days (`privacy_retention`), so no refusal left does not
+/// mean that pushes arrive; and a receipt that is still there is newer than a
+/// refusal that is gone.
+const ARRIVES_SQL: &str = "
+    SELECT NOT EXISTS (
+        SELECT 1 FROM operational_events e,
+               jsonb_to_recordset(e.details -> 'refused') AS refused(platform text)
+        WHERE e.fingerprint = $1
+          AND NOT EXISTS (
+              SELECT 1 FROM expo_push_tickets t
+              LEFT JOIN push_tokens p ON p.token = t.expo_token
+              WHERE t.status = 'ok'
+                AND (refused.platform IN ('unknown', p.platform))))";
 
 pub async fn check(pool: &PgPool) -> Result<()> {
     let broken: Vec<(String, String, i64, Option<DateTime<Utc>>)> =
         sqlx::query_as(BROKEN_SQL).fetch_all(pool).await?;
     let Some(newest) = broken.iter().filter_map(|row| row.3).max() else {
-        operations::resolve_event(pool, FINGERPRINT, None, Some("pushes arrive again")).await?;
+        let arrives: bool = sqlx::query_scalar(ARRIVES_SQL)
+            .bind(FINGERPRINT)
+            .fetch_one(pool)
+            .await?;
+        if arrives {
+            operations::resolve_event(pool, FINGERPRINT, None, Some("pushes arrive again")).await?;
+        }
         return Ok(());
     };
     // The same refusals are read every time; only a new one is an occurrence,
@@ -140,10 +164,29 @@ mod tests {
         // The other platform works; Apple's credential is still refused.
         assert_eq!(receipt("android", None, 2).await, open(1));
         assert_eq!(receipt("ios", Some("InvalidCredentials"), 3).await, open(2));
+        // Nothing was sent for 30 days: the refusals are deleted, not repaired.
+        sqlx::query("DELETE FROM expo_push_tickets")
+            .execute(&pool)
+            .await
+            .unwrap();
+        check(&pool).await.unwrap();
+        assert_eq!(receipt("android", None, 3).await, open(2));
         assert_eq!(
             receipt("ios", None, 4).await,
             Some(("resolved".to_string(), 2))
         );
+
+        // 60,000 receipts, 20,000 of them refused: this took 54 seconds when
+        // each refusal looked for its own good receipt.
+        sqlx::query("INSERT INTO expo_push_tickets (ticket_id, user_id, expo_token, status, error_detail, created_at, checked_at)
+             SELECT 'many-' || n, $1, 'ios-' || $1::text, CASE WHEN n % 3 = 0 THEN 'error' ELSE 'ok' END,
+                    CASE WHEN n % 3 = 0 THEN 'InvalidCredentials' END,
+                    now() - interval '1 day' - make_interval(secs => n), now()
+             FROM generate_series(1, 60000) n")
+            .bind(user).execute(&pool).await.unwrap();
+        let started = std::time::Instant::now();
+        check(&pool).await.unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
 
         sqlx::query("DELETE FROM users WHERE id = $1")
             .bind(user)
