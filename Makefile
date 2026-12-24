@@ -46,7 +46,7 @@ deploy:
 backup:
 	@bash scripts/backup.sh
 
-## restore — verified interactive restore; usage: make restore BACKUP=backups/file.sql.gz
+## restore — emergency recovery: OVERWRITES the production database; usage: make restore BACKUP=backups/file.sql.gz
 restore:
 	@test -n "$(BACKUP)" || (echo "Usage: make restore BACKUP=backups/file.sql.gz" && exit 1)
 	@bash scripts/restore.sh "$(BACKUP)"

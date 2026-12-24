@@ -12,8 +12,10 @@ import { fig } from "@/constants/theme";
 import { api, type NotificationPreferences } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
 import { useVaultDocuments } from "@/lib/vault";
+import { PROFILE_LOAD_ERROR, profileStateOf } from "@/lib/useBenefitProfile";
 import LockedSection from "@/components/LockedSection";
-import { enablePush } from "@/lib/notifications";
+import { checkPushAfterTurningOn } from "@/lib/pushNotice";
+import { replanReminders } from "@/lib/vaultReminders";
 import { AI_TRAINING_SETTING, settingsDecision } from "@/lib/aiTrainingConsent";
 import AiTrainingConsentDialog, { aiTrainingConsentKey } from "@/components/AiTrainingConsentDialog";
 import { districtName, findRegion, hasDistrictChoice } from "@/constants/regions";
@@ -46,14 +48,18 @@ export default function ProfileScreen() {
   const p = profile.data?.profile;
   const residence = p ? [findRegion(p.region_code ?? "")?.label, hasDistrictChoice(p.region_code ?? "") && districtName(p.region_code ?? "", p.city_code)].filter(Boolean).join(" ") : "";
   const conditionCount = p ? [p.birth_year, p.region_code, p.enrollment_status, p.employment_status, p.income_bracket].filter(v => v != null && v !== "").length : 0;
+  // Only a read that answered "no conditions" says so; a failed one offers the retry.
+  const profileState = profileStateOf(profile);
   // 서버에 조건이 없으면 처음 입력하는 단계별 온보딩으로 보낸다
-  const edit = () => router.push(p || profile.isLoading ? "/profile-edit" : "/onboarding?mode=edit");
+  const edit = () => router.push(profileState === "none" ? "/onboarding?mode=edit" : "/profile-edit");
+  // A setting that could not be read is neither on nor off.
+  const setting = (label: string, query: { isError: boolean; data?: unknown; refetch: () => unknown }, toggle: React.ReactNode) => <View key={label} style={[s.row, s.toggleRow]}><Text style={s.label}>{label}</Text>{query.isError && !query.data ? <Pressable accessibilityRole="button" accessibilityLabel={`${label}, 설정을 불러오지 못했어요. 다시 시도`} hitSlop={12} onPress={() => void query.refetch()}><Text style={ui.muted}>다시 시도</Text></Pressable> : toggle}</View>;
   // Figma rows 166:1397 (chevron, GrayF7 line), 166:1389 / 173:710 (내 정보: no line) and 166:1422 (버전 정보: value, no chevron).
   const row = (label: string, onPress: () => void, value?: string, version = false, line = true) => <Pressable key={label} accessibilityRole="button" style={({ pressed }) => [s.row, !line && s.noLine, pressed && s.pressed]} onPress={onPress}><Text style={s.label}>{label}</Text>{value && <Text style={version ? s.version : ui.muted}>{value}</Text>}{!version && <FigmaIcon name="arrow" size={16} color={fig.color.grayE8} />}</Pressable>;
   return <View style={ui.screen}><ScreenHeader /><ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 24 }}>
     {user ? <View style={s.profile}>
       {/* 179:900: enough for recommendations (4+ conditions), else the same row asks for more and opens 내 정보 수정 */}
-      {profile.isLoading ? <View style={s.status} /> : conditionCount >= 4 ? <View style={s.status}><View style={s.statusDone}><FigmaIcon name="check" size={12} color={fig.color.white} /></View><Text style={[s.statusText, { color: fig.color.deepGreen }]}>추천에 필요한 정보 입력 완료</Text></View>
+      {profileState === "loading" ? <View style={s.status} /> : profileState === "error" ? <Pressable accessibilityRole="button" onPress={() => void profile.refetch()} hitSlop={{ top: 13, bottom: 13 }} style={s.status}><View style={s.statusOpen} /><Text style={[s.statusText, { color: fig.color.deepGray }]}>{PROFILE_LOAD_ERROR}</Text></Pressable> : conditionCount >= 4 ? <View style={s.status}><View style={s.statusDone}><FigmaIcon name="check" size={12} color={fig.color.white} /></View><Text style={[s.statusText, { color: fig.color.deepGreen }]}>추천에 필요한 정보 입력 완료</Text></View>
         : <Pressable accessibilityRole="button" onPress={edit} hitSlop={{ top: 13, bottom: 13 }} style={s.status}><View style={s.statusOpen} /><Text style={[s.statusText, { color: fig.color.deepGray }]}>추천에 필요한 정보를 더 입력해 주세요</Text></Pressable>}
       <Pressable onPress={edit} style={[ui.row, { marginTop: 4, marginBottom: 16 }]} accessibilityRole="button"><Text style={s.hello}>안녕하세요, <Text style={s.name}>{p?.nickname || "마지미 회원"} 님</Text></Text><View style={s.setting}><FigmaIcon name="setting" size={10} color={fig.color.deepGray} /></View></Pressable>
       <View style={s.stats}>{[{ label: "관심 혜택", count: saved.data?.items.length, path: "/manage?from=profile" }, { label: "신청 이력", count: applications.data?.total, path: "/applications" }, { label: "서류 보관함", count: documents.length, path: "/vault" }].map((item, i) => <Pressable key={item.label} onPress={() => router.push(item.path as "/manage")} style={s.stat} accessibilityRole="button"><Text style={[s.count, i === 0 && { color: fig.color.secondary }]}>{item.count ?? "—"}</Text><Text style={s.statLabel}>{item.label}</Text></Pressable>).flatMap((cell, i) => i ? [<View key={`d${i}`} style={s.statDivider} />, cell] : [cell])}</View>
@@ -70,10 +76,10 @@ export default function ProfileScreen() {
     {user ? <View style={s.section}><Text style={s.heading}>내 정보</Text>{row("내 정보 수정", edit, residence || undefined, false, false)}{row("계정 관리", () => router.push("/account-settings"), undefined, false, false)}</View>
       : null}
     {/* 166:1401 설정: the alert toggles and AI 비서 학습 데이터 활용 (no line), members only.
-        새 혜택 알림 is not offered: nothing sends it (migration 20261208000003). */}
+        새 혜택 알림 (migration 20261208000003) and 내 정보 변경 알림 are not offered: nothing sends them. */}
     {user && <View style={s.section}><Text style={s.heading}>설정</Text>
-      {([{ key: "deadline", label: "마감 임박 알림" }, { key: "profile_update", label: "내 정보 변경 알림" }] as const).map(item => <View key={item.key} style={[s.row, s.toggleRow]}><Text style={s.label}>{item.label}</Text><FigmaToggle accessibilityLabel={item.label} value={preferences.data?.[item.key] ?? false} disabled={!preferences.data || update.isPending} onValueChange={value => { if (value) void enablePush().then(granted => { if (!granted) notify("알림 권한이 꺼져 있어요", "기기 설정에서 마지미 알림을 허용해야 푸시 알림을 받을 수 있어요."); }); if (preferences.data) update.mutate({ ...preferences.data, [item.key]: value } as NotificationPreferences); }} /></View>)}
-      <View style={[s.row, s.toggleRow]}><Text style={s.label}>{AI_TRAINING_SETTING}</Text><FigmaToggle accessibilityLabel={AI_TRAINING_SETTING} value={consent.data?.training ?? false} disabled={!consent.data?.available || saveConsent.isPending} onValueChange={value => value ? setAskConsent(true) : saveConsent.mutate(settingsDecision(false))} /></View>
+      {([{ key: "deadline", label: "마감 임박 알림" }] as const).map(item => setting(item.label, preferences, <FigmaToggle accessibilityLabel={item.label} value={preferences.data?.[item.key] ?? false} disabled={!preferences.data || update.isPending} onValueChange={value => { if (preferences.data) update.mutate({ ...preferences.data, [item.key]: value } as NotificationPreferences, { onSuccess: () => { if (value) void checkPushAfterTurningOn(); replanReminders(user.id, null); } }); }} />))}
+      {setting(AI_TRAINING_SETTING, consent, <FigmaToggle accessibilityLabel={AI_TRAINING_SETTING} value={consent.data?.training ?? false} disabled={!consent.data?.available || saveConsent.isPending} onValueChange={value => value ? setAskConsent(true) : saveConsent.mutate(settingsDecision(false))} />)}
     </View>}
     {/* 166:1394 고객 센터: FAQ. 문의하기 waits for a real support channel (help: none runs today). */}
     <View style={s.section}><Text style={s.heading}>고객 센터</Text>{row("자주 묻는 질문", () => router.push("/help"))}</View>

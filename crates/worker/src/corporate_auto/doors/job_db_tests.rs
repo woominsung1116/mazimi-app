@@ -453,7 +453,7 @@ async fn hub_offer_written_as_sponsor_and_redeem() {
         "{evidence:?}"
     );
     let links: Vec<String> = sqlx::query_scalar(
-        "SELECT b.name || ':' || pb.relationship_type FROM program_brands pb JOIN brands b ON b.id = pb.brand_id
+        "SELECT (b.name || ':' || pb.relationship_type) COLLATE \"C\" FROM program_brands pb JOIN brands b ON b.id = pb.brand_id
          WHERE pb.program_id = $1 ORDER BY 1",
     )
     .bind(program)

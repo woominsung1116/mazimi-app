@@ -126,8 +126,9 @@ pub async fn programs(
     // Mobile sends "재학"/"휴학"; stored payloads list canonical codes next to
     // the Korean alias. Compare on the canonical code so both vocabularies
     // select the same offers.
-    let enrollment =
+    let picked =
         crate::services::profile_validation::enrollment_status(query.enrollment_status.as_deref())?;
+    let enrollment = picked.map(mazimi_core::enrollment_status_candidates);
     // The school's own offers (mazimi_core::categories::school_offer_sql: the
     // one place a campus offer is listed) and the companies' offers for every
     // university student.
@@ -137,7 +138,7 @@ pub async fn programs(
         &secret,
         &headers,
         Asked {
-            enrollment,
+            enrollment: picked,
             ..Asked::default()
         },
     )
@@ -148,7 +149,7 @@ pub async fn programs(
            {school_offer}
            OR (p.program_type='corporate_benefit' AND p.normalized_payload->>'audience_scope'='{higher_education}'))
            AND ($2::text[] IS NULL OR {search})
-           AND ($3::text IS NULL OR p.normalized_payload->'enrollment_statuses' IS NULL OR p.normalized_payload->'enrollment_statuses'='null'::jsonb OR (p.normalized_payload->'enrollment_statuses') ? $3)
+           AND ($3::text[] IS NULL OR p.normalized_payload->'enrollment_statuses' IS NULL OR p.normalized_payload->'enrollment_statuses'='null'::jsonb OR (p.normalized_payload->'enrollment_statuses') ?| $3)
            AND NOT (p.id = ANY($4))",
         available = mazimi_core::currently_available_sql("p.", "now()"),
         school_offer = mazimi_core::categories::school_offer_sql("p", "$1"),
@@ -161,7 +162,7 @@ pub async fn programs(
     ))
     .bind(&school_id)
     .bind(&search)
-    .bind(enrollment)
+    .bind(&enrollment)
     .bind(standing.hidden())
     .fetch_one(&pool)
     .await
@@ -173,7 +174,7 @@ pub async fn programs(
     ))
     .bind(school_id)
     .bind(search)
-    .bind(enrollment)
+    .bind(&enrollment)
     .bind(standing.hidden())
     .bind(standing.rows(|place| place == Place::Fails))
     .bind(standing.rows(|place| place == Place::Open))

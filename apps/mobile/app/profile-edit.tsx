@@ -1,21 +1,23 @@
 import React, { useEffect, useRef, useState } from "react";
-import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
+import { KeyboardAvoidingView, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import TextInput from "@/components/TextInput";
 import { useRouter } from "expo-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "@/components/Text";
 import { EmptyState, ScreenHeader, ui } from "@/components/FigmaUI";
-import { footerBottom, onboardingFooter, onboardingStyle as s } from "@/components/OnboardingFrame";
+import { footerBottom, onboardingFooter, SaveError, onboardingStyle as s } from "@/components/OnboardingFrame";
 import RegionField from "@/components/RegionField";
 import SchoolPicker from "@/components/SchoolPicker";
 import { FieldLabel, WorkAndServiceFields } from "@/components/ConditionFields";
 import EnrollmentPicker from "@/components/EnrollmentPicker";
 import { api, ApiRequestError } from "@/lib/api";
+import { apiErrorText } from "@/lib/errorCopy";
 import { NICKNAME_MAX, saveConditions, validNickname, type ConditionDraft } from "@/lib/conditions";
 import { BIRTH_DATE_HINTS, birthDateProblem, birthDateSave } from "@/lib/birthDate";
 import { useUnderAgeDeletion } from "@/lib/accountDeletion";
 import BirthDatePicker from "@/components/BirthDatePicker";
-import { pickEnrollment, toEmploymentCode, toEnrollmentCode, toMilitaryCode } from "@/lib/profileCodes";
+import { hasSchool, pickEnrollment, toEmploymentCode, toEnrollmentCode, toMilitaryCode } from "@/lib/profileCodes";
 import { goBack } from "@/lib/navigation";
 import { findRegion } from "@/constants/regions";
 import OptionalConditions, { IncomeFields } from "@/components/OptionalConditions";
@@ -84,7 +86,7 @@ export default function ProfileEdit() {
     if (!canSave) return;
     setBusy(true); setError("");
     try { if (await saveConditions(client, user?.id, { ...draft, birthYear: dob.birthYear, birthDate: dob.birthDate, schoolType })) goBack(router); }
-    catch { setError("정보를 저장하지 못했어요. 연결을 확인하고 다시 시도해 주세요."); }
+    catch (e) { setError(`정보를 저장하지 못했어요. ${apiErrorText(e)}`); }
     finally { setBusy(false); }
   };
   return <KeyboardAvoidingView behavior="padding" style={ui.screen}>
@@ -98,14 +100,14 @@ export default function ProfileEdit() {
       <View style={styles.field}><FieldLabel title="학적 상태" />
         <EnrollmentPicker compact value={{ status: draft.enrollmentStatus, schoolType }} onChange={next => { setSchoolType(next.schoolType); setDraft(current => current && pickEnrollment(current, next.status)); }} />
       </View>
-      {!!draft.enrollmentStatus && <View style={styles.field}><FieldLabel title="대학" hint="(선택)" /><SchoolPicker value={draft.schoolName} onChange={schoolName => set({ schoolName })} homeRegion={findRegion(draft.region)?.code} /></View>}
+      {hasSchool(draft.enrollmentStatus) && <View style={styles.field}><FieldLabel title="대학" hint="(선택)" /><SchoolPicker value={draft.schoolName} onChange={schoolName => set({ schoolName })} homeRegion={findRegion(draft.region)?.code} /></View>}
       <WorkAndServiceFields employment={draft.employmentStatus} military={draft.militaryStatus ?? ""} onEmployment={employmentStatus => set({ employmentStatus })} onMilitary={militaryStatus => set({ militaryStatus })} labelStyle={styles.label} />
       {/* The same sections as onboarding 08 소득 정보 (166:1520) */}
       <IncomeFields bracket={draft.incomeBracket} onBracket={incomeBracket => set({ incomeBracket })} optional={draft.optional ?? savedOptionalAnswers(null)} onOptional={optional => set({ optional })} />
       <OptionalConditions part="household" value={draft.optional ?? savedOptionalAnswers(null)} onChange={optional => set({ optional })} />
-      {!!error && <Text style={styles.error}>{error}</Text>}
     </ScrollView>
     <View style={[onboardingFooter.bar, { paddingBottom: footerBottom(insets.bottom) }]}>
+      <SaveError text={error} />
       <Pressable accessibilityRole="button" accessibilityState={{ disabled: !canSave }} disabled={!canSave && !tooYoung} onPress={() => tooYoung ? underAge.offer() : void save()} style={[onboardingFooter.button, !canSave && { backgroundColor: fig.color.disabled }]}><Text style={onboardingFooter.text}>{busy ? "저장 중…" : "저장"}</Text></Pressable>
     </View>
   </KeyboardAvoidingView>;

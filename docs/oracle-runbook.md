@@ -3,7 +3,7 @@
 이 문서는 Oracle Cloud VM으로 API·웹·worker를 옮길 때의 실행 순서와
 롤백 기준을 고정한다. 현재 권장 1단계는 **컴퓨팅만 Oracle로 옮기고
 PostgreSQL은 Supabase에 유지**하는 것이다. DB까지 VM으로 옮기는 작업은
-백업·복구 훈련을 통과한 뒤 별도 컷오버로 수행한다.
+별도 컷오버로 하고, 그때 새 VM의 DB에 백업을 복원해 내용을 확인한 뒤 전환한다.
 
 ## 1. 목표 구성
 
@@ -156,12 +156,23 @@ OCI를 사용할 때 `S3_BUCKET=s3://<bucket>/<prefix>`와 함께
 0 3 * * * /opt/mazimi/scripts/backup.sh >> /var/log/mazimi-backup.log 2>&1
 ```
 
-월 1회는 운영 DB가 아닌 임시 DB에 실제 복구한다. 단순히 백업 파일 존재만
-확인한 것은 복구 훈련이 아니다.
+실제 사고로 데이터를 되돌려야 할 때만 다음 명령을 쓴다. **`.env.production`에 적힌 운영 DB를
+백업 내용으로 덮어쓴다.**
 
 ```bash
 make restore BACKUP=backups/wello_YYYYMMDD_HHMMSS.sql.gz
 ```
+
+`WITHDRAWAL_NUMBERS_ENABLED`가 꺼져 있으면(기본값) 복원할 때 백업 뒤에 탈퇴한 회원이
+되살아날 수 있다. 복원한 뒤 회원 문의 기록과 대조해 직접 삭제한다. 켜는 순서는 개인정보
+처리방침 게시, `KAKAO_ADMIN_KEY` 설정, 스위치 순이다(`docs/ops-env.md`, Kakao unlink on
+account deletion).
+
+켜져 있으면 복원은 백업 뒤에 탈퇴한 회원을 다시 지운다. 탈퇴하면 회원 번호(무작위 UUID)가
+`account_deletions`에 10일 동안 남고, `restore.sh`가 복원 직전 운영 DB의 이 기록을 옮겨
+같은 트랜잭션에서 그 계정을 삭제한다. 운영 DB 자체를 잃어 빈 DB에 복원할 때는 이 기록도
+마지막 백업까지만 있으므로, 그 백업 뒤에 탈퇴한 회원은 되살아난다. 이 경우
+회원 문의 기록과 대조해 직접 삭제한다.
 
 ### 앱 이용 기록 처리 정지 요구
 
@@ -197,7 +208,7 @@ API와 트리거는 그 회원의 가명 번호도 기록도 만들지 않는다
 
 ## 7. 2단계: DB까지 Oracle로 이동
 
-아래는 복구 훈련 성공 후에만 진행한다.
+옮길 때 새 VM의 빈 DB에 백업을 복원하고, 6번의 비교가 원본과 맞은 뒤에만 서비스를 전환한다.
 
 1. 기존 환경에서 `scripts/backup.sh`로 checksum 포함 최종 이전 후보를 만든다.
 2. 쓰기 가능한 API와 worker를 중지한다.
@@ -213,4 +224,4 @@ API와 트리거는 그 회원의 가명 번호도 기록도 만들지 않는다
 
 DB를 VM에 둘 때는 `pgdata` 볼륨을 별도 Block Volume에 두고, 5432를 외부에
 공개하지 않는다. RPO는 마지막 외부 백업 시각, RTO는 새 VM 준비 + restore
-실측 시간으로 정의하고 복구 훈련 결과를 기록한다.
+실측 시간으로 정의하고, 옮길 때 복원에 걸린 시간과 6번의 비교 결과를 기록한다.

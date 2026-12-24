@@ -1,7 +1,7 @@
 import React from 'react';
 import { ActivityIndicator, Image, Pressable, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import Text from './Text';
+import Text, { ReadingText } from './Text';
 import { eligibilityLabels } from '@/lib/assistantTypes';
 import type { AgentConfirmation, AgentMessage, AgentToolResult } from '@/lib/agentTypes';
 import {
@@ -58,9 +58,11 @@ export function AssistantAnswer({ message }: { message: AgentMessage | null }) {
     {verdict ? <View style={[s.badge, verdict === 'fail' ? s.badgeFail : null]}>
       <Text style={s.badgeText}>{eligibilityLabels[verdict]}</Text>
     </View> : null}
+    <ReadingText>
     {message?.answer ? <Text style={s.answerText}>{message.answer}</Text> : null}
     {message?.question ? <Text style={s.answerText}>{message.question}</Text> : null}
     {message?.warnings.map(w => <Text key={w} style={s.note}>{w}</Text>)}
+    </ReadingText>
   </View>;
 }
 

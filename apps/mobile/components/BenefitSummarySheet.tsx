@@ -1,7 +1,8 @@
 import React from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, View } from "react-native";
+import Modal from "./Modal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Text from "./Text";
+import Text, { ReadingText } from "./Text";
 import Tappable from "./Tappable";
 import { displayTitle, type ApiProgram } from "@/lib/api";
 import { OFFICIAL_LINK_LABEL, summarySections, type OfficialLink } from "@/lib/displayCopy";
@@ -20,12 +21,12 @@ export default function BenefitSummarySheet({ program, visible, onClose, conditi
         <View style={s.grip} />
         <View style={s.header}><Text style={s.title} numberOfLines={2}>혜택 요약</Text><Tappable accessibilityRole="button" accessibilityLabel="닫기" onPress={onClose} style={s.close}><Text style={s.closeText}>닫기</Text></Tappable></View>
         <Text style={s.programTitle} numberOfLines={2}>{displayTitle(program)}</Text>
-        <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 12 }}>
+        <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 12 }}><ReadingText>
           {summarySections(program, conditions, applicationText).map(section => <View key={section.title} style={s.section}>
             <Text style={s.sectionTitle}>{section.title}</Text>
             {section.lines.map((line, index) => <View key={index} style={s.line}><View style={s.bullet} /><Text style={s.lineText}>{line}</Text></View>)}
           </View>)}
-        </ScrollView>
+        </ReadingText></ScrollView>
         {links.length ? links.map(link => (
           <Tappable key={link.url} accessibilityRole="link" onPress={() => onOfficial(link.url)} style={s.official} feedback="opacity">
             <Text style={s.officialText}>{link.label}</Text>

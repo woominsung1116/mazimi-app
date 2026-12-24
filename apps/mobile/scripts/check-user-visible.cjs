@@ -20,6 +20,7 @@ function load(relative) {
     if (name === "./api") return load("lib/api.ts");
     if (name === "./apiBaseUrl") return load("lib/apiBaseUrl.ts");
     if (name === "./errorCopy") return load("lib/errorCopy.ts");
+    if (name === "./profileCodes") return load("lib/profileCodes.ts");
     if (name === "./displayText") return load("lib/displayText.ts");
     if (name === "../constants/displayLabels") return load("constants/displayLabels.ts");
     if (name === "./districts.generated") return load("constants/districts.generated.ts");
@@ -46,6 +47,37 @@ test("a date-only deadline is a KST calendar day", () => {
   assert.equal(daysLeft("2026-10-21", kst("2026-10-21", "08:00")), 0);
   assert.equal(deadlineLabel({ deadline_at: "2026-10-21" }, kst("2026-10-21", "23:00")), "오늘 마감");
   assert.equal(deadlineLabel({ deadline_at: "2026-10-20" }, kst("2026-10-21", "00:30")), "마감");
+});
+
+test("a benefit that is not open yet says when it opens, never a D-day (M2)", () => {
+  const { deadlineTone, isImminent, notOpenYet } = load("lib/deadline.ts");
+  const now = kst("2026-12-24", "12:00");
+  const upcoming = { program_status: "upcoming", application_start_at: "2027-02-28T15:00:00Z", application_end_at: "2027-03-15T14:59:59Z" };
+  assert.equal(deadlineLabel(upcoming, now), "2027.03.01 모집 예정", "the KST day");
+  assert.equal(deadlineTone(upcoming, now), "none");
+  // The server's gate is the start too, whatever the status says (older rows).
+  const soon = { program_status: "active", application_start_at: "2026-12-25T15:00:00Z", application_end_at: "2026-12-28T14:59:59Z" };
+  assert.equal(notOpenYet(soon, now), true);
+  assert.equal(deadlineLabel(soon, now), "2026.12.26 모집 예정");
+  assert.equal(isImminent(soon, now), false);
+  assert.equal(deadlineLabel({ program_status: "upcoming" }, now), "모집 예정", "no date is invented");
+  // It opens by the clock, and a closed or withdrawn row stays closed.
+  assert.equal(deadlineLabel(soon, kst("2026-12-26", "00:01")), "D-2");
+  assert.equal(deadlineLabel({ ...upcoming, available: false }, now), "마감·종료");
+  assert.equal(deadlineLabel({ ...upcoming, program_status: "closed" }, now), "마감");
+  const { periodLine } = load("lib/displayCopy.ts");
+  const far = { ...upcoming, application_start_at: "2099-02-28T15:00:00Z", application_end_at: "2099-03-15T14:59:59Z", application_procedure: { lines: [{ source: "reviewed_period", value: "2099.03.01 ~ 2099.03.15" }] } };
+  assert.equal(periodLine(far), "2099.03.01 모집 예정");
+  assert.equal(periodLine({ ...far, program_status: "active", application_start_at: null }), "2099.03.01 ~ 2099.03.15");
+});
+
+test("no way to preparation or the assistant before the intake begins (M2)", () => {
+  const read = file => fs.readFileSync(path.resolve(__dirname, "..", file), "utf8");
+  const detail = read("app/programs/[id].tsx");
+  assert.match(detail, /upcoming \? setSummaryOpen\(true\) : application\(\)/);
+  assert.match(detail, /accepting \? \{ label: '내 조건·남은 준비 확인'/);
+  assert.match(detail, /!accepting \? undefined : agent\.data/);
+  for (const screen of ["app/apply-assistant.tsx", "app/benefit-assistant.tsx"]) assert.match(read(screen), /<UnavailableProgram programId=\{programId\}>/, screen);
 });
 
 test("the label reads the earliest end date, including benefit_valid_until", () => {
@@ -201,7 +233,7 @@ test("회원가입을 환영합니다 only after a real first sign-up (login's i
   assert.match(login, /if \(data\.is_new\) \{ markFirstSignup\(\);[^\n]*\}\n\s*else \{\n\s*\/\/[^\n]*\n\s*takeFirstSignup\(\);/, "a login that is not new drops a lingering mark");
   assert.match(read("lib/session.ts"), /export async function signOut\(\): Promise<void> \{\n\s*takeFirstSignup\(\);/, "logout drops it too");
   const step3 = read("app/onboarding/step3.tsx");
-  assert.match(step3, /const firstSignup = takeFirstSignup\(\);\s*\/\/[^\n]*\n\s*if \(mode === "edit" && router\.canDismiss\(\)\)/, "taken before any early return, so it never lingers");
+  assert.match(step3, /const firstSignup = takeFirstSignup\(\);\s*\/\/[^\n]*\n\s*const steps = [^\n]*\n\s*if \(mode === "edit" && steps\)/, "taken before any early return, so it never lingers");
   assert.match(step3, /if \(firstSignup && typeof next === "string"\) router\.replace\(\{ pathname: "\/onboarding\/welcome"/);
   for (const file of ["app/apply-assistant.tsx", "app/(tabs)/index.tsx", "app/(tabs)/profile.tsx", "app/(tabs)/explore.tsx", "components/RecommendationList.tsx"]) assert.doesNotMatch(read(file), /markFirstSignup|onboarding\/welcome/, file);
 });

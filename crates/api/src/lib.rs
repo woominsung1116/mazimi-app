@@ -27,6 +27,7 @@ pub fn latest_migration_version() -> i64 {
 pub mod agent;
 pub mod assistant_provider;
 pub mod auth;
+mod client_ip;
 pub mod errors;
 pub mod form_auto_import;
 pub mod payment_provider;
@@ -53,6 +54,7 @@ const DEFAULT_BODY_LIMIT_BYTES: usize = 1024 * 1024; // 1 MiB
 const EVENT_BODY_LIMIT_BYTES: usize = 32 * 1024;
 const DERIVED_PDF_BODY_LIMIT_BYTES: usize = mazimi_core::form_templates::MAX_DERIVED_PDF_BYTES;
 
+use client_ip::ClientNetworkKey;
 use payment_provider::PaymentProvider;
 
 /// The one switch for the payment API (`/api/v1/payments/*`). Off: paid
@@ -361,7 +363,7 @@ fn build_app_with_options(
         GovernorConfigBuilder::default()
             .per_second(12)
             .burst_size(5)
-            .key_extractor(SmartIpKeyExtractor)
+            .key_extractor(ClientNetworkKey)
             .finish()
             .expect("auth rate-limiter config"),
     );
@@ -374,7 +376,7 @@ fn build_app_with_options(
         GovernorConfigBuilder::default()
             .per_second(2 * 60 * 60)
             .burst_size(5)
-            .key_extractor(SmartIpKeyExtractor)
+            .key_extractor(ClientNetworkKey)
             .finish()
             .expect("publisher rate-limiter config"),
     );
@@ -388,7 +390,7 @@ fn build_app_with_options(
         GovernorConfigBuilder::default()
             .per_second(2)
             .burst_size(30)
-            .key_extractor(SmartIpKeyExtractor)
+            .key_extractor(ClientNetworkKey)
             .finish()
             .expect("oauth rate-limiter config"),
     );
@@ -397,7 +399,7 @@ fn build_app_with_options(
         GovernorConfigBuilder::default()
             .per_second(2)
             .burst_size(30)
-            .key_extractor(SmartIpKeyExtractor)
+            .key_extractor(ClientNetworkKey)
             .finish()
             .expect("admin rate-limiter config"),
     );
@@ -406,7 +408,7 @@ fn build_app_with_options(
         GovernorConfigBuilder::default()
             .per_millisecond(600)
             .burst_size(100)
-            .key_extractor(SmartIpKeyExtractor)
+            .key_extractor(ClientNetworkKey)
             .finish()
             .expect("api rate-limiter config"),
     );
@@ -441,7 +443,7 @@ fn build_app_with_options(
     let password_limits = GovernorConfigBuilder::default()
         .per_second(12)
         .burst_size(5)
-        .key_extractor(SmartIpKeyExtractor)
+        .key_extractor(ClientNetworkKey)
         .finish()
         .expect("admin login rate limit");
     let password_routes = Router::new()
@@ -460,6 +462,12 @@ fn build_app_with_options(
     let auth_routes = Router::new()
         .route("/api/v1/auth/refresh", post(routes::auth::refresh))
         .route("/api/v1/auth/logout", post(routes::auth::logout))
+        // After a sign-out the server never saw: no session is left, so it is
+        // limited like the calls that end one.
+        .route(
+            "/api/v1/push/release",
+            post(routes::push::release_push_token),
+        )
         .layer(GovernorLayer::new(Arc::clone(&auth_governor_conf)));
 
     // ── Publisher opt-out: unauthenticated, so its own bucket (burst 5, then
@@ -557,7 +565,11 @@ fn build_app_with_options(
         )
         .route(
             "/api/v1/admin/programs/{id}/publish",
-            post(routes::admin::toggle_publish),
+            post(routes::admin::set_published),
+        )
+        .route(
+            "/api/v1/admin/programs/{id}/corrections/{field}",
+            post(routes::admin::settle_correction),
         )
         .route(
             "/api/v1/admin/programs/{id}/brands",
@@ -689,6 +701,7 @@ fn build_app_with_options(
     // ── General public routes: relaxed limit (100/min per IP) ──
     let public_routes = Router::new()
         .route("/api/v1/auth/providers", get(routes::auth::providers))
+        .route("/api/v1/profile-options", get(routes::profile::options))
         .route(
             "/api/v1/campus/universities",
             get(routes::campus::universities),
@@ -747,7 +760,7 @@ fn build_app_with_options(
         GovernorConfigBuilder::default()
             .per_second(6)
             .burst_size(10)
-            .key_extractor(SmartIpKeyExtractor)
+            .key_extractor(ClientNetworkKey)
             .finish()
             .expect("anonymous event rate-limiter config"),
     );

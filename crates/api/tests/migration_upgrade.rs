@@ -51,6 +51,22 @@ async fn the_new_migrations_run_in_order_on_the_released_schema_and_keep_its_row
     .execute(&pool)
     .await
     .unwrap();
+    // Corrected in the console before corrections were stored: `d` after its
+    // last collection, `e` before it.
+    sqlx::query(
+        "WITH corrected AS (
+             INSERT INTO programs(title,program_type,source_type,source_id,program_status,is_active,
+                 max_age,normalized_at,normalized_payload)
+             SELECT '고친 제목','policy','gov_benefits',id,'active',true,34,now()-age,
+                    '{\"title\": \"원본 제목\", \"max_age\": 34}'
+               FROM (VALUES ('d', interval '2 days'), ('e', interval '0')) v(id, age)
+             RETURNING id)
+         INSERT INTO admin_access_logs(admin_id,method,path,status,accessed_at)
+         SELECT gen_random_uuid(), 'PUT', '/api/v1/admin/programs/' || id, 200, now() - interval '1 day' FROM corrected",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let state = || async {
         let rows: Vec<String> =
             sqlx::query_scalar("SELECT to_jsonb(p)::text FROM programs p ORDER BY id")
@@ -79,6 +95,19 @@ async fn the_new_migrations_run_in_order_on_the_released_schema_and_keep_its_row
         only(|v| v <= version).run(&pool).await.unwrap();
         assert_eq!(state().await, before, "{version}");
     }
+    let corrections: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT p.source_id, o.field, o.operator_value #>> '{}', o.source_value #>> '{}'
+           FROM program_ai_field_overrides o JOIN programs p ON p.id = o.program_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        corrections,
+        [["d", "title", "고친 제목", "원본 제목"]
+            .map(String::from)
+            .into()]
+    );
     // The whole set has nothing left to do and accepts what is applied.
     api::MIGRATOR.run(&pool).await.unwrap();
     pool.close().await;

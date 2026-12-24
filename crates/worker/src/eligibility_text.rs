@@ -280,6 +280,35 @@ fn ages_of(band: &AgeBand, within: &AgeBand) -> std::ops::RangeInclusive<i32> {
     lo..=hi
 }
 
+/// The bands of `found`, each once, and the words they were read from.
+fn distinct(found: &[StatedBand]) -> (Vec<AgeBand>, String) {
+    let mut bands: Vec<AgeBand> = Vec::new();
+    let mut quotes: Vec<String> = Vec::new();
+    for b in found {
+        if !bands.contains(&b.band) {
+            bands.push(b.band);
+        }
+        let q = quote(b.quote);
+        if !quotes.contains(&q) {
+            quotes.push(q);
+        }
+    }
+    (bands, quotes.join(", "))
+}
+
+/// The age fact of a row whose code is no statement about age: the text's
+/// own. No code confirms it, so it admits but refuses nobody.
+fn age_text_alone(texts: &[&str]) -> Option<AgeText> {
+    let found: Vec<StatedBand> = texts.iter().flat_map(|t| stated_bands(t)).collect();
+    let (stated, quote) = distinct(&found);
+    (!stated.is_empty()).then_some(AgeText {
+        coded: None,
+        other_routes: true,
+        stated,
+        quote,
+    })
+}
+
 /// The age fact of a row coded `coded`, `None` when the text states no age
 /// or says the same.
 fn age_text(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
@@ -302,22 +331,7 @@ fn age_text(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
     if bands.is_empty() {
         return None;
     }
-    let mut stated: Vec<AgeBand> = Vec::new();
-    for b in &bands {
-        if !stated.contains(&b.band) {
-            stated.push(b.band);
-        }
-    }
-    let quoted = || {
-        let mut quotes: Vec<String> = Vec::new();
-        for b in &bands {
-            let q = quote(b.quote);
-            if !quotes.contains(&q) {
-                quotes.push(q);
-            }
-        }
-        quotes.join(", ")
-    };
+    let (stated, quote) = distinct(&bands);
     // "24세 이하 및 65세 이상" coded as 24–65: the code holds the two inner
     // bounds, so text and code state the same two bands.
     if let (Some(lo), Some(hi)) = (coded.min, coded.max) {
@@ -330,7 +344,7 @@ fn age_text(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
             return Some(AgeText {
                 coded: None,
                 other_routes: names_people_beside_ages(texts),
-                quote: quoted(),
+                quote,
                 stated,
             });
         }
@@ -359,7 +373,7 @@ fn age_text(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
         coded: Some(coded),
         other_routes: stated.len() > 1 && names_people_beside_ages(texts),
         stated,
-        quote: quoted(),
+        quote,
     })
 }
 
@@ -809,14 +823,19 @@ fn area_routes(texts: &[&str], own: &[&str], regions: &[String]) -> Vec<AreaRout
 }
 
 /// Everything `texts` state for a row coded `coded` in `regions`, and the
-/// age band to serve. `own` is the row's title and provider.
+/// age band to serve. `own` is the row's title and provider. `coded` is
+/// `None` when the source's band is no statement about age.
 pub fn read(
     texts: &[&str],
     own: &[&str],
-    coded: AgeBand,
+    coded: Option<AgeBand>,
     regions: &[String],
 ) -> (Option<EligibilityText>, AgeBand) {
-    let age = age_text(texts, coded);
+    let age = match coded {
+        Some(coded) => age_text(texts, coded),
+        None => age_text_alone(texts),
+    };
+    let coded = coded.unwrap_or_default();
     let band = age.as_ref().map_or(coded, served_band);
     // An extension of no limit says nothing.
     let capped = age.as_ref().map_or(coded.max, AgeText::upper).is_some();

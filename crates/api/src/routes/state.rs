@@ -98,6 +98,10 @@ pub struct ApplicationListItem {
     pub region_label: Option<String>,
     /// `deadline_date` of the detail page.
     pub deadline: Option<chrono::NaiveDate>,
+    /// Start of the intake `deadline` belongs to, and the programme's state on
+    /// the day of the request: a benefit not open yet shows when it opens.
+    pub application_start_at: Option<DateTime<Utc>>,
+    pub program_status: Option<String>,
     /// The current stage of `GET /programs/{id}/progress`; none when every
     /// stage is done.
     pub stage_label: Option<&'static str>,
@@ -149,6 +153,26 @@ fn db_error(e: sqlx::Error) -> (StatusCode, Json<Value>) {
     crate::errors::internal_error(e)
 }
 
+fn program_not_found() -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "혜택을 찾을 수 없어요." })),
+    )
+}
+
+/// Saving a state for a programme that does not exist is a 404.
+fn state_error(e: sqlx::Error) -> (StatusCode, Json<Value>) {
+    let unknown_program = e
+        .as_database_error()
+        .and_then(|e| e.constraint())
+        .is_some_and(|name| name == "user_program_states_program_id_fkey");
+    if unknown_program {
+        program_not_found()
+    } else {
+        db_error(e)
+    }
+}
+
 /// Fetch history rows for a (user, program) pair, newest first.
 async fn fetch_history(
     pool: &PgPool,
@@ -179,7 +203,15 @@ async fn fetch_history(
         .collect())
 }
 
-/// Append one row to the history table.
+/// The most history rows one member keeps for one programme. Nobody records
+/// this many real changes; a client that repeats itself stops here. The
+/// current state and memo are always saved, and no stored row is deleted.
+const MAX_HISTORY: i64 = 200;
+
+/// Append one row to the history table when the state or the memo differs from
+/// the newest row, up to [`MAX_HISTORY`] rows. The caller holds the lock of
+/// the member's `user_program_states` row, so two saves never compare with
+/// the same newest row.
 async fn record_history(
     connection: &mut sqlx::PgConnection,
     user_id: Uuid,
@@ -189,14 +221,23 @@ async fn record_history(
 ) -> Result<(), (StatusCode, Json<Value>)> {
     sqlx::query(
         r#"
-        INSERT INTO user_program_state_history (user_id, program_id, state, memo)
-        VALUES ($1, $2, $3, $4)
+        INSERT INTO user_program_state_history (user_id, program_id, state, memo, changed_at)
+        SELECT $1, $2, $3, $4, clock_timestamp()
+         WHERE NOT EXISTS (
+                   SELECT 1 FROM (
+                       SELECT state, memo FROM user_program_state_history
+                        WHERE user_id = $1 AND program_id = $2
+                        ORDER BY changed_at DESC LIMIT 1) newest
+                    WHERE newest.state = $3 AND newest.memo IS NOT DISTINCT FROM $4)
+           AND (SELECT count(*) FROM user_program_state_history
+                 WHERE user_id = $1 AND program_id = $2) < $5
         "#,
     )
     .bind(user_id)
     .bind(program_id)
     .bind(state)
     .bind(memo)
+    .bind(MAX_HISTORY)
     .execute(connection)
     .await
     .map_err(db_error)?;
@@ -263,10 +304,7 @@ async fn refuse_new_withheld(
     if tracked {
         return Ok(());
     }
-    Err((
-        StatusCode::NOT_FOUND,
-        Json(json!({ "error": "혜택을 찾을 수 없어요." })),
-    ))
+    Err(program_not_found())
 }
 
 /// POST /api/v1/programs/{program_id}/state
@@ -318,7 +356,7 @@ pub async fn upsert_state(
     .bind(&payload.memo)
     .fetch_one(&mut *tx)
     .await
-    .map_err(db_error)?;
+    .map_err(state_error)?;
 
     record_history(
         &mut tx,
@@ -483,13 +521,16 @@ pub async fn list_applications(
             Some(_) => documents.remove(&program_id).unwrap_or_default(),
             None => Vec::new(),
         };
-        let (category, region_label, deadline) = match program {
+        let (category, region_label, deadline, application_start_at, program_status) = match program
+        {
             Some(row) => (
                 row.field_category,
                 region_label(&row.program),
                 row.program.deadline_date(),
+                row.program.application_start_at,
+                Some(row.program.program_status),
             ),
-            None => (None, None, None),
+            None => (None, None, None, None, None),
         };
         items.push(ApplicationListItem {
             detail: ApplicationDetail {
@@ -516,6 +557,8 @@ pub async fn list_applications(
             category,
             region_label,
             deadline,
+            application_start_at,
+            program_status,
             stage_label,
             required_documents,
         });
@@ -657,7 +700,7 @@ pub async fn get_application(
 ///
 /// Update the application status for one program.  Automatically sets
 /// `applied_at` on first transition to "applied" and `result_at` on first
-/// transition to "received" or "abandoned".  Every call appends a history row.
+/// transition to "received" or "abandoned".  A change appends a history row.
 /// The authenticated user's ID is taken from the JWT.
 ///
 /// Body: `{ "status": "applying", "memo": "optional note" }`
@@ -775,7 +818,7 @@ pub(crate) async fn record_status_on(
         .bind(memo)
         .fetch_one(&mut *connection)
         .await
-        .map_err(db_error)?;
+        .map_err(state_error)?;
     record_history(connection, user_id, program_id, status, memo).await?;
     Ok(row)
 }

@@ -23,6 +23,7 @@ import { useVaultDocuments } from '@/lib/vault';
 import { documentReadiness, readinessLabels, readinessNote } from '@/lib/documentReadiness';
 import { issuanceTarget } from '@/lib/documentIssuance';
 import { rememberApplication } from '@/lib/pendingApplication';
+import UnavailableProgram, { isUnavailable } from '@/components/UnavailableProgram';
 import NonMemberState from '@/components/NonMemberState';
 import { FINAL_CHECK_LINE } from '@/lib/displayCopy';
 import { trackEvent } from '@/lib/analytics';
@@ -93,9 +94,11 @@ export default function ApplyAssistant() {
       void plan.refetch();
     } finally { setStarting(false); }
   }
+  const unavailable = isUnavailable(plan.error);
+  const problem = <EmptyState loading={plan.isLoading} title={plan.isError ? '신청 정보를 불러오지 못했어요' : '신청에 필요한 항목을 준비하고 있어요'} description={plan.isError ? apiErrorText(plan.error, NOT_FOUND_PROGRAM) : undefined} action={plan.isError ? '다시 시도' : undefined} onAction={() => plan.refetch()} />;
   return <View style={ui.screen}><ScreenHeader title="신청 도우미" back />
     {!user ? <NonMemberState title="로그인하고 신청 준비를 시작하세요" description="준비한 항목을 저장하고 다음에 이어서 진행할 수 있어요." onLogin={() => { void rememberApplication(programId).finally(() => router.push('/login?return=1')); }} /> :
-    !plan.data ? <ScrollView contentContainerStyle={{padding:16}}><EmptyState loading={plan.isLoading} title={plan.isError ? '신청 정보를 불러오지 못했어요' : '신청에 필요한 항목을 준비하고 있어요'} description={plan.isError ? apiErrorText(plan.error, NOT_FOUND_PROGRAM) : undefined} action={plan.isError ? '다시 시도' : undefined} onAction={() => plan.refetch()} />{journey.data?.journey && <ApplicationJourneyCard key={journey.data.journey.id} journey={journey.data.journey} />}</ScrollView> : <>
+    !plan.data ? <ScrollView contentContainerStyle={{padding:16}}>{unavailable ? <UnavailableProgram programId={programId}>{problem}</UnavailableProgram> : problem}{journey.data?.journey && <ApplicationJourneyCard key={journey.data.journey.id} journey={journey.data.journey} />}</ScrollView> : <>
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 32 }}>
         <Text style={styles.eyebrow}>나의 신청 준비</Text><Text style={styles.title}>{plan.data.title}</Text>
         {plan.data.schedule_note && <Text style={styles.detail}>{plan.data.schedule_note}</Text>}

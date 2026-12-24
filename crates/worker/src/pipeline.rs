@@ -20,6 +20,8 @@ mod unchanged_government;
 pub use region_replay::renormalize_stored_regions;
 pub use type_replay::renormalize_changed_types;
 #[cfg(test)]
+mod operator_correction_tests;
+#[cfg(test)]
 mod side_documents_tests;
 #[cfg(test)]
 mod volatile_hash_tests;
@@ -67,7 +69,8 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // stated one again, no longer widened by 6) and the routes for people
         // who work, study, are active in or will move to the area. A birth
         // range carries its cohort_year.
-        "youth_center" => 11,
+        // v12: an open band from 34 or later is an entry error, not an age.
+        "youth_center" => 12,
         // v3 preserves application guidance already present in official APIs.
         // v5 reads explicit dated windows out of the 신청기한 text.
         // v6 maps supportConditions (ages, target groups, applicant types),
@@ -2488,6 +2491,154 @@ mod lifecycle_tests {
         assert_eq!((active, status.as_str(), reason), (true, "upcoming", None));
         tx.rollback().await.unwrap();
         pool.close().await;
+    }
+
+    /// A row whose period ended on 31 December is closed by the expiry job.
+    /// The new year's period in the same row, with nothing else changed, opens
+    /// it again through ingestion, and the stored intake follows. The old
+    /// period is two years back, so that no day of the year finds it held as
+    /// a business year.
+    #[tokio::test]
+    async fn a_new_years_period_reopens_a_row_closed_at_year_end() {
+        use chrono::Datelike;
+        let pool = test_pool().await;
+        let year = mazimi_core::seoul_date(Utc::now()).year();
+        let key = Uuid::new_v4().simple().to_string();
+        let old = format!("{0}0801 ~ {0}1231", year - 2);
+        let rounds = [
+            ("open", format!("{year}0101 ~ {year}1231")),
+            ("upcoming", format!("{0}0801 ~ {0}1231", year + 1)),
+        ];
+        let mut runs = vec![];
+        for _ in 0..2 {
+            runs.push(
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind) \
+                     VALUES(gen_random_uuid(),'youth_center','running',now(),'ingestion') RETURNING id",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            );
+        }
+        let ingest = |run: Uuid, source_id: String, period: String| {
+            let pool = pool.clone();
+            async move {
+                let payload = youth_payload("0057001", &period);
+                let record = RawRecord {
+                    source_id,
+                    content_hash: crate::sources::content_hash(&payload),
+                    payload,
+                };
+                process_record(
+                    &pool,
+                    "youth_center",
+                    run,
+                    &record,
+                    &DedupCaches::default(),
+                    &HashSet::new(),
+                    RecordOrigin::FreshFetch,
+                )
+                .await
+                .unwrap();
+            }
+        };
+        // (id, is_active, retirement_reason, in current_programs, stored phase
+        // now and on 2 January of the next year, stored opening day)
+        type Row = (
+            Uuid,
+            bool,
+            Option<String>,
+            bool,
+            Option<String>,
+            Option<String>,
+            Option<DateTime<Utc>>,
+        );
+        let row = |source_id: String| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, Row>(
+                    "SELECT p.id, p.is_active, p.retirement_reason, \
+                            EXISTS (SELECT 1 FROM current_programs c WHERE c.id = p.id), \
+                            i.phases[width_bucket(now(), i.from_at)], \
+                            i.phases[width_bucket(make_timestamptz($2,1,2,0,0,0,'Asia/Seoul'), i.from_at)], \
+                            i.opens_at[width_bucket(now(), i.from_at)] \
+                     FROM programs p LEFT JOIN program_intakes i ON i.program_id = p.id AND p.is_active \
+                     WHERE p.source_type='youth_center' AND p.source_id=$1",
+                )
+                .bind(source_id)
+                .bind(year + 1)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+
+        for (phase, _) in &rounds {
+            let id = format!("{phase}-{key}");
+            ingest(runs[0], id.clone(), old.clone()).await;
+            // As it was stored while the period ran.
+            sqlx::query("UPDATE programs SET program_status='active' WHERE source_type='youth_center' AND source_id=$1")
+                .bind(&id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        crate::intake::refresh(&pool, Utc::now()).await.unwrap();
+        sqlx::query("SELECT expire_all_programs()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut closed = vec![];
+        for (phase, _) in &rounds {
+            closed.push(row(format!("{phase}-{key}")).await);
+        }
+        let mut reopened = vec![];
+        for (phase, period) in &rounds {
+            ingest(runs[1], format!("{phase}-{key}"), period.clone()).await;
+        }
+        crate::intake::refresh(&pool, Utc::now()).await.unwrap();
+        for (phase, _) in &rounds {
+            reopened.push(row(format!("{phase}-{key}")).await);
+        }
+        let ids: Vec<Uuid> = closed.iter().map(|row| row.0).collect();
+        sqlx::query("DELETE FROM programs WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM ingestion_runs WHERE id = ANY($1)")
+            .bind(&runs)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM source_snapshots WHERE source_name='youth_center' AND source_id LIKE '%-' || $1")
+            .bind(&key)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        for row in &closed {
+            assert_eq!(
+                (row.1, row.2.as_deref(), row.3),
+                (false, Some("expired"), false),
+                "{row:?}"
+            );
+        }
+        for (row, before) in reopened.iter().zip(&closed) {
+            assert_eq!(row.0, before.0, "the row and its bookmarks stay");
+            assert_eq!(
+                (row.1, row.2.as_deref(), row.3),
+                (true, None, true),
+                "{row:?}"
+            );
+        }
+        assert_eq!(reopened[0].4.as_deref(), Some("open"));
+        assert_eq!(reopened[1].4.as_deref(), Some("upcoming"));
+        assert_eq!(reopened[1].5.as_deref(), Some("upcoming"));
+        let first = NaiveDate::from_ymd_opt(year + 1, 8, 1).unwrap();
+        assert_eq!(reopened[1].6, Some(kst_start_of_day(first)));
     }
 
     #[test]
@@ -6089,8 +6240,9 @@ pub(crate) async fn sync_side_detail(
 
 /// The status the row will store: the source's own intake status, else the
 /// window the row will actually store. An admin-approved AI date wins over
-/// the parsed one while the raw payload is unchanged (see upsert_program),
-/// so the status must be derived from that same effective window.
+/// the parsed one while the raw payload is unchanged (see upsert_program), an
+/// operator's correction ("no date" included) always, so the status must be
+/// derived from that same effective window.
 async fn effective_program_status(
     pool: &PgPool,
     source_name: &str,
@@ -6105,7 +6257,8 @@ async fn effective_program_status(
          JOIN programs p ON p.id = o.program_id \
          WHERE p.source_type = $1 AND p.source_id = $2 \
            AND o.field IN ('application_start_at', 'application_end_at') \
-           AND o.raw_payload_md5 IN (md5(ingestion_stable_payload($1, $3::jsonb)::text), md5($3::jsonb::text))",
+           AND (o.origin = 'operator' \
+                OR o.raw_payload_md5 IN (md5(ingestion_stable_payload($1, $3::jsonb)::text), md5($3::jsonb::text)))",
     )
     .bind(source_name)
     .bind(&record.source_id)
@@ -6115,15 +6268,17 @@ async fn effective_program_status(
     let effective = |field: &str, parsed: Option<DateTime<Utc>>| {
         overrides
             .iter()
-            .find(|(f, value)| f == field && value.is_some())
-            .and_then(|(_, value)| *value)
-            .or(parsed)
+            .find(|(f, _)| f == field)
+            .map_or(parsed, |(_, value)| *value)
     };
-    Ok(program_status_with(
-        norm,
-        effective("application_start_at", norm.application_start_at),
-        effective("application_end_at", norm.application_end_at),
-    ))
+    let mut start = effective("application_start_at", norm.application_start_at);
+    let mut end = effective("application_end_at", norm.application_end_at);
+    // A corrected half that the source's new window has passed is set aside
+    // by `programs_keep_operator_corrections`: the row stores the source's.
+    if start.zip(end).is_some_and(|(start, end)| start > end) {
+        (start, end) = (norm.application_start_at, norm.application_end_at);
+    }
+    Ok(program_status_with(norm, start, end))
 }
 
 /// 복지로's own deep link beats 온통청년's often bare URL. The 온통청년 upsert
@@ -6488,7 +6643,9 @@ async fn restore_from_duplicate<'e, E: sqlx::PgExecutor<'e>>(
 /// equals the one it was approved against, view counters aside
 /// (`ingestion_stable_payload`; a pin written before that key keeps
 /// matching the full payload's md5); any other upstream change falls back to
-/// the normalizer until a new review.
+/// the normalizer until a new review. An operator's correction of any field
+/// is put back by the trigger `programs_keep_operator_corrections`, as on
+/// every other write of the row.
 async fn upsert_program<'e, E: sqlx::PgExecutor<'e>>(
     executor: E,
     source_name: &str,
@@ -7206,6 +7363,60 @@ mod normalization_golden_tests {
         assert_eq!(parse_youth_age(Some("19")), Some(19));
     }
 
+    /// 16 Incheon rows were entered as 34–99: the youth upper bound typed as
+    /// the minimum (db60197a, 천원의 아침밥 for university students).
+    #[test]
+    fn a_youth_band_that_starts_where_youth_ends_states_no_age() {
+        let norm = |min: &str, max: &str, text: &str| {
+            let raw = serde_json::json!({"plcyNm": "x", "sprtTrgtAgeLmtYn": "Y",
+                "sprtTrgtMinAge": min, "sprtTrgtMaxAge": max, "addAplyQlfcCndCn": text});
+            normalize("youth_center", "p", &raw, &HashSet::new())
+        };
+        let entry_error = norm("34", "99", "인천시 관내 소재 대학의 재학생");
+        assert_eq!((entry_error.min_age, entry_error.max_age), (None, None));
+        assert!(entry_error.eligibility_text.is_none());
+
+        // The row's own text is all that is left. cf70e979, 5562fd85: it
+        // also admits people by something else than their age.
+        for (text, band) in [
+            (
+                "◉ 소득기준\r\n - (청년) 신청일 기준 만18세~39세이하로 연소득 5천만원 이하\r\n - (청년 외) 연소득 6천만원 이하(기혼자는 부부합산임)\r\n - (신혼부부) 신청일 기준 혼인신고일 7년이내인 부부, 부부합산 연소득 7천5백만원 이하",
+                (Some(18), Some(39)),
+            ),
+            (
+                "-  청년: 무주택자인 미혼 청년(대학생, 대학 또는 고등학교 졸업하거나 중퇴 후 2년 이내인 취업준비생, 19세 이상 39세 이하)\r\n ․ 1순위: 수급자, 한부모가족, 자립준비청년 등\r\n-  신혼: 무주택 세대구성원으로서 (예비)신혼부부, 6세 이하 자녀가 있는 혼인가구 등",
+                (Some(19), Some(39)),
+            ),
+        ] {
+            let row = norm("34", "99", text);
+            assert_eq!((row.min_age, row.max_age), band);
+            let age = row.eligibility_text.and_then(|t| t.age).expect("stated");
+            assert_eq!(age.coded, None);
+            assert_eq!(
+                age.stated,
+                [mazimi_core::eligibility_text::AgeBand {
+                    min: band.0,
+                    max: band.1
+                }]
+            );
+            assert!(age.other_routes, "{text}");
+        }
+
+        // Real bands: 34–39 (ae89b350), 35–39, 40–49, 30–45, 1–99, 19–99.
+        for (min, max) in [
+            (34, 39),
+            (35, 39),
+            (40, 49),
+            (30, 45),
+            (1, 99),
+            (19, 99),
+            (33, 99),
+        ] {
+            let row = norm(&min.to_string(), &max.to_string(), "");
+            assert_eq!((row.min_age, row.max_age), (Some(min), Some(max)));
+        }
+    }
+
     #[test]
     fn financial_support_is_not_confused_with_education_or_item_lending() {
         for title in [
@@ -7819,6 +8030,12 @@ fn normalize_youth_center(
 
     let min_age = parse_youth_age(p["sprtTrgtMinAge"].as_str());
     let max_age = parse_youth_age(p["sprtTrgtMaxAge"].as_str());
+    let age_entry_error = starts_where_youth_ends(min_age, max_age);
+    let (min_age, max_age) = if age_entry_error {
+        (None, None)
+    } else {
+        (min_age, max_age)
+    };
 
     // aplyYmd: "YYYYMMDD ~ YYYYMMDD", one line per round. The one window
     // parser of 보조금24 reads it (audit M5); free text ("예산소진시까지",
@@ -7912,8 +8129,15 @@ fn normalize_youth_center(
         &texts_of(p, &["addAplyQlfcCndCn", "ptcpPrpTrgtCn", "plcyExplnCn"]),
         &mut norm,
     );
-    apply_eligibility_text(&texts_of(p, YOUTH_TEXT_FIELDS), &mut norm);
+    apply_eligibility_text(&texts_of(p, YOUTH_TEXT_FIELDS), !age_entry_error, &mut norm);
     norm
+}
+
+/// A youth-policy band from the statutory youth upper bound (34, 청년기본법)
+/// or later with no upper end: the bound was entered as the minimum. It
+/// contradicts its source and states no age.
+fn starts_where_youth_ends(min: Option<i32>, max: Option<i32>) -> bool {
+    min.is_some_and(|min| min >= 34) && max.is_none_or(|max| max >= 99)
 }
 
 /// The 온통청년 fields that say who may apply; the policy content repeats the
@@ -8209,7 +8433,7 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
     };
     let texts = texts_of(p, &["지원대상", "선정기준"]);
     apply_age_statements(&texts, &mut norm);
-    apply_eligibility_text(&texts, &mut norm);
+    apply_eligibility_text(&texts, true, &mut norm);
     norm
 }
 
@@ -8275,7 +8499,7 @@ fn normalize_scholarship(p: &serde_json::Value) -> NormalizedProgram {
     };
     let texts = texts_of(p, &["특정자격 상세내용", "자격제한 상세내용"]);
     apply_age_statements(&texts, &mut norm);
-    apply_eligibility_text(&texts, &mut norm);
+    apply_eligibility_text(&texts, true, &mut norm);
     norm
 }
 
@@ -8673,17 +8897,18 @@ fn apply_age_statements(texts: &[&str], norm: &mut NormalizedProgram) {
 /// What the notice texts state about who may apply that the codes do not
 /// hold or contradict ([`crate::eligibility_text`]), with the age band to
 /// serve. After [`apply_age_statements`]: a band that a birth range replaced
-/// is gone by then.
-fn apply_eligibility_text(texts: &[&str], norm: &mut NormalizedProgram) {
+/// is gone by then. `code_states_age` is false when the source's band is no
+/// statement about age.
+fn apply_eligibility_text(texts: &[&str], code_states_age: bool, norm: &mut NormalizedProgram) {
     use mazimi_core::eligibility_text::AgeBand;
     let own: Vec<&str> = [Some(norm.title.as_str()), norm.provider_name.as_deref()]
         .into_iter()
         .flatten()
         .collect();
-    let coded = AgeBand {
+    let coded = code_states_age.then_some(AgeBand {
         min: norm.min_age,
         max: norm.max_age,
-    };
+    });
     let (facts, served) = crate::eligibility_text::read(texts, &own, coded, &norm.regions);
     (norm.min_age, norm.max_age) = (served.min, served.max);
     norm.eligibility_text = facts;

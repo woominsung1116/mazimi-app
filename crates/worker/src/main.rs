@@ -28,7 +28,7 @@ async fn main() -> anyhow::Result<()> {
     mazimi_worker::corporate_auto::evidence::log_way_back_setting();
 
     let pool = runtime::connect_worker_pool().await?;
-    let scheduler_lease = runtime::SchedulerLease::acquire(&pool).await?;
+    let mut scheduler_lease = runtime::SchedulerLease::acquire(&pool).await?;
 
     tracing::info!(
         service = "mazimi-worker",
@@ -62,41 +62,6 @@ async fn main() -> anyhow::Result<()> {
                                 serde_json::json!({}),
                             )
                             .await;
-                        }
-                    }
-                })
-            }
-        })?)
-        .await?;
-
-    // Health check every 60 seconds
-    sched
-        .add(Job::new_async("0 * * * * *", {
-            let pool = pool.clone();
-            move |_uuid, _l| {
-                let pool = pool.clone();
-                Box::pin(async move {
-                    match sqlx::query_scalar::<_, i32>("SELECT 1")
-                        .fetch_one(&pool)
-                        .await
-                    {
-                        Ok(_) => match runtime::write_worker_heartbeat().await {
-                            Ok(()) => {
-                                tracing::debug!("worker health check passed");
-                                // Keep the heartbeat independent of an admin's long fetch.
-                                tokio::spawn(async move {
-                                    if let Err(e) = mazimi_worker::daily::serve_requests(&pool).await {
-                                        tracing::error!(error=%mazimi_worker::error_safety::persisted_error(&e), "manual collection request failed");
-                                    }
-                                });
-                            }
-                            Err(error) => {
-                                tracing::error!(error = %error, "worker heartbeat update failed")
-                            }
-                        },
-                        Err(error) => {
-                            runtime::remove_worker_heartbeat().await;
-                            tracing::error!(error = %error, "worker database health check failed");
                         }
                     }
                 })
@@ -823,7 +788,7 @@ async fn main() -> anyhow::Result<()> {
             move |_uuid, _l| {
                 let notifier = notifier.clone();
                 Box::pin(async move {
-                    notifier.check_pending_receipts().await;
+                    let _ = notifier.check_pending_receipts().await;
                 })
             }
         })?)
@@ -994,6 +959,61 @@ async fn main() -> anyhow::Result<()> {
             }
         })?)
         .await?;
+    // Kakao 연결 해제 of deleted accounts, every ten minutes (kakao_unlink).
+    let kakao_admin_key = mazimi_worker::kakao_unlink::admin_key_from_env();
+    if !mazimi_core::accounts::withdrawal_numbers_enabled() {
+        tracing::warn!(
+            "WITHDRAWAL_NUMBERS_ENABLED is off: deleted Kakao accounts are not unlinked at Kakao, \
+             and a restore can bring back members who withdrew after the backup"
+        );
+    } else if kakao_admin_key.is_none() {
+        tracing::warn!(
+            keep_days = mazimi_worker::kakao_unlink::KEEP_DAYS,
+            "KAKAO_ADMIN_KEY is not set: deleted Kakao accounts are not unlinked at Kakao, \
+             and each waiting request is dropped after keep_days"
+        );
+    }
+    sched
+        .add(Job::new_async("30 */10 * * * *", {
+            let pool = pool.clone();
+            move |_uuid, _l| {
+                let pool = pool.clone();
+                let key = kakao_admin_key.clone();
+                Box::pin(async move {
+                    use mazimi_worker::kakao_unlink;
+                    let failure =
+                        match kakao_unlink::run(&pool, kakao_unlink::KAKAO_API, key.as_deref())
+                            .await
+                        {
+                            Ok(summary) => {
+                                if summary != kakao_unlink::Summary::default() {
+                                    tracing::info!(?summary, "kakao unlink pass");
+                                }
+                                summary.problem(key.is_some())
+                            }
+                            Err(error) => {
+                                tracing::error!(error = %error, "kakao unlink pass failed");
+                                Some("Kakao unlink job failed")
+                            }
+                        };
+                    match failure {
+                        Some(message) => {
+                            open_job_incident(
+                                &pool,
+                                "job:kakao_unlink",
+                                operations::Severity::Error,
+                                "kakao_unlink",
+                                message,
+                                serde_json::json!({}),
+                            )
+                            .await;
+                        }
+                        None => resolve_job_incident(&pool, "job:kakao_unlink").await,
+                    }
+                })
+            }
+        })?)
+        .await?;
     // Corporate benefits without humans in the loop (P0 census, P1 evidence
     // re-verification, daily health). Each job returns at once while its
     // flag is off; see corporate_auto::Flags.
@@ -1102,21 +1122,37 @@ async fn main() -> anyhow::Result<()> {
             }
         })?)
         .await?;
+    // The container is ready only after the DB responded successfully and the
+    // scheduler is running. The watch below refreshes this file.
+    scheduler_lease.check().await?;
     sched.start().await?;
-
-    // The container is ready only after the scheduler is running and the DB
-    // responded successfully. The periodic health job refreshes this file.
-    sqlx::query_scalar::<_, i32>("SELECT 1")
-        .fetch_one(&pool)
-        .await?;
     runtime::write_worker_heartbeat().await?;
 
     tracing::info!(service = "mazimi-worker", "worker scheduler started");
 
     tokio::spawn(startup_catch_up(pool.clone()));
 
-    runtime::shutdown_signal().await;
-    tracing::info!(service = "mazimi-worker", "worker shutdown signal received");
+    // Every minute, on the scheduler lock's own connection.
+    let watch = scheduler_lease.watch(&pool, std::time::Duration::from_secs(60), || {
+        tracing::debug!("worker health check passed");
+        // Keep the heartbeat independent of an admin's long fetch.
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            if let Err(e) = mazimi_worker::daily::serve_requests(&pool).await {
+                tracing::error!(error=%mazimi_worker::error_safety::persisted_error(&e), "manual collection request failed");
+            }
+        });
+    });
+    let ended = tokio::select! {
+        () = runtime::shutdown_signal() => {
+            tracing::info!(service = "mazimi-worker", "worker shutdown signal received");
+            Ok(())
+        }
+        error = watch => {
+            tracing::error!(error = %error, "worker stops");
+            Err(error)
+        }
+    };
     runtime::remove_worker_heartbeat().await;
     sched.shutdown().await?;
     scheduler_lease.release().await;
@@ -1128,7 +1164,7 @@ async fn main() -> anyhow::Result<()> {
     }
     tracing::info!(service = "mazimi-worker", "worker shutdown complete");
 
-    Ok(())
+    ended
 }
 
 /// Push agent messages through the shared dispatcher. Push only: no Kakao
@@ -1142,7 +1178,11 @@ async fn send_agent_messages(
             user_id: message.user_id,
             phone: None,
             expo_tokens: message.expo_tokens.clone(),
+            kind: message.kind,
             program_id: message.program_id,
+            conversation_id: message.conversation_id,
+            message_id: None,
+            ttl_secs: message.ttl_secs,
             template_code: "AGENT".into(),
             title: message.title.clone(),
             body: message.body.clone(),

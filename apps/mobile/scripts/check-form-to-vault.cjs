@@ -63,8 +63,8 @@ const fsShim = {
 };
 // The API the 서류 준비 알림 reads (public programme data only). `calls` counts reads.
 const auth = { user: null };
-const apiState = { prefs: { deadline: true }, saved: [], alerts: {}, programs: {}, fail: false, calls: 0 };
-const apiRead = fn => async (...args) => { apiState.calls++; if (apiState.fail) throw new Error('offline'); return fn(...args); };
+const apiState = { prefs: { deadline: true }, saved: [], alerts: {}, applications: [], programs: {}, fail: false, calls: 0, read: [] };
+const apiRead = (name, fn) => async (...args) => { apiState.calls++; apiState.read.push([name, ...args].join(' ')); if (apiState.fail) throw new Error('offline'); return fn(...args); };
 const shims = {
   'react-native': { Platform: platform },
   'expo-crypto': {
@@ -93,10 +93,11 @@ const shims = {
   './api': {
     displayTitle: p => p.title,
     api: {
-      getNotificationPreferences: apiRead(() => apiState.prefs),
-      getSaved: apiRead(() => ({ items: apiState.saved })),
-      getAlertPreference: apiRead(id => ({ program_id: id, enabled: !!apiState.alerts[id] })),
-      getProgram: apiRead(id => apiState.programs[id]),
+      getNotificationPreferences: apiRead('getNotificationPreferences', () => apiState.prefs),
+      getSaved: apiRead('getSaved', () => ({ items: apiState.saved })),
+      getMyApplications: apiRead('getMyApplications', () => ({ items: apiState.applications })),
+      getAlertPreference: apiRead('getAlertPreference', id => ({ program_id: id, enabled: !!apiState.alerts[id] })),
+      getProgram: apiRead('getProgram', id => apiState.programs[id]),
     },
   },
   './notifications': { scheduleLocalNotification: async (title, body, data, date) => { const id = `n${++notif.seq}`; notif.scheduled.push({ id, title, body, data, date }); return id; } },
@@ -873,11 +874,36 @@ test('reminder sync: replaces every vault reminder from the stored list, leaves 
   assert.deepEqual(notif.scheduled.map(n => n.id), ['other'], 'web schedules nothing');
 });
 
+test('M10: an entry saved without a file gets its file in place; one that has a file keeps it', async () => {
+  reset();
+  const other = await V.addVaultEntry(USER, { type: 'other', name: '통장' });
+  const bare = await V.addVaultEntry(USER, { type: 'income_proof', name: '소득증명원' });
+  const patch = { type: 'income_proof', name: '부모님 소득증명원', issuedAt: '2026-10-01T00:00:00.000Z', expiresAt: null, mimeType: 'application/pdf' };
+  const attach = id => V.storeVaultFile(USER, { bytes: new Uint8Array(MAGIC.pdf) }, patch, { extension: 'pdf', attachTo: id });
+  const filled = await attach(bare.id);
+  assert.deepEqual({ ...filled, fileUri: null }, { ...bare, name: patch.name, issuedAt: patch.issuedAt, mimeType: 'application/pdf', encrypted: true }, 'the same entry');
+  assert.deepEqual((await docs()).map(d => d.id), [bare.id, other.id], 'no second entry, same order');
+  assert.equal(files('docs').length, 1);
+  await assert.rejects(attach(bare.id), /already has a file/);
+  await assert.rejects(attach('doc_missing'), /not found/);
+  assert.equal(files('docs').length, 1, 'a refused file leaves nothing behind');
+  // The startup sweep keeps it, and it opens.
+  await V.sweepVaultLeftovers();
+  assert.ok(await V.decryptVaultFile(USER, filled));
+  // Restored from a backup: listed, but the file is not on this device.
+  fs.rmSync(files('docs')[0]);
+  assert.equal((await attach(bare.id)).id, bare.id);
+  const screen = read('app/document-vault.tsx');
+  assert.match(screen, /const canAttach = !editing \|\| needsFile;/);
+  assert.match(screen, /needsFile=\{!!editing&&!editing\.source&&\(!editing\.fileUri\|\|missing\.has\(editing\.id\)\)\}/);
+  assert.match(screen, /\{\.\.\.patch,mimeType:file\.mimeType\},\{extension:file\.extension,started,attachTo:id\}/);
+});
+
 test('vault screen: edit sheet, reminder sync and permission ask, restored-entry cleanup, tap routing', () => {
   const screen = read('app/document-vault.tsx');
   assert.doesNotMatch(screen, /new Date\(issuedDate\)|toISOString\(\)\.split\("T"\)/, 'no UTC date as the 발급일');
   assert.match(screen, /const dates = \{ issuedAt: issuedAtIso\(issuedDate\), expiresAt: expiresDate \? expiresAtIso\(expiresDate\) : null \};/);
-  assert.match(screen, /if \(editing\) await onEdit\(editing\.id, \{ type: selectedType, name: docName, \.\.\.dates \}\);/);
+  assert.match(screen, /editing \? onEdit\(editing\.id, \{ type: selectedType, name: docName, \.\.\.dates \}, file\) : onAdd\(/);
   assert.match(screen, /void syncVaultReminders\(owner\)/, 'every shown list re-plans the reminders');
   assert.match(screen, /if\(!expiresAt\|\|Platform\.OS==="web"\)return;if\(!\(await requestPermissions\(\)/, 'permission is asked only when a 유효기간 is set');
   assert.match(screen, /onConfirm:\(\)=>void remove\(missingIds,true\)/, 'restored entries are cleared together, after a confirm, re-checked in the queue');
@@ -889,7 +915,7 @@ test('vault screen: edit sheet, reminder sync and permission ask, restored-entry
   assert.match(routing, /useEffect\(\(\) => \{ void syncVaultReminders\(userId \?\? null\)\.catch\(\(\) => \{\}\); \}, \[userId\]\);/, 'login, logout and app start re-plan the reminders');
   assert.doesNotMatch(read('lib/vaultReminders.ts') + read('lib/vaultDates.ts') + read('lib/deadlineDocs.ts'), /fetch\(|console\./, 'reminders log nothing');
   // The only server reads are public programme data and the user's own alert choices; the vault is never sent.
-  assert.deepEqual([...new Set(read('lib/vaultReminders.ts').match(/api\.\w+/g))].sort(), ['api.getAlertPreference', 'api.getNotificationPreferences', 'api.getProgram', 'api.getSaved']);
+  assert.deepEqual([...new Set(read('lib/vaultReminders.ts').match(/api\.\w+/g))].sort(), ['api.getAlertPreference', 'api.getMyApplications', 'api.getNotificationPreferences', 'api.getProgram', 'api.getSaved']);
   assert.doesNotMatch(read('lib/vaultDates.ts') + read('lib/deadlineDocs.ts'), /api\./);
 });
 
@@ -973,6 +999,53 @@ test('reminder sync: 서류 준비 alerts only for saved programmes whose deadli
   await R.syncVaultReminders(USER);
   assert.equal(apiState.calls, calls, 'a second sync within 6 hours reads nothing');
   assert.equal(notif.scheduled.filter(n => n.data.type === DD.DEADLINE_DOCS_TYPE).length, 2, 'and does not double up');
+  // Offline: the planned ones stay until a list was read.
+  R.deadlineCache.entry = null; apiState.fail = true;
+  await R.syncVaultReminders(USER);
+  assert.equal(notif.scheduled.filter(n => n.data.type === DD.DEADLINE_DOCS_TYPE).length, 2, 'an unread list cancels nothing');
+  apiState.fail = false;
+  await R.syncVaultReminders(USER);
+  const planned = () => [...new Set(notif.scheduled.filter(n => n.data.type === DD.DEADLINE_DOCS_TYPE).map(n => n.data.programId))].sort();
+  const change = async (...ids) => {
+    apiState.read = [];
+    for (const id of ids) R.replanReminders(USER, id);
+    assert.deepEqual(apiState.read, [], 'waits for the last change');
+    await new Promise(r => setTimeout(r, 80));
+    return apiState.read;
+  };
+  R.deadlineCache.settleMs = 20;
+  // Applied to or given up: the preparation is over, not only after the cache's 6 hours.
+  // An older server does not say "done": its application list does.
+  for (const [status, left] of [['applied', []], ['waiting', []], ['received', []], ['abandoned', []], ['applying', ['on']]]) {
+    apiState.applications = [{ program_id: 'on', current_status: status }];
+    await change('on');
+    assert.deepEqual(planned(), left, status);
+  }
+  // The server's flag also counts an application hidden from the history.
+  apiState.applications = [];
+  apiState.saved = apiState.saved.map(p => ({ ...p, done: p.id === 'on' }));
+  assert.deepEqual(await change('on'), ['getSaved']);
+  assert.deepEqual(planned(), []);
+  apiState.saved = apiState.saved.map(p => ({ ...p, done: false }));
+  // Several quick taps: one read of the list and of the changed programme only.
+  assert.deepEqual(await change('on', 'on', 'on'), ['getSaved', 'getAlertPreference on', 'getProgram on']);
+  assert.deepEqual(planned(), ['on']);
+  apiState.alerts.off = true;
+  assert.deepEqual(await change('off'), ['getSaved', 'getAlertPreference off', 'getProgram off']);
+  assert.deepEqual(planned().length > 0 && R.deadlineCache.entry.programs.map(p => p.id).sort(), ['off', 'on']);
+  // A change that could not be read is read at the next sync.
+  apiState.alerts.off = false; apiState.fail = true;
+  await change('off');
+  apiState.fail = false; apiState.read = [];
+  await R.syncVaultReminders(USER);
+  assert.deepEqual(apiState.read, ['getSaved', 'getAlertPreference off']);
+  assert.deepEqual(planned(), ['on']);
+  // Signed out while it waited: the account that left gets nothing scheduled.
+  apiState.read = []; R.replanReminders(USER, 'on'); auth.user = null;
+  await new Promise(r => setTimeout(r, 80));
+  assert.deepEqual(apiState.read, []);
+  auth.user = { id: USER };
+  await R.syncVaultReminders(USER);
   // Ready now: the vault holds a fresh 등본, so the next sync drops the reminders.
   await V.addVaultEntry(USER, { type: 'resident_register', name: '등본', issuedAt: D.issuedAtIso(D.todayVaultDate()) });
   const list = JSON.parse(storage.get(V.vaultStorageKey(USER)));

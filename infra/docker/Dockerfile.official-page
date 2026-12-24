@@ -1,6 +1,6 @@
 # Isolated live official-page fetch service (MCP, no database, no user data).
 FROM rust:1.94.0-slim-bookworm AS chef
-RUN cargo install cargo-chef
+RUN cargo install cargo-chef --version 0.1.79 --locked
 WORKDIR /app
 
 FROM chef AS planner

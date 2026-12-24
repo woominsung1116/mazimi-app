@@ -40,7 +40,9 @@ mod form_template_cases;
 mod grounded_cases;
 mod holder_cases;
 mod link_resolver_cases;
+mod operator_correction_cases;
 mod profile_scope_cases;
+mod security_cases;
 mod survey_cases;
 mod terms_consent_cases;
 mod usefulness_cases;
@@ -51,6 +53,11 @@ mod youth_fit_cases;
 // catalogue mutation must not overlap the two-call reproducibility assertion.
 static PROGRAM_CATALOG_TEST_LOCK: LazyLock<tokio::sync::Mutex<()>> =
     LazyLock::new(|| tokio::sync::Mutex::new(()));
+/// One test marks a migration as missing for a moment; no other may ask the
+/// shared database whether its schema is complete meanwhile.
+static SCHEMA_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The server checks two admin passwords at a time and turns a third away.
+static PASSWORD_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[tokio::test]
 async fn account_deletion_is_confirmed_scoped_and_invalidates_old_tokens() {
@@ -424,6 +431,7 @@ async fn health_returns_200_ok() {
 
 #[tokio::test]
 async fn readiness_requires_database_and_current_schema() {
+    let _guard = SCHEMA_TEST_LOCK.lock().await;
     let base = start_test_server().await;
     let client = Client::new();
 
@@ -442,6 +450,7 @@ async fn readiness_requires_database_and_current_schema() {
 
 #[tokio::test]
 async fn readiness_fails_when_an_older_migration_is_missing() {
+    let _guard = SCHEMA_TEST_LOCK.lock().await;
     let base = start_test_server().await;
     let pool = PgPoolOptions::new()
         .max_connections(1)
@@ -2184,7 +2193,7 @@ async fn get_alert_preference_reflects_subscription_state() {
         .await
         .unwrap();
     let client = Client::new();
-    let (_, token, _) = create_test_user(&base).await;
+    let (user, token, _) = create_test_user(&base).await;
 
     let program_id = Uuid::new_v4();
     sqlx::query("INSERT INTO programs(id,program_type,source_type,title,program_status,is_active,application_end_at) VALUES($1,'scholarship','manual','알림 설정 조회 회귀 테스트','active',true,now()+interval '30 days')")
@@ -2255,6 +2264,73 @@ async fn get_alert_preference_reflects_subscription_state() {
             assert_eq!(resp.status(), status, "{end} {enabled}");
         }
     }
+
+    // `alerts_on`: something is on and still ahead, for a phone that cannot
+    // receive it. A closed programme's alert is over, and can be turned off.
+    let alerts_on = || async {
+        let body: Value = client
+            .get(format!("{base}/api/v1/alerts/notification-preferences"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        body["alerts_on"].as_bool().unwrap()
+    };
+    let set = |enabled: bool| {
+        let request = client
+            .post(format!("{base}/api/v1/alerts/preferences"))
+            .bearer_auth(&token)
+            .json(&json!({ "program_id": program_id, "enabled": enabled }));
+        async move { request.send().await.unwrap().status() }
+    };
+    assert!(!alerts_on().await);
+    sqlx::query(
+        "UPDATE programs SET application_end_at = now() + interval '20 days' WHERE id = $1",
+    )
+    .bind(program_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(set(true).await, 200);
+    assert!(alerts_on().await);
+    // Applied to or given up, hidden from the history or not: no alert goes out.
+    for (state, hidden, on) in [
+        ("applied", false, false),
+        ("abandoned", true, false),
+        ("applying", false, true),
+    ] {
+        sqlx::query(
+            "INSERT INTO user_program_states(user_id,program_id,state,hidden_at)
+             VALUES($1,$2,$3,CASE WHEN $4 THEN now() END)
+             ON CONFLICT (user_id,program_id) DO UPDATE
+                SET state=EXCLUDED.state, hidden_at=EXCLUDED.hidden_at",
+        )
+        .bind(user)
+        .bind(program_id)
+        .bind(state)
+        .bind(hidden)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(alerts_on().await, on, "{state}");
+    }
+    sqlx::query("UPDATE programs SET application_end_at = now() - interval '1 day', is_active = false, program_status = 'closed' WHERE id = $1")
+        .bind(program_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(!alerts_on().await);
+    assert_eq!(set(true).await, 404);
+    assert_eq!(set(false).await, 200);
+    // The application snapshot goes with the user and would keep the programme.
+    sqlx::query("DELETE FROM users WHERE id = $1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("DELETE FROM programs WHERE id = $1")
         .bind(program_id)
         .execute(&pool)
@@ -2818,6 +2894,14 @@ async fn saved_rows_say_whether_the_programme_is_still_open() {
         .await
         .unwrap();
 
+    sqlx::query("INSERT INTO user_program_states(user_id,program_id,state,hidden_at) VALUES($1,$2,'applied',now()),($1,$3,'applying',NULL)")
+        .bind(user)
+        .bind(open)
+        .bind(expired)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     let body: Value = client
         .get(format!("{base}/api/v1/my/saved"))
         .bearer_auth(&token)
@@ -2837,6 +2921,10 @@ async fn saved_rows_say_whether_the_programme_is_still_open() {
             .cloned()
             .unwrap_or_else(|| panic!("{id} missing: {body}"))
     };
+    // Applied to, and hidden from the history: still done.
+    for (id, done) in [(open, true), (expired, false), (retired, false)] {
+        assert_eq!(row(id)["done"], done, "{body}");
+    }
     assert_eq!(row(open)["available"], true);
     assert_eq!(row(expired)["available"], false);
     assert_eq!(row(retired)["available"], false);
@@ -3126,6 +3214,94 @@ async fn register_push_token_moves_another_accounts_token_only_when_stale() {
     age(pool.clone(), push_token.clone(), 31).await;
     assert_eq!(register(other.clone()).await, 200);
     assert_eq!(holder(pool.clone(), push_token.clone()).await, other_id);
+}
+
+/// A sign-out that never reached the server leaves the phone registered to the
+/// old account. The next account proves it holds the same phone with the
+/// device secret; whoever only knows the token stays refused.
+#[tokio::test]
+async fn a_phone_serves_its_next_account_after_an_unfinished_sign_out() {
+    let base = start_test_server().await;
+    let client = Client::new();
+    let (old_id, old, _) = create_test_user(&base).await;
+    let (new_id, new, _) = create_test_user(&base).await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let phone = format!("ExponentPushToken[switch-{}]", Uuid::new_v4().simple());
+    let secret = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let wrong = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    let register = |bearer: &str, secret: Option<&str>| {
+        let mut body = json!({ "token": phone, "platform": "ios" });
+        if let Some(secret) = secret {
+            body["device_secret"] = json!(secret);
+        }
+        let request = client
+            .post(format!("{base}/api/v1/push/register"))
+            .bearer_auth(bearer)
+            .json(&body);
+        async move { request.send().await.unwrap().status() }
+    };
+    let release = |user: Uuid, secret: &str| {
+        let request = client
+            .post(format!("{base}/api/v1/push/release"))
+            .json(&json!({ "token": phone, "device_secret": secret, "user_id": user }));
+        async move {
+            let answer = request.send().await.unwrap();
+            assert_eq!(answer.status(), 200);
+            answer.json::<Value>().await.unwrap()
+        }
+    };
+    let holder = || async {
+        sqlx::query_scalar::<_, Uuid>("SELECT user_id FROM push_tokens WHERE token = $1")
+            .bind(&phone)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+    };
+
+    // A row of an app that sent no secret has no proof to compare with.
+    assert_eq!(register(&old, None).await, 200);
+    assert_eq!(register(&new, Some(&secret)).await, 409);
+    // Nothing is released without that proof, and the answer says so.
+    let nothing = json!({ "success": true, "released": false });
+    assert_eq!(release(old_id, &secret).await, nothing);
+    assert_eq!(holder().await, Some(old_id));
+
+    // The updated app adds its secret; the older one never removes it.
+    assert_eq!(register(&old, Some(&secret)).await, 200);
+    assert_eq!(register(&old, None).await, 200);
+    assert_eq!(register(&new, None).await, 409, "the token alone");
+    assert_eq!(register(&new, Some(&wrong)).await, 409, "another phone");
+    assert_eq!(register(&new, Some("short")).await, 400);
+    assert_eq!(holder().await, Some(old_id));
+    assert_eq!(register(&new, Some(&secret)).await, 200, "the same phone");
+    assert_eq!(holder().await, Some(new_id));
+
+    // The old account's late release leaves the new registration alone.
+    assert_eq!(release(old_id, &secret).await, nothing);
+    assert_eq!(release(new_id, &wrong).await, nothing);
+    assert_eq!(holder().await, Some(new_id));
+    assert_eq!(
+        release(new_id, &secret).await,
+        json!({ "success": true, "released": true })
+    );
+    assert_eq!(holder().await, None, "released without a session");
+
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM push_tokens WHERE device_secret_hash = $1")
+            .bind(&secret)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, 0, "never stored as sent");
+    sqlx::query("DELETE FROM users WHERE id = ANY($1)")
+        .bind(vec![old_id, new_id])
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -3975,7 +4151,7 @@ async fn admin_program_writes_enforce_data_quality_contract() {
     let with_url: Value = client
         .put(format!("{base}/api/v1/admin/programs/{program_id}"))
         .bearer_auth(&admin_token)
-        .json(&json!({ "official_url": " https://www.x.go.kr/board/view.do?keyword=%C3%BB%B3%E2&board&no=3#/apply/12 " }))
+        .json(&json!({ "official_url": " https://www.x.go.kr/board/view.do?keyword=%C3%BB%B3%E2&board&no=3#/apply/12 ", "base": { "official_url": null } }))
         .send()
         .await
         .expect("official_url update failed")
@@ -3995,7 +4171,7 @@ async fn admin_program_writes_enforce_data_quality_contract() {
     let with_validity: Value = client
         .put(format!("{base}/api/v1/admin/programs/{program_id}"))
         .bearer_auth(&admin_token)
-        .json(&json!({ "benefit_valid_until": "2026-08-15T14:59:59Z" }))
+        .json(&json!({ "benefit_valid_until": "2026-08-15T14:59:59Z", "base": { "benefit_valid_until": null } }))
         .send()
         .await
         .expect("validity update failed")
@@ -4042,36 +4218,32 @@ async fn admin_program_writes_enforce_data_quality_contract() {
         .await
         .unwrap()
     };
-    let publish = || {
+    let publish = |body: Value| {
         client
             .post(format!("{base}/api/v1/admin/programs/{program_id}/publish"))
             .bearer_auth(&admin_token)
+            .json(&body)
             .send()
     };
-    assert_eq!(publish().await.unwrap().status(), 200);
-    assert_eq!(retirement(pool.clone()).await, (true, None, false));
-    assert_eq!(publish().await.unwrap().status(), 200);
     assert_eq!(
-        retirement(pool.clone()).await,
-        (false, Some("manual".to_string()), true)
+        publish(json!({"is_active": true})).await.unwrap().status(),
+        409,
+        "the operator has not seen the retirement"
     );
-    let republished = client
-        .put(format!("{base}/api/v1/admin/programs/{program_id}"))
+    let detail: Value = client
+        .get(format!("{base}/api/v1/admin/programs/{program_id}"))
         .bearer_auth(&admin_token)
-        .json(&json!({ "is_active": true }))
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert_eq!(republished.status(), 200);
+    let show = json!({"is_active": true, "seen_retired_at": detail["retired_at"]});
+    assert_eq!(publish(show).await.unwrap().status(), 200);
     assert_eq!(retirement(pool.clone()).await, (true, None, false));
-    let unpublished = client
-        .put(format!("{base}/api/v1/admin/programs/{program_id}"))
-        .bearer_auth(&admin_token)
-        .json(&json!({ "is_active": false }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unpublished.status(), 200);
+    let hide = json!({"is_active": false});
+    assert_eq!(publish(hide).await.unwrap().status(), 200);
     assert_eq!(
         retirement(pool.clone()).await,
         (false, Some("manual".to_string()), true)
@@ -4720,6 +4892,63 @@ async fn corporate_benefit_requires_evidence_and_human_review() {
     .unwrap();
     assert_eq!(amounts, (None, None, None));
 
+    // Every field is stated in a review: a second one ends the corrections an
+    // operator made in between, and the history keeps them.
+    sqlx::query(
+        "INSERT INTO program_ai_field_overrides
+             (program_id, field, origin, operator_value, source_value)
+         VALUES ($1, 'title', 'operator', '\"고친 할인\"', '\"Example 청년 20% 할인\"')",
+    )
+    .bind(program_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE benefit_source_candidates SET status = 'review', raw_text = '만 19~34세 대상 20% 할인'
+         WHERE id = $1",
+    )
+    .bind(candidate_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let again = client
+        .put(format!(
+            "{base}/api/v1/admin/benefit-candidates/{candidate_id}/review"
+        ))
+        .bearer_auth(&admin_token)
+        .json(&json!({
+            "decision": "approve",
+            "title": "Example 청년 20% 할인",
+            "summary": "만 19~34세 고객이 행사 기간에 이용할 수 있는 20% 할인 혜택입니다.",
+            "provider_name": "Example Benefits",
+            "benefit_category": "discount",
+            "program_status": "active",
+            "application_end_at": (Utc::now() + Duration::days(30)).to_rfc3339(),
+            "deadline_at": (Utc::now() + Duration::days(30)).to_rfc3339(),
+            "min_age": 19,
+            "max_age": 34,
+            "regions": [],
+            "publish": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 200);
+    let (title, corrections, lifted): (String, i64, Option<Value>) = sqlx::query_as(
+        "SELECT title, (SELECT count(*) FROM program_ai_field_overrides WHERE program_id = p.id),
+                (SELECT old_value FROM program_admin_changes
+                  WHERE program_id = p.id AND action = 'lift' AND field = 'title')
+           FROM programs p WHERE id = $1",
+    )
+    .bind(program_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (title.as_str(), corrections, lifted),
+        ("Example 청년 20% 할인", 0, Some(json!("고친 할인")))
+    );
+
     let hidden_draft = client
         .get(format!("{base}/api/v1/programs/{program_id}"))
         .send()
@@ -4734,6 +4963,7 @@ async fn corporate_benefit_requires_evidence_and_human_review() {
     let publish = client
         .post(format!("{base}/api/v1/admin/programs/{program_id}/publish"))
         .bearer_auth(&admin_token)
+        .json(&json!({ "is_active": true }))
         .send()
         .await
         .expect("admin publish request failed");
@@ -5803,7 +6033,7 @@ async fn admin_cannot_publish_an_unmonitored_corporate_benefit() {
     let program_id = Uuid::parse_str(draft_body["id"].as_str().expect("program id")).unwrap();
 
     let publish_later = client
-        .put(format!("{base}/api/v1/admin/programs/{program_id}"))
+        .post(format!("{base}/api/v1/admin/programs/{program_id}/publish"))
         .bearer_auth(&admin_token)
         .json(&json!({ "is_active": true }))
         .send()
@@ -5814,7 +6044,10 @@ async fn admin_cannot_publish_an_unmonitored_corporate_benefit() {
     let edit_draft = client
         .put(format!("{base}/api/v1/admin/programs/{program_id}"))
         .bearer_auth(&admin_token)
-        .json(&json!({ "title": "모니터 없는 기업 혜택 초안 v2" }))
+        .json(&json!({
+            "title": "모니터 없는 기업 혜택 초안 v2",
+            "base": { "title": "모니터 없는 기업 혜택 초안" }
+        }))
         .send()
         .await
         .expect("edit draft");

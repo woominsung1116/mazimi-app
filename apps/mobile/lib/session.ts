@@ -1,6 +1,6 @@
 import { api } from "./api";
 import { takeFirstSignup } from "./firstSignup";
-import { thisDevicePushToken } from "./notifications";
+import { pushTokenUnregistered, thisDevicePushToken } from "./notifications";
 import { useAuthStore } from "@/store/auth";
 
 /** Upper bound on how long each server-side revocation may hold up sign-out. */
@@ -35,13 +35,16 @@ export async function signOut(): Promise<void> {
   // Bounded too: fetching the Expo token can wait on the network.
   let pushToken: string | null = null;
   await bounded(thisDevicePushToken().then(token => { pushToken = token; }));
-  if (useAuthStore.getState().token && pushToken) {
-    await bounded(api.unregisterPushToken({ token: pushToken, skipRefresh: true }));
+  const { token, user } = useAuthStore.getState();
+  if (token && pushToken) {
+    const registered: string = pushToken;
+    await bounded(api.unregisterPushToken({ token: registered, skipRefresh: true }).then(() => user && pushTokenUnregistered(registered, user.id)));
   }
   const { refreshToken, logout } = useAuthStore.getState();
   // The push token rides along: with an expired access token the DELETE
   // above is refused, and /auth/logout (authenticated by the refresh token)
-  // removes this device's row instead.
+  // removes this device's row instead. Its answer does not say whether it did,
+  // so the registration stays listed for a release.
   if (refreshToken) await bounded(api.logout(refreshToken, pushToken));
   await logout();
 }

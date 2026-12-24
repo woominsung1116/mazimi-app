@@ -131,7 +131,7 @@ test("내 정보 수정: a 학적 pick leaves 취업 상태 as answered; only a 
   assert.equal(edit.employmentStatus, "", "선택 안 함 stays after the 학적 follow-up");
   await conditions.saveConditions(client, "member-a", edit);
   assert.equal(saves.at(-1).employment_status, null);
-  assert.equal(pickEnrollment(edit, "").schoolName, "", "no 학적, no school");
+  assert.equal(pickEnrollment(edit, "not_student").schoolName, "", "no student, no school");
   // Queued updates in one batch compose (functional updaters on one draft).
   const queued = [current => pickEnrollment(current, "on_leave"), current => ({ ...current, schoolName: "부산대학교" }), current => ({ ...current, employmentStatus: "employed" })];
   const end = queued.reduce((state, update) => update(state), { ...draft(), enrollmentStatus: "graduated" });
@@ -160,7 +160,8 @@ test("start-up removes the guest draft an older build left on the device", async
   const guest = load("lib/guest.ts");
   await guest.purgeLegacyGuestData();
   assert.equal(memory.has("mazimi-onboarding-v1"), false);
-  assert.deepEqual(calls, [["remove", "mazimi-onboarding-v1"]]);
+  // And the received pushes up to 1.0.1 kept there and never showed.
+  assert.deepEqual(calls, [["remove", "mazimi-onboarding-v1"], ["remove", "wello_pending_notifications"]]);
   // A storage failure never blocks start-up.
   storage.removeItem = async () => { throw new Error("disk"); };
   await guest.purgeLegacyGuestData();
@@ -249,7 +250,8 @@ function renderNicknameStep(nickname) {
   const load = loader({
     react: { default: {}, __esModule: true, useEffect() {}, useRef: () => ({ current: null }), useState: initial => [initial, () => {}] },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "Fragment" },
-    "react-native": { Pressable: "Pressable", TextInput: "TextInput" },
+    "react-native": { Pressable: "Pressable" },
+    "@/components/TextInput": { default: "TextInput", __esModule: true },
     "expo-router": { useRouter: () => ({ push: path => pushes.push(path) }), useLocalSearchParams: () => ({}) },
     "@tanstack/react-query": { useQuery: () => ({ data: undefined, isError: false, isLoading: false }) },
     "@/components/Text": { default: "Text", __esModule: true },
@@ -259,6 +261,7 @@ function renderNicknameStep(nickname) {
     "@/lib/api": { api: {}, ApiRequestError: class extends Error {} },
     "@/lib/conditions": { NICKNAME_MAX: 30, validNickname: value => value.trim().length > 0 && value.trim().length <= 30 },
     "@/lib/optionalAnswers": { savedOptionalAnswers: () => ({}) },
+    "@/lib/useBenefitProfile": { PROFILE_LOAD_ERROR: "" },
   });
   const Onboarding = load("app/onboarding/index.tsx").default;
   return { frame: Onboarding(), pushes };
@@ -283,10 +286,11 @@ test("the nickname step blocks 다음 while empty and explains why", () => {
 test("OnboardingFrame: a disabled 다음 calls onBlocked, never next", () => {
   const element = (type, props) => ({ type, props });
   const load = loader({
-    react: { default: {}, __esModule: true, useEffect() {} },
+    react: { default: {}, __esModule: true, useEffect() {}, useCallback: f => f, useState: init => [init(), () => {}] },
+    "@/lib/stepLock": { createStepLock: () => ({ arrive() {}, tap: () => true }) },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "Fragment" },
     "react-native": { ActivityIndicator: "ActivityIndicator", KeyboardAvoidingView: "KAV", Platform: { OS: "ios" }, Pressable: "Pressable", ScrollView: "ScrollView", StyleSheet: { create: x => x }, View: "View" },
-    "expo-router": { useRouter: () => ({ replace() {}, canGoBack: () => true, back() {} }) },
+    "expo-router": { useFocusEffect() {}, useRouter: () => ({ replace() {}, canGoBack: () => true, back() {} }) },
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ top: 0, bottom: 0 }) },
     "./Text": { default: "Text", __esModule: true },
     "./FigmaUI": { FigmaIcon: "FigmaIcon", ui: {} },
@@ -348,10 +352,12 @@ test("region picker: the hint names only the levels a sido has; 세종 skips the
   const field = loader({
     react: { default: {}, __esModule: true, useState: v => [v, () => {}] },
     "react/jsx-runtime": { jsx: element, jsxs: element, Fragment: "Fragment" },
-    "react-native": { Modal: "Modal", Pressable: "Pressable", ScrollView: "ScrollView", StyleSheet: { create: x => x, absoluteFillObject: {} }, TextInput: "TextInput", useWindowDimensions: () => ({ height: 800 }), View: "View" },
+    "./Modal": { default: "Modal", __esModule: true },
+    "react-native": { Pressable: "Pressable", ScrollView: "ScrollView", StyleSheet: { create: x => x, absoluteFillObject: {} }, useWindowDimensions: () => ({ height: 800 }), View: "View" },
     "@expo/vector-icons": { Ionicons: "Ionicons" },
     "react-native-safe-area-context": { useSafeAreaInsets: () => ({ bottom: 0 }) },
     "./Text": { default: "Text", __esModule: true },
+    "@/components/TextInput": { default: "TextInput", __esModule: true },
     "./FigmaUI": { FigmaIcon: "FigmaIcon" },
     "@/constants/theme": theme,
   }, { "@/constants/regions": "constants/regions.ts", "./districts.generated": "constants/districts.generated.ts" })("components/RegionField.tsx");
@@ -379,7 +385,7 @@ test("enrollment: each status has its own follow-up and the values stay the serv
     "@/constants/theme": theme,
   }, { "@/lib/profileCodes": "lib/profileCodes.ts" })("components/EnrollmentPicker.tsx");
   const { ENROLLMENT_CHOICES, chooseEnrollment, enrollmentCard } = picker;
-  const codes = new Set(["enrolled", "on_leave", "graduated", "research_student", ""]);
+  const codes = new Set(["enrolled", "on_leave", "graduated", "research_student", "not_student"]);
   for (const choice of ENROLLMENT_CHOICES) {
     assert.ok(codes.has(choice.value), choice.title);
     assert.ok(!choice.followUps || (choice.followUps.length >= 1 && choice.followUps.length <= 2), `${choice.title}: 1-2 follow-ups`);
@@ -388,7 +394,7 @@ test("enrollment: each status has its own follow-up and the values stay the serv
       if (f.patch.schoolType) assert.ok(["university", "graduate"].includes(f.patch.schoolType), "mazimi_core::canonical_school_type");
     }
   }
-  const none = ENROLLMENT_CHOICES.find(c => c.value === "");
+  const none = ENROLLMENT_CHOICES.find(c => c.value === "not_student");
   assert.doesNotMatch(none.description, /학적을 완료/, "해당 없음 no longer reads like 졸업");
   const research = ENROLLMENT_CHOICES.filter(c => (c.followUps ?? []).some(f => f.patch.status === "research_student")).map(c => c.value);
   assert.deepEqual(research, ["graduated"], "수료 후 연구생 only under 졸업");
@@ -396,7 +402,10 @@ test("enrollment: each status has its own follow-up and the values stay the serv
   assert.deepEqual(chooseEnrollment("graduated", { status: "enrolled", schoolType: "graduate" }), { status: "graduated", schoolType: "graduate" });
   assert.deepEqual(chooseEnrollment("graduated", { status: "research_student", schoolType: "" }), { status: "research_student", schoolType: "" });
   assert.deepEqual(chooseEnrollment("on_leave", { status: "enrolled", schoolType: "university" }), { status: "on_leave", schoolType: "university" });
-  assert.deepEqual(chooseEnrollment("", { status: "enrolled", schoolType: "graduate" }), { status: "", schoolType: "" }, "해당 없음 clears the course");
+  assert.deepEqual(chooseEnrollment("not_student", { status: "enrolled", schoolType: "graduate" }), { status: "not_student", schoolType: "" }, "해당 없음 clears the course");
+  // Unanswered: no card is chosen for the user, so 해당 없음 is always the user's own answer (M3).
+  for (const status of ["", null, undefined]) assert.equal(ENROLLMENT_CHOICES.some(c => c.value === enrollmentCard(status)), false);
+  assert.equal(ENROLLMENT_CHOICES.filter(c => c.value === enrollmentCard("not_student")).length, 1);
 
   const { conditions, saves } = loadConditions({ user: { id: "member-a" } });
   await conditions.saveConditions(client, "member-a", { ...draft(), schoolType: "graduate" });

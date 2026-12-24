@@ -1,6 +1,6 @@
 // Pure copy rules of the home / explore / detail screens (v1.0.0 feedback).
 // Kept free of React Native so scripts/check-home-feedback.cjs can load them.
-import { daysLeft, deadlineLabel } from "./deadline";
+import { daysLeft, deadlineLabel, notOpenYet } from "./deadline";
 import { formatBenefit, hasBenefitAmount, summaryLinesOf, publicDetailLink, type ApiProgram, type RecommendationItem } from "./api";
 import { cardStatus } from "./verifiedSections";
 import { normalizeDisplayText } from "./displayText";
@@ -99,6 +99,12 @@ export function officialLinks(program: ApiProgram): OfficialLink[] {
   return links;
 }
 
+/** 기간 of the detail page and the summary sheet: the opening date before the intake begins, else the reviewed period, else the D-day. */
+export function periodLine(program: ApiProgram): string {
+  const reviewed = program.application_procedure?.lines.find(line => line.source === "reviewed_period")?.value;
+  return (notOpenYet(program) ? null : reviewed) ?? deadlineLabel(program);
+}
+
 export type SummarySection = { title: string; lines: string[] };
 
 /** The notice says nothing is to be submitted (server flag `no_documents_required`). */
@@ -115,7 +121,7 @@ export function summarySections(program: ApiProgram, conditions: string[], appli
     ...summaryLinesOf(program),
     ...(hasBenefitAmount(program) ? [`지원 금액: ${formatBenefit(program)}`] : []),
     `운영: ${program.provider_name || program.company_name || "공식 안내 확인"}`,
-    `기간: ${program.application_procedure?.lines.find(line => line.source === "reviewed_period")?.value ?? deadlineLabel(program)}`,
+    `기간: ${periodLine(program)}`,
   ];
   const docs = program.required_documents?.length
     ? program.required_documents.map(doc => `${doc.document_name}${doc.is_required === false ? " (해당 시)" : ""}`)

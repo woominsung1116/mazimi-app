@@ -1867,6 +1867,11 @@ pub(crate) fn evaluate_assumed(
         &applied,
         mazimi_core::seoul_date(review.now),
     )?;
+    let open_overrides: Vec<&CodeOverride> = applied
+        .iter()
+        .copied()
+        .filter(|o| o.leaves_check(&checks))
+        .collect();
     let mut checks = assume_checks(checks, assumed);
     // Who the row is reserved for is one more check (audience::membership):
     // the status never exceeds it, and a known outsider is hidden.
@@ -1902,7 +1907,10 @@ pub(crate) fn evaluate_assumed(
         stripped = rule_row.and_then(|row| strip_rule(row, &code_targets));
         stripped.as_ref()
     };
-    let override_checks: Vec<&str> = applied.iter().map(|o| o.check_kind.as_str()).collect();
+    let override_checks: Vec<&str> = open_overrides
+        .iter()
+        .map(|o| o.check_kind.as_str())
+        .collect();
     // Listed through an exception: a reviewed override, or one the notice's
     // own text states (military service, work or study in the area).
     let override_exceptions: Vec<&str> = admitting
@@ -2091,6 +2099,10 @@ pub(crate) fn evaluate_assumed(
     if let Some(reason) = assessment.hide {
         return Err(reason);
     }
+    // A widened or dropped code rule leaves a check open. One that says
+    // nothing of this profile does not, when the review leaves none either.
+    let override_open = !open_overrides.is_empty()
+        || (!applied.is_empty() && !assessment.remaining_checks.is_empty());
     // A reviewed rule read under an assumed field verified nothing.
     assessment.verified &= assumed.is_empty();
     let reviewed = facts.is_some_and(|f| f.review.is_some());
@@ -2173,12 +2185,12 @@ pub(crate) fn evaluate_assumed(
             .all(|e| e.verdict == RuleVerdict::Pass)
         && structural_pass
         && income.is_none_or(|v| v == RuleVerdict::Pass)
-        // A widened or dropped code rule leaves a check open: a row listed
-        // through an override verified nothing, whatever rule is left.
+        // A row listed through an override verified nothing, whatever rule
+        // is left.
         // An auto-published corporate offer (shown as the official page's
         // own text) is never "조건 확인됨": its terms stay on that page
         // (`notice_read`).
-        && applied.is_empty();
+        && !override_open;
     if !verified {
         // A failed condition hid the row above: what is left is open.
         missing_checks.insert(0, UNVERIFIED_CONDITIONS_LABEL.to_owned());
@@ -2190,8 +2202,7 @@ pub(crate) fn evaluate_assumed(
         && structural_pass
         && income.is_none_or(|v| v == RuleVerdict::Pass)
         && prog.program_type != "corporate_benefit"
-        // A widened or dropped code rule leaves a check open.
-        && applied.is_empty()
+        && !override_open
     {
         "pass"
     } else {

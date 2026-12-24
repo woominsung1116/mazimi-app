@@ -928,11 +928,14 @@ fn override_paths_read_the_notice_window_and_current_districts() {
     )
     .expect("a birthday inside the window does not hide");
     assert_eq!(evals[0].verdict, RuleVerdict::Unknown);
-    // Well inside the band all window long: a pass.
+    // Well inside the plain band all window long: its own check passes.
     let young = person(0, json!({"birth_year": 1996, "birth_date": "1996-06-01"}));
-    let (_, evals) =
+    let (checks, evals) =
         structural_gate(&p, None, &structural(&young), &young, &[&widen], today).unwrap();
-    assert_eq!(evals[0].verdict, RuleVerdict::Pass);
+    assert!(evals.is_empty());
+    assert!(checks
+        .iter()
+        .any(|c| c.kind == CheckKind::Age && c.status == RuleVerdict::Pass));
 
     let district = parse(json!({"target": "S-district", "action": "widen",
         "replacement": {"field": "city_code", "op": "in", "value": ["28125"]},

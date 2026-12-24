@@ -136,7 +136,8 @@ pub async fn delete_account(
             revoke_apple_grant(&state, sub, code).await;
         }
     }
-    mazimi_core::accounts::delete_account(&state.pool, auth_user.id)
+    let keep_numbers = mazimi_core::accounts::withdrawal_numbers_enabled();
+    mazimi_core::accounts::delete_account(&state.pool, auth_user.id, keep_numbers)
         .await
         .map_err(crate::errors::internal_error)?;
     Ok(Json(json!({"deleted":true})))

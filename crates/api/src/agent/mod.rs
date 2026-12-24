@@ -42,7 +42,7 @@ pub mod tools;
 pub use runtime::{AgentConfig, AgentRuntime, ToolFlags};
 
 use chrono::{DateTime, Utc};
-use mazimi_core::agent::{Permission, ToolName};
+use mazimi_core::agent::{Permission, RunStatus, ToolName};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -232,6 +232,14 @@ pub struct RunView {
     pub error_code: Option<String>,
     pub created_at: DateTime<Utc>,
     pub completed_at: Option<DateTime<Utc>>,
+}
+
+impl RunView {
+    /// Nothing more comes without the user: it ended, or waits for approval.
+    pub fn rests(&self) -> bool {
+        RunStatus::parse(&self.status)
+            .is_some_and(|s| s.is_terminal() || s == RunStatus::AwaitingConfirmation)
+    }
 }
 
 /// What a run stores in `assistant_runs.result`.

@@ -1,10 +1,14 @@
 import React, { useRef, useState } from "react";
-import { ActivityIndicator, Image, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, useWindowDimensions, View, type ImageSourcePropType, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import { ActivityIndicator, Image, Keyboard, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type ImageSourcePropType, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
+import Modal from "./Modal";
+import MetaLine from "./MetaLine";
+import TextInput from "@/components/TextInput";
 import { usePathname, useRouter } from "expo-router";
 import { noteDetailEntry, sourceOfPath } from "@/lib/analytics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Text from "./Text";
 import Tappable from "./Tappable";
+import WebTitle from "./WebTitle";
 import { LinearGradient } from "expo-linear-gradient";
 import { colors, fig } from "@/constants/theme";
 import { useQuery } from "@tanstack/react-query";
@@ -75,6 +79,7 @@ export function ScreenHeader({ title, back = false, action, tabs = false, left =
   const insets = useSafeAreaInsets();
   const goBack = onBack ?? (() => router.canGoBack() ? router.back() : router.replace("/(tabs)"));
   if (left) return <View style={{ backgroundColor: C.white, paddingTop: insets.top }}>
+    <WebTitle title={title} />
     <View style={[ui.header, ui.headerLeft]}>
       <Tappable accessibilityRole="button" accessibilityLabel="뒤로 가기" hitSlop={{ top: 10, bottom: 10, left: 14, right: 14 }} onPress={goBack} style={ui.headerChevron}><FigmaIcon name="arrow" size={16} color={C.deepGreen} rotate={180} /></Tappable>
       <Text style={ui.headerTitleLeft} numberOfLines={1}>{title}</Text>
@@ -83,6 +88,7 @@ export function ScreenHeader({ title, back = false, action, tabs = false, left =
   </View>;
   const line = tabs ? null : back ? fig.component.headerLine.back : fig.component.headerLine.logo;
   return <View style={{ backgroundColor: C.white, paddingTop: insets.top }}>
+    {title && <WebTitle title={title} />}
     <View style={[ui.header, line ? { borderBottomWidth: 1, borderBottomColor: line } : null]}>
       {back && <Tappable accessibilityRole="button" accessibilityLabel="뒤로 가기" onPress={goBack} style={[ui.iconButton, { marginLeft: -12, marginRight: 4 }]}><FigmaIcon name="back" size={24} color={C.secondary} /></Tappable>}
       {title ? <Text style={[ui.headerTitle, back && { position: "absolute", left: 60, right: 60, textAlign: "center" }]}>{title}</Text> : <Image source={figmaAssets.logo} style={{ width: 68, height: 20 }} accessibilityLabel="마지미" />}
@@ -170,7 +176,7 @@ export function BenefitCard({ program, saved, onSave, eligibility, home = false 
         <CategoryIcon style={category} />
         <View style={{ flex: 1, gap: 2 }}>
           <View style={ui.cardTitleRow}><Text style={[ui.cardTitle, { flex: 1 }]} numberOfLines={2}>{displayTitle(program)}</Text><View style={[ui.typeBadge, { backgroundColor: category.tile }]}><Text style={[ui.typeBadgeText, { color: category.accent }]}>{fieldLabelOf(program, programTypeLabel(program.program_type))}</Text></View></View>
-          <Text style={ui.muted} numberOfLines={1}>{provider ? <>{provider}<Text style={ui.metaDot}>・</Text></> : null}<Text style={urgent ? { color: DEADLINE_TONE_COLORS.urgent.text } : undefined}>{deadlineLabel(program)}</Text></Text>
+          <MetaLine provider={provider} date={deadlineLabel(program)} separator="・" style={ui.muted} separatorStyle={ui.metaDot} dateStyle={urgent && { color: DEADLINE_TONE_COLORS.urgent.text }} />
         </View>
         {onSave && <Tappable hitSlop={12} accessibilityRole="button" accessibilityLabel={saved ? "관심 혜택 해제" : "관심 혜택 저장"} style={ui.cardSave} onPress={e => { e.stopPropagation(); onSave(); }}><FigmaIcon name={saved ? "close" : "bookmarkMono"} size={16} color={C.grayC8} /></Tappable>}
       </View>

@@ -308,9 +308,10 @@ pub async fn upsert_preferences(
     let user_id = auth_user.id;
 
     // program 존재 확인. Turning an alert off is always allowed, also on a
-    // programme no longer provided (금융 콘텐츠 운영 E안); turning one on is not.
+    // closed programme and one no longer provided (금융 콘텐츠 운영 E안);
+    // turning one on is not.
     let program_exists: bool = sqlx::query_scalar(&format!(
-        "SELECT EXISTS(SELECT 1 FROM programs WHERE id = $1 AND is_active = true AND (NOT $2 OR NOT {}))",
+        "SELECT EXISTS(SELECT 1 FROM programs WHERE id = $1 AND (NOT $2 OR (is_active = true AND NOT {})))",
         mazimi_core::withheld::withheld_sql("programs")
     ))
     .bind(payload.program_id)
@@ -425,11 +426,31 @@ pub async fn get_notification_preferences(
     .await
     .map_err(crate::errors::internal_error)?;
 
+    // A deadline alert is on and still to come; as in the worker's alerts.rs,
+    // none is for a programme applied to or given up. A phone that cannot
+    // receive it is told so by the app (lib/pushNotice.ts).
+    let alerts_on: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM alert_subscriptions s
+              CROSS JOIN LATERAL (
+                  SELECT LEAST(deadline_at, application_end_at, benefit_valid_until) AS ends
+                    FROM catalogue_programs WHERE id = s.program_id) p
+              WHERE s.user_id = $1 AND s.enabled AND p.ends > now()
+                AND NOT EXISTS (SELECT 1 FROM user_program_states ups
+                                 WHERE ups.user_id = s.user_id AND ups.program_id = s.program_id
+                                   AND ups.state IN ('applied','waiting','received','abandoned')))",
+    )
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await
+    .map_err(crate::errors::internal_error)?;
+
     Ok(Json(json!({
         "user_id": row.user_id,
         "deadline": row.notify_deadline,
         "new_program": row.notify_new_program,
         "profile_update": row.notify_profile_update,
+        "alerts_on": alerts_on,
         "channels": {
             "in_app": row.channel_in_app,
             "push": row.channel_push,

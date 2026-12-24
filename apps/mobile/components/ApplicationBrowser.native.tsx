@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, BackHandler, Keyboard, Modal, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Alert, BackHandler, Keyboard, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import Modal from './Modal';
 import { useFocusEffect } from 'expo-router';
 import { FigmaIcon } from './FigmaUI';
 import { panelStatus, stepBack, type PanelMode } from '@/lib/browserPanel';

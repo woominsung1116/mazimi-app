@@ -122,21 +122,10 @@ test('the approve handler settles on the re-read run, after any outcome of the r
   assert.equal((agent.match(/invalidateAfter/g) ?? []).length, 2, 'one import, one call: no other path');
 });
 
-test('a profile save waits only for the profile and 추천; the lists refresh behind it', async () => {
-  const pending = [];
-  const client = { invalidateQueries: ({ queryKey }) => {
-    if (queryKey[0] === 'profile' || queryKey[0] === 'recommend') return Promise.resolve();
-    return new Promise(() => pending.push(queryKey)); // a list refetch that never ends
-  } };
-  const wait = (key) => key[0] === 'profile' || key[0] === 'recommend';
-  const done = await Promise.race([
-    W.invalidateAfterWrite(client, 'profile_patch', { userId: USER, programId: null }, wait).then(() => 'resolved'),
-    new Promise((r) => setTimeout(() => r('blocked'), 200)),
-  ]);
-  assert.equal(done, 'resolved');
-  assert.ok(pending.some((k) => k[0] === 'programs'), 'the lists were still started');
+test('a profile save waits for no refetch: 추천 and the lists are worked out behind it', async () => {
   const src = read('lib/conditions.ts').replace(/\s+/g, '');
-  assert.ok(src.includes("invalidateAfterWrite(client,'profile_patch',{userId,programId:null},key=>key[0]==='profile'||key[0]==='recommend')"), 'saveConditions waits for those two only');
+  assert.ok(src.includes("voidinvalidateAfterWrite(client,'profile_patch',{userId,programId:null});"));
+  assert.ok(src.indexOf('client.setQueryData(["profile","me",userId],result)') < src.indexOf('voidinvalidateAfterWrite('), 'the saved profile is shown at once');
 });
 
 test('every write tool the client knows has an entry; read tools have none', () => {
@@ -181,4 +170,13 @@ test('the confirm handler and the direct writes go through the map, not their ow
     const src = read(file).replace(/\s+/g, '');
     for (const write of writes) assert.ok(src.includes(`invalidateAfterWrite(client,${write}`), `${file}: ${write} through the map`);
   }
+});
+
+test('a confirmed write also tells the listeners outside the query cache (this device\'s reminders)', async () => {
+  const heard = [], listener = (write, programId) => heard.push([write, programId]);
+  W.writeListeners.add(listener);
+  await settle(seeded(), confirmation('record_application_status'));
+  await settle(seeded(), confirmation('set_alert', { status: 'rejected' }));
+  W.writeListeners.delete(listener);
+  assert.deepEqual(heard, [['record_application_status', PROGRAM]]);
 });

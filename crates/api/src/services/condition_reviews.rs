@@ -1068,7 +1068,8 @@ mod tests {
     }
 
     /// The same review without its override verifies an in-range profile;
-    /// with it, never (the override leaves a check open).
+    /// with it, never (the override leaves a check open), unless it only
+    /// raises the age for service: that says nothing of a user in range.
     #[test]
     fn an_override_withholds_verified_from_profiles_the_code_admits() {
         let now = noon("2026-10-15");
@@ -1089,9 +1090,11 @@ mod tests {
             ),
             applicant: Some(ApplicantClass::Individual),
         };
-        let stored: Value = json!([{"target": "S-age", "action": "widen",
+        let stored = |kind: &str| {
+            json!([{"target": "S-age", "action": "widen",
             "replacement": {"field": "age", "op": "between", "value": [18, 39]},
-            "check_kind": "military_service", "evidence": "x"}]);
+            "check_kind": kind, "evidence": "x"}])
+        };
         let young = person(
             25,
             json!({"region_code": "busan", "employment_status": "unemployed"}),
@@ -1115,10 +1118,11 @@ mod tests {
             .1
         };
         assert!(run(&review(None)).verified);
-        let item = run(&review(Some(&stored)));
+        assert!(run(&review(Some(&stored("military_service")))).verified);
+        let item = run(&review(Some(&stored("business_detail"))));
         assert!(!item.verified);
-        assert_eq!(item.remaining_checks[0].kind, "military_service");
-        assert_eq!(item.missing_checks[0], "병역 조건 확인이 필요해요");
+        assert_eq!(item.remaining_checks[0].kind, "business_detail");
+        assert_eq!(item.missing_checks[0], item.remaining_checks[0].label);
     }
 
     /// Review of 165ccbf1: an override's replacement the profile cannot

@@ -126,6 +126,10 @@ pub fn education_stage_candidates(
     school_year: Option<i32>,
 ) -> Option<Vec<&'static str>> {
     let enrollment = enrollment_status.and_then(crate::canonical_enrollment_status);
+    // "해당 없음" says neither which school was finished nor whether one was.
+    if enrollment == Some(crate::NOT_STUDENT) {
+        return None;
+    }
     let year = school_year.filter(|y| (1..=10).contains(y));
     let levels: Vec<Level> = match school_type.and_then(canonical_school_type) {
         Some("high_school") => vec![Level::HighSchool],
@@ -363,6 +367,9 @@ mod tests {
             stages(None, Some("research_student"), None),
             Some(vec!["univ_graduate", "postgrad"])
         );
+        // "해당 없음": at no school now. Which one was finished is not said.
+        assert_eq!(stages(None, Some("not_student"), None), None);
+        assert_eq!(stages(Some("graduate"), Some("not_student"), None), None);
         // Contradictory answers are not guessed at.
         assert_eq!(
             stages(Some("high_school"), Some("research_student"), None),

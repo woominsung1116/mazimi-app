@@ -10,7 +10,7 @@
 // ---------------------------------------------------------------------------
 
 import type { IncomeMedianBand, MaritalStatus } from "./optionalAnswers";
-import type { MilitaryStatus } from "./profileCodes";
+import { NOT_STUDENT, type MilitaryStatus } from "./profileCodes";
 import type { ConditionStatus } from "./verifiedSections";
 import { useAuthStore } from "../store/auth";
 import type { BenefitGuidance, AssistantBriefing, AssistantBundle, AssistantScenario, AssistantSearch, AssistantTopic, BenefitComparison } from './assistantTypes';
@@ -90,6 +90,19 @@ async function request<T>(path: string, options?: RequestOptions): Promise<T> {
   // 204 No Content (e.g. DELETE) has no body to parse.
   if (res.status === 204) return undefined as T;
   return res.json();
+}
+
+/** The 학적 answer as this server takes it. Only 해당 없음 is newer than the app's oldest server: one that
+ * does not list it (or has no such route) gets no answer. Asked each time, so an updated server counts at once. */
+async function enrollmentFor<T extends string | null | undefined>(status: T): Promise<T | null> {
+  if (status !== NOT_STUDENT) return status;
+  try {
+    const options = await request<{ enrollment_statuses?: string[] }>("/api/v1/profile-options", { skipRefresh: true });
+    return options.enrollment_statuses?.includes(NOT_STUDENT) ? status : null;
+  } catch (error) {
+    if (error instanceof ApiRequestError && error.status === 404) return null;
+    throw error;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -316,6 +329,8 @@ export interface SavedProgram extends ApiProgram {
   available: boolean;
   /** No longer provided at all (a general financial product, 금융 콘텐츠 운영 E안); absent on older servers. */
   withheld?: boolean;
+  /** Applied to or given up, also when hidden from the history; absent on older servers. */
+  done?: boolean;
   /** The approved official page a withheld row points to instead of its detail. */
   external_info?: ExternalInfo;
   effective_deadline: string | null;
@@ -509,6 +524,8 @@ export interface NotificationPreferences {
   deadline: boolean;
   new_program: boolean;
   profile_update: boolean;
+  /** A programme's deadline alert is on and still ahead. Read only; absent on older servers. */
+  alerts_on?: boolean;
   channels: { in_app: boolean; push: boolean; kakao: boolean; email: boolean };
 }
 
@@ -633,6 +650,9 @@ export interface ApplicationDetail {
   region_label?: string | null;
   deadline?: string | null;
   stage_label?: string | null;
+  /** The intake's start and the programme's state, as on the detail page: a benefit not open yet shows its opening date. */
+  application_start_at?: string | null;
+  program_status?: string;
   required_documents?: string[];
 }
 
@@ -809,8 +829,8 @@ export const api = {
   },
 
   getUniversities: (): Promise<{ items: { id: string; name: string; region: string; aliases: string[] }[] }> => request("/api/v1/campus/universities"),
-  getCampusPrograms: (school: string, enrollmentStatus: string, q = "", page = 1, signal?: AbortSignal): Promise<ProgramListResponse> =>
-    request(`/api/v1/campus/programs?${new URLSearchParams({ school, enrollment_status: enrollmentStatus, q, page: String(page) })}`, { signal }),
+  getCampusPrograms: async (school: string, enrollmentStatus: string, q = "", page = 1, signal?: AbortSignal): Promise<ProgramListResponse> =>
+    request(`/api/v1/campus/programs?${new URLSearchParams({ school, enrollment_status: await enrollmentFor(enrollmentStatus) ?? "", q, page: String(page) })}`, { signal }),
 
   getPreparation: (id: string): Promise<ApplicationPreparation> => request(`/api/v1/programs/${encodeURIComponent(id)}/preparation`),
   getBenefitGuidance: (id: string, signal?: AbortSignal): Promise<BenefitGuidance> => request(`/api/v1/programs/${encodeURIComponent(id)}/assistant`, { signal }),
@@ -863,7 +883,7 @@ export const api = {
     }),
   rejectAgentConfirmation: (id: string): Promise<Decision> =>
     request(`/api/v1/assistant/confirmations/${encodeURIComponent(id)}/reject`, { method: 'POST', body: '{}' }),
-  getAgentProactive: (): Promise<{ settings: ProactiveSettings; quiet_hours: string; note: string }> => request('/api/v1/assistant/agent/proactive'),
+  getAgentProactive: (): Promise<{ settings: ProactiveSettings; /** Whether the server sends them; absent on older servers. */ available?: boolean; quiet_hours: string; note: string }> => request('/api/v1/assistant/agent/proactive'),
   saveAgentProactive: (settings: ProactiveSettings): Promise<{ settings: ProactiveSettings }> =>
     request('/api/v1/assistant/agent/proactive', { method: 'PUT', body: JSON.stringify(settings) }),
   getAiTrainingConsent: (signal?: AbortSignal): Promise<AiTrainingConsent> => request('/api/v1/my/ai-training-consent', { signal }),
@@ -909,10 +929,10 @@ export const api = {
    * off answers 401 login_required even to a member: that is not an expired
    * session, so skipRefresh keeps it from refreshing or logging the member out.
    */
-  getRecommendPreview: (profile: ProfileInput, scope: RecommendScope = "youth"): Promise<RecommendationResult> =>
+  getRecommendPreview: async (profile: ProfileInput, scope: RecommendScope = "youth"): Promise<RecommendationResult> =>
     request<RecommendationResult>(`/api/v1/recommend/preview?scope=${scope === "all" ? "all" : "youth"}`, {
       method: "POST",
-      body: JSON.stringify(profile),
+      body: JSON.stringify({ ...profile, enrollment_status: await enrollmentFor(profile.enrollment_status) }),
       skipRefresh: true,
     }),
   /**
@@ -979,10 +999,10 @@ export const api = {
 
   getProfile: (): Promise<UserProfileResponse> => boundedRead(signal => request<UserProfileResponse>("/api/v1/profile", { signal })),
 
-  saveProfile: (profile: ProfileInput): Promise<UserProfileResponse> =>
+  saveProfile: async (profile: ProfileInput): Promise<UserProfileResponse> =>
     request<UserProfileResponse>("/api/v1/profile", {
       method: "POST",
-      body: JSON.stringify(profile),
+      body: JSON.stringify({ ...profile, enrollment_status: await enrollmentFor(profile.enrollment_status) }),
     }),
 
   // ── Application status tracking ───────────────────────────────────────────
@@ -1076,11 +1096,19 @@ export const api = {
    * POST /api/v1/push/register
    * Body: { token, platform }  — user identity comes from JWT, not the body.
    */
-  registerPushToken: (token: string, platform: string): Promise<unknown> =>
+  registerPushToken: (token: string, platform: string, device_secret?: string): Promise<unknown> =>
     request("/api/v1/push/register", {
       method: "POST",
-      body: JSON.stringify({ token, platform }),
+      body: JSON.stringify({ token, platform, device_secret }),
     }),
+
+  /**
+   * Ends a registration of this phone without a session (lib/notifications.ts
+   * releaseOthers). 404 on an older server. `released`: false when nothing was
+   * registered with this phone's secret.
+   */
+  releasePushToken: (registration: { token: string; user_id: string; device_secret: string }): Promise<{ released?: boolean }> =>
+    boundedRead(signal => request("/api/v1/push/release", { method: "POST", signal, skipRefresh: true, body: JSON.stringify(registration) })),
 
   /**
    * Removes this device's push token, or every token of the user when omitted.

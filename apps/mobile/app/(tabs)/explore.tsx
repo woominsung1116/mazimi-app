@@ -8,6 +8,7 @@ import { fig } from "@/constants/theme";
 import { BenefitCard, CategoryTabs, Dropdown, EmptyState, FigmaIcon, NotificationBell, ScreenHeader, SearchBar, ui } from "@/components/FigmaUI";
 import { statusEligibility } from "@/lib/verifiedSections";
 import { api } from "@/lib/api";
+import { usePullToRefresh } from "@/lib/usePullToRefresh";
 import { useSchoolSelection } from "@/lib/useSchoolSelection";
 import { PROFILE_RETRY_TOAST, useBenefitProfile, useProfileStatus } from "@/lib/useBenefitProfile";
 import { enrollmentLabel } from "@/lib/profileCodes";
@@ -18,6 +19,7 @@ import { findRegion } from "@/constants/regions";
 import { useAuthStore } from "@/store/auth";
 import { useCategorySupport, useConditionStatuses } from "@/lib/catalogue";
 import { ALL_TAB, CAMPUS_TAB, FIELD_TABS, fieldTab, parseTab, providerTab, tabFromLegacy, tabQuery, type CategoryTab } from "@/constants/fields";
+import { errorCopy } from "@/lib/errorCopy";
 import { leaveSearch, noteSearch, submitSearch } from "@/lib/analytics";
 import { resultBucket, token } from "@/lib/eventQueue";
 import { useQuickSurvey } from "@/components/QuickSurvey";
@@ -102,6 +104,7 @@ export default function ExploreScreen() {
   // Falling back to an unfiltered request would show other cities as "내 지역".
   // 필터나 검색어가 바뀌면 query key가 바뀌어 첫 페이지부터 다시 불러온다
   const programs = useInfiniteQuery({ queryKey: ["programs", filters, campus ? school : null, user?.id], initialPageParam: 1, queryFn: ({ pageParam, signal }) => campus ? api.getCampusPrograms(school.school, school.enrollmentStatus, query, pageParam, signal) : api.getPrograms({ ...filters, page: pageParam }, signal), getNextPageParam: (last, pages) => last.has_next ? pages.length + 1 : undefined, enabled: (campus || categories !== undefined) && (campus || ((!localOnly || !!profile) && !defaultPending)) });
+  const pull = usePullToRefresh(() => programs.refetch());
   // A list waiting on the category probe is loading, not empty.
   const listLoading = programs.isLoading || (!campus && (categories === undefined || defaultPending));
   const listFailed = programs.isError || programs.isPaused;
@@ -165,8 +168,8 @@ export default function ExploreScreen() {
     </ScrollView></View>}
     {!showSearch && corporate && chips.length > 1 && <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={s.chips}>{chips.map(c => <Tappable key={c.code} style={[s.filter, corporateCategory === c.code && s.filterActive]} onPress={() => setCorporateCategory(c.code)} accessibilityRole="button" accessibilityState={{ selected: corporateCategory === c.code }}><Text style={[s.filterValue, corporateCategory === c.code && s.filterValueActive]}>{c.label}{c.count > 0 ? ` ${c.count}` : ""}</Text></Tappable>)}</ScrollView>}
     {!showSearch && campus && <View style={{ paddingHorizontal: 16, paddingTop: 12, gap: 2 }}><Text style={s.campusName}>{school.school}</Text><Text style={ui.muted}>{enrollmentLabel(school.enrollmentStatus) || "학적 미선택"}</Text></View>}
-    <ScrollView ref={list} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={[ui.content, { paddingTop: 12 }]} scrollEventThrottle={200} onScroll={({ nativeEvent: e }) => { if (e.layoutMeasurement.height + e.contentOffset.y >= e.contentSize.height - 400) loadMore(); }} refreshControl={<RefreshControl refreshing={programs.isRefetching && !programs.isFetchingNextPage} onRefresh={() => void programs.refetch()} />}>
-      <View style={s.resultRow}><Text style={s.count}>전체 <Text style={s.countNumber}>{listLoading ? "확인 중" : `${total ?? "—"}건`}</Text></Text>
+    <ScrollView ref={list} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={[ui.content, { paddingTop: 12 }]} scrollEventThrottle={200} onScroll={({ nativeEvent: e }) => { if (e.layoutMeasurement.height + e.contentOffset.y >= e.contentSize.height - 400) loadMore(); }} refreshControl={<RefreshControl {...pull} />}>
+      <View style={s.resultRow}><Text style={s.count}>전체 <Text style={s.countNumber}>{listLoading ? "확인 중" : `${total?.toLocaleString() ?? "—"}건`}</Text></Text>
         {!showSearch && !campus && <Dropdown accessibilityLabel="정렬" options={sortOptions} value={sort} onSelect={setSort} style={s.sort}><Text style={s.sortText}>{sortOptions.find(o => o.value === sort)?.label}</Text><FigmaIcon name="arrow" size={12} color={fig.color.primary} rotate={90} /></Dropdown>}
       </View>
       {campus ? <>
@@ -177,7 +180,7 @@ export default function ExploreScreen() {
         {items.filter(p => p.program_type === 'corporate_benefit').map(p => <BenefitCard key={p.id} program={p} eligibility={statusOf(p.id)} />)}
       </> : items.map(p => <BenefitCard key={p.id} program={p} eligibility={statusOf(p.id)} />)}
       {!items.length && listLoading && <ProgramListSkeleton count={3} />}
-      {!items.length && !listLoading && <EmptyState title={listFailed ? "혜택을 불러오지 못했어요" : showSearch ? "검색 결과가 없어요" : "조건에 맞는 혜택이 없어요"} description={listFailed ? "연결을 확인한 뒤 다시 시도해 주세요." : showSearch ? "다른 단어로 다시 검색해 보세요." : "검색어나 필터를 바꿔서 다시 찾아보세요."} action={listFailed ? "다시 시도" : showSearch ? "다시 검색" : "필터 초기화"} onAction={() => { if (listFailed) { void programs.refetch(); return; } setSearch(""); setQuery(""); if (showSearch) { setEditing(true); return; } changeCategory(""); setStatus(""); setIncomeBand(""); setTarget(""); setSort("deadline"); }} />}
+      {!items.length && !listLoading && <EmptyState title={listFailed ? "혜택을 불러오지 못했어요" : showSearch ? "검색 결과가 없어요" : "조건에 맞는 혜택이 없어요"} description={listFailed ? errorCopy(programs.error) : showSearch ? "다른 단어로 다시 검색해 보세요." : "검색어나 필터를 바꿔서 다시 찾아보세요."} action={listFailed ? "다시 시도" : showSearch ? "다시 검색" : "필터 초기화"} onAction={() => { if (listFailed) { void programs.refetch(); return; } setSearch(""); setQuery(""); if (showSearch) { setEditing(true); return; } changeCategory(""); setStatus(""); setIncomeBand(""); setTarget(""); setSort("deadline"); }} />}
       {programs.isFetchingNextPage && <ActivityIndicator color={fig.color.primary} style={{ paddingVertical: 16 }} />}
       {programs.isFetchNextPageError && <Tappable accessibilityRole="button" onPress={loadMore} style={[ui.outlineButton, { marginVertical: 12 }]}><Text style={ui.outlineButtonText}>더 불러오지 못했어요. 다시 시도</Text></Tappable>}
       {showSearch && !!query && !programs.hasNextPage && !programs.isFetching && programs.isSuccess && (campus || !localOnly || !!profile) &&

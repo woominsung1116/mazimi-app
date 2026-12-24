@@ -1023,6 +1023,8 @@ async fn slow_runs_go_to_the_background_and_queue_a_push() {
     assert_eq!(last["type"], "backgrounded", "{text}");
     let view = settled(&base, &token, &run_id).await;
     assert_eq!(view["status"], "completed");
+    // The app may read the answer before the push is queued, so only this
+    // read, after it, is sure to drop it.
     let mut queued = 0i64;
     for _ in 0..50 {
         queued = sqlx::query_scalar(
@@ -1048,7 +1050,59 @@ async fn slow_runs_go_to_the_background_and_queue_a_push() {
         !body.contains("이것저것"),
         "push text never repeats the goal"
     );
+    // Seen in the app: the push would only repeat it.
+    settled(&base, &token, &run_id).await;
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM assistant_notification_outbox WHERE user_id=$1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "dropped");
     cleanup(&pool, &[user], &[]).await;
+}
+
+/// Push audit P4: with no sender behind them the 먼저 알려 주기 switches are
+/// neither offered nor accepted; turning one off always works.
+#[tokio::test]
+async fn proactive_settings_need_a_sender() {
+    let settings =
+        |on: bool| json!({"weekly_briefing":on,"change_alerts":false,"resume_suggestions":false});
+    let sending = AgentConfig {
+        proactive: true,
+        ..AgentConfig::enabled()
+    };
+    let pool = pool().await;
+    for (config, available) in [(AgentConfig::enabled(), false), (sending, true)] {
+        let base = agent_server(None, config).await;
+        let (user, token, _) = create_test_user(&base).await;
+        let url = format!("{base}/api/v1/assistant/agent/proactive");
+        let client = Client::new();
+        let read: Value = client
+            .get(&url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(read["available"], available);
+        let put = |on: bool| {
+            let request = client.put(&url).bearer_auth(&token).json(&settings(on));
+            async move { request.send().await.unwrap().status().as_u16() }
+        };
+        assert_eq!(put(true).await, if available { 200 } else { 409 });
+        // Left on from a time when it was sent: may stay, may be turned off.
+        sqlx::query("INSERT INTO assistant_proactive_settings(user_id,weekly_briefing) VALUES($1,true) ON CONFLICT (user_id) DO UPDATE SET weekly_briefing=true")
+            .bind(user)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(put(true).await, 200);
+        assert_eq!(put(false).await, 200);
+        cleanup(&pool, &[user], &[]).await;
+    }
 }
 
 /// A model call that never answers and records when it is dropped.
@@ -2629,6 +2683,7 @@ async fn delegation_prepares_only_the_owners_current_program_and_never_submits()
 
 #[tokio::test]
 async fn reporting_an_answer_is_owner_only_idempotent_and_excludes_training() {
+    let _version = ai_training_consent_cases::CONSENT_VERSION.read().await;
     let base = agent_server(None, AgentConfig::enabled()).await;
     let pool = pool().await;
     let (owner, token, _) = create_test_user(&base).await;

@@ -477,6 +477,43 @@ async fn a_human_rejection_of_the_same_fact_wins_over_auto_apply() {
     cleanup(&pool, &[id]).await;
 }
 
+/// "No age" is a correction too, not a gap for the model to fill, also while
+/// it is set aside for an operator to decide.
+#[tokio::test]
+async fn a_field_an_operator_emptied_is_not_filled_again() {
+    let _ai_guard = AI_JOB_LOCK.lock().await;
+    let _base = start_test_server().await;
+    let pool = pool().await;
+    for origin in ["operator", "set_aside"] {
+        let id = program(&pool).await;
+        sqlx::query(
+            "INSERT INTO program_ai_field_overrides
+                 (program_id, field, origin, operator_value, source_value, source_now,
+                  source_changed_at)
+             SELECT $1, field, $2, 'null', source, CASE WHEN $2 = 'set_aside' THEN source END,
+                    CASE WHEN $2 = 'set_aside' THEN now() END
+               FROM (VALUES ('min_age', '19'::jsonb), ('max_age', '34')) AS f(field, source)",
+        )
+        .bind(id)
+        .bind(origin)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let summary = run(&pool, &mock(), &[id], auto(true, DEFAULT_TYPES, 0, 25)).await;
+        assert_eq!(columns(&pool, id).await.0, None, "{origin}: {summary:?}");
+        let held: Value = sqlx::query_scalar(
+            "SELECT auto_check FROM program_ai_extraction_candidates
+             WHERE program_id = $1 AND fact_key = 'age'",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(held["hold"], "human_decision_exists", "{origin}");
+        cleanup(&pool, &[id]).await;
+    }
+}
+
 #[tokio::test]
 async fn the_run_cap_holds_the_rest_and_raises_an_operational_event() {
     let _ai_guard = AI_JOB_LOCK.lock().await;

@@ -17,6 +17,9 @@ struct SavedProgram {
     /// Still in the public catalogue (`catalogue_programs`): exactly the rows
     /// the detail page serves, so an unavailable row never links to a 404.
     available: bool,
+    /// Applied to or given up, also when hidden from the history: the app
+    /// plans no more reminders, as the worker's deadline alerts stop.
+    done: bool,
     /// Why the row is no longer offered at all, when its source is withheld
     /// (`withheld_program_sources`, 금융 콘텐츠 운영 E안). Such a row is
     /// served as its id, title and type only, with `withheld` and the
@@ -41,6 +44,9 @@ pub async fn get_saved(
     let mut programs = sqlx::query_as::<_, SavedProgram>(&format!(
         r#"
         SELECT p.*, {}, EXISTS (SELECT 1 FROM catalogue_programs c WHERE c.id = p.id) AS available,
+               EXISTS (SELECT 1 FROM user_program_states ups
+                        WHERE ups.user_id = ub.user_id AND ups.program_id = p.id
+                          AND ups.state IN ('applied','waiting','received','abandoned')) AS done,
                (SELECT w.reason FROM withheld_program_sources w WHERE w.source_type = p.source_type) AS withheld_reason
         FROM programs p
         INNER JOIN user_bookmarks ub ON ub.program_id = p.id

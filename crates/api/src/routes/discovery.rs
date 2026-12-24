@@ -1071,7 +1071,7 @@ fn validate_regions(values: Option<Vec<String>>) -> Result<Vec<String>, ApiError
 /// supplied by a human reviewer. Source excerpts are deleted in the same
 /// transaction. Rejection also deletes the excerpt.
 pub async fn review_candidate(
-    _admin: AdminUser,
+    admin: AdminUser,
     State(pool): State<PgPool>,
     Path(id): Path<Uuid>,
     Json(input): Json<ReviewCandidateInput>,
@@ -1220,6 +1220,23 @@ pub async fn review_candidate(
     let tags = validate_short_list(input.tags, "tag", 30, 100)?;
     let deadline_at = input.deadline_at.or(input.application_end_at);
     let program_id = Uuid::new_v4();
+
+    // The operator states every field here: that replaces earlier
+    // corrections of the same programme.
+    sqlx::query(
+        "WITH ended AS (
+             DELETE FROM program_ai_field_overrides o USING programs p
+              WHERE p.id = o.program_id AND o.origin <> 'ai'
+                AND p.source_type = 'corporate_official' AND p.source_id = $1
+             RETURNING o.program_id, o.field, o.operator_value)
+         INSERT INTO program_admin_changes (program_id, admin_id, action, field, old_value)
+         SELECT program_id, $2, 'lift', field, operator_value FROM ended",
+    )
+    .bind(&candidate.canonical_url)
+    .bind(admin.0.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(crate::errors::internal_error)?;
 
     let program_id = sqlx::query_scalar::<_, Uuid>(
         "INSERT INTO programs (

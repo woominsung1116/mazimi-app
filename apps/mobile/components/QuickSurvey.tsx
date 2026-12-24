@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Image, Modal, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import { Image, Pressable, ScrollView, StyleSheet, View } from "react-native";
+import Modal from "./Modal";
 import { useIsFocused } from "@react-navigation/native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -7,6 +8,7 @@ import { fig } from "@/constants/theme";
 import { CATEGORY_STYLE } from "@/constants/categoryStyle";
 import { api, ApiRequestError, type Survey } from "@/lib/api";
 import { useAuthStore } from "@/store/auth";
+import { whenNoPopup } from "@/lib/popups";
 import { availableSurvey, surveyQuestion } from "@/lib/survey";
 import Text from "./Text";
 import Tappable from "./Tappable";
@@ -25,18 +27,20 @@ export function useQuickSurvey(surface: Surface, enabled: boolean, inView = fals
   const queryKey = ["quick-survey", owner, surface];
   const client = useQueryClient();
   const [session, setSession] = useState<Session | null>(null);
+  /** The interest survey the server counted as shown: it is not offered again, so it is kept until it was. */
+  const [claimed, setClaimed] = useState<Session | null>(null);
   const seen = useRef("");
   const claiming = useRef(false);
   const canRead = !!owner && enabled && !restoring && focused;
   const query = useQuery({
     queryKey, queryFn: ({ signal }) => api.getSurvey(surface, signal),
-    enabled: canRead && !session, staleTime: 30_000, retry: false, gcTime: 0,
+    enabled: canRead && !session && !claimed, staleTime: 30_000, retry: false, gcTime: 0,
   });
-  const value = query.isError ? null : availableSurvey(query.data?.survey);
+  const value = claimed?.owner === owner ? availableSurvey(claimed?.survey) : query.isError ? null : availableSurvey(query.data?.survey);
   const id = value?.id;
-  useEffect(() => { setSession(null); seen.current = ""; }, [owner]);
+  useEffect(() => { setSession(null); setClaimed(null); seen.current = ""; }, [owner]);
   useEffect(() => {
-    if (!canRead || !inView || !id || !owner || session || (surface === "home" && seen.current === id)) return;
+    if (!canRead || !inView || !id || !owner || session || claimed || (surface === "home" && seen.current === id)) return;
     if (surface === "home") {
       seen.current = id;
       void api.surveyAction(id, "show").catch(() => { if (seen.current === id) seen.current = ""; });
@@ -44,18 +48,24 @@ export function useQuickSurvey(surface: Surface, enabled: boolean, inView = fals
     }
     // Verify the quiet interval again on the server immediately before display.
     // No popup while the user is in another screen or using search.
-    let abandoned = false;
-    const timer = setTimeout(() => {
+    let cancel = () => {};
+    const timer = setTimeout(() => { cancel = whenNoPopup(() => {
       if (claiming.current || !value || seen.current === id) return;
       claiming.current = true;
       void api.surveyAction(id, "show").then(() => {
-        if (abandoned || owner !== useAuthStore.getState().user?.id) return;
+        if (owner !== useAuthStore.getState().user?.id) return;
         seen.current = id;
-        setSession({ survey: value, owner });
+        setClaimed({ survey: value, owner });
       }).catch(() => {}).finally(() => { claiming.current = false; });
-    }, 900);
-    return () => { abandoned = true; clearTimeout(timer); };
-  }, [canRead, owner, surface, inView, id, session, value]);
+    }); }, 900);
+    return () => { clearTimeout(timer); cancel(); };
+  }, [canRead, owner, surface, inView, id, session, value, claimed]);
+  // Its own turn: the answer may take longer than the first one lasts. Someone
+  // who left the screen meanwhile sees it on the way back.
+  useEffect(() => {
+    if (!canRead || !inView || !claimed || !value || session) return;
+    return whenNoPopup(() => setSession(claimed));
+  }, [canRead, inView, claimed, value, session]);
   useEffect(() => {
     if (!id || !value || !canRead) return;
     // Recheck at the end of the current KST day. Long campaigns use the
@@ -70,6 +80,7 @@ export function useQuickSurvey(surface: Surface, enabled: boolean, inView = fals
     void api.surveyAction(value.id, "start").catch(() => {});
   }
   function clear() {
+    setClaimed(null);
     client.setQueryData(queryKey, { survey: null });
   }
   const banner = !value || !owner || surface !== "home" || restoring ? null : {

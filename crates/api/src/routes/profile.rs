@@ -57,6 +57,30 @@ pub(crate) const KEEP_WHEN_ABSENT: [&str; 14] = [
     "military_status",
 ];
 
+/// Answers no screen asks and the privacy policy (제2조) does not list as
+/// collected; it says 장애 여부 is not collected at all. A save never stores a
+/// value for one: the stored answer stays, and an explicit `null` still clears
+/// it. A question for one of them starts with the policy and the consent it
+/// needs, then leaves this list.
+pub(crate) const NOT_COLLECTED: [&str; 8] = [
+    "has_disability",
+    "is_multicultural_family",
+    "is_low_income_household",
+    "veteran_family",
+    "gender",
+    "telecom_carrier",
+    "card_issuers",
+    "pay_apps",
+];
+
+/// GET /api/v1/profile-options
+///
+/// The enrollment answers this server takes. Public and the same for everyone:
+/// an app that knows a newer answer sends it only to a server that lists it.
+pub async fn options() -> Json<Value> {
+    Json(json!({ "enrollment_statuses": mazimi_core::PROFILE_ENROLLMENT_CODES }))
+}
+
 /// POST /api/v1/profile
 ///
 /// Upserts the authenticated user's profile.
@@ -68,6 +92,8 @@ pub(crate) const KEEP_WHEN_ABSENT: [&str; 14] = [
 /// field added to `ProfileInput` from now on is keep-when-absent; the route
 /// tests enumerate the fields, so one left out of both lists fails them.
 ///
+/// A value for a [`NOT_COLLECTED`] answer is dropped as if its key were absent.
+///
 /// `birth_date` is written only when the body names it (an explicit `null`
 /// clears it). A body without it (an older client) keeps the stored date
 /// while its year still equals the saved `birth_year`, and drops it
@@ -77,13 +103,21 @@ pub(crate) const KEEP_WHEN_ABSENT: [&str; 14] = [
 /// asks for a nickname (the body has a `nickname` key, even `null`) must then
 /// give one or have one stored (for example from Kakao). A client without a
 /// nickname input (web today) sends no key and is not blocked.
+///
+/// That first save also needs a `terms_consents` row (any version): 403
+/// `terms_consent_required` without one. The app records the agreement before
+/// it opens onboarding. A member who already finished onboarding is never
+/// refused, so nobody from before the consent record is locked out.
 pub async fn save_profile(
     auth_user: AuthUser,
     State(pool): State<PgPool>,
-    Json(body): Json<Value>,
+    Json(mut body): Json<Value>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     use crate::services::profile_validation::field_error;
     let user_id = auth_user.id;
+    if let Some(sent) = body.as_object_mut() {
+        sent.retain(|key, value| value.is_null() || !NOT_COLLECTED.contains(&key.as_str()));
+    }
     let birth_date_sent = body.get("birth_date").is_some();
     let nickname_sent = body.get("nickname").is_some();
     if body
@@ -129,6 +163,23 @@ pub async fn save_profile(
     .await
     .map_err(crate::errors::internal_error)?;
     let onboarded = stored.as_ref().is_some_and(|(year, _)| year.is_some());
+    if !onboarded {
+        let agreed: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM terms_consents WHERE user_id = $1)")
+                .bind(user_id)
+                .fetch_one(&pool)
+                .await
+                .map_err(crate::errors::internal_error)?;
+        if !agreed {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "약관에 동의한 뒤에 저장할 수 있어요.",
+                    "code": "terms_consent_required",
+                })),
+            ));
+        }
+    }
     let stored_nickname = stored
         .as_ref()
         .and_then(|(_, name)| name.as_deref())
@@ -318,15 +369,16 @@ pub async fn get_my_profile(
 
 /// GET /api/v1/profile/{user_id}
 ///
-/// Fetches a profile by user_id from the path. Only the authenticated user
-/// may fetch their own profile — other user IDs are rejected with 403.
+/// Fetches a profile by user_id from the path. Only the member's own, for
+/// every role: an admin's reads of member data go through /admin, which logs
+/// them. Other user IDs are rejected with 403.
 pub async fn get_profile(
     auth_user: AuthUser,
     State(pool): State<PgPool>,
     Path(user_id): Path<Uuid>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     // Enforce ownership: callers may only read their own profile
-    if auth_user.id != user_id && auth_user.role != "admin" {
+    if auth_user.id != user_id {
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "Forbidden: you may only access your own profile" })),
@@ -400,6 +452,7 @@ mod tests {
                 "{key} is no ProfileInput field"
             );
         }
+        assert!(NOT_COLLECTED.iter().all(|f| KEEP_WHEN_ABSENT.contains(f)));
         assert!(!BASE_PROFILE.iter().any(|f| KEEP_WHEN_ABSENT.contains(f)));
     }
 }
