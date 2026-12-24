@@ -394,6 +394,55 @@ mod tests {
         assert!(refused.problem(true).unwrap().contains("refuses"));
     }
 
+    /// Two are due. While Kakao answers for the first, the second signs up
+    /// again: their new link must stay.
+    #[tokio::test]
+    async fn a_member_who_returns_during_the_run_keeps_their_link() {
+        let _table = TABLE.lock().await;
+        let pool = pool().await;
+        let (first, second) = (number(), number());
+        withdraw(&pool, &first).await;
+        withdraw(&pool, &second).await;
+        sqlx::query("UPDATE kakao_unlink_jobs SET next_attempt_at = now() - interval '1 minute' WHERE kakao_id = $1")
+            .bind(&first)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let app = Router::new().route(
+            "/v1/user/unlink",
+            post({
+                let (pool, asked, second) = (pool.clone(), asked.clone(), second.clone());
+                move |body: String| async move {
+                    let returns = asked.lock().unwrap().is_empty();
+                    asked.lock().unwrap().push(body);
+                    if returns {
+                        member(&pool, &second).await;
+                    }
+                    Json(json!({"id": 1}))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let api = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let summary = run(&pool, &api, Some(KEY)).await.unwrap();
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [format!("target_id_type=user_id&target_id={first}")]
+        );
+        assert_eq!((summary.unlinked, summary.waiting), (1, 1));
+        // The next run drops the returned member's row.
+        let summary = run(&pool, &api, Some(KEY)).await.unwrap();
+        assert_eq!((summary.rejoined, summary.waiting), (1, 0));
+        assert_eq!(asked.lock().unwrap().len(), 1);
+        sqlx::query("DELETE FROM users WHERE auth_provider = 'kakao' AND auth_provider_id = $1")
+            .bind(&second)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
     #[tokio::test]
     async fn only_a_kakao_account_leaves_a_number() {
         let _table = TABLE.lock().await;
