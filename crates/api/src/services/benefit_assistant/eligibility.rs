@@ -161,6 +161,9 @@ fn add(checks: &mut Vec<Check>, check: Check) {
 /// Label of the row for conditions only the notice states.
 const STATED: &str = "공고에 적힌 조건";
 
+/// The notice's 시·군·구 is not known, so no answer of the person settles it.
+const DISTRICT_IN_NOTICE: &str = "대상 시·군·구를 공고에서 확인해 주세요";
+
 /// Characters of a notice line that still reads as the title of a row.
 const TITLE: usize = 60;
 
@@ -486,6 +489,9 @@ pub fn assess_with_overrides(
         school_region: school.and_then(|s| s.region.as_deref()),
     };
     let code_checks = structural::structural_checks(program, program_university_id, &facts);
+    let district_open = code_checks.iter().any(|c| {
+        c.kind == CheckKind::District && c.status == RuleVerdict::Unknown && !c.exposure_only
+    });
     for check in code_checks
         .iter()
         .filter(|c| {
@@ -513,14 +519,24 @@ pub fn assess_with_overrides(
                 .as_deref()
                 .and_then(|codes| wording::districts(codes, profile))
         };
+        // The right sido alone, a 시·군·구 still open: the residence is not met.
+        let status = match (check.kind, check.status) {
+            (CheckKind::Region, RuleVerdict::Pass) if district_open => RuleVerdict::Unknown,
+            (_, status) => status,
+        };
         // Region and 시·군·구 of one status are one row, which names the
         // 시·군·구 and the person's own.
-        let same = |c: &Check| c.kind == Kind::Region && c.status == check.status;
-        if let (CheckKind::District, Some(region), Some(districts)) =
-            (check.kind, checks.iter_mut().find(|c| same(c)), districts())
+        let same = |c: &Check| c.kind == Kind::Region && c.status == status;
+        if let (CheckKind::District, Some(region)) =
+            (check.kind, checks.iter_mut().find(|c| same(c)))
         {
-            let place = mine("city_code").or_else(|| mine("region_code"));
-            region.words.condition = Words::asks(districts).mine(place).condition;
+            match districts() {
+                Some(districts) => {
+                    let place = mine("city_code").or_else(|| mine("region_code"));
+                    region.words.condition = Words::asks(districts).mine(place).condition;
+                }
+                None => region.words.merge(Words::note(DISTRICT_IN_NOTICE)),
+            }
             region.words.enter.extend(
                 check
                     .missing_field
@@ -583,7 +599,7 @@ pub fn assess_with_overrides(
             CheckKind::District => {
                 let words = match districts() {
                     Some(districts) => Words::asks(districts),
-                    None => Words::note("대상 시·군·구를 공고에서 확인해 주세요"),
+                    None => Words::note(DISTRICT_IN_NOTICE),
                 };
                 let mine = mine("city_code").or_else(|| mine("region_code"));
                 ("시·군·구", words.mine(mine))
@@ -642,7 +658,7 @@ pub fn assess_with_overrides(
             &mut checks,
             Check {
                 cites,
-                ..Check::new(kind, label, check.status, words)
+                ..Check::new(kind, label, status, words)
             },
         );
     }
@@ -1588,6 +1604,35 @@ mod tests {
         let mut undecided = card();
         undecided.apply_list_decision(None);
         assert_eq!(undecided.status, RuleVerdict::Unknown);
+    }
+
+    /// The user's sido fits, whose districts the notice covers is not known
+    /// (a town's foundation): one place row, to check in the notice.
+    #[test]
+    fn an_open_district_leaves_the_region_row_unconfirmed() {
+        let mut p = program("scholarship", Some(vec!["gyeonggi"]), None, (None, None));
+        p.provider_name = Some("재단법인안양시인재육성재단".into());
+        p.region_districts = None;
+        let mut profile = saved(&input(2000, "gyeonggi", None, None));
+        profile.city_code = Some("41590".into());
+        let regional = |p: &Program| -> Vec<(&'static str, RuleVerdict, Vec<String>)> {
+            assess_with_overrides(p, None, Some(&profile), None, None, &[], None)
+                .checks
+                .into_iter()
+                .filter(|c| matches!(c.label, "지역" | "시·군·구"))
+                .map(|c| (c.label, c.status, c.words.notes))
+                .collect()
+        };
+        assert_eq!(
+            regional(&p),
+            [(
+                "지역",
+                RuleVerdict::Unknown,
+                vec![DISTRICT_IN_NOTICE.to_owned()]
+            )]
+        );
+        p.region_districts = Some(vec![]);
+        assert!(regional(&p).iter().all(|c| c.1 == RuleVerdict::Pass));
     }
 
     /// A notice whose region is where its homes are, or where a pass is

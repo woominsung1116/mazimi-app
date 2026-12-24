@@ -60,6 +60,7 @@ pub const REGION_AGAINST_OPERATOR: &str = "region_against_operator";
 pub const LOCAL_WITH_NATIONWIDE_LIST: &str = "local_with_nationwide_list";
 pub const NATIONWIDE_WITH_GAPS: &str = "nationwide_with_gaps";
 pub const DISTRICT_FROM_DEPARTMENT: &str = "district_from_department";
+pub const DISTRICT_FROM_AGENCY: &str = "district_from_agency";
 pub const CHILDS_AGE: &str = "childs_age";
 pub const AGE_OF_ONE_GROUP: &str = "age_of_one_group";
 pub const AGE_WITHOUT_TEXT: &str = "age_without_text";
@@ -246,6 +247,62 @@ pub fn welfare_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
     }
     *scope = place;
     vec![Finding::applied(DISTRICT_FROM_DEPARTMENT, "", department)]
+}
+
+/// The town of a 보조금24 record of a local foundation or corporation, whose
+/// `소관기관코드` names the parent government exactly ("재단법인안성시민장학회",
+/// 경기도 안성시). Such bodies serve people from elsewhere too (a car park, a
+/// museum), so the town is a condition only where the whole of 지원대상 is one
+/// statement that the applicant lives there ("안성시에 주소지를 둔 …
+/// 재학생"). Anything else leaves the district to check:
+/// - a list ("안산시민", "장애인", …): each entry is a route of its own;
+/// - the town beside something else ("영등포구 관내 초, 중, 고등학교 학생,
+///   관내 거주 대학생");
+/// - the town named twice ("고양시 초,중,고 동아리 … 및 고양시 거주 청소년");
+/// - somebody else's residence ("부모의 주민등록이 …").
+pub fn foundation_town(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
+    static OF_ANOTHER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"부모|보호자|친권자|세대주|가족").expect("static pattern")
+    });
+    let local_body = matches!(
+        payload["소관기관유형"].as_str().map(str::trim),
+        Some("지방공기업" | "지방출자_출연기관")
+    );
+    if !local_body || scope.districts.is_some() {
+        return Vec::new();
+    }
+    let found = || {
+        let label = government(payload, "소관기관코드")?;
+        let (_, town) = label.split_once(' ')?;
+        let districts = crate::regions::provider_districts(label)?;
+        let who = payload["지원대상"].as_str()?.trim();
+        let statement = who.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let listed = statement.lines().count() > 1
+            || statement.contains(['○', '●', '□', '■', '※', '•', '①'])
+            || statement.contains(" - ");
+        if listed || statement.matches(town).count() != 1 || OF_ANOTHER.is_match(statement) {
+            return None;
+        }
+        let lives_there = regex::Regex::new(&format!(
+            r"{town}[^,.·/()\n]{{0,12}}(?:거주|주소|주민등록)|(?:거주|주소|주민등록)[^,.·/()\n]{{0,6}}{town}"
+        ))
+        .ok()?;
+        if !lives_there.is_match(statement) {
+            return None;
+        }
+        let criteria = payload["선정기준"].as_str().unwrap_or("");
+        let stated = crate::regions::stated_place(&format!("{statement}\n{criteria}"), label)?;
+        (stated == (scope.regions.clone(), districts.clone())).then_some((
+            districts,
+            label,
+            statement.to_owned(),
+        ))
+    };
+    let Some((districts, label, statement)) = found() else {
+        return Vec::new();
+    };
+    scope.districts = Some(districts);
+    vec![Finding::applied(DISTRICT_FROM_AGENCY, label, statement)]
 }
 
 /// The institution shown for an 온통청년 record whose label is only an office
@@ -777,6 +834,73 @@ mod tests {
                 (incheon.clone(), Some(vec![]), 0),
                 "{department}"
             );
+        }
+    }
+
+    /// Texts of current 보조금24 records.
+    #[test]
+    fn a_foundations_town_counts_where_the_record_asks_for_residence_there() {
+        let place = |code: &str, provider: &str, kind: &str, who: &str| {
+            let row = json!({
+                "소관기관유형": kind, "소관기관명": provider,
+                "소관기관코드": code, "지원대상": who,
+            });
+            let mut scope = crate::regions::government_scope(&row);
+            assert_eq!(scope.regions, ["gyeonggi"], "{who}");
+            let found = foundation_town(&row, &mut scope);
+            assert_eq!(scope.districts.is_some(), found.len() == 1, "{who}");
+            scope.districts
+        };
+        let code = |town: &str| {
+            crate::agency_codes::LOCAL_GOVERNMENTS
+                .iter()
+                .find(|(_, name)| name.ends_with(town))
+                .expect("listed")
+                .0
+        };
+        let scholars = "지방출자_출연기관";
+        assert_eq!(
+            place(
+                code("경기도 안성시"),
+                "재단법인안성시민장학회",
+                scholars,
+                "안성시에 주소지를 둔 초,중,고,대학교 재학생"
+            ),
+            Some(vec!["41550".to_owned()])
+        );
+        for (town, provider, kind, who) in [
+            (
+                "경기도 안양시",
+                "재단법인안양시인재육성재단",
+                scholars,
+                "○ 안양시 관내 초, 중, 고등학교 학생, 관내 거주 대학생",
+            ),
+            (
+                "경기도 고양시",
+                "고양문화재단",
+                scholars,
+                "고양시 초,중,고 동아리 활동 중인 청소년 및 고양시 거주 청소년",
+            ),
+            (
+                "경기도 하남시",
+                "하남도시공사",
+                "지방공기업",
+                "○ 사망일 현재 하남시에 주민등록을 두고 거주하다 사망한 사람\n○ 국민기초생활수급자",
+            ),
+            (
+                "경기도 화성시",
+                "화성시인재육성재단",
+                scholars,
+                "○ 본인 또는 부모, 친권자가 1년이상 화성시 거주 중인 고등학생 및 대학생",
+            ),
+            (
+                "경기도 구리시",
+                "재단법인구리시청소년재단",
+                scholars,
+                "경차, 저공해 차량",
+            ),
+        ] {
+            assert_eq!(place(code(town), provider, kind, who), None, "{who}");
         }
     }
 

@@ -1729,6 +1729,9 @@ pub(crate) fn evaluate_assumed(
             (None, CheckKind::Audience) => Some(condition_review::labels::TARGET.to_owned()),
             // A national row for one kind of area: nothing to ask, a check left.
             (None, CheckKind::Region) => Some(explain_missing("region_code")),
+            // The notice's district is not known: the user's answer cannot
+            // settle it, reading the notice does.
+            (None, CheckKind::District) => Some(explain_missing("city_code")),
             (None, _) => None,
         })
         .chain(income_missing)
@@ -2166,6 +2169,11 @@ fn apply_assessment(
     section_enabled: bool,
 ) {
     item.district_scope_pending = assessment.district_scope_pending;
+    // The right sido alone is not the residence condition met.
+    if assessment.district_scope_pending {
+        item.reasons
+            .retain(|reason| !mazimi_core::is_residence_reason(reason));
+    }
     item.window = assessment.window;
     // The only eligibility claim a client may rest on: none while the
     // section is off (review 2026-10-21 M2).
@@ -3212,6 +3220,35 @@ mod tests {
                 .iter()
                 .any(|check| check.question_id.as_deref() == Some("city_code")));
         }
+    }
+
+    /// A 금정구 resident and a benefit of 수영구's foundation (sweep U2): the
+    /// same sido is not the residence met.
+    #[test]
+    fn an_open_district_never_reads_as_the_residence_met() {
+        let mut p = program("장학금", Some(vec!["busan"]), (None, None));
+        p.provider_name = Some("수영구장학재단".into());
+        p.region_districts = None;
+        let rule = passing_rule();
+        for rule in [None, Some(&rule)] {
+            for city in [None, Some("26410")] {
+                let item = listed(&p, &input("busan", city), rule);
+                assert!(!item
+                    .reasons
+                    .iter()
+                    .any(|r| mazimi_core::is_residence_reason(r)));
+                assert!(item
+                    .missing_checks
+                    .contains(&"시·군·구 확인 필요".to_owned()));
+                assert_eq!(item.eligibility_status, "unknown");
+            }
+        }
+        // The whole sido's own programme: met.
+        p.region_districts = Some(vec![]);
+        let item = listed(&p, &input("busan", Some("26410")), None);
+        assert!(item
+            .reasons
+            .contains(&"부산 거주 조건에 맞아요.".to_owned()));
     }
 
     /// 부산 금정구 (26410): nationwide rows, rows for all of 부산 and rows
