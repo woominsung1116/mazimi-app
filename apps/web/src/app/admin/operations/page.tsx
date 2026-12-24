@@ -31,6 +31,10 @@ const issueLabel: Record<string, string> = {
   negative_benefit_amount: "음수 혜택 금액",
   invalid_date_range: "신청 기간 오류",
   unknown_region: "알 수 없는 지역",
+  missing_official_url: "공식 URL 없음",
+  missing_brand_link: "기업 연결 없음",
+  missing_source_monitor: "출처 확인 없음",
+  corrected_field_changed: "수정한 값의 원본이 바뀜",
 };
 
 function errorMessage(error: unknown): string {
@@ -102,8 +106,9 @@ function LifecycleQueue({
 }
 
 export default function OperationsPage() {
-  const [events, setEvents] = useState<OperationalEvent[]>([]);
-  const [issues, setIssues] = useState<DataQualityIssue[]>([]);
+  // null until the part has loaded: "nothing to handle" is said only then.
+  const [events, setEvents] = useState<OperationalEvent[] | null>(null);
+  const [issues, setIssues] = useState<DataQualityIssue[] | null>(null);
   const [maintenance, setMaintenance] =
     useState<ProgramMaintenanceResponse | null>(null);
   const [notes, setNotes] = useState<Record<string, string>>({});
@@ -111,37 +116,36 @@ export default function OperationsPage() {
   const [workingId, setWorkingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // State changes only in the request's callbacks (the mount effect calls
-  // this); the error clears once a reload succeeds.
-  const load = useCallback(
-    () =>
-      Promise.all([
-        adminApi.listOperationalEvents({ status: "open", limit: 100 }),
-        adminApi.listOperationalEvents({
-          status: "acknowledged",
-          limit: 100,
-        }),
-        adminApi.listDataQualityIssues({ status: "open", limit: 100 }),
-        adminApi.getProgramMaintenance(100),
-      ])
-        .then(
-          ([open, acknowledged, dataQuality, maintenanceData]) => {
-            setEvents(
-              [...open.items, ...acknowledged.items].sort(
-                (left, right) =>
-                  new Date(right.last_occurred_at).getTime() -
-                  new Date(left.last_occurred_at).getTime()
-              )
-            );
-            setIssues(dataQuality.items);
-            setMaintenance(maintenanceData);
-            setError(null);
-          },
-          (loadError) => setError(errorMessage(loadError))
-        )
-        .finally(() => setLoading(false)),
-    []
-  );
+  const [failed, setFailed] = useState<string[]>([]);
+
+  // Each part loads on its own; one that failed keeps what it showed before
+  // and is named. State changes only in the request's callbacks (the mount
+  // effect calls this).
+  const load = useCallback(() => {
+    const part = <T,>(name: string, request: Promise<T>, show: (data: T) => void) =>
+      request.then(data => { show(data); return null; }, () => name);
+    return Promise.all([
+      part("데이터 운영 요약", adminApi.getProgramMaintenance(100), setMaintenance),
+      part(
+        "운영 이벤트",
+        Promise.all([
+          adminApi.listOperationalEvents({ status: "open", limit: 100 }),
+          adminApi.listOperationalEvents({ status: "acknowledged", limit: 100 }),
+        ]),
+        ([open, acknowledged]) =>
+          setEvents(
+            [...open.items, ...acknowledged.items].sort(
+              (left, right) =>
+                new Date(right.last_occurred_at).getTime() -
+                new Date(left.last_occurred_at).getTime()
+            )
+          )
+      ),
+      part("데이터 품질", adminApi.listDataQualityIssues({ status: "open", limit: 100 }), (data) => setIssues(data.items)),
+    ])
+      .then((names) => setFailed(names.filter((name) => name !== null)))
+      .finally(() => setLoading(false));
+  }, []);
 
   useEffect(() => {
     void load();
@@ -201,6 +205,12 @@ export default function OperationsPage() {
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           {error}
+        </div>
+      )}
+      {failed.length > 0 && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <span>{failed.join(", ")}: 불러오지 못했어요.</span>
+          <button type="button" onClick={() => void load()} className="font-medium underline">다시 시도</button>
         </div>
       )}
       {loading && <p className="text-sm text-gray-500">불러오는 중...</p>}
@@ -328,7 +338,7 @@ export default function OperationsPage() {
             <h2 className="font-semibold text-gray-900">
               운영 이벤트
               <span className="ml-2 text-sm font-normal text-gray-400">
-                {events.length}건
+                {events ? `${events.length}건` : "-"}
               </span>
             </h2>
             <button
@@ -340,7 +350,7 @@ export default function OperationsPage() {
             </button>
           </div>
 
-          {events.length === 0 ? (
+          {events === null ? null : events.length === 0 ? (
             <div className="rounded-xl border border-gray-200 bg-white p-8 text-center text-sm text-gray-500">
               처리할 운영 이벤트가 없습니다.
             </div>
@@ -435,10 +445,10 @@ export default function OperationsPage() {
           <h2 className="font-semibold text-gray-900">
             데이터 품질
             <span className="ml-2 text-sm font-normal text-gray-400">
-              {issues.length}건
+              {issues ? `${issues.length}건` : "-"}
             </span>
           </h2>
-          {issues.length === 0 ? (
+          {issues === null ? null : issues.length === 0 ? (
             <div className="rounded-xl border border-gray-200 bg-white p-8 text-center text-sm text-gray-500">
               검토할 데이터 품질 이슈가 없습니다.
             </div>
