@@ -108,7 +108,15 @@ pub async fn get_conversation(
     State(app): State<AppState>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<store::ConversationDetail>, Error> {
-    store::conversation(&app.pool, user.id, id).await.map(Json)
+    let detail = store::conversation(&app.pool, user.id, id).await?;
+    let shown: Vec<Uuid> = detail
+        .runs
+        .iter()
+        .filter(|r| r.rests())
+        .map(|r| r.id)
+        .collect();
+    store::drop_push(&app.pool, &shown).await;
+    Ok(Json(detail))
 }
 
 pub async fn delete_conversation(
@@ -178,9 +186,12 @@ pub async fn get_run(
 ) -> Result<Json<crate::agent::RunView>, Error> {
     let mut connection = app.pool.acquire().await.map_err(store::db)?;
     store::expire_due(&mut connection, user.id).await?;
-    store::run_view(&mut connection, user.id, id)
-        .await
-        .map(Json)
+    let view = store::run_view(&mut connection, user.id, id).await?;
+    drop(connection);
+    if view.rests() {
+        store::drop_push(&app.pool, &[view.id]).await;
+    }
+    Ok(Json(view))
 }
 
 /// An owner may flag an existing reply even when generation is disabled.
@@ -371,14 +382,20 @@ pub struct Proactive {
     resume_suggestions: bool,
 }
 
-pub async fn get_proactive(
-    user: AuthUser,
-    State(app): State<AppState>,
-) -> Result<Json<Value>, Error> {
-    let settings = sqlx::query_as::<_, Proactive>(
+impl Proactive {
+    /// Whether `self` turns something on that `stored` has off.
+    fn adds_to(&self, stored: &Self) -> bool {
+        (self.weekly_briefing && !stored.weekly_briefing)
+            || (self.change_alerts && !stored.change_alerts)
+            || (self.resume_suggestions && !stored.resume_suggestions)
+    }
+}
+
+async fn stored_proactive(app: &AppState, user: Uuid) -> Result<Proactive, Error> {
+    Ok(sqlx::query_as::<_, Proactive>(
         "SELECT weekly_briefing, change_alerts, resume_suggestions FROM assistant_proactive_settings WHERE user_id=$1",
     )
-    .bind(user.id)
+    .bind(user)
     .fetch_optional(&app.pool)
     .await
     .map_err(store::db)?
@@ -386,9 +403,18 @@ pub async fn get_proactive(
         weekly_briefing: false,
         change_alerts: false,
         resume_suggestions: false,
-    });
+    }))
+}
+
+pub async fn get_proactive(
+    user: AuthUser,
+    State(app): State<AppState>,
+) -> Result<Json<Value>, Error> {
+    let settings = stored_proactive(&app, user.id).await?;
     Ok(Json(json!({
         "settings": settings,
+        // Whether anything sends these; the app offers the switches only then.
+        "available": app.agent.config.proactive,
         "quiet_hours": "21:00-08:59 KST",
         "note": "켜 둔 항목만, 알림 설정에서 푸시를 허용한 경우에 하루 최대 1건 보내요.",
     })))
@@ -399,6 +425,15 @@ pub async fn put_proactive(
     State(app): State<AppState>,
     Json(input): Json<Proactive>,
 ) -> Result<Json<Value>, Error> {
+    // Installed apps offer the switches always: say no instead of accepting a
+    // setting that sends nothing. Turning one off always works.
+    if !app.agent.config.proactive && input.adds_to(&stored_proactive(&app, user.id).await?) {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "proactive_unavailable",
+            "아직 제공하지 않는 알림이에요.",
+        ));
+    }
     sqlx::query(
         "INSERT INTO assistant_proactive_settings(user_id, weekly_briefing, change_alerts, resume_suggestions)
          VALUES($1,$2,$3,$4)

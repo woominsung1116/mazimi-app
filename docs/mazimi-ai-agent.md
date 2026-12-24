@@ -129,7 +129,7 @@ awaiting_confirmation → completed (모두 취소·만료)
 | `POST /api/v1/assistant/runs/{id}/cancel` | 취소, 남은 확인 만료 | 동작 |
 | `POST /api/v1/assistant/confirmations/{id}/approve` | `{payload_hash}` | 404 |
 | `POST /api/v1/assistant/confirmations/{id}/reject` | | 404 |
-| `GET/PUT /api/v1/assistant/agent/proactive` | `{weekly_briefing, change_alerts, resume_suggestions}` (모두 기본 false). 변경 알림을 끄면 지문 삭제 | 동작 |
+| `GET/PUT /api/v1/assistant/agent/proactive` | `{weekly_briefing, change_alerts, resume_suggestions}` (모두 기본 false). 변경 알림을 끄면 지문 삭제. `available`: 서버가 실제로 보내는지. false이면 새로 켜는 PUT은 409 `proactive_unavailable`, 끄기는 항상 가능 | 동작 |
 | `GET /api/v1/admin/assistant/runs` | AdminUser. 메타데이터만(목표·메시지·결과·사용자 id 없음) | 동작 |
 
 한도(프로세스 메모리): 실행 시작 **사용자당 분당 6회**(`rate_limited` 429), 모델 계획 사용자당 시간당 6회, 승인·거절 분당 30회, 동시 실행 서버 전체 `ASSISTANT_AGENT_MAX_RUNS`(기본 8, 초과 `agent_busy` 429). IP 한도(분당 100)는 기존과 같다.
@@ -237,7 +237,7 @@ awaiting_confirmation → completed (모두 취소·만료)
 
 ## 10. 능동 비서 (Phase 3, 워커 `mazimi_worker::assistant_agent`)
 
-- 스위치는 둘 다 켜져 있어야 한다: `ASSISTANT_AGENT_PROACTIVE_ENABLED`(기본 off)와 사용자별 동의(기본 off).
+- 스위치는 둘 다 켜져 있어야 한다: `ASSISTANT_AGENT_PROACTIVE_ENABLED`(기본 off, api와 worker가 같은 값을 읽는다)와 사용자별 동의(기본 off).
 - 시간·빈도: 09:00~20:59 KST에만 보낸다. 사용자당 KST 하루 1건이고(종류 합산), 알림 설정의 푸시 채널을 따른다. 푸시만 쓰고 카카오는 쓰지 않는다.
 - 매시 20분 작업:
   - **주간 브리핑**: 월요일 10시 이후 첫 실행. ISO 주당 1회다. 내용은 "이번 주 마감 N개, 준비 중 M개"뿐이고 제목은 넣지 않는다.

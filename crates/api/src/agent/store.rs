@@ -884,6 +884,24 @@ pub async fn queue_push(pool: &PgPool, user: Uuid, run: Uuid, body: &str) -> Res
     Ok(())
 }
 
+/// The app has the answer: its "finished" push would only repeat it. Best
+/// effort, a push too many is no reason to fail the read.
+pub async fn drop_push(pool: &PgPool, runs: &[Uuid]) {
+    if runs.is_empty() {
+        return;
+    }
+    if let Err(error) = sqlx::query(
+        "UPDATE assistant_notification_outbox SET status='dropped'
+         WHERE run_id = ANY($1) AND status='pending'",
+    )
+    .bind(runs)
+    .execute(pool)
+    .await
+    {
+        tracing::warn!(%error, "agent push not dropped");
+    }
+}
+
 #[cfg(test)]
 mod step_view_tests {
     use super::*;

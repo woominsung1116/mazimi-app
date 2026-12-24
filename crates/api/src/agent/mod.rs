@@ -234,6 +234,14 @@ pub struct RunView {
     pub completed_at: Option<DateTime<Utc>>,
 }
 
+impl RunView {
+    /// Nothing more comes without the user: it ended, or waits for approval.
+    pub fn rests(&self) -> bool {
+        RunStatus::parse(&self.status)
+            .is_some_and(|s| s.is_terminal() || s == RunStatus::AwaitingConfirmation)
+    }
+}
+
 /// What a run stores in `assistant_runs.result`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct StoredResult {
