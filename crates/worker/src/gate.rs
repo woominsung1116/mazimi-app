@@ -402,6 +402,14 @@ re!(
     r"자녀[를을][^.\n]{0,12}(?:키우|양육|둔|부양)|부모와|자녀가\s?있는\s?(?:가구|가정|세대)|입양한\s?(?:가정|가구)|의\s?미성년"
 );
 
+// The notice names the child as the one the benefit is for: "학대 피해 아동",
+// "영유아", "가정의 자녀", "보호자가 없는". Not "세 자녀 가구", 아동복지법, an
+// 아동센터 or "청소년 및 그 보호자".
+re!(
+    FOR_A_CHILD,
+    r"아동(?:[^복센]|$)|영유아|영아|유아|어린이|신생아|의\s?자녀|보호자(?:가|의)"
+);
+
 /// A band that starts below the age anyone applies at and ends before 19: a
 /// child's, whoever applies.
 pub fn is_childs_band(min: Option<i32>, max: Option<i32>) -> bool {
@@ -528,7 +536,10 @@ pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Findin
     let mut found = Vec::new();
     let (min, max) = (conditions.min_age, conditions.max_age);
     if is_childs_band(min, max) {
-        if let Some(named) = NAMED_BY_A_CHILD.find(&target) {
+        let named = NAMED_BY_A_CHILD
+            .find(&target)
+            .or_else(|| FOR_A_CHILD.find(&target));
+        if let Some(named) = named {
             found.push(childs_age(min, max, named.as_str()));
             (conditions.min_age, conditions.max_age) = (None, None);
             conditions.for_parents_of_children = true;
@@ -752,7 +763,24 @@ mod tests {
             (conditions.max_age, conditions.for_parents_of_children)
         };
         assert_eq!(ages("미성년 자녀를 키우는 양육비 채권자"), (None, true));
-        assert_eq!(ages("만 18세 미만의 학대 피해 아동"), (Some(18), false));
+        for target in [
+            "만 18세 미만의 학대 피해 아동",
+            "만18세 미만의 아동으로서 보호자가 없는 경우",
+            "수원시에 거주하는 만 18세 미만의 영유아 및 청소년",
+            "한부모가정의 자녀",
+        ] {
+            assert_eq!(ages(target), (None, true), "{target}");
+        }
+        // The patient's own age, and words that name no child.
+        for target in [
+            "만18세 미만의 청각장애인",
+            "세자녀이상 가구자, 한부모 가구자인 만18세 미만 천식 질환자",
+            "아동복지법에 따른 시설을 나온 만18세 미만 청소년",
+            "9세~18세 연령의 고립･은둔 청소년 및 그 가족(보호자)",
+            "18세 미만의 발달장애인 (제외) 지역아동센터 이용자",
+        ] {
+            assert_eq!(ages(target), (Some(18), false), "{target}");
+        }
     }
 
     fn aged(title: &str, target: &str, min: i32) -> crate::pipeline::NormalizedProgram {
