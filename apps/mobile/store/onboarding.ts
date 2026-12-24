@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { findRegion } from "@/constants/regions";
 import { EMPTY_OPTIONAL_ANSWERS, type OptionalAnswers } from "@/lib/optionalAnswers";
+import { hasSchool } from "@/lib/profileCodes";
 
 // 입력 중인 조건을 들고 있는 메모리 초안이다. 기기에 저장하지 않는다:
 // 회원의 조건은 서버 프로필이 원본이고, 비회원은 아무것도 남기지 않는다.
@@ -83,7 +84,7 @@ export const useOnboardingStore = create<OnboardingState>()((set) => ({
   setOptional: (optional) => set({ optional }),
   chooseEnrollment: (enrollmentStatus, schoolType) => set({
     enrollmentStatus, schoolType,
-    ...(!enrollmentStatus && { schoolName: "" }),
+    ...(!hasSchool(enrollmentStatus) && { schoolName: "" }),
   }),
 
   // Legacy — kept for backward compatibility with any existing callers

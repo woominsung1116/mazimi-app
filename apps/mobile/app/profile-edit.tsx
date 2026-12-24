@@ -17,7 +17,7 @@ import { NICKNAME_MAX, saveConditions, validNickname, type ConditionDraft } from
 import { BIRTH_DATE_HINTS, birthDateProblem, birthDateSave } from "@/lib/birthDate";
 import { useUnderAgeDeletion } from "@/lib/accountDeletion";
 import BirthDatePicker from "@/components/BirthDatePicker";
-import { pickEnrollment, toEmploymentCode, toEnrollmentCode, toMilitaryCode } from "@/lib/profileCodes";
+import { hasSchool, pickEnrollment, toEmploymentCode, toEnrollmentCode, toMilitaryCode } from "@/lib/profileCodes";
 import { goBack } from "@/lib/navigation";
 import { findRegion } from "@/constants/regions";
 import OptionalConditions, { IncomeFields } from "@/components/OptionalConditions";
@@ -100,7 +100,7 @@ export default function ProfileEdit() {
       <View style={styles.field}><FieldLabel title="학적 상태" />
         <EnrollmentPicker compact value={{ status: draft.enrollmentStatus, schoolType }} onChange={next => { setSchoolType(next.schoolType); setDraft(current => current && pickEnrollment(current, next.status)); }} />
       </View>
-      {!!draft.enrollmentStatus && <View style={styles.field}><FieldLabel title="대학" hint="(선택)" /><SchoolPicker value={draft.schoolName} onChange={schoolName => set({ schoolName })} homeRegion={findRegion(draft.region)?.code} /></View>}
+      {hasSchool(draft.enrollmentStatus) && <View style={styles.field}><FieldLabel title="대학" hint="(선택)" /><SchoolPicker value={draft.schoolName} onChange={schoolName => set({ schoolName })} homeRegion={findRegion(draft.region)?.code} /></View>}
       <WorkAndServiceFields employment={draft.employmentStatus} military={draft.militaryStatus ?? ""} onEmployment={employmentStatus => set({ employmentStatus })} onMilitary={militaryStatus => set({ militaryStatus })} labelStyle={styles.label} />
       {/* The same sections as onboarding 08 소득 정보 (166:1520) */}
       <IncomeFields bracket={draft.incomeBracket} onBracket={incomeBracket => set({ incomeBracket })} optional={draft.optional ?? savedOptionalAnswers(null)} onOptional={optional => set({ optional })} />

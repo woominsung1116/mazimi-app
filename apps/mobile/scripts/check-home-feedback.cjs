@@ -27,6 +27,7 @@ function load(relative) {
     if (name === "./apiBaseUrl") return load("lib/apiBaseUrl.ts");
     // errorCopy has no imports of its own; the real copy keeps api.ts error text honest here.
     if (name === "./errorCopy") return load("lib/errorCopy.ts");
+    if (name === "./profileCodes") return load("lib/profileCodes.ts");
     if (name === "./displayText") return load("lib/displayText.ts");
     if (name === "../constants/displayLabels") return load("constants/displayLabels.ts");
     if (name === "@/constants/districts.generated" || name === "./districts.generated") return load("constants/districts.generated.ts");

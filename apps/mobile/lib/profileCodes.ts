@@ -36,9 +36,17 @@ export const EMPLOYMENT_LABELS: Record<EmploymentCode, string> = {
   self_employed: "자영업", student: "학생", other: "기타",
 };
 
-/** A 학적 pick: the status changes and the school goes with "no status". 취업 상태 is left as answered. */
+/** "해당 없음": the user says they are no student now. Unanswered is null or "". */
+export const NOT_STUDENT = "not_student";
+
+/** Whether a school belongs to this 학적: any answer but 해당 없음. */
+export function hasSchool(status: string | null | undefined): boolean {
+  return !!status && status !== NOT_STUDENT;
+}
+
+/** A 학적 pick: the status changes and 해당 없음 takes the school away. 취업 상태 is left as answered. */
 export function pickEnrollment<D extends { enrollmentStatus: string; schoolName: string }>(draft: D, status: string): D {
-  return { ...draft, enrollmentStatus: status, ...(!status && { schoolName: "" }) };
+  return { ...draft, enrollmentStatus: status, ...(!hasSchool(status) && { schoolName: "" }) };
 }
 
 // Keys are compared with whitespace removed.

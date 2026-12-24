@@ -22,6 +22,7 @@ function load(relative) {
     if (name === "./districts.generated") return load("constants/districts.generated.ts");
     if (name === "./apiBaseUrl") return load("lib/apiBaseUrl.ts");
     if (name === "./errorCopy") return load("lib/errorCopy.ts");
+    if (name === "./profileCodes") return load("lib/profileCodes.ts");
     if (name === "./displayText") return load("lib/displayText.ts");
     if (name === "../constants/displayLabels") return load("constants/displayLabels.ts");
     if (name === "../store/auth") return { useAuthStore: { getState: () => ({ token: null, user: null }) } };

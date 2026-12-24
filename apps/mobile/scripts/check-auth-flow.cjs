@@ -131,7 +131,7 @@ test("내 정보 수정: a 학적 pick leaves 취업 상태 as answered; only a 
   assert.equal(edit.employmentStatus, "", "선택 안 함 stays after the 학적 follow-up");
   await conditions.saveConditions(client, "member-a", edit);
   assert.equal(saves.at(-1).employment_status, null);
-  assert.equal(pickEnrollment(edit, "").schoolName, "", "no 학적, no school");
+  assert.equal(pickEnrollment(edit, "not_student").schoolName, "", "no student, no school");
   // Queued updates in one batch compose (functional updaters on one draft).
   const queued = [current => pickEnrollment(current, "on_leave"), current => ({ ...current, schoolName: "부산대학교" }), current => ({ ...current, employmentStatus: "employed" })];
   const end = queued.reduce((state, update) => update(state), { ...draft(), enrollmentStatus: "graduated" });
@@ -385,7 +385,7 @@ test("enrollment: each status has its own follow-up and the values stay the serv
     "@/constants/theme": theme,
   }, { "@/lib/profileCodes": "lib/profileCodes.ts" })("components/EnrollmentPicker.tsx");
   const { ENROLLMENT_CHOICES, chooseEnrollment, enrollmentCard } = picker;
-  const codes = new Set(["enrolled", "on_leave", "graduated", "research_student", ""]);
+  const codes = new Set(["enrolled", "on_leave", "graduated", "research_student", "not_student"]);
   for (const choice of ENROLLMENT_CHOICES) {
     assert.ok(codes.has(choice.value), choice.title);
     assert.ok(!choice.followUps || (choice.followUps.length >= 1 && choice.followUps.length <= 2), `${choice.title}: 1-2 follow-ups`);
@@ -394,7 +394,7 @@ test("enrollment: each status has its own follow-up and the values stay the serv
       if (f.patch.schoolType) assert.ok(["university", "graduate"].includes(f.patch.schoolType), "mazimi_core::canonical_school_type");
     }
   }
-  const none = ENROLLMENT_CHOICES.find(c => c.value === "");
+  const none = ENROLLMENT_CHOICES.find(c => c.value === "not_student");
   assert.doesNotMatch(none.description, /학적을 완료/, "해당 없음 no longer reads like 졸업");
   const research = ENROLLMENT_CHOICES.filter(c => (c.followUps ?? []).some(f => f.patch.status === "research_student")).map(c => c.value);
   assert.deepEqual(research, ["graduated"], "수료 후 연구생 only under 졸업");
@@ -402,7 +402,10 @@ test("enrollment: each status has its own follow-up and the values stay the serv
   assert.deepEqual(chooseEnrollment("graduated", { status: "enrolled", schoolType: "graduate" }), { status: "graduated", schoolType: "graduate" });
   assert.deepEqual(chooseEnrollment("graduated", { status: "research_student", schoolType: "" }), { status: "research_student", schoolType: "" });
   assert.deepEqual(chooseEnrollment("on_leave", { status: "enrolled", schoolType: "university" }), { status: "on_leave", schoolType: "university" });
-  assert.deepEqual(chooseEnrollment("", { status: "enrolled", schoolType: "graduate" }), { status: "", schoolType: "" }, "해당 없음 clears the course");
+  assert.deepEqual(chooseEnrollment("not_student", { status: "enrolled", schoolType: "graduate" }), { status: "not_student", schoolType: "" }, "해당 없음 clears the course");
+  // Unanswered: no card is chosen for the user, so 해당 없음 is always the user's own answer (M3).
+  for (const status of ["", null, undefined]) assert.equal(ENROLLMENT_CHOICES.some(c => c.value === enrollmentCard(status)), false);
+  assert.equal(ENROLLMENT_CHOICES.filter(c => c.value === enrollmentCard("not_student")).length, 1);
 
   const { conditions, saves } = loadConditions({ user: { id: "member-a" } });
   await conditions.saveConditions(client, "member-a", { ...draft(), schoolType: "graduate" });

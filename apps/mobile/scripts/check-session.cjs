@@ -33,6 +33,7 @@ function fixture() {
       if (name === "./api") return load("lib/api.ts");
       if (name === "./apiBaseUrl" || name === "../lib/apiBaseUrl") return load("lib/apiBaseUrl.ts");
       if (name === "./errorCopy") return load("lib/errorCopy.ts");
+      if (name === "./profileCodes") return load("lib/profileCodes.ts");
       if (name === "./displayText") return load("lib/displayText.ts");
       if (name === "../constants/displayLabels") return load("constants/displayLabels.ts");
       if (name === "./districts.generated") return load("constants/districts.generated.ts");
@@ -873,6 +874,30 @@ test("a server with GET /recommendations keeps using it; other errors are not re
   await assert.rejects(f.api.getRecommendations({ birth_year: 2001, region_code: "busan" }));
   await f.api.getRecommendations({ birth_year: 2001, region_code: "busan" });
   assert.deepEqual(calls, ["/api/v1/recommendations", "/api/v1/recommendations"]);
+});
+
+test("해당 없음 goes only to a server that says it takes it (M3)", async () => {
+  const f = fixture(); let options, sent;
+  f.setFetch(async (url, init = {}) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname === "/api/v1/profile-options") return options();
+    sent.push(init.method === "POST" ? JSON.parse(init.body).enrollment_status : searchParams.get("enrollment_status"));
+    return json(200, { profile: {}, items: [], total: 0 });
+  });
+  const body = enrollment_status => ({ birth_year: 2001, region_code: "busan", enrollment_status });
+  const send = async status => { sent = []; await f.api.saveProfile(body(status)); await f.api.getRecommendPreview(body(status)); await f.api.getCampusPrograms("pusan", status); return sent; };
+  options = () => json(404, { error: "Not Found" });
+  assert.deepEqual(await send("not_student"), [null, null, ""], "a server without the answer reads unanswered");
+  options = () => json(200, { enrollment_statuses: ["enrolled", "on_leave", "graduated", "research_student"] });
+  assert.deepEqual(await send("not_student"), [null, null, ""], "a server that does not list it");
+  options = () => json(200, { enrollment_statuses: ["enrolled", "not_student"] });
+  assert.deepEqual(await send("not_student"), ["not_student", "not_student", "not_student"]);
+  // Not known is not "no": the save fails like any other instead of dropping the answer.
+  options = () => json(503, { error: "down" }); sent = [];
+  await assert.rejects(f.api.saveProfile(body("not_student")), error => error.status === 503);
+  assert.deepEqual(sent, []);
+  options = () => { throw new Error("asked for nothing"); };
+  assert.deepEqual(await send("enrolled"), ["enrolled", "enrolled", "enrolled"], "every other answer goes out at once");
 });
 
 test("직접 추가 stays hidden until the document-items route is known to exist (M4)", async () => {

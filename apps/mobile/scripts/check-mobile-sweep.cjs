@@ -133,3 +133,15 @@ test("no text or input grows past what its layout holds (M6)", () => {
       assert.doesNotMatch(names, /(^|[\s,])(Text|TextInput)\s*(,|$)/, `${file}: the app's own Text and TextInput carry the limit`);
   }
 });
+
+test("해당 없음 takes the school away and shows no school field (M3)", () => {
+  const { hasSchool } = load("lib/profileCodes.ts");
+  assert.deepEqual(["enrolled", "on_leave", "graduated", "research_student", "not_student", "", null].map(hasSchool), [true, true, true, true, false, false, false]);
+  assert.match(read("app/onboarding/school.tsx"), /\{hasSchool\(enrollmentStatus\) && <View/);
+  assert.match(read("app/profile-edit.tsx"), /\{hasSchool\(draft\.enrollmentStatus\) && <View/);
+  const { useOnboardingStore } = load("store/onboarding.ts", { zustand: require("zustand"), "@/constants/regions": { findRegion: () => undefined }, "@/lib/optionalAnswers": { EMPTY_OPTIONAL_ANSWERS: {} }, "@/lib/profileCodes": load("lib/profileCodes.ts") });
+  useOnboardingStore.setState({ enrollmentStatus: "enrolled", schoolName: "부산대학교", schoolType: "university" });
+  useOnboardingStore.getState().chooseEnrollment("not_student", "");
+  const { enrollmentStatus, schoolName, schoolType } = useOnboardingStore.getState();
+  assert.deepEqual([enrollmentStatus, schoolName, schoolType], ["not_student", "", ""]);
+});
