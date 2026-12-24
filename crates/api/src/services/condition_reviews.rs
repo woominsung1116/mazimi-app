@@ -49,7 +49,7 @@ pub(crate) async fn load(
                 r.status, r.rule_json, r.window_json, r.remaining_checks,
                 r.window_confirmed_at, r.text_hash, a.class, a.text_hash, r.code_overrides,
                 r.coverage_version
-         FROM current_programs p
+         FROM catalogue_programs p
          LEFT JOIN program_condition_reviews r
            ON r.source_type = p.source_type AND r.source_id = p.source_id
          LEFT JOIN program_applicant_reviews a

@@ -362,13 +362,13 @@ impl Evidence {
             return self.stored_at(now, today);
         }
         let intake = self.stated_at(today);
-        // A reviewer read dated rounds: a bare 상시 mark is not evidence that
-        // the next one is open.
+        // A reviewer read dated rounds: 상시, as a mark or as the whole period,
+        // was not true of them and is no evidence that the next one is open.
         let dated_rounds = self
             .rounds
             .iter()
             .any(|round| !round.ended() && round.closes_at <= now);
-        if dated_rounds && intake.is_badge_only() {
+        if dated_rounds && intake.phase == Phase::Open && intake.rolling {
             return Intake::UNKNOWN;
         }
         intake
@@ -1155,6 +1155,13 @@ mod tests {
             assert_eq!(intake.phase, Phase::Closed, "{now}");
             assert!(intake.opens_at.is_none_or(|opens| opens < at(TODAY)));
         }
+        assert_eq!(phase(&p, "2027-02-28T15:00:00Z"), Phase::Unknown);
+        // 당진시's row of the same round says 상시신청 in its period field.
+        let p = row(json!({
+            "source_type": "gov_benefits", "source_id": "568000000347",
+            "raw_payload": {"신청기한": "상시신청"},
+        }));
+        assert_eq!(phase(&p, AFTER), Phase::Closed);
         assert_eq!(phase(&p, "2027-02-28T15:00:00Z"), Phase::Unknown);
     }
 

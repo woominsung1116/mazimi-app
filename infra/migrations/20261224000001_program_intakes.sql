@@ -192,12 +192,21 @@ WHERE p.is_active AND p.program_status NOT IN ('closed','review_required')
 CREATE OR REPLACE VIEW current_programs WITH (security_invoker=true) AS
 SELECT * FROM catalogue_programs WHERE intake_phase <> 'closed';
 
--- As current_programs (20260923000012_private_database_access.sql).
+-- As current_programs (20260923000012_private_database_access.sql). Both are
+-- security_invoker: a role that may read current_programs must also be able
+-- to read the view under it, whatever the default privileges are.
 REVOKE ALL ON TABLE catalogue_programs FROM PUBLIC;
 DO $grants$
 DECLARE
   client_role text;
 BEGIN
+  FOR client_role IN
+    SELECT DISTINCT r.rolname FROM pg_class c
+      CROSS JOIN LATERAL aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
+     WHERE c.oid = 'current_programs'::regclass AND a.privilege_type = 'SELECT'
+  LOOP
+    EXECUTE format('GRANT SELECT ON TABLE catalogue_programs TO %I', client_role);
+  END LOOP;
   FOREACH client_role IN ARRAY ARRAY['anon', 'authenticated'] LOOP
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = client_role) THEN
       EXECUTE format('REVOKE ALL ON TABLE catalogue_programs FROM %I', client_role);
@@ -205,6 +214,11 @@ BEGIN
   END LOOP;
 END
 $grants$;
+
+-- Too small for autovacuum ever to analyse. Without statistics the planner
+-- expects one programme to pass the withheld check and reads the catalogue
+-- once per alert subscription (20,000 subscriptions: 53 s, with it 0.07 s).
+ANALYZE withheld_program_sources;
 
 -- The six-hourly closure of ended rows: by the same state. A row the worker
 -- has read closes when its intake is closed; an unread one when its date is
