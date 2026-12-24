@@ -337,3 +337,61 @@ async fn an_older_normalizer_version_never_takes_the_batch_path() {
         fx.cleanup().await;
     }
 }
+
+/// A v12 row whose type, regions and status already agree and whose ages
+/// alone differ (고교졸업생 사회진출 성장사다리, coded up to 20, text up to 30)
+/// is not stamped current by the batch: the full path rewrites it.
+#[tokio::test]
+async fn a_v12_row_that_differs_only_in_age_takes_the_full_path() {
+    let mut fx = Fixture::new().await;
+    let mut body = list_row(&fx.source_id, "고교졸업생 사회진출 성장사다리 지원");
+    body["지원대상"] = json!("만 30세 이하");
+    body["supportConditions"] = json!({"JA0111": 20});
+    fx.fetch(body.clone()).await;
+    sqlx::query(
+        "UPDATE source_snapshots SET normalizer_version=12
+         WHERE source_name='gov_benefits' AND source_id=$1",
+    )
+    .bind(&fx.source_id)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE programs SET normalizer_version=12, max_age=20,
+                normalized_payload=(normalized_payload - 'eligibility_text')
+                    || jsonb_build_object('max_age', 20)
+         WHERE source_type='gov_benefits' AND source_id=$1",
+    )
+    .bind(&fx.source_id)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    let run = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind)
+         VALUES($1,'gov_benefits','running',now(),'ingestion')",
+    )
+    .bind(run)
+    .execute(&fx.pool)
+    .await
+    .unwrap();
+    fx.runs.push(run);
+    let record = RawRecord {
+        source_id: fx.source_id.clone(),
+        payload: body.clone(),
+        content_hash: String::new(),
+    };
+    let done = unchanged_government::refresh(&fx.pool, run, &[&record]).await;
+    assert!(done.is_empty());
+    assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
+    let row: (i32, Option<i32>, bool) = sqlx::query_as(
+        "SELECT normalizer_version, max_age::int, normalized_payload ? 'eligibility_text'
+         FROM programs WHERE source_type='gov_benefits' AND source_id=$1",
+    )
+    .bind(&fx.source_id)
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(row, (normalizer_version("gov_benefits"), Some(30), true));
+    fx.cleanup().await;
+}
