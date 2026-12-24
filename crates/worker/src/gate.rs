@@ -58,6 +58,7 @@ pub const DISTRICT_AGAINST_OPERATOR: &str = "district_against_operator";
 pub const REGION_AGAINST_OPERATOR: &str = "region_against_operator";
 pub const LOCAL_WITH_NATIONWIDE_LIST: &str = "local_with_nationwide_list";
 pub const NATIONWIDE_WITH_GAPS: &str = "nationwide_with_gaps";
+pub const DISTRICT_FROM_DEPARTMENT: &str = "district_from_department";
 pub const CHILDS_AGE: &str = "childs_age";
 pub const AGE_OF_ONE_GROUP: &str = "age_of_one_group";
 pub const AGE_WITHOUT_TEXT: &str = "age_without_text";
@@ -175,6 +176,46 @@ fn names_missing_area(payload: &Value, missing: &[&str]) -> bool {
     .iter()
     .filter_map(|field| payload[*field].as_str())
     .any(|text| text.contains("수도권") || names.iter().any(|name| text.contains(name)))
+}
+
+/// The place of a 복지로 지자체 record without a 시·군·구 field (`sggNm`): the
+/// one its department names after the sido ("인천광역시 동구 보건소
+/// 건강증진과"). A title that names the sido and not the town ("경상남도
+/// 교육지원바우처") may be the sido's own programme: the district is left to
+/// check.
+pub fn welfare_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
+    // `Some([])`: read as a programme of the whole sido.
+    if scope.districts.as_ref().is_none_or(|d| !d.is_empty()) {
+        return Vec::new();
+    }
+    let sido = payload["ctpvNm"].as_str().unwrap_or("").trim();
+    let department = payload["bizChrDeptNm"].as_str().unwrap_or("");
+    let mut words = department.split_whitespace();
+    let (Some(first), Some(town)) = (words.next(), words.next()) else {
+        return Vec::new();
+    };
+    if first != sido {
+        return Vec::new();
+    }
+    let mut named = payload.clone();
+    named["sggNm"] = town.into();
+    let mut place = crate::regions::local_welfare_scope(&named);
+    if place.districts.is_none() {
+        return Vec::new();
+    }
+    let title = payload["servNm"].as_str().unwrap_or("");
+    let names_sido = title.contains(sido)
+        || crate::regions::SIDO_PREFIXES.iter().any(|(short, region)| {
+            place.regions.iter().any(|r| r == region) && title.contains(short)
+        });
+    let stem = town.trim_end_matches(['시', '군', '구']);
+    let names_town = title.contains(town) || (stem.chars().count() > 1 && title.contains(stem));
+    if names_sido && !names_town {
+        place.districts = None;
+        place.regions = std::mem::take(&mut scope.regions);
+    }
+    *scope = place;
+    vec![Finding::applied(DISTRICT_FROM_DEPARTMENT, "", department)]
 }
 
 // ── who a 보조금24 record is for ────────────────────────────────────────────
@@ -642,5 +683,42 @@ mod tests {
         assert_eq!(norm.min_age, None);
         assert!(norm.eligibility_text.unwrap().age.unwrap().other_routes);
         assert_eq!(aged("수당", "연령 기준: 18세 이상", 18).min_age, Some(18));
+    }
+
+    #[test]
+    fn a_towns_department_gives_the_town() {
+        let place = |title: &str, department: &str| {
+            let row = json!({
+                "ctpvNm": "인천광역시", "servNm": title, "bizChrDeptNm": department,
+            });
+            let mut scope = crate::regions::local_welfare_scope(&row);
+            let found = welfare_place(&row, &mut scope);
+            (scope.regions, scope.districts, found.len())
+        };
+        let incheon = vec!["incheon".to_owned()];
+        let (regions, districts, found) =
+            place("산후조리비용 지원", "인천광역시 동구 보건소 건강증진과");
+        assert_eq!((regions, found), (incheon.clone(), 1));
+        assert!(districts.unwrap().contains(&"28140".to_owned()));
+        assert!(place("인천 동구 청년 응시료", "인천광역시 동구 경제과")
+            .1
+            .is_some_and(|d| !d.is_empty()));
+        // The sido's name alone: whose programme it is, is left open.
+        assert_eq!(
+            place("인천형 산후조리비", "인천광역시 동구 보건소"),
+            (incheon.clone(), None, 1)
+        );
+        for department in [
+            "인천광역시 여성가족국",
+            "인천광역시",
+            "동구 보건소",
+            "인천광역시 수원시",
+        ] {
+            assert_eq!(
+                place("지원", department),
+                (incheon.clone(), Some(vec![]), 0),
+                "{department}"
+            );
+        }
     }
 }

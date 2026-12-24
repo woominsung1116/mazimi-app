@@ -306,7 +306,8 @@ pub fn normalize_local_welfare(p: &serde_json::Value) -> crate::pipeline::Normal
 
     // `programs.regions` holds canonical sido keys; the 시·군·구 named by
     // `sggNm` goes to `region_districts` only.
-    let scope = crate::regions::local_welfare_scope(p);
+    let mut scope = crate::regions::local_welfare_scope(p);
+    let gate = crate::gate::welfare_place(p, &mut scope);
 
     let program_type = local_welfare_type(p);
 
@@ -330,6 +331,7 @@ pub fn normalize_local_welfare(p: &serde_json::Value) -> crate::pipeline::Normal
         source_status: None,
         region_districts: scope.districts,
         scope_note: scope.note,
+        gate,
         ..Default::default()
     }
 }
