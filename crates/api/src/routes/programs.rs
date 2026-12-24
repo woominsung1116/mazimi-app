@@ -466,6 +466,7 @@ async fn viewer_response<T: Serialize>(
     load: impl std::future::Future<Output = Result<T, (StatusCode, Json<Value>)>>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let body = async {
+        // Before the first query: a search that cannot run costs none.
         let _place = searches.enter(client).await?;
         let answer = load.await?;
         serde_json::to_vec(&answer)

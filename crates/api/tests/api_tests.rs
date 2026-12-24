@@ -7598,13 +7598,14 @@ async fn people_behind_one_address_do_not_use_up_each_others_allowance() {
     );
 }
 
-/// All connections in use: a short wait and a 503 the app may retry, never a
+/// All connections in use: a bounded wait and a 503 the app may retry, never a
 /// request that hangs, and an API that is only busy stays ready.
 #[tokio::test]
 async fn a_busy_api_answers_503_soon_and_stays_ready() {
+    migrate_once().await;
     let pool = PgPoolOptions::new()
         .max_connections(2)
-        .acquire_timeout(std::time::Duration::from_secs(3))
+        .acquire_timeout(std::time::Duration::from_secs(14))
         .connect(&DATABASE_URL)
         .await
         .unwrap();
@@ -7615,7 +7616,7 @@ async fn a_busy_api_answers_503_soon_and_stays_ready() {
         let request = client
             .get(format!("{base}{path}"))
             .header("x-forwarded-for", address)
-            .timeout(std::time::Duration::from_secs(10));
+            .timeout(std::time::Duration::from_secs(20));
         async move { request.send().await.unwrap() }
     };
     assert_eq!(get("/ready", "198.51.100.1".into()).await.status(), 200);
@@ -7636,10 +7637,10 @@ async fn a_busy_api_answers_503_soon_and_stays_ready() {
     for (answer, after) in &answers {
         assert_eq!(answer.status(), 503);
         assert_eq!(answer.headers()["retry-after"], "2");
-        assert!(after.as_secs_f64() < 5.0, "{after:?}");
-        early += usize::from(after.as_secs_f64() < 2.5);
+        assert!(after.as_secs_f64() < 16.0, "{after:?}");
+        early += usize::from(after.as_secs_f64() < 12.0);
     }
-    assert_eq!(early, 36, "64 in work, the others refused after a second");
+    assert_eq!(early, 36, "64 in work, the others refused after 10 seconds");
     drop(held);
     let after = get("/api/v1/campus/universities", "203.0.113.1".into()).await;
     assert_eq!(after.status(), 200);

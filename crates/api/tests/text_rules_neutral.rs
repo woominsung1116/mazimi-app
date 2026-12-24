@@ -16,6 +16,9 @@ fn database_url() -> String {
 }
 
 async fn start_server(pool: sqlx::PgPool) -> String {
+    // Read the catalogue in every request: the stored extractions count at
+    // once, and there is no wait for a first snapshot.
+    std::env::set_var("RECOMMENDATION_CACHE_CHECK_SECS", "0");
     sqlx::migrate!("../../infra/migrations")
         .run(&pool)
         .await

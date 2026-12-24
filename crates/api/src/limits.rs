@@ -243,19 +243,21 @@ impl Share {
     }
 }
 
-/// How long a search waits for a place before it is answered 503.
-const SEARCH_WAIT: Duration = Duration::from_secs(2);
+/// How long a search waits for a place before it is answered 503. It holds no
+/// database connection meanwhile, and the app waits 15 seconds in all.
+const SEARCH_WAIT: Duration = Duration::from_secs(6);
 
 /// How long a request waits for its turn before it is answered 503.
-const TURN_WAIT: Duration = Duration::from_secs(1);
+const TURN_WAIT: Duration = Duration::from_secs(3);
 
 /// The longest a read may take: the app stops waiting then too
 /// (`READ_TIMEOUT_MS` in apps/mobile/lib/api.ts).
 const READ_DEADLINE: Duration = Duration::from_secs(15);
 
-/// Let a bounded number of requests work at once. The others wait a moment
-/// for a turn and then get a 503, instead of queueing for longer than anyone
-/// waits. Health checks are not under this.
+/// Let a bounded number of requests work at once. The others wait here for a
+/// turn, without a database connection, and then get a 503: a request that is
+/// let in finds a connection in time for each of its queries. Searches wait
+/// for a [`SearchShare`] instead; health checks are not under this.
 pub(crate) async fn admit(
     State(limits): State<Arc<Limits>>,
     request: Request,
@@ -265,6 +267,11 @@ pub(crate) async fn admit(
     let Some(_place) = limits.work.enter(client, TURN_WAIT).await else {
         return crate::errors::busy("too many requests in work").into_response();
     };
+    next.run(request).await
+}
+
+/// End a read that takes longer than the app waits for it.
+pub(crate) async fn deadline(request: Request, next: Next) -> Response {
     // Writes are never cut off half way. The assistant, the admin reports and
     // sign-in with another provider have their own, longer limits.
     let path = request.uri().path();
@@ -281,8 +288,9 @@ pub(crate) async fn admit(
     }
 }
 
-/// The searches that read the whole catalogue: at most three quarters of the
-/// database connections, so that the other requests keep some.
+/// The searches that read the whole catalogue: at most half of the database
+/// connections. More at once only slow each other down on the database's few
+/// cores, and the many short requests need the rest.
 #[derive(Clone)]
 pub(crate) struct SearchShare(Arc<Share>);
 
@@ -325,10 +333,10 @@ pub(crate) struct Limits {
 impl Limits {
     pub(crate) fn new(connections: u32) -> Arc<Self> {
         let member = || Bucket::new(100, Duration::from_millis(600));
-        // A request holds a connection for a part of its time only. More
-        // than this at once would wait longer than anyone reads.
+        // A request holds a connection for a part of its time only. More than
+        // this at once would wait for one past the pool's three seconds.
         let work = (connections as usize * 8).max(64);
-        let searches = (connections as usize * 3 / 4).max(2);
+        let searches = (connections as usize / 2).max(2);
         Arc::new(Self {
             general: Arc::new(Allowance {
                 member: member(),

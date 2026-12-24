@@ -744,6 +744,16 @@ fn build_app_with_options(
             limits::allowance,
         ));
 
+    // ── Searches: they wait for their share of the database, not for a turn ──
+    let search_routes = Router::new()
+        .route("/api/v1/campus/programs", get(routes::campus::programs))
+        .route("/api/v1/programs", get(routes::programs::list_programs))
+        .route(
+            "/api/v1/programs/corporate-categories",
+            get(routes::programs::corporate_category_counts),
+        )
+        .layer(general_allowance.clone());
+
     // ── General public routes: 100/min per member, more per address ──
     let public_routes = Router::new()
         .route("/api/v1/auth/providers", get(routes::auth::providers))
@@ -751,12 +761,6 @@ fn build_app_with_options(
         .route(
             "/api/v1/campus/universities",
             get(routes::campus::universities),
-        )
-        .route("/api/v1/campus/programs", get(routes::campus::programs))
-        .route("/api/v1/programs", get(routes::programs::list_programs))
-        .route(
-            "/api/v1/programs/corporate-categories",
-            get(routes::programs::corporate_category_counts),
         )
         .route("/api/v1/programs/{id}", get(routes::programs::get_program))
         .route(
@@ -1021,6 +1025,8 @@ fn build_app_with_options(
         .merge(event_routes)
         .merge(anonymous_event_routes)
         .layer(middleware::from_fn_with_state(limits, limits::admit))
+        .merge(search_routes)
+        .layer(middleware::from_fn(limits::deadline))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             limits::identify,
