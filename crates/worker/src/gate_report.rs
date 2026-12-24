@@ -346,6 +346,94 @@ mod tests {
         assert!(keys(&rows).is_empty(), "the town has a row");
     }
 
+    /// The life of one event: opened once, left alone while the rows stay the
+    /// same or a person has answered, open again for another row, closed when
+    /// the rows are right.
+    #[tokio::test]
+    async fn an_answered_event_opens_again_only_for_other_rows() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .expect("isolated test database required (TEST_DATABASE_URL)");
+        let pool = PgPool::connect(&url).await.expect("test database");
+        // A registrar of this run's own: other tests share the database.
+        let registrar = format!("시험 {}", Uuid::new_v4());
+        let key = (
+            "youth_center".to_owned(),
+            "district_against_operator".to_owned(),
+            registrar.clone(),
+        );
+        let add = |n: usize| {
+            let (pool, registrar) = (pool.clone(), registrar.clone());
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO programs(program_type,source_type,source_id,title,raw_payload,normalized_payload)
+                     VALUES('policy','youth_center',$1,'월세 지원',$2,$3) RETURNING id",
+                )
+                .bind(Uuid::new_v4().to_string())
+                .bind(json!({"rgtrInstCdNm": registrar, "sprtTrgtMinAge": n.to_string(),
+                    "sprtTrgtMaxAge": registrar}))
+                .bind(json!({"gate": [{"check": "district_against_operator",
+                    "source": "44825", "against": "충청남도 서산시"}]}))
+                .fetch_one(&pool)
+                .await
+                .expect("programme")
+            }
+        };
+        let state = || async {
+            monitor(&pool).await.expect("report");
+            sqlx::query_as::<_, (String, i32)>(
+                "SELECT status, occurrence_count FROM operational_events WHERE fingerprint=$1",
+            )
+            .bind(fingerprint(&key))
+            .fetch_optional(&pool)
+            .await
+            .expect("event")
+        };
+        let mut ids = Vec::new();
+        for n in 0..3 {
+            ids.push(add(n).await);
+        }
+        assert_eq!(state().await, None, "three rows are no pattern");
+        ids.push(add(3).await);
+        assert_eq!(state().await, Some(("open".into(), 1)));
+        assert_eq!(state().await, Some(("open".into(), 1)), "the same rows");
+
+        let person: Uuid = sqlx::query_scalar(
+            "INSERT INTO users(auth_provider, auth_provider_id) VALUES('test', $1) RETURNING id",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .fetch_one(&pool)
+        .await
+        .expect("person");
+        crate::operations::resolve_event(&pool, &fingerprint(&key), Some(person), None)
+            .await
+            .expect("answer");
+        assert_eq!(state().await.expect("event").0, "resolved", "answered");
+        ids.push(add(4).await);
+        assert_eq!(state().await, Some(("open".into(), 2)), "another row");
+
+        sqlx::query("DELETE FROM programs WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&pool)
+            .await
+            .expect("clean up");
+        assert_eq!(state().await.expect("event").0, "resolved", "no row left");
+        for sql in [
+            "DELETE FROM operational_events WHERE fingerprint=$1",
+            "DELETE FROM users WHERE id::text=$1",
+        ] {
+            let id = if sql.contains("users") {
+                person.to_string()
+            } else {
+                fingerprint(&key)
+            };
+            sqlx::query(sql)
+                .bind(id)
+                .execute(&pool)
+                .await
+                .expect("clean up");
+        }
+    }
+
     #[test]
     fn the_same_rows_have_the_same_digest() {
         let rows: Vec<Row> = (0..4)
