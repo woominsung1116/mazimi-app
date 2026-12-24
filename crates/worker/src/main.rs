@@ -637,6 +637,20 @@ async fn main() -> anyhow::Result<()> {
         })?)
         .await?;
 
+    // The stored search texts against their programmes (migration
+    // 20261225000001), hourly: triggers keep them, this finds what they missed.
+    sched
+        .add(Job::new_async("50 37 * * * *", {
+            let pool = pool.clone();
+            move |_uuid, _l| {
+                let pool = pool.clone();
+                Box::pin(async move {
+                    mazimi_worker::categories::check_search_text_scheduled(&pool).await
+                })
+            }
+        })?)
+        .await?;
+
     // When each programme takes applications (migration 20261224000001): at
     // start, spawned so startup never waits on it, then every five minutes
     // for the rows written since.
