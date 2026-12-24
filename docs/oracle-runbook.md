@@ -156,8 +156,8 @@ OCI를 사용할 때 `S3_BUCKET=s3://<bucket>/<prefix>`와 함께
 0 3 * * * /opt/mazimi/scripts/backup.sh >> /var/log/mazimi-backup.log 2>&1
 ```
 
-월 1회는 운영 DB가 아닌 임시 DB에 실제 복구한다. 단순히 백업 파일 존재만
-확인한 것은 복구 훈련이 아니다.
+실제 사고로 데이터를 되돌려야 할 때만 다음 명령을 쓴다. **`.env.production`에 적힌 운영 DB를
+백업 내용으로 덮어쓴다.**
 
 ```bash
 make restore BACKUP=backups/wello_YYYYMMDD_HHMMSS.sql.gz
