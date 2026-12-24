@@ -664,9 +664,22 @@ fn evaluate_snapshot(
                 .holder
                 .map(|holder| audience_profile.holdings.verdict(&holder))
                 == Some(RuleVerdict::Fail)
-                || audience::too_old_for_youth(&cached.audience, &audience_profile),
+                || audience::too_old_for_youth(&cached.audience, &audience_profile)
+                || match &decision {
+                    // No answer about work leaves a business row to check.
+                    Err(ExclusionReason::NotIndividual) => {
+                        applicant == Some(ReviewEffect::Hide)
+                            || cached.audience.applicant == audience::Applicant::Organisation
+                            || input.employment_status.is_some()
+                    }
+                    _ => false,
+                },
             state == Some(RuleVerdict::Fail),
         );
+        // An intake proven over is nobody's, as the card says; one that is
+        // announced only waits ([`crate::routes::programs`] lists it later).
+        let over = matches!(decision, Err(ExclusionReason::NotOpen))
+            || !open && intake.phase != mazimi_core::intake::Phase::Upcoming;
         // A row for children only leaves nothing to ask of a user who
         // answered that they have one.
         let for_their_child = place == Place::Open
@@ -674,6 +687,7 @@ fn evaluate_snapshot(
             && applicant != Some(ReviewEffect::Demote)
             && for_children_only(cached, &decision);
         places.push(match place {
+            place if over && !place.hidden() => Place::Fails,
             _ if for_their_child => Place::General,
             place
                 if place < Place::AnotherWay
@@ -2319,7 +2333,8 @@ const AGE_GROUP_YEARS: i32 = 40;
 
 /// The [`Place`] of one catalogue row: `outside` and `demoted` as the lists
 /// to browse read them, then its decision. `fails`: the user answered against
-/// what they must hold, or is too old for a row that names only the young.
+/// what they must hold, is too old for a row that names only the young, or is
+/// no organisation.
 /// `contradicted`: their answer contradicts the only state (a student, in a
 /// job, without one) that the text names.
 fn place_of(

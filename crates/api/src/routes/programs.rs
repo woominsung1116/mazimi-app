@@ -609,13 +609,13 @@ impl ListOrder {
         };
         match sort {
             Some("deadline") => format!(
-                "{late}, {}, {place}{}",
+                "{late}, {UPCOMING_SQL} ASC, {}, {place}{}",
                 &*DEADLINE_WEEK, &*DEADLINE_ORDER
             ),
-            Some("benefit_desc") => format!("{late}, {place}{}", &*BENEFIT_ORDER),
+            Some("benefit_desc") => format!("{late}, {place}{UPCOMING_SQL} ASC, {}", &*BENEFIT_ORDER),
             // deadline_asc is the default
             _ => format!(
-                "{late}, {place}LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC"
+                "{late}, {place}{UPCOMING_SQL} ASC, LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC"
             ),
         }
     }
@@ -707,6 +707,9 @@ pub(crate) fn search_sql(param: &str, alias: &str) -> String {
 /// open or not known, 1 not begun or out of season, 2 ([`CLOSED`]) over.
 const OPEN_STATE_SQL: &str = "(CASE programs.intake_phase WHEN 'closed' THEN 2 \
      WHEN 'upcoming' THEN 1 WHEN 'off_season' THEN 1 ELSE 0 END)";
+
+/// Announced, not open yet: after the open rows of the same match.
+const UPCOMING_SQL: &str = "(program_status = 'upcoming')";
 
 /// [`OPEN_STATE_SQL`] of a row that is listed after every other.
 const CLOSED: i32 = 2;
