@@ -3394,9 +3394,11 @@ mod detail_table_tests {
     }
 
     fn tables(text: &str) -> BTreeSet<String> {
+        // "IS DISTINCT FROM x" and "JOIN LATERAL (" name no table.
         TABLE
-            .captures_iter(text)
+            .captures_iter(&text.replace("DISTINCT FROM", "<>"))
             .map(|c| c[1].to_ascii_lowercase())
+            .filter(|t| t != "lateral")
             .collect()
     }
 

@@ -50,7 +50,7 @@
     "name": "government_housing",
     "source_name": "gov_benefits",
     "source_id": "GOV-1",
-    "normalizer_version": 12,
+    "normalizer_version": 13,
     "raw": {
       "서비스명": "청년 전세 지원",
       "서비스목적요약": "무주택 청년의 전세 비용을 지원합니다.",
@@ -370,7 +370,7 @@
     "name": "government_yongin_must_not_reach_busan",
     "source_name": "gov_benefits",
     "source_id": "region-replay-yongin",
-    "normalizer_version": 12,
+    "normalizer_version": 13,
     "raw": {
       "서비스명": "청년 전세 지원",
       "서비스목적요약": "무주택 청년의 전세 비용을 지원합니다.",
@@ -509,7 +509,7 @@
     "name": "government_stated_window",
     "source_name": "gov_benefits",
     "source_id": "GOV-1",
-    "normalizer_version": 12,
+    "normalizer_version": 13,
     "raw": {
       "서비스명": "청년 전세 지원",
       "서비스목적요약": "무주택 청년의 전세 비용을 지원합니다.",
@@ -666,7 +666,7 @@
     "name": "government_support_conditions_and_district",
     "source_name": "gov_benefits",
     "source_id": "GOV-SUYEONG-1",
-    "normalizer_version": 12,
+    "normalizer_version": 13,
     "raw": {
       "서비스ID": "GOV-SUYEONG-1",
       "서비스명": "수영구 장애청년 주거 지원",
@@ -760,7 +760,7 @@
     "name": "government_new_applications_closed",
     "source_name": "gov_benefits",
     "source_id": "GOV-CLOSED-1",
-    "normalizer_version": 12,
+    "normalizer_version": 13,
     "raw": {
       "서비스명": "장수수당",
       "서비스목적요약": "장수 어르신께 수당을 지급합니다.",
@@ -1010,7 +1010,7 @@
     "name": "government_one_gender_and_unanswered_group",
     "source_name": "gov_benefits",
     "source_id": "GOV-SUYEONG-2",
-    "normalizer_version": 12,
+    "normalizer_version": 13,
     "raw": {
       "서비스ID": "GOV-SUYEONG-2",
       "서비스명": "수영구 여성농업인 지원",
@@ -1302,7 +1302,7 @@
     "name": "government_rounds_store_the_current_one",
     "source_name": "gov_benefits",
     "source_id": "GOV-ROUNDS-1",
-    "normalizer_version": 12,
+    "normalizer_version": 13,
     "raw": {
       "서비스명": "청년 전세 지원",
       "서비스목적요약": "무주택 청년의 전세 비용을 지원합니다.",
@@ -1468,7 +1468,7 @@
     "name": "government_birth_years_and_year_age",
     "source_name": "gov_benefits",
     "source_id": "GOV-DONGGU-1",
-    "normalizer_version": 12,
+    "normalizer_version": 13,
     "raw": {
       "서비스ID": "GOV-DONGGU-1",
       "서비스명": "동구 여성청소년 생리용품 지원",

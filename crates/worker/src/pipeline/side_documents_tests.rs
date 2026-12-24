@@ -334,7 +334,68 @@ async fn government_batch_only_advances_current_classifications_from_v10() {
              FROM source_snapshots s JOIN programs p ON p.source_id=s.source_id AND p.source_type=s.source_name
              WHERE s.source_name='gov_benefits' AND s.source_id=$1")
             .bind(&fx.source_id).fetch_one(&fx.pool).await.unwrap();
-        assert_eq!(row, (12, 12, new.into(), new.into(), new.into()));
+        assert_eq!(row, (13, 13, new.into(), new.into(), new.into()));
         fx.cleanup().await;
+    }
+}
+
+/// v13 closes no row for "신청불필요": such a row takes the full path and
+/// opens again, a row that is still closed only advances its version.
+#[tokio::test]
+async fn government_batch_advances_only_an_unchanged_closure_from_v12() {
+    for (deadline, still_closed) in [("신청불필요", false), ("신규신청불가", true)] {
+        let mut fx = Fixture::new().await;
+        let mut body = list_row(&fx.source_id, "출산 축하 용품 지원");
+        body["신청기한"] = json!(deadline);
+        fx.fetch(body.clone()).await;
+        sqlx::query(
+            "UPDATE source_snapshots SET normalizer_version=12
+             WHERE source_name='gov_benefits' AND source_id=$1",
+        )
+        .bind(&fx.source_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        // As v12 stored both.
+        sqlx::query(
+            "UPDATE programs SET normalizer_version=12, program_status='closed',
+                 normalized_payload=normalized_payload||'{\"source_status\":\"closed\"}'
+             WHERE source_type='gov_benefits' AND source_id=$1",
+        )
+        .bind(&fx.source_id)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        let run = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO ingestion_runs(id,source_name,status,started_at,run_kind)
+             VALUES($1,'gov_benefits','running',now(),'ingestion')",
+        )
+        .bind(run)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+        fx.runs.push(run);
+        let record = RawRecord {
+            source_id: fx.source_id.clone(),
+            payload: body.clone(),
+            content_hash: String::new(),
+        };
+        let done = unchanged_government::refresh(&fx.pool, run, &[&record]).await;
+        assert_eq!(done.contains(&fx.source_id), still_closed, "{deadline}");
+        if !still_closed {
+            assert_eq!(fx.fetch(body).await.0, ProcessOutcome::Renormalized);
+        }
+        let row: (i32, String) = sqlx::query_as(
+            "SELECT normalizer_version, program_status FROM programs
+             WHERE source_type='gov_benefits' AND source_id=$1",
+        )
+        .bind(&fx.source_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        fx.cleanup().await;
+        let status = if still_closed { "closed" } else { "active" };
+        assert_eq!(row, (13, status.to_owned()), "{deadline}");
     }
 }
