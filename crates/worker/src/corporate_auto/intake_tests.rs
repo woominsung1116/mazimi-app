@@ -2243,7 +2243,7 @@ async fn a_door_page_publishes_its_issuer_offer_through_intake() {
     // the details, so no second note in the conditions.
     assert_eq!(shown_conditions(&pool, program).await, None);
     let links: Vec<String> = sqlx::query_scalar(
-        "SELECT b.name || ':' || pb.relationship_type FROM program_brands pb JOIN brands b ON b.id = pb.brand_id
+        "SELECT (b.name || ':' || pb.relationship_type) COLLATE \"C\" FROM program_brands pb JOIN brands b ON b.id = pb.brand_id
          WHERE pb.program_id = $1 ORDER BY 1",
     )
     .bind(program)
