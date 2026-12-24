@@ -81,3 +81,18 @@ test("the count of other conditions is never shown as the count of these (M9)", 
 test("a save returns when the server has saved, not when the recommendations are ready (M9)", () => {
   assert.doesNotMatch(read("lib/conditions.ts"), /await invalidateAfterWrite/);
 });
+
+test("a failed save gives the server's reason above the button (M11)", () => {
+  for (const file of ["app/profile-edit.tsx", "app/onboarding/step3.tsx"]) {
+    const source = read(file);
+    assert.match(source, /catch \(e\) \{ setError\(`정보를 저장하지 못했어요\. \$\{apiErrorText\(e\)\}`\)/, file);
+    assert.doesNotMatch(source, /연결을 확인하고 다시 시도해 주세요/, `${file}: the connection is only blamed when it failed`);
+  }
+  const edit = read("app/profile-edit.tsx");
+  assert.ok(edit.indexOf("<SaveError ") > edit.indexOf("</ScrollView>"), "in the footer");
+  const frame = read("components/OnboardingFrame.tsx");
+  assert.ok(frame.indexOf("<SaveError ") > frame.indexOf("</ScrollView>"));
+  const { apiErrorText } = load("lib/errorCopy.ts");
+  assert.equal(apiErrorText({ status: 429, message: "요청이 너무 많아요. 1분 뒤 다시 시도해 주세요." }), "요청이 너무 많아요. 1분 뒤 다시 시도해 주세요.");
+  assert.equal(apiErrorText({ status: 0, message: "Network request failed" }), "연결을 확인한 뒤 다시 시도해 주세요.");
+});
