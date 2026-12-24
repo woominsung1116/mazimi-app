@@ -415,7 +415,9 @@ pub async fn check(
             if !pages.admit(user) {
                 return Ok(not_checked(&snapshot, program, "rate_limited"));
             }
-            if !live_page::reserve_slot(pool, scope, first.min_interval_ms, SLOT_WAIT).await {
+            if live_page::site_paused(pool, &first.url).await
+                || !live_page::reserve_slot(pool, scope, first.min_interval_ms, SLOT_WAIT).await
+            {
                 // No request was made: the check is not charged.
                 pages.refund(user);
                 return Ok(not_checked(&snapshot, program, "cooldown"));
@@ -429,7 +431,8 @@ pub async fn check(
                     // The site asked to be left alone: the collectors and
                     // later checks wait too.
                     if let Some(until) = response.retry_after {
-                        if let Err(error) = live_page::defer_domain(pool, scope, until).await {
+                        let url = response.url.as_deref().unwrap_or(&first.url);
+                        if let Err(error) = live_page::defer_domain(pool, scope, url, until).await {
                             tracing::warn!(error = %error, "domain pause not recorded");
                         }
                     }

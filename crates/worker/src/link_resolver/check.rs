@@ -9,7 +9,9 @@ use super::classify::Observation;
 use super::page;
 use crate::sources::benefit_pages::{
     build_pinned_client, robots_allows, robots_crawl_delay, robots_response_looks_like_html,
+    EXCLUDED_SITE,
 };
+use crate::sources::site_pause;
 use chrono::{DateTime, Utc};
 use mazimi_core::source_policy::{RobotsAnswer, RobotsPolicy, RobotsVerdict};
 use reqwest::{header::LOCATION, StatusCode, Url};
@@ -33,6 +35,8 @@ pub const ROBOTS_TTL_HOURS: i64 = 24;
 /// An origin whose robots.txt did not answer is not asked again for this long.
 pub const UNREACHABLE_TTL_HOURS: i64 = 6;
 pub const HOSTS_AT_ONCE: usize = 4;
+/// The failure code of a link whose 200 page was a refusal.
+pub(crate) const REFUSED_PAGE: &str = "refused_page";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Robots {
@@ -128,6 +132,8 @@ pub(crate) async fn client(url: &Url, user_agent: &str) -> Result<reqwest::Clien
             let text = format!("{error:#}");
             if text.contains("non-public") {
                 "unsafe".to_string()
+            } else if text.contains(EXCLUDED_SITE) {
+                "site_excluded".to_string()
             } else if text.contains("DNS") {
                 "dns".to_string()
             } else {
@@ -308,15 +314,21 @@ pub async fn robots(
     policy.verdict(&answer).into()
 }
 
-/// One check of `value`: robots first, then GET with manual redirects.
+/// One check of `value`: robots first, then GET with manual redirects. A
+/// refusal pauses the site ([`site_pause`]); it is a soft failure of the
+/// link, whatever its status said.
 pub async fn check(pool: &PgPool, value: &str, user_agent: &str, pacer: &Pacer) -> Observation {
     let error = |code: &str| Observation::Error { code: code.into() };
-    let Ok(mut url) = Url::parse(value) else {
+    let Ok(requested) = Url::parse(value) else {
         return error("unsafe");
     };
+    let mut url = requested.clone();
     for _ in 0..=MAX_HOPS {
         if !mazimi_core::application_resources::public_url(url.as_str()) {
             return error("unsafe");
+        }
+        if site_pause::paused(pool, &url).await.is_some() {
+            return error("site_paused");
         }
         let robots = robots(pool, &url, user_agent, pacer, RobotsPolicy::Strict).await;
         if let Robots::Unreachable { code } = &robots {
@@ -342,6 +354,11 @@ pub async fn check(pool: &PgPool, value: &str, user_agent: &str, pacer: &Pacer) 
             Err(e) => return error(&transport_code(&e)),
         };
         let status = response.status();
+        if site_pause::refuses(status) {
+            let stated = site_pause::stated_retry(response.headers(), Utc::now());
+            let reason = format!("http_{}", status.as_u16());
+            site_pause::pause(pool, &url, &reason, stated).await;
+        }
         if status.is_redirection() {
             if let Some(next) = response
                 .headers()
@@ -361,7 +378,21 @@ pub async fn check(pool: &PgPool, value: &str, user_agent: &str, pacer: &Pacer) 
             .to_string();
         let facts = if status.is_success() && content_type.contains("html") {
             match read_prefix(response, page::PAGE_BYTE_LIMIT).await {
-                Ok(bytes) => Some(page::analyze(&page::decode(&bytes, &content_type))),
+                Ok(bytes) => {
+                    let html = page::decode(&bytes, &content_type);
+                    let answer = site_pause::Answer::new(&requested, url.as_str(), &html);
+                    if let Some(refusal) = site_pause::read(pool, &requested, &answer).await {
+                        // The page before this one was the same refusal.
+                        if let Err(error) =
+                            super::repository::withdraw_pass(pool, &refusal.previous, refusal.until)
+                                .await
+                        {
+                            tracing::warn!(error = %crate::error_safety::persisted_error(&error), "refused link not withdrawn");
+                        }
+                        return error(REFUSED_PAGE);
+                    }
+                    Some(page::analyze(&html))
+                }
                 Err(code) => return error(&code),
             }
         } else {

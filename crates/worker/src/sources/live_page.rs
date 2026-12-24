@@ -20,6 +20,7 @@ use super::{
         build_pinned_client, decode_page, extract_review_text, fetch_robots_document,
         read_limited_body, retry_at, robots_allows, BOT_PRODUCT_TOKEN,
     },
+    site_pause,
     source_access::{self, SlotOutcome},
 };
 use crate::application_resources::fetch::{approved_scopes, scope_for};
@@ -111,6 +112,8 @@ pub struct LiveFetcher {
     limits: Limits,
     robots: Mutex<HashMap<String, (Instant, String)>>,
     next_visit: Mutex<HashMap<String, Instant>>,
+    /// Each host's last answer ([`site_pause`]): this service has no database.
+    answers: Mutex<HashMap<String, site_pause::Answer>>,
     slots: Semaphore,
 }
 
@@ -156,6 +159,7 @@ impl LiveFetcher {
             limits,
             robots: Mutex::new(HashMap::new()),
             next_visit: Mutex::new(HashMap::new()),
+            answers: Mutex::new(HashMap::new()),
             slots,
         }
     }
@@ -260,6 +264,34 @@ impl LiveFetcher {
         }
     }
 
+    /// The page repeats the answer another address of this host just got
+    /// ([`site_pause`]): the site refuses.
+    fn refused(&self, url: &Url, html: &str) -> bool {
+        let answer = site_pause::Answer::new(url, url.as_str(), html);
+        let host = url.host_str().unwrap_or_default().to_owned();
+        let mut answers = self
+            .answers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if answers.len() >= HOST_MAP_CAP {
+            answers.clear();
+        }
+        let refused = answers
+            .get(&host)
+            .is_some_and(|previous| answer.repeats(previous));
+        if !refused {
+            answers.insert(host, answer);
+        }
+        refused
+    }
+
+    /// Leaves the host alone until `until`; the API records it for everyone.
+    fn leave(&self, url: &Url, until: chrono::DateTime<Utc>) -> Stop {
+        let wait = (until - Utc::now()).to_std().unwrap_or_default();
+        self.defer_host(url, Instant::now() + wait.min(Duration::from_secs(86_400)));
+        Stop(Outcome::Http, Some(until))
+    }
+
     async fn robots_allows(
         &self,
         client: &Client,
@@ -351,12 +383,11 @@ impl LiveFetcher {
             }
             if matches!(
                 status,
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+                StatusCode::FORBIDDEN
+                    | StatusCode::TOO_MANY_REQUESTS
+                    | StatusCode::SERVICE_UNAVAILABLE
             ) {
-                let until = retry_at(response.headers(), Utc::now());
-                let wait = (until - Utc::now()).to_std().unwrap_or_default();
-                self.defer_host(&url, Instant::now() + wait.min(Duration::from_secs(86_400)));
-                return Err(Stop(Outcome::Http, Some(until)));
+                return Err(self.leave(&url, retry_at(response.headers(), Utc::now())));
             }
             if status != StatusCode::OK {
                 return Err(stop(Outcome::Http));
@@ -383,6 +414,9 @@ impl LiveFetcher {
                 .map_err(|_| stop(Outcome::TooLarge))?;
             let decoded =
                 decode_page(&bytes, &content_type).map_err(|_| stop(Outcome::Encoding))?;
+            if html && self.refused(&url, &decoded) {
+                return Err(self.leave(&url, Utc::now() + chrono::Duration::days(1)));
+            }
             return Ok(if html {
                 extract_review_text(&decoded).1
             } else {
@@ -430,14 +464,27 @@ pub async fn approved_targets(
     Ok(out)
 }
 
-/// Push the shared per-domain slot back after a 429/503 the fetch service
-/// saw, so the collectors and later live checks wait too.
+/// Push the shared per-domain slot back after a refusal or a 503 the fetch
+/// service saw, and pause the site of `url`, so the collectors, the link
+/// checks and later live checks wait too.
 pub async fn defer_domain(
     pool: &PgPool,
     scope: Uuid,
+    url: &str,
     until: chrono::DateTime<Utc>,
 ) -> Result<(), sqlx::Error> {
+    if let Ok(url) = Url::parse(url) {
+        site_pause::pause(pool, &url, "live_page", Some(until)).await;
+    }
     source_access::defer_domain(pool, scope, until).await
+}
+
+/// A fetcher met a refusal of `url`'s site, and its pause is not over.
+pub async fn site_paused(pool: &PgPool, url: &str) -> bool {
+    match Url::parse(url) {
+        Ok(url) => site_pause::paused(pool, &url).await.is_some(),
+        Err(_) => false,
+    }
 }
 
 /// Reserve the shared per-domain request slot (the collectors' own), waiting
@@ -499,6 +546,19 @@ mod tests {
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn a_host_that_gives_two_addresses_one_short_page_is_left_alone() {
+        let fetcher = LiveFetcher::new(Arc::new(PinnedConnector), Limits::default());
+        let url = |path: &str| Url::parse(&format!("https://www.city.go.kr/youth/{path}")).unwrap();
+        let wall = "<body>서비스 접속이 차단되었습니다. 접속이 불가능합니다.</body>";
+        assert!(!fetcher.refused(&url("1"), wall));
+        assert!(!fetcher.refused(&url("1"), wall));
+        assert!(fetcher.refused(&url("2"), wall));
+        assert!(!fetcher.refused(&url("3"), "<body>2026년 청년 월세 지원 공고 안내</body>"));
+        let Stop(outcome, until) = fetcher.leave(&url("2"), Utc::now() + chrono::Duration::days(1));
+        assert!(outcome == Outcome::Http && until.is_some());
     }
 
     #[tokio::test]

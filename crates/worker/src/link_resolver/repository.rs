@@ -93,9 +93,12 @@ impl Row {
     }
 }
 
-/// Never fetched: portal pages and links whose origin is rejected.
+/// Never fetched: portal pages, sites nothing automated requests and links
+/// whose origin is rejected.
 fn skipped(url: &str, origin: Origin) -> bool {
-    origin == Origin::Rejected || classify::portal_kind(url).is_some()
+    origin == Origin::Rejected
+        || classify::portal_kind(url).is_some()
+        || mazimi_core::source_policy::never_requested(&classify::host_of(url))
 }
 
 /// Approved source domains (the allowlist half of the origin rule).
@@ -640,6 +643,7 @@ async fn opens_soon(pool: &mut PgConnection, program: Uuid) -> Result<bool, sqlx
 }
 
 /// Due URLs of current programmes, oldest first, with their request host.
+/// Links of a paused site stay due until the pause is over.
 /// A selected link of a programme whose window opens within 14 days is due
 /// daily even if its stored date is later (code review L1).
 pub async fn claim(pool: &PgPool, limit: i64) -> Result<Vec<(String, String)>, sqlx::Error> {
@@ -648,6 +652,7 @@ pub async fn claim(pool: &PgPool, limit: i64) -> Result<Vec<(String, String)>, s
          JOIN current_programs p ON p.id=c.program_id
          LEFT JOIN program_link_selections s ON s.program_id=c.program_id
          WHERE c.check_status<>'skipped'
+           AND NOT EXISTS (SELECT 1 FROM link_check_hosts h WHERE h.origin='https://'||c.host AND h.paused_until>now())
            AND (c.next_check_at<=now()
                 OR (c.id IN (s.selected_id, s.notice_id)
                     AND p.application_start_at > now() AND p.application_start_at <= now()+interval '14 days'
@@ -695,6 +700,27 @@ pub async fn postpone(pool: &PgPool, url: &str) -> Result<(), sqlx::Error> {
         .bind(url)
         .execute(pool)
         .await?;
+    Ok(())
+}
+
+/// Takes back the pass of a link whose page turned out to be a refusal: it
+/// is a soft failure without an observation, checked again after `until`.
+pub async fn withdraw_pass(pool: &PgPool, url: &str, until: DateTime<Utc>) -> anyhow::Result<()> {
+    let programs: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE program_link_candidates SET check_status='soft_fail',last_failure_code=$3,
+           soft_fail_count=soft_fail_count+1,first_soft_fail_at=COALESCE(first_soft_fail_at,now()),
+           http_status=NULL,final_url=NULL,page=NULL,content_hash=NULL,last_pass_at=NULL,
+           next_check_at=$2,updated_at=now()
+         WHERE url=$1 AND check_status='ok' RETURNING program_id",
+    )
+    .bind(url)
+    .bind(until)
+    .bind(super::check::REFUSED_PAGE)
+    .fetch_all(pool)
+    .await?;
+    for program in programs {
+        reselect(pool, program).await?;
+    }
     Ok(())
 }
 

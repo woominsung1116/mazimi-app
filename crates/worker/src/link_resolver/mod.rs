@@ -15,7 +15,9 @@
 //! failures a day apart break a link and the next candidate takes over; a
 //! broken link that passes twice comes back; soft failures (timeouts, TLS
 //! errors, refused connections: kosaf, HUG, molit and kepco time out from
-//! data centres) are recorded but never demote or break a link. Daily
+//! data centres) are recorded but never demote or break a link. A site that
+//! refuses our visitor, by status or with a refusal page, is paused as a
+//! whole ([`crate::sources::site_pause`]). Daily
 //! self-metrics mark the job degraded when the share of application or
 //! notice links drops by more than 2 points or more than 1% of programmes
 //! show a link whose last check was a hard failure ([`metrics`]).
@@ -32,6 +34,7 @@ pub mod repository;
 pub mod resolve;
 pub mod vocabulary;
 
+use crate::sources::site_pause;
 use futures_util::StreamExt;
 use sqlx::PgPool;
 use std::{collections::BTreeMap, time::Duration};
@@ -50,6 +53,8 @@ pub struct Summary {
     pub unrecorded_urls: usize,
     pub checked_urls: usize,
     pub deferred_urls: usize,
+    /// Due links left alone because their site refused during this run.
+    pub paused_urls: usize,
     pub results: repository::ApplySummary,
 }
 
@@ -113,12 +118,18 @@ impl Job {
                 let (pool, pacer, user_agent) = (pool.clone(), pacer.clone(), user_agent.clone());
                 async move {
                     let mut local = repository::ApplySummary::default();
-                    let (mut checked, mut deferred, mut unrecorded) = (0, 0, 0);
+                    let (mut checked, mut deferred, mut unrecorded, mut paused) = (0, 0, 0, 0);
                     for url in urls {
                         if tokio::time::Instant::now() >= deadline {
                             // Still due: the next run takes it.
                             deferred += 1;
                             continue;
+                        }
+                        if let Ok(site) = reqwest::Url::parse(&url) {
+                            if site_pause::paused(&pool, &site).await.is_some() {
+                                paused += 1;
+                                continue;
+                            }
                         }
                         let observation = tokio::time::timeout(
                             CHECK_LIMIT,
@@ -141,14 +152,15 @@ impl Job {
                             }
                         }
                     }
-                    Ok::<_, anyhow::Error>((checked, deferred, unrecorded, local))
+                    Ok::<_, anyhow::Error>((checked, deferred, unrecorded, paused, local))
                 }
             })
             .buffer_unordered(check::HOSTS_AT_ONCE)
             .collect::<Vec<_>>()
             .await;
         for result in results {
-            let (checked, deferred, unrecorded, local) = result?;
+            let (checked, deferred, unrecorded, paused, local) = result?;
+            summary.paused_urls += paused;
             summary.checked_urls += checked;
             summary.unrecorded_urls += unrecorded;
             summary.deferred_urls += deferred;

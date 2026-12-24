@@ -7,6 +7,7 @@ use crate::sources::{
         build_pinned_client, fetch_robots_document, read_limited_body, robots_allows,
         BOT_PRODUCT_TOKEN,
     },
+    site_pause,
     source_access::{self, SlotOutcome},
 };
 use chrono::{DateTime, Utc};
@@ -233,6 +234,9 @@ async fn fetch(
     // revoked or expire between the two.
     let scopes = approved_scopes(pool, Some(host)).await?;
     let scope = scope_for(&scopes, value).ok_or(FetchError::Approval)?;
+    if let Some(until) = site_pause::paused(pool, &url).await {
+        return Err(FetchError::Cooldown(until));
+    }
     let user_agent = format!("{BOT_PRODUCT_TOKEN}/1.0 (+{})", scope.crawler_contact_url);
     let client = build_pinned_client(&url, &user_agent, Duration::from_secs(15))
         .await
@@ -259,7 +263,7 @@ async fn fetch(
     }
     reserve(pool, session, scope).await?;
     let response = client
-        .get(url)
+        .get(url.clone())
         .send()
         .await
         .map_err(|_| FetchError::Network)?;
@@ -271,6 +275,12 @@ async fn fetch(
                 Ok(db) => FetchError::Database(db),
                 Err(_) => FetchError::Network,
             })?;
+    }
+    if site_pause::refuses(status) {
+        let stated = site_pause::stated_retry(response.headers(), Utc::now());
+        let reason = format!("http_{}", status.as_u16());
+        let until = site_pause::pause(pool, &url, &reason, stated).await;
+        source_access::defer_domain(pool, scope.id, until).await?;
     }
     if status.is_redirection() {
         let target = response
@@ -300,6 +310,14 @@ async fn fetch(
     let bytes = read_limited_body(response, limit)
         .await
         .map_err(|_| FetchError::Body)?;
+    if content_type.contains("html") {
+        let html = crate::link_resolver::page::decode(&bytes, &content_type);
+        let answer = site_pause::Answer::new(&url, url.as_str(), &html);
+        if let Some(refusal) = site_pause::read(pool, &url, &answer).await {
+            source_access::defer_domain(pool, scope.id, refusal.until).await?;
+            return Err(FetchError::Cooldown(refusal.until));
+        }
+    }
     Ok(Page {
         bytes,
         content_type,

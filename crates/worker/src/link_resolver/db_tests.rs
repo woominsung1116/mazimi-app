@@ -539,3 +539,107 @@ async fn an_unnamed_or_shared_related_homepage_keeps_the_bokjiro_page() {
     drop_welfare_snapshots(&pool, &[a_sid.clone(), b_sid.clone()]).await;
     cleanup(&pool, &[a, b], &[a_sid, b_sid]).await;
 }
+
+/// A refusal served as an ordinary page: the second address shows it, the
+/// first one's pass is taken back, and the whole site waits, across runs.
+#[tokio::test]
+async fn a_refusal_page_pauses_the_site_and_is_nobodys_pass() {
+    use crate::sources::site_pause::{self, Answer};
+    let pool = pool().await;
+    let host = format!("www.r{}.go.kr", Uuid::new_v4().simple());
+    let url = |n: u8| format!("https://{host}/notice/view.do?no={n}");
+    let mut programmes = Vec::new();
+    for n in 1..=3 {
+        let raw = json!({"refUrlAddr1": url(n)});
+        programmes.push(programme(&pool, "youth_center", "링크 테스트 청년 월세", None, raw).await);
+    }
+    let ids: Vec<Uuid> = programmes.iter().map(|p| p.0).collect();
+    repository::sync_only(&pool, Some(&ids), 10, &[])
+        .await
+        .unwrap();
+    let due = |pool: PgPool, host: String| async move {
+        repository::claim(&pool, 100_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(_, h)| *h == host)
+            .count()
+    };
+    assert_eq!(due(pool.clone(), host.clone()).await, 3);
+    let read = |n: u8, html: &'static str| {
+        let (pool, url) = (pool.clone(), reqwest::Url::parse(&url(n)).unwrap());
+        async move {
+            let answer = Answer::new(&url, url.as_str(), html);
+            site_pause::read(&pool, &url, &answer).await
+        }
+    };
+    const WALL: &str =
+        "<body>서비스 접속이 차단되었습니다. 현재 단말에서는 접속이 불가능합니다.</body>";
+    assert!(read(1, WALL).await.is_none());
+    apply(&pool, &url(1), &page(&url(1), "정부24", &[])).await;
+    assert_eq!(rows(&pool, ids[0]).await[0].2, "ok");
+
+    let refusal = read(2, WALL).await.expect("the second address shows it");
+    assert_eq!(refusal.previous, url(1));
+    repository::withdraw_pass(&pool, &refusal.previous, refusal.until)
+        .await
+        .unwrap();
+    let (status, code, passed): (String, Option<String>, bool) = sqlx::query_as(
+        "SELECT check_status,last_failure_code,last_pass_at IS NOT NULL FROM program_link_candidates WHERE program_id=$1",
+    )
+    .bind(ids[0])
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (status.as_str(), code.as_deref(), passed),
+        ("soft_fail", Some("refused_page"), false)
+    );
+    // Nothing of the site is due, and a check of it sends nothing.
+    assert_eq!(due(pool.clone(), host.clone()).await, 0);
+    assert_eq!(
+        super::check::check(&pool, &url(3), "test", &super::check::Pacer::default()).await,
+        Observation::Error {
+            code: "site_paused".into()
+        }
+    );
+    let days = |pool: PgPool, origin: String| async move {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT round(extract(epoch FROM paused_until-now())/86400)::int FROM link_check_hosts WHERE origin=$1",
+        )
+        .bind(origin)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let origin = format!("https://{host}");
+    assert_eq!(days(pool.clone(), origin.clone()).await, 1);
+
+    // The pause is over and the site still refuses: at once, and for longer.
+    let over = "UPDATE link_check_hosts SET paused_until=now()-interval '1 minute' WHERE origin=$1";
+    sqlx::query(over)
+        .bind(&origin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(due(pool.clone(), host.clone()).await > 0);
+    assert!(read(1, WALL).await.is_some());
+    assert_eq!(days(pool.clone(), origin.clone()).await, 2);
+
+    // An ordinary answer ends it; the next pause is a day again.
+    sqlx::query(over)
+        .bind(&origin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        read(3, "<body>2026년 청년 월세 지원 공고 안내입니다</body>")
+            .await
+            .is_none()
+    );
+    let site = reqwest::Url::parse(&url(1)).unwrap();
+    site_pause::pause(&pool, &site, "http_403", None).await;
+    assert_eq!(days(pool.clone(), origin.clone()).await, 1);
+    let sids: Vec<String> = programmes.into_iter().map(|p| p.1).collect();
+    cleanup(&pool, &ids, &sids).await;
+}

@@ -9,6 +9,7 @@ pub mod myhome_notice;
 pub mod national_welfare;
 pub mod official_seeds;
 pub mod scholarship;
+pub(crate) mod site_pause;
 pub(crate) mod source_access;
 pub(crate) mod welfare_detail;
 pub mod youth_center;

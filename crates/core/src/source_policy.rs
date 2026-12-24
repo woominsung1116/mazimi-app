@@ -243,6 +243,13 @@ pub fn registrable_domain(host: &str) -> Option<String> {
     (labels.len() >= needed).then(|| labels[labels.len() - needed..].join("."))
 }
 
+/// 정부24, on any of its hosts: it refused our automated visitor
+/// (2026-12-24), so nothing automated requests it. Its programmes come from
+/// the open-data API on another host, and users still get its links.
+pub fn never_requested(host: &str) -> bool {
+    registrable_domain(host).as_deref() == Some("gov.kr")
+}
+
 /// Platforms whose subdomains belong to different owners
 /// (`busan-youth.github.io` vs `attacker.github.io`). A program's official
 /// URL on one of them vouches only for its own exact host. Includes the
@@ -615,6 +622,21 @@ mod tests {
         assert!(has_punycode_label("xn--bokjiro-9ab.go.kr"));
         assert!(has_punycode_label("www.XN--80AK6AA92E.com"));
         assert!(!has_punycode_label("www.bokjiro.go.kr"));
+    }
+
+    #[test]
+    fn government24_is_never_requested_and_agencies_and_the_api_are() {
+        for host in ["gov.kr", "www.gov.kr", "plus.gov.kr", "WWW.PLUS.GOV.KR."] {
+            assert!(never_requested(host), "{host}");
+        }
+        for host in [
+            "api.odcloud.kr",
+            "www.bokjiro.go.kr",
+            "gov.kr.evil.example",
+            "evilgov.kr",
+        ] {
+            assert!(!never_requested(host), "{host}");
+        }
     }
 
     #[test]

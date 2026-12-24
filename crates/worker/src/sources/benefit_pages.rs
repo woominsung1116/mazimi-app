@@ -35,7 +35,7 @@ use tokio::net::lookup_host;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use super::{fnv_hash_hex, source_access};
+use super::{fnv_hash_hex, site_pause, source_access};
 
 pub(crate) const BOT_PRODUCT_TOKEN: &str = "MazimiBenefitBot";
 const MAX_ROBOTS_BYTES: usize = 256 * 1024;
@@ -381,6 +381,19 @@ impl BenefitPageFetcher {
         );
         let client = build_pinned_client(&url, &user_agent, self.timeout).await?;
 
+        // Another fetcher may have met the refusal.
+        if let Some(until) = site_pause::paused(pool, &url).await {
+            block_domain(
+                pool,
+                candidate,
+                "blocked",
+                "the site refuses our visitor; automated access paused",
+                false,
+                Some(until),
+            )
+            .await?;
+            return Ok(FetchOutcome::Blocked);
+        }
         if reserve_request_slot(pool, candidate).await? == SlotOutcome::Deferred {
             return Ok(FetchOutcome::Blocked);
         }
@@ -459,6 +472,15 @@ impl BenefitPageFetcher {
             status,
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
         ) {
+            if site_pause::refuses(status) {
+                site_pause::pause(
+                    pool,
+                    &url,
+                    &format!("http_{}", status.as_u16()),
+                    site_pause::stated_retry(response.headers(), Utc::now()),
+                )
+                .await;
+            }
             block_domain(
                 pool,
                 candidate,
@@ -550,6 +572,19 @@ impl BenefitPageFetcher {
         let last_modified = header_string(response.headers().get(LAST_MODIFIED));
         let bytes = read_limited_body(response, self.max_body_bytes).await?;
         let html = decode_page(&bytes, &content_type)?;
+        let answer = site_pause::Answer::new(&url, url.as_str(), &html);
+        if let Some(refusal) = site_pause::read(pool, &url, &answer).await {
+            block_domain(
+                pool,
+                candidate,
+                "blocked",
+                "the site gives every address the same refusal page; automated access paused",
+                false,
+                Some(refusal.until),
+            )
+            .await?;
+            return Ok(FetchOutcome::Blocked);
+        }
         let (title, review_text) = extract_review_text(&html);
         let mut link_keys = Vec::new();
         let discovered_links =
@@ -730,12 +765,21 @@ fn validate_candidate_scope(candidate: &Candidate) -> Result<Url> {
     )
 }
 
+/// Said by [`build_pinned_client`] for a site nothing automated requests.
+pub(crate) const EXCLUDED_SITE: &str = "excluded site; request blocked";
+
+/// The client for one URL. Every page fetcher gets one here for every host
+/// it asks, redirect targets and robots.txt included, so this is where a
+/// site is excluded ([`mazimi_core::source_policy::never_requested`]).
 pub(crate) async fn build_pinned_client(
     url: &Url,
     user_agent: &str,
     timeout: Duration,
 ) -> Result<Client> {
     let host = url.host_str().ok_or_else(|| anyhow!("URL has no host"))?;
+    if mazimi_core::source_policy::never_requested(host) {
+        bail!(EXCLUDED_SITE);
+    }
     let addresses: Vec<SocketAddr> = lookup_host((host, 443))
         .await
         .context("DNS lookup failed")?
@@ -1809,6 +1853,17 @@ mod robots_census_probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one gate of every page fetcher. The host does not exist: were the
+    /// gate gone, only a name lookup would leave this machine.
+    #[tokio::test]
+    async fn no_client_is_made_for_an_excluded_site() {
+        let url = Url::parse("https://no-such-host.gov.kr/portal").unwrap();
+        let error = build_pinned_client(&url, "test", Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), EXCLUDED_SITE);
+    }
 
     #[test]
     fn retry_after_honors_seconds_and_http_dates() {
