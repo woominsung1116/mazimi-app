@@ -8,7 +8,9 @@
 //! 1. the first [`RULES`] entry that matches wins. A rule matches when one of
 //!    its `brands` (company names) is in the title, provider name or company
 //!    name, or one of its `words` (what the offer is) is in the title;
-//! 2. otherwise the stored `benefit_category` decides ([`FALLBACK`]);
+//! 2. otherwise the stored `benefit_category` decides, or for a row without
+//!    one (every offer the automatic intake publishes) the category of its
+//!    brand (`brand_discovery_targets.coverage_category`) ([`FALLBACK`]);
 //! 3. otherwise `other`.
 //!
 //! On a campus row (`program_type = campus_benefit`) the provider is a school,
@@ -192,7 +194,8 @@ pub const RULES: &[Rule] = &[
     },
 ];
 
-/// `benefit_category` → chip, when no rule matched.
+/// `benefit_category`, or the brand's `coverage_category` → chip, when no
+/// rule matched. 금융·결제 has no chip and stays `other`.
 pub const FALLBACK: &[(&str, &str)] = &[
     ("software", "dev"),
     ("subscription", "culture"),
@@ -204,6 +207,21 @@ pub const FALLBACK: &[(&str, &str)] = &[
     ("membership", "shopping"),
     ("discount", "shopping"),
     ("student_discount", "shopping"),
+    ("전자·소프트웨어", "dev"),
+    ("콘텐츠·구독", "culture"),
+    ("영화·문화", "culture"),
+    ("레저·테마파크", "culture"),
+    ("카페·디저트", "food"),
+    ("외식·배달", "food"),
+    ("생활·쇼핑", "shopping"),
+    ("뷰티·쇼핑", "shopping"),
+    ("패션·스포츠", "shopping"),
+    ("멤버십·포인트", "shopping"),
+    ("편의점", "shopping"),
+    ("교육·자기계발", "study"),
+    ("교육·커리어", "study"),
+    ("통신·디지털", "telecom"),
+    ("교통·여행", "travel"),
 ];
 
 /// What placed a programme in its chip, for the self-metric of how many rows
@@ -344,6 +362,20 @@ pub fn rules_fingerprint() -> String {
     format!("{hash:016x}")
 }
 
+/// The category the fallback reads for `programs` row `alias.` (`a`): its
+/// own, else its brand's.
+fn category_sql(a: &str) -> String {
+    // Unqualified, `id` would be a column of the subquery's own tables.
+    let row = if a.is_empty() { "programs." } else { a };
+    format!(
+        "COALESCE({a}benefit_category, (
+             SELECT min(target.coverage_category) FROM program_source_monitors monitor
+             JOIN benefit_candidate_brands brand ON brand.candidate_id = monitor.candidate_id
+             JOIN brand_discovery_targets target ON target.brand_id = brand.brand_id
+             WHERE monitor.program_id = {row}id AND monitor.verification_state <> 'retired'))"
+    )
+}
+
 /// The key of the inputs of `programs` row `alias` (empty = unqualified) as
 /// they are now: the rule fingerprint and an md5 of the columns
 /// [`decide`] reads. NULL and '' differ in a row's text form.
@@ -360,8 +392,9 @@ fn key_sql(alias: &str) -> String {
         format!("{alias}.")
     };
     format!(
-        "('{}:' || md5(ROW({a}program_type, {a}title, {a}provider_name, {a}company_name, {a}benefit_category)::text))",
-        rules_fingerprint()
+        "('{}:' || md5(ROW({a}program_type, {a}title, {a}provider_name, {a}company_name, {category})::text))",
+        rules_fingerprint(),
+        category = category_sql(&a),
     )
 }
 
@@ -410,6 +443,7 @@ pub async fn refresh(
     use sqlx::Connection;
     let tab = crate::categories::corporate_tab_sql("programs");
     let key = key_sql("programs");
+    let category = category_sql("programs.");
     let only = "AND ($1::uuid[] IS NULL OR programs.id = ANY($1))";
     let ids: Option<Vec<uuid::Uuid>> = ids.map(<[_]>::to_vec);
     let cleared = sqlx::query(&format!(
@@ -433,7 +467,7 @@ pub async fn refresh(
     for _ in 0..max_batches {
         let mut tx = conn.begin().await?;
         let rows = sqlx::query_as::<_, Pending>(&format!(
-            "SELECT id, program_type, title, provider_name, company_name, benefit_category, {key} AS key
+            "SELECT id, program_type, title, provider_name, company_name, {category} AS benefit_category, {key} AS key
              FROM programs WHERE {pending} ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED"
         ))
         .bind(&ids)
@@ -758,8 +792,9 @@ mod tests {
         assert_eq!(fp, rules_fingerprint(), "deterministic");
         let key = key_sql("p");
         assert!(key.starts_with(&format!("('{fp}:' || md5(ROW(p.program_type, p.title")));
-        assert!(key_sql("")
-            .contains("ROW(program_type, title, provider_name, company_name, benefit_category)"));
+        let bare = key_sql("");
+        assert!(bare.contains("ROW(program_type, title, provider_name, company_name, COALESCE("));
+        assert!(bare.contains("monitor.program_id = programs.id"));
     }
 
     #[test]

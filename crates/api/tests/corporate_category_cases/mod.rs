@@ -102,6 +102,80 @@ async fn the_sweep_fills_recomputes_and_clears_stored_chips() {
         .unwrap();
 }
 
+/// Audit ING-5: 13 of 30 visible offers sat in 기타 (Dashlane, Sentry ...).
+/// The automatic intake stores no benefit_category; the brand has one.
+#[tokio::test]
+async fn an_offer_without_a_category_takes_its_brands() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let _ = start_test_server().await;
+    let pool = pool().await;
+    let mut tx = pool.begin().await.unwrap();
+    let tag = Uuid::new_v4().simple().to_string();
+    let program: Uuid = sqlx::query_scalar(
+        "INSERT INTO programs(program_type,source_type,source_id,title,provider_name,program_status,provider_kind,is_active,regions)
+         VALUES('corporate_benefit','corporate_official',$1,'Dashlane 학생 6개월 무료','Dashlane','always_open','corporate',false,ARRAY[]::text[]) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let chip = "SELECT browse_category, browse_category_by FROM programs WHERE id = $1";
+    corporate_categories::refresh(&mut tx, Some(&[program]), 1)
+        .await
+        .unwrap();
+    let before: (Option<String>, Option<String>) = sqlx::query_as(chip)
+        .bind(program)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(before, (Some("other".into()), Some("none".into())));
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id) VALUES($1,$1,'test',$1) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO brand_discovery_targets(id,target_key,brand_id,display_name,coverage_category) VALUES($1,$2,$3,$2,'전자·소프트웨어')")
+        .bind(Uuid::new_v4())
+        .bind(&tag)
+        .bind(brand)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let candidate: Uuid = sqlx::query_scalar(
+        "WITH d AS (INSERT INTO benefit_source_domains(organization_name,domain,source_role) VALUES($1,$1,'brand_official') RETURNING id)
+         INSERT INTO benefit_source_candidates(url,canonical_url,domain_id,discovered_via) SELECT $1,$1,id,'manual' FROM d RETURNING id",
+    )
+    .bind(format!("{tag}.example"))
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO benefit_candidate_brands(candidate_id,brand_id) VALUES($1,$2)")
+        .bind(candidate)
+        .bind(brand)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO program_source_monitors(program_id,candidate_id,verified_at,review_due_at) VALUES($1,$2,now(),now()+interval '1 day')")
+        .bind(program)
+        .bind(candidate)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // Linking the brand makes the stored chip stale by itself.
+    corporate_categories::refresh(&mut tx, Some(&[program]), 1)
+        .await
+        .unwrap();
+    let after: (Option<String>, Option<String>) = sqlx::query_as(chip)
+        .bind(program)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(after, (Some("dev".into()), Some("fallback".into())));
+    tx.rollback().await.unwrap();
+}
+
 /// The admin write paths store the chip with the write.
 #[tokio::test]
 async fn admin_create_and_update_store_the_chip() {
