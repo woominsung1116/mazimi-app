@@ -199,7 +199,9 @@ mod tests {
         // time still ahead, and is not good news either.
         std::env::set_var("OPS_ALERT_WEBHOOK_URL", "https://127.0.0.1:9/");
         for _ in 0..2 {
-            open("test-alarm", Severity::Error, "멈춤").await.unwrap_err();
+            open("test-alarm", Severity::Error, "멈춤")
+                .await
+                .unwrap_err();
         }
         sqlx::query("UPDATE operational_events SET delivered_at = now()")
             .execute(&pool)
