@@ -1,8 +1,8 @@
 use axum::{
     extract::{Query, State},
     http::StatusCode,
-    response::Redirect,
-    Json,
+    response::{IntoResponse, Redirect, Response},
+    Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -215,6 +215,22 @@ async fn reclaim_lost_rotation(
     .map_err(crate::errors::internal_error)
 }
 
+/// One refresh or logout from its caller's allowance: a genuine token counts
+/// against its user, so people behind one address do not lock each other out;
+/// anything else is a guess and counts against the address.
+#[allow(clippy::result_large_err)]
+fn take_session_turn(
+    state: &AppState,
+    origin: crate::limits::Origin,
+    token: &str,
+) -> Result<(), Response> {
+    let client = match refresh_claims(token, &state.jwt_secret) {
+        Ok((user, _)) => crate::limits::Client::Member(user),
+        Err(_) => origin.0,
+    };
+    state.limits.session.take(client)
+}
+
 /// POST /api/v1/auth/refresh
 ///
 /// Exchanges a refresh token for a new access + refresh pair exactly once.
@@ -227,7 +243,18 @@ async fn reclaim_lost_rotation(
 /// token of that account.
 pub async fn refresh(
     State(state): State<AppState>,
+    Extension(origin): Extension<crate::limits::Origin>,
     Json(body): Json<RefreshRequest>,
+) -> Result<Json<Value>, Response> {
+    take_session_turn(&state, origin, &body.refresh_token)?;
+    refresh_session(&state, &body)
+        .await
+        .map_err(IntoResponse::into_response)
+}
+
+async fn refresh_session(
+    state: &AppState,
+    body: &RefreshRequest,
 ) -> Result<Json<Value>, AuthError> {
     let (user_id, jti) = refresh_claims(&body.refresh_token, &state.jwt_secret)?;
 
@@ -387,8 +414,16 @@ pub struct LogoutRequest {
 
 pub async fn logout(
     State(state): State<AppState>,
+    Extension(origin): Extension<crate::limits::Origin>,
     Json(body): Json<LogoutRequest>,
-) -> Result<Json<Value>, AuthError> {
+) -> Result<Json<Value>, Response> {
+    take_session_turn(&state, origin, &body.refresh_token)?;
+    logout_session(&state, &body)
+        .await
+        .map_err(IntoResponse::into_response)
+}
+
+async fn logout_session(state: &AppState, body: &LogoutRequest) -> Result<Json<Value>, AuthError> {
     if let Ok((user_id, jti)) = refresh_claims(&body.refresh_token, &state.jwt_secret) {
         sqlx::query(
             "UPDATE refresh_tokens SET revoked_at = now() \

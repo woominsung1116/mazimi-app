@@ -1,0 +1,419 @@
+//! Who a request counts against, how often one client may ask and how much
+//! work it may have running.
+//!
+//! A signed-in member is counted by the user id of the verified token.
+//! Everyone else is counted by address, and a mobile carrier puts many
+//! people behind one address: its allowance is several times a member's. The
+//! routes where guessing pays (sign-in, admin, publisher) keep strict buckets
+//! per address ([`ClientAddress`]).
+
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::{
+    extract::{ConnectInfo, Request, State},
+    http::{header, Extensions, HeaderMap, HeaderValue, StatusCode},
+    middleware::Next,
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde_json::json;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tower_governor::{key_extractor::KeyExtractor, GovernorError};
+use uuid::Uuid;
+
+use crate::AppState;
+
+/// Whom a request counts against. Set on every request by [`identify`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Client {
+    Member(Uuid),
+    Address(IpAddr),
+}
+
+/// The address of a request as a client, whoever is signed in. Set with it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Origin(pub Client);
+
+/// The address the nearest proxy saw. Caddy replaces `X-Forwarded-For`; a
+/// proxy that appended to it would add the address last, so what a client
+/// put in front never counts.
+pub(crate) fn address(headers: &HeaderMap, extensions: &Extensions) -> IpAddr {
+    let last = |name: &str| -> Option<IpAddr> {
+        let value = headers.get_all(name).iter().next_back()?;
+        value.to_str().ok()?.rsplit(',').next()?.trim().parse().ok()
+    };
+    last("x-forwarded-for")
+        .or_else(|| last("x-real-ip"))
+        .or_else(|| {
+            extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|peer| peer.ip())
+        })
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED))
+}
+
+/// One customer line holds a whole IPv6 /64: it counts as one address.
+fn line(address: IpAddr) -> IpAddr {
+    match address.to_canonical() {
+        IpAddr::V6(v6) => {
+            let network = v6.to_bits() & !u128::from(u64::MAX);
+            IpAddr::V6(Ipv6Addr::from_bits(network))
+        }
+        v4 => v4,
+    }
+}
+
+/// Counts by address whoever is signed in: for the strict buckets.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ClientAddress;
+
+impl KeyExtractor for ClientAddress {
+    type Key = IpAddr;
+
+    fn extract<T>(&self, request: &axum::http::Request<T>) -> Result<IpAddr, GovernorError> {
+        Ok(line(address(request.headers(), request.extensions())))
+    }
+}
+
+/// `burst` requests at once, then one per `period`, for each client.
+pub(crate) struct Bucket {
+    burst: u32,
+    period: Duration,
+    /// When each client's allowance is whole again.
+    whole: Mutex<HashMap<Client, Instant>>,
+}
+
+impl Bucket {
+    fn new(burst: u32, period: Duration) -> Self {
+        Self {
+            burst,
+            period,
+            whole: Mutex::default(),
+        }
+    }
+
+    /// Take one request at `now`, else how long until the next one is allowed.
+    fn take_at(&self, client: Client, now: Instant) -> Result<(), Duration> {
+        let mut whole = self.whole.lock().expect("allowances lock");
+        let at = whole.entry(client).or_insert(now);
+        let next = (*at).max(now) + self.period;
+        let over = (next - now).saturating_sub(self.period * self.burst);
+        if over > Duration::ZERO {
+            return Err(over);
+        }
+        *at = next;
+        Ok(())
+    }
+
+    /// Take one request from `client`'s allowance; the 429 when it is empty.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn take(&self, client: Client) -> Result<(), Response> {
+        self.take_at(client, Instant::now()).map_err(|wait| {
+            let after = HeaderValue::from(wait.as_secs() + 1);
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, after)],
+                Json(json!({ "error": "Too many requests" })),
+            )
+                .into_response()
+        })
+    }
+
+    fn forget_idle(&self) {
+        let now = Instant::now();
+        let mut whole = self.whole.lock().expect("allowances lock");
+        whole.retain(|_, at| *at > now);
+        whole.shrink_to_fit();
+    }
+}
+
+/// The allowance of a member and of an address.
+pub(crate) struct Allowance {
+    member: Bucket,
+    address: Bucket,
+}
+
+impl Allowance {
+    fn of(&self, client: Client) -> &Bucket {
+        match client {
+            Client::Member(_) => &self.member,
+            Client::Address(_) => &self.address,
+        }
+    }
+}
+
+/// Refuse a request over its client's allowance.
+pub(crate) async fn allowance(
+    State(allowance): State<Arc<Allowance>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let client = client_of(request.extensions());
+    match allowance.of(client).take(client) {
+        Ok(()) => next.run(request).await,
+        Err(refused) => refused,
+    }
+}
+
+fn client_of(extensions: &Extensions) -> Client {
+    extensions
+        .get()
+        .copied()
+        .unwrap_or(Client::Address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)))
+}
+
+/// Work that may run at once, and how much of it one client may take: never
+/// all of it, so one client cannot keep the others out.
+pub(crate) struct Share {
+    all: Arc<Semaphore>,
+    member: usize,
+    address: usize,
+    clients: Mutex<HashMap<Client, Arc<Semaphore>>>,
+}
+
+/// A running piece of work. Fields drop in this order: the permits go back
+/// before the client's entry is looked at.
+pub(crate) struct Place {
+    _all: OwnedSemaphorePermit,
+    _own: OwnedSemaphorePermit,
+    _entry: Entry,
+}
+
+/// Removes the client's entry once nobody uses it.
+struct Entry {
+    share: Arc<Share>,
+    client: Client,
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        let mut clients = self.share.clients.lock().expect("client shares lock");
+        if clients
+            .get(&self.client)
+            .is_some_and(|own| Arc::strong_count(own) == 1)
+        {
+            clients.remove(&self.client);
+        }
+    }
+}
+
+impl Share {
+    fn new(all: usize, member: usize, address: usize) -> Arc<Self> {
+        Arc::new(Self {
+            all: Arc::new(Semaphore::new(all)),
+            member,
+            address,
+            clients: Mutex::default(),
+        })
+    }
+
+    /// A place for `client` within `wait`, first in its own share and then in
+    /// the whole.
+    pub(crate) async fn enter(self: &Arc<Self>, client: Client, wait: Duration) -> Option<Place> {
+        let entry = Entry {
+            share: self.clone(),
+            client,
+        };
+        let own = {
+            let mut clients = self.clients.lock().expect("client shares lock");
+            clients
+                .entry(client)
+                .or_insert_with(|| {
+                    Arc::new(Semaphore::new(match client {
+                        Client::Member(_) => self.member,
+                        Client::Address(_) => self.address,
+                    }))
+                })
+                .clone()
+        };
+        let places = async {
+            let own = own.acquire_owned().await.ok()?;
+            let all = self.all.clone().acquire_owned().await.ok()?;
+            Some((all, own))
+        };
+        let (all, own) = tokio::time::timeout(wait, places).await.ok()??;
+        Some(Place {
+            _all: all,
+            _own: own,
+            _entry: entry,
+        })
+    }
+}
+
+/// How long a search waits for a place before it is answered 503.
+const SEARCH_WAIT: Duration = Duration::from_secs(2);
+
+/// The searches that read the whole catalogue: at most three quarters of the
+/// database connections, so that the other requests keep some.
+#[derive(Clone)]
+pub(crate) struct SearchShare(Arc<Share>);
+
+impl SearchShare {
+    pub(crate) async fn enter(
+        &self,
+        client: Client,
+    ) -> Result<Place, (StatusCode, Json<serde_json::Value>)> {
+        self.0
+            .enter(client, SEARCH_WAIT)
+            .await
+            .ok_or_else(|| crate::errors::busy("no place for another search"))
+    }
+}
+
+impl axum::extract::FromRef<AppState> for SearchShare {
+    fn from_ref(state: &AppState) -> Self {
+        state.limits.searches.clone()
+    }
+}
+
+/// Every limit of one app.
+pub(crate) struct Limits {
+    /// Reading and writing in the app. One member may do 100 a minute after
+    /// 100 at once; an address 600 a minute after 600.
+    pub general: Arc<Allowance>,
+    /// Routes that compute a whole list from what the body says: the same for
+    /// a member, half of the above for an address.
+    pub costly: Arc<Allowance>,
+    /// Refresh and logout: 5, then one per 12 s. A valid refresh token counts
+    /// against its user, anything else against the address, so guessing is as
+    /// slow as ever and people who share an address do not lock each other
+    /// out.
+    pub session: Bucket,
+    searches: SearchShare,
+}
+
+impl Limits {
+    pub(crate) fn new(connections: u32) -> Arc<Self> {
+        let member = || Bucket::new(100, Duration::from_millis(600));
+        let searches = (connections as usize * 3 / 4).max(2);
+        Arc::new(Self {
+            general: Arc::new(Allowance {
+                member: member(),
+                address: Bucket::new(600, Duration::from_millis(100)),
+            }),
+            costly: Arc::new(Allowance {
+                member: member(),
+                address: Bucket::new(300, Duration::from_millis(200)),
+            }),
+            session: Bucket::new(5, Duration::from_secs(12)),
+            searches: SearchShare(Share::new(searches, 2, (searches / 2).max(1))),
+        })
+    }
+
+    /// Drop the buckets of clients that are gone, every five minutes for as
+    /// long as the app exists.
+    pub(crate) fn spawn_cleanup(self: &Arc<Self>) {
+        let limits = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(300)).await;
+                let Some(limits) = limits.upgrade() else {
+                    return;
+                };
+                for allowance in [&limits.general, &limits.costly] {
+                    allowance.member.forget_idle();
+                    allowance.address.forget_idle();
+                }
+                limits.session.forget_idle();
+            }
+        });
+    }
+}
+
+/// Names the client of a request.
+pub(crate) async fn identify(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let origin = Client::Address(line(address(request.headers(), request.extensions())));
+    let client = crate::auth::bearer_user(request.headers(), &state.jwt_secret)
+        .map_or(origin, Client::Member);
+    request.extensions_mut().insert(Origin(origin));
+    request.extensions_mut().insert(client);
+    next.run(request).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(headers: &[(&'static str, &str)]) -> IpAddr {
+        let mut map = HeaderMap::new();
+        for (name, value) in headers {
+            map.append(*name, value.parse().unwrap());
+        }
+        line(address(&map, &Extensions::new()))
+    }
+
+    #[test]
+    fn only_the_nearest_proxys_word_counts_and_a_64_is_one_line() {
+        let real: IpAddr = "203.0.113.7".parse().unwrap();
+        assert_eq!(seen(&[("x-forwarded-for", "203.0.113.7")]), real);
+        assert_eq!(seen(&[("x-forwarded-for", "1.1.1.1, 203.0.113.7")]), real);
+        assert_eq!(
+            seen(&[
+                ("x-forwarded-for", "1.1.1.1"),
+                ("x-forwarded-for", "203.0.113.7"),
+                ("x-real-ip", "2.2.2.2"),
+            ]),
+            real
+        );
+        assert_eq!(seen(&[("x-forwarded-for", "::ffff:203.0.113.7")]), real);
+        assert_eq!(
+            seen(&[("x-forwarded-for", "2001:db8:1:2:aaaa::1")]),
+            seen(&[("x-forwarded-for", "2001:db8:1:2:bbbb::2")])
+        );
+        assert_ne!(
+            seen(&[("x-forwarded-for", "2001:db8:1:2::1")]),
+            seen(&[("x-forwarded-for", "2001:db8:1:3::1")])
+        );
+    }
+
+    #[test]
+    fn a_bucket_holds_its_burst_and_refills_one_per_period() {
+        let bucket = Bucket::new(3, Duration::from_secs(10));
+        let guest = Client::Address("203.0.113.7".parse().unwrap());
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        for _ in 0..3 {
+            assert_eq!(bucket.take_at(guest, at(0)), Ok(()));
+        }
+        assert_eq!(bucket.take_at(guest, at(4)), Err(Duration::from_secs(6)));
+        let member = Client::Member(Uuid::from_u128(1));
+        assert_eq!(bucket.take_at(member, at(4)), Ok(()));
+        assert_eq!(bucket.take_at(guest, at(10)), Ok(()));
+        assert!(bucket.take_at(guest, at(10)).is_err());
+        for _ in 0..3 {
+            assert_eq!(bucket.take_at(guest, at(100)), Ok(()));
+        }
+        assert!(bucket.take_at(guest, at(100)).is_err());
+    }
+
+    #[tokio::test]
+    async fn one_client_never_fills_the_whole_share() {
+        let share = Share::new(6, 2, 3);
+        let wait = Duration::from_millis(20);
+        let guest = Client::Address("203.0.113.7".parse().unwrap());
+        let member = Client::Member(Uuid::from_u128(1));
+        let mut held = Vec::new();
+        for _ in 0..3 {
+            held.push(share.enter(guest, wait).await.unwrap());
+        }
+        assert!(share.enter(guest, wait).await.is_none(), "its own cap");
+        for _ in 0..2 {
+            held.push(share.enter(member, wait).await.unwrap());
+        }
+        assert!(share.enter(member, wait).await.is_none(), "its own cap");
+        let other = Client::Member(Uuid::from_u128(2));
+        held.push(share.enter(other, wait).await.unwrap());
+        assert!(share.enter(other, wait).await.is_none(), "all taken");
+
+        drop(held);
+        assert!(share.clients.lock().unwrap().is_empty(), "nothing is kept");
+        assert!(share.enter(guest, wait).await.is_some());
+    }
+}

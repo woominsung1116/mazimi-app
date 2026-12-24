@@ -285,10 +285,8 @@ async fn serve_test_app(app: axum::Router) -> String {
     let addr: SocketAddr = listener.local_addr().unwrap();
 
     tokio::spawn(async move {
-        // GovernorLayer's SmartIpKeyExtractor (used by every route group in
-        // build_app_with_env) requires `ConnectInfo<SocketAddr>` in the
-        // request extensions. Without it every request 500s with
-        // "Unable To Extract Key!" before ever reaching a handler. Mirror
+        // The rate limits read the peer from `ConnectInfo<SocketAddr>` in the
+        // request extensions. Mirror
         // main.rs's production server setup so the test harness actually
         // exercises the real request path.
         axum::serve(
@@ -7544,6 +7542,77 @@ async fn oauth_handoff_limit_admits_a_shared_address_while_token_routes_stay_str
         statuses.push(
             client
                 .post(format!("{base}/api/v1/auth/refresh"))
+                .json(&json!({"refresh_token":"not-a-token"}))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+        );
+    }
+    assert_eq!(statuses, [401, 401, 401, 401, 401, 429]);
+}
+
+/// A mobile carrier puts many people behind one address: what one of them
+/// does must not use up the others' allowance.
+#[tokio::test]
+async fn people_behind_one_address_do_not_use_up_each_others_allowance() {
+    let base = start_test_server().await;
+    let client = Client::new();
+    let providers = |token: Option<String>| {
+        let mut request = client.get(format!("{base}/api/v1/auth/providers"));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        async move { request.send().await.unwrap() }
+    };
+    let (_, busy, _) = create_test_user(&base).await;
+    let mut refused = None;
+    for _ in 0..200 {
+        let response = providers(Some(busy.clone())).await;
+        if response.status() == 429 {
+            refused = Some(response);
+            break;
+        }
+        assert_eq!(response.status(), 200);
+    }
+    let refused = refused.expect("a member has an allowance");
+    assert_eq!(refused.headers()["retry-after"], "1");
+    assert_eq!(
+        refused.json::<Value>().await.unwrap(),
+        json!({"error": "Too many requests"})
+    );
+    // The neighbours: another member, guests, and more refreshes than the
+    // strict bucket holds.
+    for _ in 0..7 {
+        let (_, token, refresh) = create_test_user(&base).await;
+        assert_eq!(providers(Some(token)).await.status(), 200);
+        assert_eq!(providers(None).await.status(), 200);
+        let refreshed = client
+            .post(format!("{base}/api/v1/auth/refresh"))
+            .json(&json!({"refresh_token": refresh}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refreshed.status(), 200);
+    }
+}
+
+/// Caddy replaces X-Forwarded-For. Even through a proxy that appends to it,
+/// inventing addresses gives no new guesses.
+#[tokio::test]
+async fn invented_addresses_give_no_new_guesses() {
+    let base = start_test_server().await;
+    let client = Client::new();
+    let mut statuses = Vec::new();
+    for attempt in 0..6 {
+        statuses.push(
+            client
+                .post(format!("{base}/api/v1/auth/refresh"))
+                .header(
+                    "x-forwarded-for",
+                    format!("198.51.100.{attempt}, 203.0.113.7"),
+                )
                 .json(&json!({"refresh_token":"not-a-token"}))
                 .send()
                 .await

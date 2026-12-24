@@ -8,9 +8,7 @@ use axum::{
 };
 use sqlx::PgPool;
 use std::sync::Arc;
-use tower_governor::{
-    governor::GovernorConfigBuilder, key_extractor::SmartIpKeyExtractor, GovernorLayer,
-};
+use tower_governor::{governor::GovernorConfigBuilder, GovernorLayer};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::{DefaultOnResponse, TraceLayer};
 
@@ -30,6 +28,7 @@ pub mod auth;
 mod client_ip;
 pub mod errors;
 pub mod form_auto_import;
+mod limits;
 pub mod payment_provider;
 mod routes;
 mod services;
@@ -87,6 +86,7 @@ pub struct AppState {
     pub apple: Arc<routes::auth::AppleConfig>,
     /// The privacy policy's dates the routes apply.
     pub policy_dates: PolicyDates,
+    pub(crate) limits: Arc<limits::Limits>,
 }
 
 /// Dates from the privacy policy: [`PolicyDates::current`] in every built
@@ -333,7 +333,10 @@ fn build_app_with_options(
         .user_agent(concat!("mazimi-api/", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("static outbound HTTP client configuration must be valid");
+    let limits = limits::Limits::new(pool.options().get_max_connections());
+    limits.spawn_cleanup();
     let state = AppState {
+        limits: limits.clone(),
         policy_dates,
         anonymous_preview,
         apple: Arc::new(apple),
@@ -354,18 +357,21 @@ fn build_app_with_options(
     //   per_millisecond(N) — replenish 1 token every N milliseconds
     //   burst_size(B)      — max burst allowed before throttling kicks in
     //
+    // These count by address. The app's own routes and the token endpoints
+    // count by member where there is one: see `limits`.
+    //
     // OAuth handoff:   30 req/min  → replenish every  2 s, burst 30
-    // Token endpoints:  5 req/min  → replenish every 12 s, burst 5
+    // Admin login:      5 req/min  → replenish every 12 s, burst 5
     // Admin endpoints: 30 req/min  → replenish every  2 s, burst 30
-    // General API:    100 req/min  → replenish every 600 ms, burst 100
+    // Benefit feeds:  100 req/min  → replenish every 600 ms, burst 100
 
-    let auth_governor_conf = std::sync::Arc::new(
+    let release_governor_conf = std::sync::Arc::new(
         GovernorConfigBuilder::default()
             .per_second(12)
             .burst_size(5)
             .key_extractor(ClientNetworkKey)
             .finish()
-            .expect("auth rate-limiter config"),
+            .expect("push release rate-limiter config"),
     );
 
     // Publisher opt-out, its own bucket: burst 5, then one request per 2 h
@@ -384,8 +390,8 @@ fn build_app_with_options(
     // OAuth handoff (start → callback → exchange): one sign-in spends three
     // calls, and testers or a campus share one NAT address, so 5/min would
     // 429 the second person. Each call is single-use and verifier-bound, so
-    // a looser bucket does not help guessing; refresh/logout keep the strict
-    // one above.
+    // a looser bucket does not help guessing; refresh/logout keep a strict
+    // one (`limits::Limits::session`).
     let oauth_governor_conf = std::sync::Arc::new(
         GovernorConfigBuilder::default()
             .per_second(2)
@@ -404,13 +410,13 @@ fn build_app_with_options(
             .expect("admin rate-limiter config"),
     );
 
-    let api_governor_conf = std::sync::Arc::new(
+    let feed_governor_conf = std::sync::Arc::new(
         GovernorConfigBuilder::default()
             .per_millisecond(600)
             .burst_size(100)
             .key_extractor(ClientNetworkKey)
             .finish()
-            .expect("api rate-limiter config"),
+            .expect("feed rate-limiter config"),
     );
 
     // ── OAuth handoff routes: 30 burst, then 1 per 2 s per IP ──
@@ -458,17 +464,20 @@ fn build_app_with_options(
         .route_layer(DefaultBodyLimit::max(4096))
         .layer(GovernorLayer::new(Arc::new(password_limits)));
 
-    // ── Session token routes: strict limit (5 burst, then 1 per 12 s per IP) ──
+    // ── Session token routes: strict limit inside the handlers, which know
+    // whose token it is (5 burst, then 1 per 12 s) ──
     let auth_routes = Router::new()
         .route("/api/v1/auth/refresh", post(routes::auth::refresh))
-        .route("/api/v1/auth/logout", post(routes::auth::logout))
-        // After a sign-out the server never saw: no session is left, so it is
-        // limited like the calls that end one.
+        .route("/api/v1/auth/logout", post(routes::auth::logout));
+
+    // After a sign-out the server never saw: no session is left to count by,
+    // so it is limited by address, as strictly.
+    let release_routes = Router::new()
         .route(
             "/api/v1/push/release",
             post(routes::push::release_push_token),
         )
-        .layer(GovernorLayer::new(Arc::clone(&auth_governor_conf)));
+        .layer(GovernorLayer::new(release_governor_conf));
 
     // ── Publisher opt-out: unauthenticated, so its own bucket (burst 5, then
     // one request per 2 h per IP, publisher_governor_conf above), a small
@@ -699,7 +708,33 @@ fn build_app_with_options(
         ))
         .layer(GovernorLayer::new(Arc::clone(&admin_governor_conf)));
 
-    // ── General public routes: relaxed limit (100/min per IP) ──
+    let general_allowance =
+        middleware::from_fn_with_state(limits.general.clone(), limits::allowance);
+
+    // ── Partner feeds: the feed's own token, 100/min per address ──
+    let feed_routes = Router::new()
+        .route(
+            "/api/v1/benefit-feeds/{id}/batches",
+            axum::routing::put(routes::benefit_feeds::ingest),
+        )
+        .layer(GovernorLayer::new(feed_governor_conf));
+
+    // ── Lists computed from the body, without sign-in ──
+    let costly_routes = Router::new()
+        .route(
+            "/api/v1/recommend/preview",
+            post(routes::recommend::preview),
+        )
+        .route(
+            "/api/v1/stack-check",
+            post(routes::stack_check::stack_check),
+        )
+        .layer(middleware::from_fn_with_state(
+            limits.costly.clone(),
+            limits::allowance,
+        ));
+
+    // ── General public routes: 100/min per member, more per address ──
     let public_routes = Router::new()
         .route("/api/v1/auth/providers", get(routes::auth::providers))
         .route("/api/v1/profile-options", get(routes::profile::options))
@@ -731,22 +766,10 @@ fn build_app_with_options(
         // with ProgramQuery::brand_id once this release's app update is live.
         .route("/api/v1/brands", get(routes::brands::list_brands))
         .route("/api/v1/brands/{id}", get(routes::brands::get_brand))
-        .route(
-            "/api/v1/benefit-feeds/{id}/batches",
-            axum::routing::put(routes::benefit_feeds::ingest),
-        )
-        .route(
-            "/api/v1/recommend/preview",
-            post(routes::recommend::preview),
-        )
-        .route(
-            "/api/v1/stack-check",
-            post(routes::stack_check::stack_check),
-        )
-        .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)));
+        .layer(general_allowance.clone());
 
     // ── Behaviour events: batches of at most 50, 32 KiB. Members by token,
-    // general per-IP limit plus a per-member hourly cap in the handler. ──
+    // general per-member limit plus a per-member hourly cap in the handler. ──
     let event_routes = Router::new()
         .route("/api/v1/events", post(routes::events::ingest))
         .route_layer(middleware::from_fn_with_state(
@@ -754,7 +777,7 @@ fn build_app_with_options(
             auth_middleware,
         ))
         .route_layer(DefaultBodyLimit::max(EVENT_BODY_LIMIT_BYTES))
-        .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)));
+        .layer(general_allowance.clone());
     // Non-members are only counted: their own bucket (burst 10, then one
     // batch per 6 s per IP) plus a daily cap for all senders in the handler.
     let anonymous_event_governor_conf = std::sync::Arc::new(
@@ -773,7 +796,7 @@ fn build_app_with_options(
         .route_layer(DefaultBodyLimit::max(EVENT_BODY_LIMIT_BYTES))
         .layer(GovernorLayer::new(anonymous_event_governor_conf));
 
-    // ── Protected routes: general limit (100/min per IP) + JWT auth ──
+    // ── Protected routes: general limit (100/min per member) + JWT auth ──
     let protected_routes = Router::new()
         .route(
             "/api/v1/programs/{id}/assistant",
@@ -954,7 +977,7 @@ fn build_app_with_options(
             state.clone(),
             auth_middleware,
         ))
-        .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)));
+        .layer(general_allowance.clone());
 
     // Paid plans are not offered: the payment routes stay unmounted (404)
     // while their code and the subscription tables are kept.
@@ -972,7 +995,7 @@ fn build_app_with_options(
                 state.clone(),
                 auth_middleware,
             ))
-            .layer(GovernorLayer::new(Arc::clone(&api_governor_conf)))
+            .layer(general_allowance.clone())
     } else {
         Router::new()
     };
@@ -980,14 +1003,21 @@ fn build_app_with_options(
     Router::new()
         .merge(oauth_routes)
         .merge(auth_routes)
+        .merge(release_routes)
         .merge(password_routes)
         .merge(publisher_routes)
         .merge(admin_routes)
+        .merge(feed_routes)
+        .merge(costly_routes)
         .merge(public_routes)
         .merge(protected_routes)
         .merge(payment_routes)
         .merge(event_routes)
         .merge(anonymous_event_routes)
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            limits::identify,
+        ))
         // Apply security headers to every response
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -1135,14 +1165,12 @@ async fn admin_access_log_middleware(
     req: axum::extract::Request,
     next: Next,
 ) -> Response {
-    use tower_governor::key_extractor::KeyExtractor;
-
     let admin_id = req
         .extensions()
         .get::<auth::AuthUser>()
         .filter(|user| user.role == "admin")
         .map(|user| user.id);
-    let client_ip = SmartIpKeyExtractor.extract(&req).ok();
+    let client_ip = limits::address(req.headers(), req.extensions());
     let method = req.method().to_string();
     // Same bound as the column: a route's `{id}` segment can be any length.
     let path: String = req.uri().path().chars().take(500).collect();
@@ -1153,7 +1181,7 @@ async fn admin_access_log_middleware(
              VALUES ($1, $2::inet, $3, $4, $5)",
         )
         .bind(admin_id)
-        .bind(client_ip.map(|ip| ip.to_string()))
+        .bind(client_ip.to_string())
         .bind(&method)
         .bind(&path)
         .bind(response.status().as_u16() as i16)

@@ -1,7 +1,7 @@
 use axum::{
     extract::{Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -93,6 +93,8 @@ async fn viewer(
 pub async fn programs(
     State(pool): State<PgPool>,
     State(secret): State<crate::JwtSecret>,
+    State(searches): State<crate::limits::SearchShare>,
+    Extension(client): Extension<crate::limits::Client>,
     headers: HeaderMap,
     Query(query): Query<CampusQuery>,
 ) -> Result<(HeaderMap, Json<Value>), Error> {
@@ -117,6 +119,7 @@ pub async fn programs(
             ))
         }
     };
+    let _place = searches.enter(client).await?;
     let school_required = school_id.is_none();
     // Common offers retain their corporate program ID, source monitor and
     // application history. Never clone them once per university.

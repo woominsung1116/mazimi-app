@@ -3,7 +3,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    Json,
+    Extension, Json,
 };
 use mazimi_core::categories::{self, Categories, CategoryRow};
 use mazimi_core::corporate_categories;
@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::limits::{Client, SearchShare};
 use crate::services::catalogue_search::{self, Search};
 use crate::services::standing::{Asked, Mix, Standing};
 
@@ -458,11 +459,14 @@ pub(crate) fn viewer_headers(viewer: Option<Uuid>) -> HeaderMap {
 /// ([`crate::services::public_cache`]); a signed-in viewer's is always
 /// computed for them.
 async fn viewer_response<T: Serialize>(
+    searches: SearchShare,
+    client: Client,
     viewer: Option<Uuid>,
     request: String,
     load: impl std::future::Future<Output = Result<T, (StatusCode, Json<Value>)>>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let body = async {
+        let _place = searches.enter(client).await?;
         let answer = load.await?;
         serde_json::to_vec(&answer)
             .map(Bytes::from)
@@ -505,12 +509,16 @@ pub struct CorporateCategoryCounts {
 pub async fn corporate_category_counts(
     State(pool): State<PgPool>,
     State(secret): State<crate::JwtSecret>,
+    State(searches): State<SearchShare>,
+    Extension(client): Extension<Client>,
     headers: HeaderMap,
     Query(params): Query<ProgramQuery>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let viewer = crate::auth::bearer_user(&headers, &secret.0);
     let request = format!("corporate-categories {params:?}");
     viewer_response(
+        searches,
+        client,
         viewer,
         request,
         category_counts(&pool, &secret, &headers, &params),
@@ -1445,12 +1453,16 @@ async fn list_page(
 pub async fn list_programs(
     State(pool): State<PgPool>,
     State(secret): State<crate::JwtSecret>,
+    State(searches): State<SearchShare>,
+    Extension(client): Extension<Client>,
     headers: HeaderMap,
     Query(params): Query<ProgramQuery>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let viewer = crate::auth::bearer_user(&headers, &secret.0);
     let request = format!("programs {params:?}");
     viewer_response(
+        searches,
+        client,
         viewer,
         request,
         program_list(&pool, &secret, &headers, &params),
