@@ -472,3 +472,51 @@ fn a_title_in_the_words_of_a_sentence_still_excludes_its_list() {
         assert!(excluded.contains("유해업소"), "{lines}");
     }
 }
+
+/// An exclusion that names its people is finished: the next, deeper line is
+/// about somebody else. And a title may hold 제외 without excluding anybody.
+#[test]
+fn an_exclusion_reaches_only_the_list_it_announces() {
+    for (text, eligible) in [
+        ("성실상환자\n○ 연체 중인 자는 제외\n - 6회차 이상 성실상환한 자", "6회차 이상"),
+        ("장애인을 고용한 사업체\n○ 사업주는 상시근로자 수에서 제외\n - 표준사업장으로서 50인 이상인 사업주", "표준사업장"),
+        ("관내 거주* 현역병\n - 제외대상 : 간부후보생\n  * 1년 이상 주민등록을 두고 거주한 입영자", "1년 이상"),
+        ("○ 위기가구 중 「긴급복지지원법」상 지원 제외자로 아래 기준 이내 가구\n - 생계유지가 어려운 가구", "생계유지"),
+        ("○ 징수 제외 대상\n - 농수산물 출하 차량\n○ 감면 대상\n - 장애인", "출하 차량"),
+        ("체육관 이용자\n○ 아래의 경우 할인 제외\n - 단체로 이용하는 청소년", "단체로"),
+        ("농업법인\n○ 단, 기본규정 제28조 각 호의 경영체는 지원이 제한\n - 공동경영체 : 1개 읍면 이상으로 구성된 생산자 단체", "공동경영체"),
+        ("등록장애인\n○ 소득 확인 불가 시\n - 건강보험료 조회", "건강보험료"),
+        ("수강생\n - (배드민턴 종목은 할인 제외, 환불 시 할인 미적용)\n○ 가임기 여성 할인(10%)\n - 55세 이하 여성", "여성 할인"),
+    ] {
+        if let Some(lines) = sorted("지원 대상", text) {
+            let excluded = lines.split("제외 대상").nth(1).unwrap_or_default();
+            assert!(!excluded.contains(eligible), "{lines}");
+        }
+    }
+    assert_eq!(sorted("참여 제한", "18세는 관내 졸업 예정자만 해당"), None);
+    let list = "관내 청년\n○ 지원제외\n - 공무원\n - 사업자";
+    assert!(sorted("지원 대상", list)
+        .unwrap()
+        .contains("제외 대상\n· 공무원"));
+}
+
+#[test]
+fn groups_with_their_part_of_one_benefit_share_a_slot() {
+    let text = "○ 주차 요금 면제(100%)\n - 성실 납세자\n - 모범근로자\n○ 주차 요금 감면(50%)\n - 등록된 장애인\n - 독립유공자";
+    if let Some(lines) = sorted("지원 대상", text) {
+        assert!(
+            !lines.contains("필수 조건") && !lines.contains("추가 조건"),
+            "{lines}"
+        );
+    }
+    for parts in [
+        "참전수당 : 참전유공자 본인\n의료비 : 독립유공자 및 그 배우자\n예우수당 : 65세 이상",
+        "65세 이상의 노인 : 100% 할인\n관내 거주자 : 50% 할인",
+        "국가유공자\n장애인\n임산부\n65세 이상(시민)",
+        "출산가정 중 기준중위소득 100% 이하\n아래에 해당되는 경우, 소득수준 상관없이 지원\n - 쌍생아 출산가정, 장애인 산모",
+    ] {
+        if let Some(lines) = sorted("지원 대상", parts) {
+            assert!(!lines.contains("필수 조건"), "{lines}");
+        }
+    }
+}

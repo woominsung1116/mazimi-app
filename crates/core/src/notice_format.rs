@@ -235,7 +235,7 @@ pub(crate) fn names_excluded(heading: &str) -> bool {
 
 /// A heading that adds nothing to the label of the group it is in.
 fn silent(heading: &str) -> bool {
-    PLAIN.is_match(heading) && !says_how_many(heading)
+    PLAIN.is_match(heading) && !says_how_many(heading) && !heading.contains("중복")
 }
 
 /// Whether a heading asks for all, or for any one, of what it is over.
