@@ -862,7 +862,7 @@ fn dated(text: &str, found: &Scan, year: i32, always: bool) -> StatedWindow {
 /// any time, and gives that word no months and no separate notice: not
 /// "접수시기", "수시: 1월~2월", "상시신청(매년 2~11월)", "4월부터 11월까지 상시".
 pub(crate) fn standing(text: &str) -> bool {
-    let text = half_width(text);
+    let text = without_denied(&half_width(text));
     let text = text.as_str();
     let hangul = |c: char| ('가'..='힣').contains(&c);
     let months = |text: &str| {
@@ -923,6 +923,13 @@ pub(crate) fn standing(text: &str) -> bool {
         let range = range.filter(|range| has_end(range, &["까지", "부터", "월", "일"]));
         !said.is_some_and(|said| bounds(&said)) && !range.is_some_and(months)
     })
+}
+
+/// `text` without "별도 모집 없음" and the like: that nothing further is
+/// announced is no word against the intake.
+pub(crate) fn without_denied(text: &str) -> String {
+    pattern!(DENIED, r"별도의?\s*(?:모집|공고|공지|신청)\s*없음");
+    DENIED.replace_all(text, "").into_owned()
 }
 
 /// The earliest year `text` names.
