@@ -50,6 +50,8 @@ pub(crate) struct Standing {
     /// `None`: not known (no snapshot yet), the stored verdicts alone
     /// decide.
     rows: Option<(Arc<Snapshot>, Arc<Vec<Place>>)>,
+    /// Without a snapshot: the rows the viewer's answers rule out.
+    ruled_out: Vec<Uuid>,
 }
 
 impl Standing {
@@ -84,9 +86,24 @@ impl Standing {
                 let places = places(pool, &snapshot, profile, gate, asked).await;
                 Some((snapshot, places))
             }
-            None => None,
+            None => {
+                return Self {
+                    viewer,
+                    gate,
+                    rows: None,
+                    ruled_out: match profile {
+                        Some(profile) => ruled_out(pool, &answers(&profile)).await,
+                        None => Vec::new(),
+                    },
+                }
+            }
         };
-        Self { viewer, gate, rows }
+        Self {
+            viewer,
+            gate,
+            rows,
+            ruled_out: Vec::new(),
+        }
     }
 
     /// The rows whose place is `wanted`.
@@ -101,6 +118,12 @@ impl Standing {
                     .filter(|(_, place)| wanted(**place))
                     .map(|(row, _)| row.row.program.id)
             })
+            .chain(
+                self.ruled_out
+                    .iter()
+                    .copied()
+                    .filter(|_| wanted(Place::Outside)),
+            )
             .collect()
     }
 
@@ -158,6 +181,21 @@ async fn places(
             })
             .collect(),
     )
+}
+
+/// The rows the viewer's own answers rule out, read without a snapshot.
+async fn ruled_out(pool: &PgPool, answers: &AudienceProfile) -> Vec<Uuid> {
+    match recommendation_cache::rows_for_groups(pool).await {
+        Ok(rows) => rows
+            .iter()
+            .filter(|row| recommendations::outside_group(row, answers))
+            .map(|row| row.row.program.id)
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "no snapshot and no rows; the stored verdicts alone gate the list");
+            Vec::new()
+        }
+    }
 }
 
 /// Whether a row is for a group the viewer has not said they are in.

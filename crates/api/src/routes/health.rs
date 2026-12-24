@@ -27,6 +27,8 @@ pub async fn health_detail(State(pool): State<PgPool>) -> Json<Value> {
 /// access and that every migration this binary carries is installed: an
 /// out-of-order migration (a lower version merged after a higher one ran)
 /// leaves MAX(version) current while its schema is missing.
+/// A new process is not ready before it has read the catalogue, for up to 45
+/// seconds: until then a member's lists cannot follow all of their answers.
 /// Orchestrators must stop routing traffic when this returns 503, but should
 /// not restart a live process solely because of a brief upstream DB outage.
 pub async fn readiness(State(pool): State<PgPool>) -> (StatusCode, Json<Value>) {
@@ -60,7 +62,8 @@ pub async fn readiness(State(pool): State<PgPool>) -> (StatusCode, Json<Value>) 
     .await;
 
     let (database_ok, schema_ok) = check.unwrap_or((false, false));
-    let ready = database_ok && schema_ok;
+    let catalogue_ok = crate::services::recommendation_cache::serves_lists();
+    let ready = database_ok && schema_ok && catalogue_ok;
     (
         if ready {
             StatusCode::OK
@@ -70,7 +73,8 @@ pub async fn readiness(State(pool): State<PgPool>) -> (StatusCode, Json<Value>) 
         Json(json!({
             "status": if ready { "ready" } else { "not_ready" },
             "db": database_ok,
-            "schema": schema_ok
+            "schema": schema_ok,
+            "catalogue": catalogue_ok
         })),
     )
 }
