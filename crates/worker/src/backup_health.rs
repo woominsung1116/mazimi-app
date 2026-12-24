@@ -204,6 +204,12 @@ mod tests {
         record(&pool, Offsite::Off).await.unwrap();
         assert!(!open(&pool, offsite).await && !open(&pool, host).await);
         assert!(open(&pool, lost).await);
+        // On again closes it; that is not a person's answer, so the next loss
+        // is told as well.
+        record(&pool, Offsite::Copied).await.unwrap();
+        assert!(!open(&pool, lost).await);
+        record(&pool, Offsite::Off).await.unwrap();
+        assert!(open(&pool, lost).await);
         clear().await;
         pool.close().await;
     }

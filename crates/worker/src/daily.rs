@@ -185,7 +185,8 @@ where
 /// A job that worked before and is off now lost its key or its switch, which
 /// looks the same as never having been set up: `job_disabled:<job>` opens and
 /// stays until the job runs again. A person who answers it (it was switched
-/// off on purpose) is not asked again until the job has worked once more.
+/// off on purpose) is not asked again until the job has worked once more. An
+/// incident closed by the job itself (`resolved_by` empty) is not an answer.
 pub(crate) async fn report_disabled(
     pool: &PgPool,
     name: &str,
@@ -203,8 +204,9 @@ pub(crate) async fn report_disabled(
     };
     let answered: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM operational_events
-                        WHERE fingerprint = $1 AND status <> 'open'
-                          AND coalesce(resolved_at, acknowledged_at) > $2)",
+                        WHERE fingerprint = $1
+                          AND ((status = 'resolved' AND resolved_by IS NOT NULL AND resolved_at > $2)
+                            OR (status = 'acknowledged' AND acknowledged_at > $2)))",
     )
     .bind(&fingerprint)
     .bind(last_success)
@@ -1562,7 +1564,14 @@ mod tests {
         assert_eq!(state().await.as_deref(), Some("open"));
 
         // Answered by a person: quiet, until the job has worked again.
-        crate::operations::resolve_event(&pool, &event, None, Some("on purpose"))
+        let admin = Uuid::new_v4();
+        sqlx::query("INSERT INTO users (id, email) VALUES ($1, $2)")
+            .bind(admin)
+            .bind(format!("{admin}@example.test"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        crate::operations::resolve_event(&pool, &event, Some(admin), Some("on purpose"))
             .await
             .unwrap();
         run(disabled()).await;
@@ -1575,6 +1584,11 @@ mod tests {
         run(json!({})).await;
         assert_eq!(state().await.as_deref(), Some("resolved"));
         forget_source(&pool, source).await;
+        sqlx::query("DELETE FROM users WHERE id = $1")
+            .bind(admin)
+            .execute(&pool)
+            .await
+            .unwrap();
         pool.close().await;
     }
 
