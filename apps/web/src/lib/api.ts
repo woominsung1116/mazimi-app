@@ -310,6 +310,7 @@ export interface SavedProgram extends ApiProgram {
 /** GET /api/v1/programs response envelope */
 export interface ProgramListResponse {
   total: number;
+  has_next?: boolean;
   items: ApiProgram[];
 }
 
@@ -662,12 +663,14 @@ export const api = {
     program_type?: string;
     region?: string;
     q?: string;
+    page?: number;
     per_page?: number;
   }, signal?: AbortSignal, signedOut = false): Promise<ProgramListResponse> => {
     const query = new URLSearchParams();
     if (params?.program_type) query.set("program_type", params.program_type);
     if (params?.region) query.set("region", params.region);
     if (params?.q?.trim()) query.set("q", params.q.trim());
+    if (params?.page != null) query.set("page", String(params.page));
     if (params?.per_page != null) query.set("per_page", String(params.per_page));
     const qs = query.toString();
     const path = `/api/v1/programs${qs ? `?${qs}` : ""}`;
