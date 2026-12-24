@@ -27,6 +27,8 @@ const BATCH: usize = 4;
 /// value to be its own habit. In the catalogue of 2026-12-24 this leaves three
 /// registrars; a band several share (19–45) stays out.
 const OWN_SHARE: f64 = 0.8;
+/// The registrar of the one event a mostly right check opens.
+const ALL_REGISTRARS: &str = "전체 등록기관";
 const PREFIX: &str = "data_gate:";
 /// Programmes and examples an event lists.
 const LISTED: usize = 50;
@@ -110,7 +112,11 @@ fn entries(rows: &[Row]) -> BTreeMap<Key, Entry> {
             let key = (
                 row.source.clone(),
                 finding.check.to_string(),
-                row.registrar(),
+                // Mostly true, whoever registers it: one event for them all.
+                match finding.check == crate::gate::AGE_WITHOUT_TEXT {
+                    true => ALL_REGISTRARS.to_owned(),
+                    false => row.registrar(),
+                },
             );
             if finding.review_only {
                 review_only.insert(key.clone());
@@ -214,13 +220,13 @@ async fn load(pool: &PgPool) -> Result<Vec<Row>> {
                 raw_payload->>'rgtrInstCd' AS registrar_code,
                 COALESCE(raw_payload->>'rgtrInstCdNm', raw_payload->>'소관기관명',
                          raw_payload->>'ctpvNm', provider_name) AS registrar_name,
-                CASE source_type
+                NULLIF(CASE source_type
                   WHEN 'youth_center' THEN concat_ws('~', raw_payload->>'sprtTrgtMinAge',
                                                           raw_payload->>'sprtTrgtMaxAge')
                   WHEN 'gov_benefits' THEN concat_ws('~',
                        raw_payload->'supportConditions'->>'JA0110',
                        raw_payload->'supportConditions'->>'JA0111')
-                END AS age,
+                END, '') AS age,
                 raw_payload->>'zipCd' AS zip,
                 normalized_payload->'gate' AS gate
            FROM programs
@@ -322,6 +328,22 @@ mod tests {
         assert!(keys(&rows[..3]).is_empty(), "three rows are no pattern");
         let shadow = found(rows[0].clone(), true);
         assert_eq!(keys(&[shadow]), [(district, "충청남도".into(), 1)]);
+    }
+
+    /// 71 registrars of veterans' benefits had one each.
+    #[test]
+    fn a_mostly_right_check_is_one_entry_for_all_registrars() {
+        let rows: Vec<Row> = ["6440000", "6280000", "6470000"]
+            .into_iter()
+            .map(|registrar| {
+                let mut row = found(row("t", registrar, "65~", "44210"), true);
+                let gate = &mut row.gate.as_mut().unwrap().0;
+                gate[0].check = crate::gate::AGE_WITHOUT_TEXT.into();
+                row
+            })
+            .collect();
+        let check = crate::gate::AGE_WITHOUT_TEXT.to_owned();
+        assert_eq!(keys(&rows), [(check, ALL_REGISTRARS.to_owned(), 3)]);
     }
 
     #[test]

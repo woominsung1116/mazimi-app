@@ -408,4 +408,46 @@ mod tests {
         tx.rollback().await.unwrap();
         pool.close().await;
     }
+
+    /// The maintenance run reports the consistency gate.
+    #[tokio::test]
+    async fn the_run_reports_the_consistency_gate() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://wello:wello@localhost:5432/wello".into());
+        let pool = PgPool::connect(&url)
+            .await
+            .expect("isolated test database required");
+        let registrar = format!("시험 {}", uuid::Uuid::new_v4());
+        let ids: Vec<uuid::Uuid> = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,raw_payload,normalized_payload)
+             SELECT 'policy','youth_center',gen_random_uuid()::text,'월세 지원',$1,$2
+               FROM generate_series(1,4) RETURNING id",
+        )
+        .bind(serde_json::json!({ "rgtrInstCdNm": registrar }))
+        .bind(serde_json::json!({"gate": [{"check": "district_against_operator",
+            "source": "44825", "against": "충청남도 서산시"}]}))
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        super::run(&pool).await.expect("maintenance");
+        let mine = "component='data_gate' AND details->>'registrar'=$1";
+        let events: i64 = sqlx::query_scalar(&format!(
+            "SELECT count(*) FROM operational_events WHERE status='open' AND {mine}"
+        ))
+        .bind(&registrar)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM programs WHERE id = ANY($1)")
+            .bind(&ids)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(&format!("DELETE FROM operational_events WHERE {mine}"))
+            .bind(&registrar)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(events, 1);
+    }
 }
