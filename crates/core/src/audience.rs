@@ -134,10 +134,11 @@ pub struct Audience {
 /// What says that a row is for young people alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YouthOnly {
-    /// Its title.
-    Title,
-    /// Only the source's life-stage tag.
-    Tag,
+    /// Its title and the source's life-stage tag, and no text beside them
+    /// names others.
+    Stated,
+    /// Only one of the two.
+    Hinted,
 }
 
 /// Up to this age a person is young wherever a source says until when; the
@@ -1312,10 +1313,15 @@ pub fn classify(t: &AudienceText) -> Audience {
             .and_then(|text| stated_ages(first_line(text))),
         youth_only: (t.max_age.is_none())
             .then(|| {
-                if title_names_only_the_young(&title) {
-                    Some(YouthOnly::Title)
+                let titled = title_names_only_the_young(&title);
+                let others = [t.summary, t.target]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| names_others_beside_the_young(&squash(text)));
+                if titled && life_youth_only && !others {
+                    Some(YouthOnly::Stated)
                 } else {
-                    life_youth_only.then_some(YouthOnly::Tag)
+                    (titled || life_youth_only).then_some(YouthOnly::Hinted)
                 }
             })
             .flatten(),
@@ -1325,13 +1331,19 @@ pub fn classify(t: &AudienceText) -> Audience {
 /// Whether the title (no whitespace) names 청년 and nobody beside them:
 /// "청년 월세 지원", not "신혼부부 및 청년", "청년·여성" or "청년과 어르신".
 fn title_names_only_the_young(title: &str) -> bool {
+    title.contains("청년") && !names_others_beside_the_young(title) && groups_in(title).is_empty()
+}
+
+/// Whether `text` (no whitespace) names somebody beside 청년: "신혼부부·청년",
+/// "저소득층, 청년, 신혼부부".
+fn names_others_beside_the_young(text: &str) -> bool {
     static BESIDE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             "청년(?:층)?(?:[·ㆍ,/&+]|및|과|와|또는)|(?:[·ㆍ,/&+]|및|과|와|또는)청년|신혼|여성",
         )
         .expect("static pattern compiles")
     });
-    title.contains("청년") && !BESIDE.is_match(title) && groups_in(title).is_empty()
+    BESIDE.is_match(text)
 }
 
 /// What the applicant verdict was read from.
@@ -1665,7 +1677,7 @@ fn beyond_youth(audience: &Audience, profile: &AudienceProfile) -> Option<RuleVe
     let only = audience.youth_only?;
     let oldest = profile.age.filter(|age| *age > YOUNG)?;
     let youngest = profile.youngest_age.unwrap_or(oldest);
-    Some(if only == YouthOnly::Title && youngest > YOUTH_LIMIT {
+    Some(if only == YouthOnly::Stated && youngest > YOUTH_LIMIT {
         RuleVerdict::Fail
     } else {
         RuleVerdict::Unknown
@@ -2111,9 +2123,10 @@ mod tests {
     /// names others beside the young says nothing against anybody.
     #[test]
     fn a_title_for_the_young_alone_ends_with_youth() {
-        let status = |title: &str, life_stages, age| {
+        let read = |title: &str, life_stages, summary, age| {
             let audience = classify(&AudienceText {
                 title,
+                summary,
                 life_stages,
                 source_type: "local_welfare",
                 ..Default::default()
@@ -2129,10 +2142,28 @@ mod tests {
                 outside_group(&audience, None, &profile),
             )
         };
+        let status = |title: &str, life_stages, age| read(title, life_stages, None, age);
         let title = "영천시 청년근로자 월세 지원";
-        assert_eq!(status(title, None, 39), (None, false));
-        assert_eq!(status(title, None, 50), (Some(RuleVerdict::Unknown), false));
-        assert_eq!(status(title, None, 51).0, Some(RuleVerdict::Fail));
+        let young = Some("청년");
+        assert_eq!(status(title, young, 39), (None, false));
+        assert_eq!(
+            status(title, young, 50),
+            (Some(RuleVerdict::Unknown), false)
+        );
+        assert_eq!(status(title, young, 51).0, Some(RuleVerdict::Fail));
+        // A title alone never fails anybody: 05f5d915 ("만19세 이상"),
+        // fcea03f2 ("연령 기준: 무관"); cda1b3a2 is tagged for all adults,
+        // 65bf6583 names newlyweds beside the young.
+        assert_eq!(status(title, None, 70).0, Some(RuleVerdict::Unknown));
+        assert_eq!(
+            status("청년기술창업수당", Some("청년, 중장년, 노년"), 70).0,
+            Some(RuleVerdict::Unknown)
+        );
+        let summary = Some("신혼부부·청년 1인가구의 주거 마련 지원");
+        assert_eq!(
+            read("청년 주택자금 대출이자 지원", young, summary, 70).0,
+            Some(RuleVerdict::Unknown)
+        );
         for title in [
             "신혼부부 및 청년 전월세 대출이자 지원사업",
             "완주군 청년·신혼부부·다자녀가구 주택 전세자금 대출이자 지원",
