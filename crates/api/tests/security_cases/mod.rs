@@ -87,3 +87,19 @@ async fn deleting_a_kakao_account_leaves_the_unlink_to_the_worker() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn an_admin_reads_only_their_own_profile_by_id() {
+    let base = start_test_server().await;
+    let (member, member_token, _) = create_test_user(&base).await;
+    let (admin, admin_token) = create_test_admin(&base).await;
+    let read = |token: String| {
+        Client::new()
+            .get(format!("{base}/api/v1/profile/{member}"))
+            .bearer_auth(token)
+            .send()
+    };
+    assert_eq!(read(admin_token).await.unwrap().status(), 403);
+    assert_eq!(read(member_token).await.unwrap().status(), 200);
+    remove(&pool().await, &[member, admin], &[]).await;
+}

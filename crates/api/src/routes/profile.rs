@@ -318,15 +318,16 @@ pub async fn get_my_profile(
 
 /// GET /api/v1/profile/{user_id}
 ///
-/// Fetches a profile by user_id from the path. Only the authenticated user
-/// may fetch their own profile — other user IDs are rejected with 403.
+/// Fetches a profile by user_id from the path. Only the member's own, for
+/// every role: an admin's reads of member data go through /admin, which logs
+/// them. Other user IDs are rejected with 403.
 pub async fn get_profile(
     auth_user: AuthUser,
     State(pool): State<PgPool>,
     Path(user_id): Path<Uuid>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     // Enforce ownership: callers may only read their own profile
-    if auth_user.id != user_id && auth_user.role != "admin" {
+    if auth_user.id != user_id {
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "Forbidden: you may only access your own profile" })),
