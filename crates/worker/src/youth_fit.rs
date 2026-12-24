@@ -52,7 +52,18 @@ struct InputRow {
 fn raw_keys_sql() -> String {
     let pairs: Vec<String> = RAW_KEYS
         .iter()
-        .map(|key| format!("'{key}', p.raw_payload->'{key}'"))
+        .map(|key| match *key {
+            // An operator's ages replace the codes too, which the classifier
+            // reads before the columns.
+            "supportConditions" => format!(
+                "'{key}', CASE WHEN jsonb_typeof(p.raw_payload->'{key}') = 'object' AND EXISTS ( \
+                     SELECT 1 FROM program_ai_field_overrides o WHERE o.program_id = p.id \
+                        AND o.origin = 'operator' AND o.field IN ('min_age', 'max_age')) \
+                 THEN (p.raw_payload->'{key}') - 'JA0110' - 'JA0111' \
+                 ELSE p.raw_payload->'{key}' END"
+            ),
+            key => format!("'{key}', p.raw_payload->'{key}'"),
+        })
         .chain(std::iter::once(format!(
             "'detail', CASE WHEN p.source_type = 'national_welfare' THEN \
              jsonb_build_object('{CENTRAL_TARGET_KEY}', p.raw_payload->'detail'->'{CENTRAL_TARGET_KEY}') END"
@@ -578,6 +589,49 @@ mod tests {
         .fetch_optional(pool)
         .await
         .unwrap()
+    }
+
+    /// The source's age codes do not outweigh the ages an operator set.
+    #[tokio::test]
+    async fn corrected_ages_replace_the_source_codes() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&database_url())
+            .await
+            .expect("isolated test database required");
+        let id = insert_program(
+            &pool,
+            "문화 체험 지원",
+            json!({"사용자구분": "개인", "supportConditions": {"JA0110": 6, "JA0111": 12}}),
+        )
+        .await;
+        refresh(&pool).await.unwrap();
+        let before = stored(&pool, id).await.unwrap();
+        sqlx::query(
+            "INSERT INTO program_ai_field_overrides
+                 (program_id, field, origin, operator_value, source_value)
+             VALUES ($1, 'min_age', 'operator', '19', '6'), ($1, 'max_age', 'operator', '34', '12')",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE programs SET min_age = 19, max_age = 34, updated_at = now() WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        refresh(&pool).await.unwrap();
+        let after = stored(&pool, id).await.unwrap();
+        sqlx::query("DELETE FROM programs WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(before.0, "off_target", "{before:?}");
+        assert_ne!(after.0, "off_target", "{after:?}");
     }
 
     /// Classifies new rows, skips unchanged ones, recomputes on a content or

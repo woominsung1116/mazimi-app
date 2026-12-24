@@ -600,6 +600,10 @@ pub async fn review_data_quality_issue(
                             WHERE monitor.program_id = program.id
                               AND monitor.verification_state = 'current'
                         )
+                    WHEN 'corrected_field_changed' THEN EXISTS (
+                        SELECT 1 FROM program_ai_field_overrides o
+                        WHERE o.program_id = program.id AND o.source_now IS NOT NULL
+                    )
                     ELSE true
                 END AS still_invalid,
                 issue.status

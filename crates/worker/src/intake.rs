@@ -50,26 +50,38 @@ fn stale_sql() -> String {
 const PUBLISHED_SQL: &str = "p.is_active AND p.program_type <> 'corporate_benefit' \
      AND p.program_status NOT IN ('closed', 'review_required')";
 
-/// The rows `$1` as [`Program`]s with the fields [`Evidence::of`] uses.
+/// Whether an operator corrected when the row takes applications.
+const CORRECTED_SQL: &str = "EXISTS (SELECT 1 FROM program_ai_field_overrides o \
+     WHERE o.program_id = p.id AND o.origin = 'operator' AND o.field IN \
+     ('application_start_at', 'application_end_at', 'deadline_at', 'benefit_valid_until', \
+      'program_status'))";
+
+/// The rows `$1` as [`Program`]s with the fields [`Evidence::of`] uses. Of a
+/// corrected row only the columns count: the source's text and the reviewed
+/// rounds are what the operator corrected.
 fn rows_sql() -> String {
     let raw: Vec<String> = RAW_KEYS
         .iter()
         .map(|key| format!("'{key}', left(p.raw_payload->>'{key}', {FIELD_CHARS})"))
         .collect();
     format!(
-        "SELECT p.id, {PUBLISHED_SQL}, jsonb_strip_nulls(jsonb_build_object(
+        "SELECT p.id, {PUBLISHED_SQL}, c.corrected, jsonb_strip_nulls(jsonb_build_object(
              'id', p.id, 'program_type', p.program_type, 'source_type', p.source_type,
-             'source_id', p.source_id, 'title', p.title, 'provider_name', p.provider_name,
-             'summary', left(p.summary, {FIELD_CHARS}),
-             'application_method', left(p.application_method, {FIELD_CHARS}),
+             'source_id', CASE WHEN NOT c.corrected THEN p.source_id END,
+             'title', p.title, 'provider_name', p.provider_name,
+             'summary', CASE WHEN NOT c.corrected THEN left(p.summary, {FIELD_CHARS}) END,
+             'application_method',
+                 CASE WHEN NOT c.corrected THEN left(p.application_method, {FIELD_CHARS}) END,
              'program_status', p.program_status, 'is_active', p.is_active,
              'application_start_at', p.application_start_at,
              'application_end_at', p.application_end_at,
              'deadline_at', p.deadline_at, 'benefit_valid_until', p.benefit_valid_until,
              'created_at', p.created_at, 'updated_at', p.updated_at,
-             'raw_payload', jsonb_build_object({raw}, 'detail', jsonb_build_object(
-                 '신청방법', left(p.raw_payload->'detail'->>'신청방법', {FIELD_CHARS})))))
-         FROM programs p WHERE p.id = ANY($1)",
+             'raw_payload', CASE WHEN NOT c.corrected THEN
+                 jsonb_build_object({raw}, 'detail', jsonb_build_object(
+                     '신청방법', left(p.raw_payload->'detail'->>'신청방법', {FIELD_CHARS}))) END))
+         FROM programs p CROSS JOIN LATERAL (SELECT {CORRECTED_SQL} AS corrected) c
+         WHERE p.id = ANY($1)",
         raw = raw.join(", ")
     )
 }
@@ -181,23 +193,23 @@ async fn refresh_within(pool: &PgPool, now: DateTime<Utc>, lock_wait: &str) -> R
             .flat_map(|id| copies.get(id).into_iter().flatten().chain([id]))
             .copied()
             .collect();
-        let rows: Vec<(Uuid, bool, Value)> = sqlx::query_as(&rows_sql)
+        let rows: Vec<(Uuid, bool, bool, Value)> = sqlx::query_as(&rows_sql)
             .bind(ids.into_iter().collect::<Vec<_>>())
             .fetch_all(&mut *tx)
             .await
             .context("intake inputs query failed")?;
         let mut read = HashMap::new();
-        for (id, published, row) in rows {
+        for (id, published, corrected, row) in rows {
             let program: Program =
                 serde_json::from_value(row).context("intake row is not a programme")?;
-            read.insert(id, (published, Evidence::of(&program), program));
+            read.insert(id, (published, Evidence::of(&program), program, corrected));
         }
         let timelines: Vec<Value> = read
             .iter()
             .filter(|(_, (published, ..))| *published)
-            .map(|(id, (_, own, program))| {
+            .map(|(id, (_, own, program, corrected))| {
                 let others = copies.get(id).into_iter().flatten();
-                let others = others.filter(|other| *other != id);
+                let others = others.filter(|other| *other != id && !corrected);
                 let others = others.filter_map(|other| Some(read.get(other)?.1.clone()));
                 stored(program, own.clone().with_copies(others.collect()), now)
             })
@@ -449,6 +461,36 @@ mod tests {
             moved,
             ("open".into(), "active".into(), None, Some(end), None)
         );
+    }
+
+    /// An operator's window stands against the notice's own text.
+    #[tokio::test]
+    async fn a_corrected_window_is_not_read_from_the_notice() {
+        let db = Database::new().await;
+        let pool = db.pool.clone();
+        let text = "(모집기간: '25.5.4.(월) ~ '25.5.20.(수))";
+        let id = insert(&pool, "active", text, Some((-10, 20))).await;
+        refresh(&pool, Utc::now()).await.unwrap();
+        let by_text = shown(&pool, id).await.unwrap().0;
+        sqlx::query(
+            "INSERT INTO program_ai_field_overrides
+                 (program_id, field, origin, operator_value, source_value)
+             SELECT id, 'application_end_at', 'operator', to_jsonb(application_end_at),
+                    '\"2025-05-20T14:59:59Z\"'
+               FROM programs WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE programs SET updated_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        refresh(&pool, Utc::now()).await.unwrap();
+        let corrected = shown(&pool, id).await.unwrap().0;
+        assert_eq!((by_text.as_str(), corrected.as_str()), ("closed", "open"));
     }
 
     /// Over the new year a business year stays and an intake of its own ends,

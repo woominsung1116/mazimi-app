@@ -20,6 +20,8 @@ mod unchanged_government;
 pub use region_replay::renormalize_stored_regions;
 pub use type_replay::renormalize_changed_types;
 #[cfg(test)]
+mod operator_correction_tests;
+#[cfg(test)]
 mod side_documents_tests;
 #[cfg(test)]
 mod volatile_hash_tests;
@@ -6089,8 +6091,9 @@ pub(crate) async fn sync_side_detail(
 
 /// The status the row will store: the source's own intake status, else the
 /// window the row will actually store. An admin-approved AI date wins over
-/// the parsed one while the raw payload is unchanged (see upsert_program),
-/// so the status must be derived from that same effective window.
+/// the parsed one while the raw payload is unchanged (see upsert_program), an
+/// operator's correction ("no date" included) always, so the status must be
+/// derived from that same effective window.
 async fn effective_program_status(
     pool: &PgPool,
     source_name: &str,
@@ -6105,7 +6108,8 @@ async fn effective_program_status(
          JOIN programs p ON p.id = o.program_id \
          WHERE p.source_type = $1 AND p.source_id = $2 \
            AND o.field IN ('application_start_at', 'application_end_at') \
-           AND o.raw_payload_md5 IN (md5(ingestion_stable_payload($1, $3::jsonb)::text), md5($3::jsonb::text))",
+           AND (o.origin = 'operator' \
+                OR o.raw_payload_md5 IN (md5(ingestion_stable_payload($1, $3::jsonb)::text), md5($3::jsonb::text)))",
     )
     .bind(source_name)
     .bind(&record.source_id)
@@ -6115,9 +6119,8 @@ async fn effective_program_status(
     let effective = |field: &str, parsed: Option<DateTime<Utc>>| {
         overrides
             .iter()
-            .find(|(f, value)| f == field && value.is_some())
-            .and_then(|(_, value)| *value)
-            .or(parsed)
+            .find(|(f, _)| f == field)
+            .map_or(parsed, |(_, value)| *value)
     };
     Ok(program_status_with(
         norm,
@@ -6488,7 +6491,9 @@ async fn restore_from_duplicate<'e, E: sqlx::PgExecutor<'e>>(
 /// equals the one it was approved against, view counters aside
 /// (`ingestion_stable_payload`; a pin written before that key keeps
 /// matching the full payload's md5); any other upstream change falls back to
-/// the normalizer until a new review.
+/// the normalizer until a new review. An operator's correction of any field
+/// is put back by the trigger `programs_keep_operator_corrections`, as on
+/// every other write of the row.
 async fn upsert_program<'e, E: sqlx::PgExecutor<'e>>(
     executor: E,
     source_name: &str,

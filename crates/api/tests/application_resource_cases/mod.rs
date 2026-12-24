@@ -376,7 +376,10 @@ async fn domain_binding_excludes_shared_hosting_and_admin_set_official_urls() {
     let response = client
         .put(format!("{base}/api/v1/admin/programs/{edited}"))
         .bearer_auth(&token)
-        .json(&json!({"official_url":"https://www.agency-moved.example.net/notice/7"}))
+        .json(
+            &json!({"official_url":"https://www.agency-moved.example.net/notice/7",
+            "base":{"official_url":"https://official.example.org/notice?intake=2026"}}),
+        )
         .send()
         .await
         .unwrap();

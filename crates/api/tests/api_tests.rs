@@ -39,6 +39,7 @@ mod form_template_cases;
 mod grounded_cases;
 mod holder_cases;
 mod link_resolver_cases;
+mod operator_correction_cases;
 mod profile_scope_cases;
 mod survey_cases;
 mod terms_consent_cases;
@@ -3974,7 +3975,7 @@ async fn admin_program_writes_enforce_data_quality_contract() {
     let with_url: Value = client
         .put(format!("{base}/api/v1/admin/programs/{program_id}"))
         .bearer_auth(&admin_token)
-        .json(&json!({ "official_url": " https://www.x.go.kr/board/view.do?keyword=%C3%BB%B3%E2&board&no=3#/apply/12 " }))
+        .json(&json!({ "official_url": " https://www.x.go.kr/board/view.do?keyword=%C3%BB%B3%E2&board&no=3#/apply/12 ", "base": { "official_url": null } }))
         .send()
         .await
         .expect("official_url update failed")
@@ -3994,7 +3995,7 @@ async fn admin_program_writes_enforce_data_quality_contract() {
     let with_validity: Value = client
         .put(format!("{base}/api/v1/admin/programs/{program_id}"))
         .bearer_auth(&admin_token)
-        .json(&json!({ "benefit_valid_until": "2026-08-15T14:59:59Z" }))
+        .json(&json!({ "benefit_valid_until": "2026-08-15T14:59:59Z", "base": { "benefit_valid_until": null } }))
         .send()
         .await
         .expect("validity update failed")
@@ -4041,36 +4042,32 @@ async fn admin_program_writes_enforce_data_quality_contract() {
         .await
         .unwrap()
     };
-    let publish = || {
+    let publish = |body: Value| {
         client
             .post(format!("{base}/api/v1/admin/programs/{program_id}/publish"))
             .bearer_auth(&admin_token)
+            .json(&body)
             .send()
     };
-    assert_eq!(publish().await.unwrap().status(), 200);
-    assert_eq!(retirement(pool.clone()).await, (true, None, false));
-    assert_eq!(publish().await.unwrap().status(), 200);
     assert_eq!(
-        retirement(pool.clone()).await,
-        (false, Some("manual".to_string()), true)
+        publish(json!({"is_active": true})).await.unwrap().status(),
+        409,
+        "the operator has not seen the retirement"
     );
-    let republished = client
-        .put(format!("{base}/api/v1/admin/programs/{program_id}"))
+    let detail: Value = client
+        .get(format!("{base}/api/v1/admin/programs/{program_id}"))
         .bearer_auth(&admin_token)
-        .json(&json!({ "is_active": true }))
         .send()
         .await
+        .unwrap()
+        .json()
+        .await
         .unwrap();
-    assert_eq!(republished.status(), 200);
+    let show = json!({"is_active": true, "seen_retired_at": detail["retired_at"]});
+    assert_eq!(publish(show).await.unwrap().status(), 200);
     assert_eq!(retirement(pool.clone()).await, (true, None, false));
-    let unpublished = client
-        .put(format!("{base}/api/v1/admin/programs/{program_id}"))
-        .bearer_auth(&admin_token)
-        .json(&json!({ "is_active": false }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unpublished.status(), 200);
+    let hide = json!({"is_active": false});
+    assert_eq!(publish(hide).await.unwrap().status(), 200);
     assert_eq!(
         retirement(pool.clone()).await,
         (false, Some("manual".to_string()), true)
@@ -4733,6 +4730,7 @@ async fn corporate_benefit_requires_evidence_and_human_review() {
     let publish = client
         .post(format!("{base}/api/v1/admin/programs/{program_id}/publish"))
         .bearer_auth(&admin_token)
+        .json(&json!({ "is_active": true }))
         .send()
         .await
         .expect("admin publish request failed");
@@ -5802,7 +5800,7 @@ async fn admin_cannot_publish_an_unmonitored_corporate_benefit() {
     let program_id = Uuid::parse_str(draft_body["id"].as_str().expect("program id")).unwrap();
 
     let publish_later = client
-        .put(format!("{base}/api/v1/admin/programs/{program_id}"))
+        .post(format!("{base}/api/v1/admin/programs/{program_id}/publish"))
         .bearer_auth(&admin_token)
         .json(&json!({ "is_active": true }))
         .send()
@@ -5813,7 +5811,10 @@ async fn admin_cannot_publish_an_unmonitored_corporate_benefit() {
     let edit_draft = client
         .put(format!("{base}/api/v1/admin/programs/{program_id}"))
         .bearer_auth(&admin_token)
-        .json(&json!({ "title": "모니터 없는 기업 혜택 초안 v2" }))
+        .json(&json!({
+            "title": "모니터 없는 기업 혜택 초안 v2",
+            "base": { "title": "모니터 없는 기업 혜택 초안" }
+        }))
         .send()
         .await
         .expect("edit draft");
