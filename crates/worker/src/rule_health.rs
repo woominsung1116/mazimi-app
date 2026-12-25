@@ -111,10 +111,14 @@ pub fn tally(rules: &[(Uuid, Value, Option<Value>)], programmes: &[Program]) -> 
             .iter()
             .flatten()
             .filter(|entry| {
-                !matches!(
+                // A sido's code leaves the rest of the sido open on purpose
+                // (`regions::town_and_open_rest`).
+                let open_on_purpose = entry.len() == 5 && entry.ends_with("000");
+                let current = matches!(
                     structural::current_district(entry),
                     structural::Current::Current(_)
-                )
+                );
+                !open_on_purpose && !current
             })
             .collect();
         if !unresolved.is_empty() {
@@ -304,7 +308,9 @@ mod tests {
             json!({"normalized_payload": {"income_median_bands": ["0-50"]},
             "raw_payload": {"지원대상": "기준 중위소득 50% 이하 청년"}}),
         );
-        let clean = program(json!({"region_districts": ["26410"], "min_age": 19, "max_age": 34}));
+        // "26000": the rest of the sido, left open on purpose.
+        let clean =
+            program(json!({"region_districts": ["26410", "26000"], "min_age": 19, "max_age": 34}));
         let health = tally(
             &rules,
             &[

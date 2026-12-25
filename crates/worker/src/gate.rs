@@ -155,7 +155,7 @@ pub fn youth_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
     };
     match &scope.districts {
         Some(districts) if !districts.is_empty() && !own.iter().any(|c| districts.contains(c)) => {
-            scope.districts = None;
+            scope.districts = crate::regions::town_and_open_rest(operator);
             vec![Finding::applied(DISTRICT_AGAINST_OPERATOR, coded, operator)]
         }
         Some(districts) if !districts.is_empty() => {
@@ -215,8 +215,9 @@ fn names_missing_area(payload: &Value, missing: &[&str]) -> bool {
 /// Its department names the town that runs it ("인천광역시 동구 보건소
 /// 건강증진과"), which says nothing about who may use it: a museum, a night
 /// clinic and a programme for families moving in serve people from elsewhere.
-/// So the record is no programme of the whole sido, and its district is left
-/// to check. Residents named in the free text do not store the town either: a
+/// So the record is no programme of the whole sido: the town's residents meet
+/// the place, and for everybody else it is left to check
+/// ([`crate::regions::town_and_open_rest`]). Residents named in the free text do not store the town either: a
 /// second route beside them has no closed form, and a miss refuses somebody.
 pub fn welfare_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
     // `Some([])`: read as a programme of the whole sido.
@@ -232,7 +233,7 @@ pub fn welfare_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
     if first != sido || !town.ends_with(['시', '군', '구']) {
         return Vec::new();
     }
-    scope.districts = None;
+    scope.districts = crate::regions::town_and_open_rest(department);
     vec![Finding::applied(DISTRICT_FROM_DEPARTMENT, "", department)]
 }
 
@@ -606,7 +607,8 @@ mod tests {
             json!({"zipCd": "44825", "sprvsnInstCd": "4530135", "sprvsnInstCdNm": "건강증진과"});
         let (scope, found) = place(row);
         assert_eq!(scope.regions, ["chungnam"]);
-        assert_eq!(scope.districts, None, "neither town is refused");
+        let listed = scope.districts.unwrap();
+        assert_eq!(listed, ["44210", "44000"], "neither town is refused");
         assert_eq!(found[0].check, DISTRICT_AGAINST_OPERATOR);
         assert_eq!(
             (found[0].source.as_str(), found[0].against.as_str()),
@@ -932,6 +934,7 @@ mod tests {
     /// a night clinic); residents named in the record are.
     #[test]
     fn a_towns_department_leaves_the_district_to_check() {
+        use crate::regions::town_and_open_rest;
         let place = |title: &str, digest: &str, department: &str| {
             let row = json!({
                 "ctpvNm": "경기도", "servNm": title, "servDgst": digest,
@@ -955,7 +958,19 @@ mod tests {
             ("돌봄 지원", "구리시에 주소를 둔 가정에 지원"),
             ("돌봄 지원", "구리시 거주 여부와 상관없이 지원"),
         ] {
-            assert_eq!(place(title, digest, guri), (None, 1), "{title}");
+            let town = Some(vec!["41310".into(), "41000".into()]);
+            assert_eq!(place(title, digest, guri), (town, 1), "{title}");
+        }
+        // A retired name is what it became: 동구 is 제물포구.
+        let old = town_and_open_rest("인천광역시 동구 보건소 건강증진과").unwrap();
+        assert_eq!(old, ["28125", "28000"]);
+        // No town of the table, or two of them: everybody checks.
+        for department in [
+            "경기도 없는시 보건소",
+            "경기도 구리시 남양주시 공동사업단",
+            "경기도 구리시·남양주시",
+        ] {
+            assert_eq!(place("지원", "", department), (None, 1), "{department}");
         }
         for department in ["경기도 여성가족국", "경기도", "구리시 보건소"] {
             assert_eq!(

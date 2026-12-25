@@ -20,7 +20,7 @@
       "addAplyQlfcCndCn": "군복무 청년"
     },
     "expect": {
-      "region_districts": null,
+      "region_districts": ["44210", "44000"],
       "check": "district_against_operator"
     }
   },
@@ -155,7 +155,7 @@
       "bizChrDeptNm": "경상북도 울진군 행정복지국 사회복지과"
     },
     "expect": {
-      "region_districts": null,
+      "region_districts": ["47930", "47000"],
       "check": "district_from_department"
     }
   },

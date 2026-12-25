@@ -521,6 +521,12 @@ pub fn assess_with_overrides(
             program
                 .region_districts
                 .as_deref()
+                // A place met only by some of those it is for: named to the
+                // ones who meet it, to check for the others.
+                .filter(|codes| {
+                    check.status == RuleVerdict::Pass
+                        || structural::programme_districts(codes).unresolved.is_empty()
+                })
                 .and_then(|codes| wording::districts(codes, profile))
         };
         // The right sido alone, a 시·군·구 still open: the residence is not met.
@@ -2704,6 +2710,36 @@ mod tests {
 
     fn is(status: &str, detail: &str) -> (String, String) {
         (status.into(), detail.into())
+    }
+
+    /// The town that runs a benefit, with the rest of its sido left open
+    /// ("44000"): met by its residents, to check for the others, who are asked
+    /// for their city, and refused to nobody.
+    #[test]
+    fn a_town_with_the_rest_of_its_sido_open_refuses_nobody() {
+        let mut p = program("policy", Some(vec!["chungnam"]), None, (None, None));
+        p.region_districts = Some(vec!["44210".into(), "44000".into()]);
+        let card = |city: Option<&str>| {
+            let mut profile = saved(&input(1990, "chungnam", None, None));
+            profile.city_code = city.map(str::to_owned);
+            assess(&p, None, Some(&profile), None, None)
+        };
+        let own = card(Some("44210"));
+        assert_eq!(
+            row(&own, "지역"),
+            is("pass", "충남 서산시\n내 정보: 충남 서산시")
+        );
+        for city in [Some("44825"), None] {
+            let other = card(city);
+            assert_eq!(other.status, RuleVerdict::Unknown, "{city:?}");
+            assert!(rows(&other).iter().any(|r| r.1 == "unknown"), "{city:?}");
+            assert!(
+                rows(&other).iter().all(|r| !r.2.starts_with("충남 서산시")),
+                "{:?}",
+                rows(&other)
+            );
+        }
+        assert!(card(None).missing_fields.iter().any(|f| f == "city_code"));
     }
 
     /// The production row of the report (2026-12-24, "대학생 학습지원단 운영",

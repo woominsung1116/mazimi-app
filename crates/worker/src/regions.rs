@@ -342,6 +342,49 @@ pub fn provider_districts(label: &str) -> Option<Vec<String>> {
     Some(with_aliases(with_children(code)))
 }
 
+/// Names of retired districts that ran programmes, with their codes; what each
+/// became is in [`mazimi_core::districts::SUCCESSORS`].
+const RETIRED_NAMES: &[(&str, &str, &str)] = &[
+    ("incheon", "중구", "28110"),
+    ("incheon", "동구", "28140"),
+    ("incheon", "서구", "28260"),
+    ("gyeongbuk", "군위군", "47720"),
+];
+
+/// [`provider_districts`], also for a retired name: "인천광역시 동구" is
+/// 제물포구 now, and a split one is all of its successors.
+fn town_districts(sido: &str, town: &str, rest: &str) -> Option<Vec<String>> {
+    provider_districts(&format!("{sido} {town} {rest}")).or_else(|| {
+        let region = mazimi_core::canonical_region_code(sido)?;
+        let (.., code) = RETIRED_NAMES
+            .iter()
+            .find(|(of, name, _)| *of == region && *name == town)?;
+        Some(districts_for_codes(&[code])?.codes)
+    })
+}
+
+/// The districts of the one town a label names, with an entry that leaves the
+/// rest of its sido open: its residents meet the place, everybody else in the
+/// sido is asked for the town and stays to check, nobody is refused. For a
+/// label that says who runs a benefit, not whom it is for. `None` when the
+/// label names no town or several.
+pub(crate) fn town_and_open_rest(label: &str) -> Option<Vec<String>> {
+    let words: Vec<&str> = label.split_whitespace().collect();
+    let (sido, town) = (words.first()?, words.get(1)?);
+    let mut districts = town_districts(sido, town, words.get(2).unwrap_or(&""))?;
+    let several = words[2..].iter().any(|word| {
+        town_districts(sido, word, "")
+            .is_some_and(|other| !other.iter().any(|code| districts.contains(code)))
+    });
+    if several {
+        return None;
+    }
+    // A sido's code is no district: `structural::programme_districts` reads it
+    // as an unresolved one of that sido.
+    districts.push(format!("{}000", &districts.first()?[..2]));
+    Some(districts)
+}
+
 /// The sido regions a current district code belongs to.
 fn district_regions(code: &str) -> Option<&'static str> {
     district_region(code)
