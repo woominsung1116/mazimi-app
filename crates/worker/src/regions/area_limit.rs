@@ -385,6 +385,8 @@ mod tests {
             "사업유형별 지원대상(순위별) *우선순위는 별도확인 필요\n1. 일반 매입임대주택\n○ 입주대상 : 해당 사업대상지역에 주민등록이 등재된 무주택세대구성원\n2. 청년\n○ 입주대상 : 무주택자 청년",
             // Every entry of the ranking or of the ways in is local.
             "○ 우선순위\n- 관내 거주 수급자\n- 관내 거주 차상위계층",
+            // A note is no entry that lets others in.
+            "○ 우선순위\n※ 예산 소진 시 마감\n- 관내 거주 수급자",
             "○ 다음 중 어느 하나에 해당하는 자\n- 농어촌 거주 청년\n- 도서지역 거주 청년",
             // A condition beside a preference.
             "○ 청년\n○ 관내 거주 청년, 장애인 우대",

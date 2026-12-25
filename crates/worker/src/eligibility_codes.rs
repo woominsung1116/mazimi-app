@@ -108,7 +108,8 @@ pub struct GovConditions {
     #[serde(skip)]
     pub childs_band: Option<(Option<i32>, i32)>,
     /// How many children 다자녀 asks for, read from the notice text
-    /// ([`crate::gate::gov_groups`]): the code gives no number.
+    /// ([`crate::gate::gov_groups`]): the code gives no number. `None` where
+    /// the text is not about their number.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub children_from: Option<i32>,
 }
@@ -806,9 +807,6 @@ fn gov_personal_condition(group: &str) -> Option<Value> {
     }
 }
 
-/// The number of children that makes a family 다자녀 everywhere.
-const MANY_CHILDREN: i32 = 3;
-
 /// 보조금24 household characteristics (JA04xx) the profile answers.
 /// `children_from` is the number of children the text asks for.
 fn gov_household_condition(kind: &str, children_from: Option<i32>) -> Option<Value> {
@@ -824,14 +822,9 @@ fn gov_household_condition(kind: &str, children_from: Option<i32>) -> Option<Val
             "is_true",
             Value::Null,
         )),
-        // 다자녀 starts at two, three or more children by notice. Where the
-        // text gives no number, three always qualify and fewer are a named
-        // check: the group itself would be one that no answer can meet.
-        "multi_child" => Some(label_condition(
-            "children_count",
-            "gte",
-            json!(children_from.unwrap_or(MANY_CHILDREN)),
-        )),
+        // 다자녀 starts at two, three or more children by notice. A text that
+        // is not about their number leaves the group itself as the check.
+        "multi_child" => children_from.map(|n| label_condition("children_count", "gte", json!(n))),
         _ => None,
     }
 }
@@ -1416,7 +1409,7 @@ mod tests {
             RuleVerdict::Pass
         );
         // 1인 가구 or 다자녀: the number of children is the notice's own.
-        // Without one three are enough and two are left to check.
+        // Without one the group is a check that no number answers.
         let numbered = |children_from: Option<i32>| {
             let mut conditions = gov_conditions(&json!({
                 "사용자구분": "개인", "supportConditions": {"JA0404": "Y", "JA0411": "Y"},
@@ -1424,16 +1417,13 @@ mod tests {
             conditions.children_from = children_from;
             gov_rule_conditions(&conditions)
         };
-        for (children, expected) in [(3, RuleVerdict::Pass), (2, RuleVerdict::Unknown)] {
-            assert_eq!(
-                verdict(
-                    &numbered(None),
-                    json!({"household_size": 5, "children_count": children})
-                ),
-                expected,
-                "{children}"
-            );
-        }
+        assert_eq!(
+            verdict(
+                &numbered(None),
+                json!({"household_size": 5, "children_count": 3})
+            ),
+            RuleVerdict::Unknown
+        );
         let single_or_many = numbered(Some(3));
         assert_eq!(
             verdict(
