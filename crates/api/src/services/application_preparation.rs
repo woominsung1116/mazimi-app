@@ -15,10 +15,10 @@ pub struct Task {
     pub title: String,
     pub detail: String,
     pub kind: &'static str,
-    /// The title a paper is listed under. Not hashed into the revision and
+    /// The titles a paper is listed under. Not hashed into the revision and
     /// not sent.
     #[serde(skip)]
-    pub group: Option<String>,
+    pub groups: Vec<String>,
 }
 /// An HTTPS link quoted in the notice's application-method text. It is a
 /// pointer the user may open, never proof of a working form or submit authority.
@@ -274,23 +274,33 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
             .unwrap_or("공식 공고의 대상·소득·중복 수혜 조건을 확인해 주세요.")
             .into(),
         kind: "eligibility",
-        group: None,
+        groups: vec![],
     }];
     if policy.workflow.no_application_required {
-        tasks.push(Task { id:"access_conditions".into(),title:"혜택 이용 조건 확인".into(),detail:"별도 신청이 필요하지 않다는 안내를 확인하고, 실제 이용 대상과 이용 절차를 확인해 주세요.".into(),kind:"information_check",group:None});
+        tasks.push(Task { id:"access_conditions".into(),title:"혜택 이용 조건 확인".into(),detail:"별도 신청이 필요하지 않다는 안내를 확인하고, 실제 이용 대상과 이용 절차를 확인해 주세요.".into(),kind:"information_check",groups:vec![]});
     } else {
         // A conditional paper stays: its name says for whom.
         let papers: Vec<_> = documents.items.iter().filter(|d| d.to_prepare()).collect();
         for doc in &papers {
+            let id = format!("document:{}", doc.document_name);
+            // A paper several titles ask for is prepared once: one task that
+            // says for which.
+            if let Some(task) = tasks.iter_mut().find(|t| t.id == id) {
+                if let Some(more) = doc.description.as_ref().filter(|d| **d != task.detail) {
+                    task.detail = format!("{}\n{more}", task.detail);
+                }
+                task.groups.extend(doc.group.clone());
+                continue;
+            }
             tasks.push(Task {
-                id: format!("document:{}", doc.document_name),
+                id,
                 title: doc.document_name.clone(),
                 detail: doc
                     .description
                     .clone()
                     .unwrap_or_else(|| "공고에 요구된 발급일과 제출 형식을 확인해 주세요.".into()),
                 kind: "document",
-                group: doc.group.clone(),
+                groups: doc.group.iter().cloned().collect(),
             });
         }
         if papers.is_empty() {
@@ -302,9 +312,9 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
                 "공고상 별도 제출 서류 없음".into()
             } else {
                 documents.text.clone().unwrap_or_else(||"확인된 서류 목록이 아직 없어요. 공식 신청처에서 제출 대상과 서류를 확인해 주세요.".into())
-            },kind:if none {"information_check"} else {"documents_unknown"},group:None});
+            },kind:if none {"information_check"} else {"documents_unknown"},groups:vec![]});
         }
-        tasks.push(Task{id:"information".into(),title:"신청 정보 준비".into(),detail:"저장된 프로필을 확인하고, 실명·생년월일·상세 주소는 공식 신청서에 정확히 입력해 주세요.".into(),kind:"information",group:None});
+        tasks.push(Task{id:"information".into(),title:"신청 정보 준비".into(),detail:"저장된 프로필을 확인하고, 실명·생년월일·상세 주소는 공식 신청서에 정확히 입력해 주세요.".into(),kind:"information",groups:vec![]});
         tasks.push(Task {
             id: "official_process".into(),
             title: "공식 신청 절차 확인".into(),
@@ -314,14 +324,14 @@ pub(crate) async fn build_on(connection: &mut sqlx::PgConnection, id: Uuid) -> R
                 .filter(|s| !s.trim().is_empty() && s.trim() != "직접입력")
                 .unwrap_or_else(|| OFFICIAL_PROCESS.into()),
             kind: "handoff",
-            group: None,
+            groups: vec![],
         });
         if matches!(
             p.program_type.as_str(),
             "loan" | "finance" | "savings" | "financial" | "financial_product"
         ) || p.source_type == "fss_financial"
         {
-            tasks.push(Task{id:"financial_terms".into(),title:"금융 상품 조건 확인".into(),detail:"금리·상환·수수료와 약정 내용을 확인해 주세요. 심사 동의와 계약 체결은 금융기관에서 직접 진행해요.".into(),kind:"user_confirmation",group:None});
+            tasks.push(Task{id:"financial_terms".into(),title:"금융 상품 조건 확인".into(),detail:"금리·상환·수수료와 약정 내용을 확인해 주세요. 심사 동의와 계약 체결은 금융기관에서 직접 진행해요.".into(),kind:"user_confirmation",groups:vec![]});
         }
     }
     // Every identity input of what the user prepares is hashed; a change asks
@@ -475,7 +485,7 @@ impl Saved {
                 if found.is_empty() {
                     // "본인 신청: 공통" is the title "공통" inside another.
                     found = matching(&|t| {
-                        t.group.as_deref().is_some_and(|group| {
+                        t.groups.iter().any(|group| {
                             letters(group) == name
                                 || group
                                     .rsplit_once(": ")
@@ -616,7 +626,7 @@ mod tests {
             title: name.into(),
             detail: String::new(),
             kind: "document",
-            group: group.map(Into::into),
+            groups: group.map(Into::into).into_iter().collect(),
         }
     }
 

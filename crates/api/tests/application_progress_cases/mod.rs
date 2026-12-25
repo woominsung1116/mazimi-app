@@ -346,3 +346,68 @@ async fn a_checklist_saved_on_an_older_list_keeps_its_ticks() {
         .await
         .unwrap();
 }
+
+/// A paper two titles ask for is one task that names both, and reading the
+/// notice text beside the method field resets no saved progress.
+#[tokio::test]
+async fn a_repeated_paper_is_one_task_and_the_notice_text_resets_nothing() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(3)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let (user, token, _) = create_test_user(&base).await;
+    let id = Uuid::new_v4();
+    let method = |text: &str| json!({"detail": {"신청방법": text}});
+    sqlx::query("INSERT INTO programs(id,program_type,source_type,title,program_status,is_active,official_url,application_method,submission_documents,raw_payload) VALUES($1,'policy','gov_benefits','Repeated paper fixture','active',true,'https://provider.example.org/notice/9','기타',$2,$3)")
+        .bind(id)
+        .bind("○ 관내 조리원 이용자\n - 이용확인서\n - 납부 영수증\n○ 관외 조리원 이용자\n - 이용확인서\n - 가족관계증명서")
+        .bind(method("방문신청"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let get = || async {
+        let request = Client::new().get(format!("{base}/api/v1/programs/{id}/preparation"));
+        let response = request.bearer_auth(&token).send().await.unwrap();
+        response.json::<Value>().await.unwrap()
+    };
+    let plan = get().await;
+    let papers: Vec<&Value> = plan["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["kind"] == "document")
+        .collect();
+    let titles: Vec<&str> = papers
+        .iter()
+        .map(|t| t["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["이용확인서", "납부 영수증", "가족관계증명서"]);
+    let detail = papers[0]["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("관내 조리원 이용자") && detail.contains("관외 조리원 이용자"),
+        "{detail}"
+    );
+
+    sqlx::query("UPDATE programs SET raw_payload=$2 WHERE id=$1")
+        .bind(id)
+        .bind(method("방문신청 또는 우편신청"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let again = get().await;
+    assert_ne!(
+        again["policy"]["workflow"]["channels"],
+        plan["policy"]["workflow"]["channels"]
+    );
+    assert_eq!(again["revision"], plan["revision"]);
+    for (table, id) in [("programs", id), ("users", user)] {
+        sqlx::query(&format!("DELETE FROM {table} WHERE id=$1"))
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
