@@ -33,9 +33,9 @@
 //! - Enrollment: any programme type whose normalized payload lists
 //!   `enrollment_statuses` (non-empty array) requires one of them.
 //! - District ([`district_check`]): a regional programme is for the whole
-//!   sido only when that was collected (an empty `region_districts`, or no
-//!   listed district of the user's sido) or its provider is the sido
-//!   government. With listed districts the user's `city_code` must be covered
+//!   sido only when that was collected (an empty `region_districts`, no
+//!   listed district of the user's sido, or every one of them) or its
+//!   provider is the sido government. With listed districts the user's `city_code` must be covered
 //!   by one of their sido (`Fail` if not); a missing, or coarser (시 for a 구
 //!   programme), `city_code` is `Unknown` with "시·군·구 확인 필요". With no
 //!   collected districts (`None`) the scope inside the sido is undetermined:
@@ -368,8 +368,39 @@ pub fn programme_districts(listed: &[String]) -> ProgrammeDistricts {
     out
 }
 
+/// Whether `codes` (current ones) cover every district of `region`, so that
+/// a list of them limits nobody who lives there. A 시 stands for its 구, and
+/// its 구 together for the 시.
+fn covers_sido(codes: &[&String], region: &str) -> bool {
+    /// Each sido's districts that no other divides.
+    static SMALLEST: std::sync::LazyLock<Vec<(&str, Vec<&str>)>> = std::sync::LazyLock::new(|| {
+        let mut sidos: Vec<(&str, Vec<&str>)> = Vec::new();
+        for code in crate::districts::CITY_CODES {
+            let divided = crate::districts::CITY_PARENTS
+                .iter()
+                .any(|(_, city)| city == code);
+            let Some(region) = district_region(code).filter(|_| !divided) else {
+                continue;
+            };
+            match sidos.iter_mut().find(|(sido, _)| *sido == region) {
+                Some((_, own)) => own.push(code),
+                None => sidos.push((region, vec![code])),
+            }
+        }
+        sidos
+    });
+    SMALLEST
+        .iter()
+        .find(|(sido, _)| *sido == region)
+        .is_some_and(|(_, own)| {
+            own.iter()
+                .all(|user| codes.iter().any(|code| covers(code, user) == Cover::Yes))
+        })
+}
+
 /// The district condition of one programme for one user, and how it matched.
-/// No check when no listed district limits the user's sido. An unresolved
+/// No check when no listed district limits the user's sido: none of it is
+/// listed, or all of it is ([`covers_sido`]). An unresolved
 /// entry that may lie in the user's sido turns a mismatch into `Unknown`
 /// (shown, never confirmed, no ranking bonus): the programme may cover the
 /// user. Districts that were not collected are [`uncollected_district`].
@@ -406,6 +437,9 @@ pub fn district_check(
     // sido: an unresolved entry reaches every sido in `regions`.
     let unresolved_mine =
         districts.unresolved_in(region) || (sido_listed && !districts.unresolved.is_empty());
+    if sido_listed && covers_sido(&mine, region) {
+        return (None, Some(DistrictMatch::SidoWide));
+    }
     if mine.is_empty() && !unresolved_mine {
         if sido_listed {
             return (None, Some(DistrictMatch::SidoWide));
@@ -1374,6 +1408,59 @@ mod tests {
         // A city_code outside the saved sido is not trusted as the district.
         let elsewhere = district(&p, "busan", Some("11620")).unwrap();
         assert_eq!(elsewhere.missing_field, Some("city_code"));
+    }
+
+    /// 2026 청년 월세 지원 (서울) lists all 25 자치구: a Seoul resident has no
+    /// district left to say. Every sido alike, in the form its source sends
+    /// (the 구 of a 시 without the 시, or the 시 alone); one district less is
+    /// a limit again.
+    #[test]
+    fn a_list_of_every_district_is_the_whole_sido() {
+        let mut p = test_program("policy");
+        p.provider_name = None;
+        let mut sidos = std::collections::BTreeSet::new();
+        for code in crate::districts::CITY_CODES {
+            sidos.insert(district_region(code).expect("a sido"));
+        }
+        assert_eq!(sidos.len(), SIDO_COUNT);
+        for region in sidos {
+            let own = || {
+                crate::districts::CITY_CODES
+                    .iter()
+                    .filter(move |code| district_region(code) == Some(region))
+            };
+            let is_city = |code: &str| {
+                crate::districts::CITY_PARENTS
+                    .iter()
+                    .any(|(_, city)| *city == code)
+            };
+            let smallest: Vec<String> = own()
+                .filter(|code| !is_city(code))
+                .map(|code| spellings(code).pop().expect("a spelling"))
+                .collect();
+            let largest: Vec<String> = own()
+                .filter(|code| parent_city(code).is_none())
+                .map(|code| (*code).to_owned())
+                .collect();
+            p.regions = Some(vec![region.into()]);
+            for listed in [smallest, largest] {
+                let user = own().next().copied();
+                for city in [None, user] {
+                    p.region_districts = Some(listed.clone());
+                    assert_eq!(district(&p, region, city), None, "{region} {city:?}");
+                }
+                for left_out in 0..listed.len() {
+                    let mut fewer = listed.clone();
+                    fewer.remove(left_out);
+                    if fewer.is_empty() {
+                        continue; // 세종 is one district.
+                    }
+                    p.region_districts = Some(fewer);
+                    let check = district(&p, region, None).expect("a limit");
+                    assert_eq!(check.missing_field, Some("city_code"), "{region}");
+                }
+            }
+        }
     }
 
     #[test]

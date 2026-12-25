@@ -3804,6 +3804,35 @@ mod tests {
             .contains(&"시·군·구 확인 필요".to_owned()));
     }
 
+    /// 2026 청년 월세 지원 lists all 25 districts of 서울: whoever gave no
+    /// district has nothing left to say about where they live, and stands
+    /// where a row for the whole of 서울 puts them.
+    #[test]
+    fn a_row_for_every_district_asks_for_none() {
+        let mut p = program(
+            "2026 청년 월세 지원",
+            Some(vec!["seoul"]),
+            (Some(19), Some(39)),
+        );
+        p.region_districts = Some(
+            mazimi_core::districts::CITY_CODES
+                .iter()
+                .filter(|code| structural::district_region(code) == Some("seoul"))
+                .map(|code| (*code).to_owned())
+                .collect(),
+        );
+        for city in [None, Some("11620")] {
+            let item = listed(&p, &input("seoul", city), None);
+            assert!(!item
+                .missing_checks
+                .contains(&"시·군·구 확인 필요".to_owned()));
+            assert_eq!(item.place, Place::Meets, "{city:?}");
+        }
+        p.region_districts.as_mut().expect("districts").pop();
+        let item = listed(&p, &input("seoul", None), None);
+        assert_eq!(item.place, Place::Open);
+    }
+
     #[test]
     fn district_match_ranks_above_an_unconfirmed_sido_match() {
         let mut district = program("청년 지원", Some(vec!["busan"]), (None, None));
