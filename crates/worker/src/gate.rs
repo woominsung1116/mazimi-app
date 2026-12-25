@@ -314,50 +314,79 @@ re!(TWINS, r"다태아|쌍둥이|쌍생아|삼둥이");
 /// The number of children that makes a family 다자녀 everywhere.
 const MANY_FROM: i32 = 3;
 
-/// The highest number of children (two or more) `text` states, and whether it
-/// states one as the size of a family ("3자녀"), not as an order of birth.
-fn most_children(text: &str) -> (Option<i32>, bool) {
-    let mut most = None;
-    let mut size = false;
-    for line in text.lines() {
-        for c in CHILDREN.captures_iter(line) {
-            let whole = c.get(0).expect("group 0");
-            let Some(number) = c.iter().skip(1).flatten().next() else {
-                continue;
-            };
-            let n = match number.as_str() {
-                "두" | "둘" => 2,
-                "세" | "셋" => 3,
-                "네" | "넷" => 4,
-                "다섯" => 5,
-                digit => digit.parse().unwrap_or(0),
-            };
-            if n < 2
-                || OLDER_CHILDREN.is_match(&line[..number.start()])
-                || NO_WAY_IN.is_match(&line[whole.end()..])
-            {
-                continue;
-            }
-            most = most.max(Some(n));
-            size |= !whole.as_str().contains("째");
-        }
-    }
-    (most, size)
+/// The numbers of children (two or more) a text states.
+#[derive(Default)]
+struct Children {
+    standing: Vec<i32>,
+    /// Left out or only a cap by the words behind them ([`NO_WAY_IN`]).
+    left_out: Vec<i32>,
+    /// One is the size of a family ("3자녀"), not an order of birth.
+    size: bool,
 }
 
-/// How many children a 다자녀 record asks for. Where a notice states several
-/// numbers only the highest fits, as which of them opens the benefit is a
-/// matter of reading; a smaller family is left to check. One child is enough
-/// where the first is served, or paid on a scale by order of birth and no
-/// size of the family is stated. `None` where the text is not about the
-/// number of children (twins, no word of it): the group stays an open check.
+impl Children {
+    fn of(text: &str) -> Self {
+        let mut out = Self::default();
+        for line in text.lines() {
+            for c in CHILDREN.captures_iter(line) {
+                let whole = c.get(0).expect("group 0");
+                let Some(number) = c.iter().skip(1).flatten().next() else {
+                    continue;
+                };
+                let n = match number.as_str() {
+                    "두" | "둘" => 2,
+                    "세" | "셋" => 3,
+                    "네" | "넷" => 4,
+                    "다섯" => 5,
+                    digit => digit.parse().unwrap_or(0),
+                };
+                if n < 2 || OLDER_CHILDREN.is_match(&line[..number.start()]) {
+                    continue;
+                }
+                if NO_WAY_IN.is_match(&line[whole.end()..]) {
+                    out.left_out.push(n);
+                } else {
+                    out.standing.push(n);
+                }
+                out.size |= !whole.as_str().contains("째");
+            }
+        }
+        out
+    }
+
+    /// The highest number. One left out counts where a lower one stands in
+    /// the notice (`lowest`): words such as "3자녀 이상이 아니면 신청할 수
+    /// 없음" must not let the lower one in.
+    fn highest(&self, lowest: Option<i32>) -> Option<i32> {
+        let above = |n: &&i32| lowest.is_some_and(|lowest| **n > lowest);
+        let left_out = self.left_out.iter().filter(above);
+        self.standing.iter().chain(left_out).max().copied()
+    }
+}
+
+/// How many children a 다자녀 record asks for. The target text decides, by
+/// its highest number where it states several, as which of them opens the
+/// benefit is a matter of reading; a smaller family is left to check. The
+/// support text raises it to [`MANY_FROM`] at most: a higher number there is
+/// mostly a step of the amount. It decides alone where the target has none.
+///
+/// One child is enough where the first is served, or paid on a scale by order
+/// of birth and no size of the family is stated. `None` where the text is not
+/// about the number of children (twins, no word of it): the group stays an
+/// open check.
 fn children_from(target: &str, benefit: &str) -> Option<i32> {
     let scale = |text: &str| PAID_FIRST.is_match(text) && PAID_LATER.is_match(text);
-    let ((asked, size), (served, served_size)) = (most_children(target), most_children(benefit));
-    if !size && !served_size && (scale(target) || asked.is_none() && scale(benefit)) {
+    let (asked, served) = (Children::of(target), Children::of(benefit));
+    let lowest = asked.standing.iter().chain(&served.standing).min().copied();
+    let size = asked.size || served.size;
+    let (asked, served) = (asked.highest(lowest), served.highest(lowest));
+    if !size && (scale(target) || asked.is_none() && scale(benefit)) {
         return Some(1);
     }
-    asked.max(served).or_else(|| {
+    if let Some(asked) = asked {
+        return Some(served.map_or(asked, |served| asked.max(served.min(MANY_FROM))));
+    }
+    served.or_else(|| {
         let from_the_first = [target, benefit].iter().any(|text| {
             FROM_THE_FIRST
                 .captures_iter(text)
@@ -752,6 +781,10 @@ mod tests {
             ("3자녀 이상 가정\n- 2자녀 가구 (소득 80% 이하)", Some(3)),
             ("3자녀 이상 가정\n- 2자녀 이상 가정 중 중위소득 80% 이하", Some(3)),
             ("3자녀 이상 가정\n- 변경 전 : 2자녀 이상 가정", Some(3)),
+            // Words of exclusion behind the higher number let no lower one in.
+            ("3자녀 이상 가정은 불가피한 경우를 제외하고 지원, 2자녀 가정은 내년부터", Some(3)),
+            ("3자녀 이상 가정이 아니면 신청할 수 없음\n2자녀 가정은 타 사업", Some(3)),
+            ("3자녀 이상 가정 외에는 제외, 2자녀 가정은 별도", Some(3)),
             // A number left out or capping the amount is none.
             ("다자녀가정 (2자녀 이하 제외)", Some(3)),
             ("다자녀가정\n- 2자녀 가정은 지원하지 아니함", Some(3)),
@@ -784,6 +817,20 @@ mod tests {
                 3,
             ),
             ("2자녀 이상 가구", "3자녀 이상 가구에 지급", 3),
+            // e8646dc4: more for the fourth and fifth child is a step of the
+            // amount. Alone, or in the target, a higher number counts.
+            (
+                "둘째아 이상 출산가정",
+                "둘째 50만원, 셋째 100만원, 다섯째 300만원",
+                3,
+            ),
+            ("4자녀 이상 가구", "5자녀 이상 가구 20만원", 4),
+            ("다자녀 가구", "4자녀 이상 가구에 지급", 4),
+            (
+                "3자녀 이상 가정이 아니면 신청할 수 없음",
+                "2자녀 가정은 타 사업",
+                3,
+            ),
         ] {
             assert_eq!(
                 from(target, benefit),
