@@ -456,21 +456,39 @@ pub(crate) fn viewer_headers(viewer: Option<Uuid>) -> HeaderMap {
     headers
 }
 
+/// The turns at reading the whole catalogue, for the client of a request.
+struct Turns {
+    searches: SearchShare,
+    client: Client,
+}
+
+impl Turns {
+    async fn enter(
+        &self,
+        text: Option<&str>,
+    ) -> Result<crate::fair_queue::Turn, (StatusCode, Json<Value>)> {
+        self.searches.enter(self.client, text).await
+    }
+}
+
 /// The response `load` computes. A guest's is the same for every guest with
 /// the same `request` and may be up to a minute old
 /// ([`crate::services::public_cache`]); a signed-in viewer's is always
 /// computed for them.
+///
+/// `turn`: whose turn to take for the whole of it, and the text searched for.
 async fn viewer_response<T: Serialize>(
-    searches: SearchShare,
-    client: Client,
-    text: Option<&str>,
+    turn: Option<(&Turns, Option<&str>)>,
     viewer: Option<Uuid>,
     request: String,
     load: impl std::future::Future<Output = Result<T, (StatusCode, Json<Value>)>>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let body = async {
         // Before the first query: a search that cannot run costs none.
-        let _place = searches.enter(client, text).await?;
+        let _turn = match turn {
+            Some((turns, text)) => Some(turns.enter(text).await?),
+            None => None,
+        };
         let answer = load.await?;
         serde_json::to_vec(&answer)
             .map(Bytes::from)
@@ -520,10 +538,9 @@ pub async fn corporate_category_counts(
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let viewer = crate::auth::bearer_user(&headers, &secret.0);
     let request = format!("corporate-categories {params:?}");
+    let turns = Turns { searches, client };
     viewer_response(
-        searches,
-        client,
-        params.q.as_deref(),
+        Some((&turns, params.q.as_deref())),
         viewer,
         request,
         category_counts(&pool, &secret, &headers, &params),
@@ -1344,15 +1361,16 @@ async fn read_candidates(
 
 /// One page of a member's list to browse and its total: chosen from the
 /// shared candidates for this member now, the page's rows read afresh.
+/// `turns`: for the turn at reading the candidates; `None` when it is held.
 async fn member_page(
     pool: &PgPool,
     sort: Option<&str>,
     filter: &ListFilter,
     (shared_where, shared_binds): &(String, usize),
     (viewer, standing): (Uuid, &Standing),
-    per_page: i64,
-    offset: i64,
-) -> sqlx::Result<(Vec<ListRow>, i64)> {
+    turns: Option<&Turns>,
+    (per_page, offset): (i64, i64),
+) -> Result<(Vec<ListRow>, i64), (StatusCode, Json<Value>)> {
     let binds = &filter.binds[..*shared_binds];
     let used = USES
         .map(|(table, only)| {
@@ -1362,7 +1380,8 @@ async fn member_page(
     let own: Vec<Option<Uuid>> = sqlx::query_scalar(&used)
         .bind(viewer)
         .fetch_all(pool)
-        .await?;
+        .await
+        .map_err(db_error)?;
     let person = candidates::Viewer {
         places: standing.places(),
         kept: standing.kept().into_iter().collect(),
@@ -1384,10 +1403,15 @@ async fn member_page(
     let mut again = true;
     loop {
         let rows = CANDIDATES
-            .serve(
-                key.clone(),
-                read_candidates(pool, sort, shared_where, binds),
-            )
+            .serve(key.clone(), async {
+                let _turn = match turns {
+                    Some(turns) => Some(turns.enter(None).await?),
+                    None => None,
+                };
+                read_candidates(pool, sort, shared_where, binds)
+                    .await
+                    .map_err(db_error)
+            })
             .await?;
         let ids = candidates::arrange(&rows, &person);
         let total = ids.len() as i64;
@@ -1400,7 +1424,11 @@ async fn member_page(
             return Ok((Vec::new(), total));
         }
         let q = sqlx::query_as::<_, ListRow>(&page_sql).persistent(false);
-        let mut page = bind_all!(q, binds).bind(&ids).fetch_all(pool).await?;
+        let mut page = bind_all!(q, binds)
+            .bind(&ids)
+            .fetch_all(pool)
+            .await
+            .map_err(db_error)?;
         // A row left the catalogue since the candidates were read.
         if page.len() < ids.len() && again {
             public_cache::clear();
@@ -1508,13 +1536,16 @@ pub async fn list_programs(
 ) -> Result<Response, (StatusCode, Json<Value>)> {
     let viewer = crate::auth::bearer_user(&headers, &secret.0);
     let request = format!("programs {params:?}");
+    let turns = Turns { searches, client };
+    let text = search_text(params.q.as_deref());
+    // A member's list to browse reads the whole catalogue only when its rows
+    // are not kept, and takes the turn there ([`member_page`]).
+    let browses = viewer.is_some() && text.is_none();
     viewer_response(
-        searches,
-        client,
-        params.q.as_deref(),
+        (!browses).then_some((&turns, text.as_deref())),
         viewer,
         request,
-        program_list(&pool, &secret, &headers, &params),
+        program_list(&pool, &secret, &headers, &params, browses.then_some(&turns)),
     )
     .await
 }
@@ -1524,6 +1555,7 @@ async fn program_list(
     secret: &crate::JwtSecret,
     headers: &HeaderMap,
     params: &ProgramQuery,
+    turns: Option<&Turns>,
 ) -> Result<ProgramListResponse, (StatusCode, Json<Value>)> {
     let page = params.page.unwrap_or(1).clamp(1, 1_000_000);
     let per_page = params.per_page.unwrap_or(20).clamp(1, 100);
@@ -1558,11 +1590,10 @@ async fn program_list(
                 &filter,
                 shared,
                 (viewer, standing),
-                per_page,
-                offset,
+                turns,
+                (per_page, offset),
             )
-            .await
-            .map_err(db_error);
+            .await;
         }
         list_page(
             pool,

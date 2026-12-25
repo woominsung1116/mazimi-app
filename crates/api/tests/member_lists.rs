@@ -168,6 +168,29 @@ async fn two_members_ask_the_same_at_once_and_each_gets_their_own_list() {
         assert_eq!(list(&no, "&page=9").await, (vec![], 2));
     }
 
+    // Searches that hang hold every turn; a page from the kept rows needs none.
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE program_search_text IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let searches: Vec<_> = (0..5)
+        .map(|n| {
+            let search = client
+                .get(format!("{base}/api/v1/programs?q=정책{n}"))
+                .bearer_auth(if n % 2 == 0 { &no } else { &yes });
+            tokio::spawn(search.send())
+        })
+        .collect();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let page = tokio::time::timeout(Duration::from_secs(3), list(&no, "")).await;
+    assert_eq!(page.expect("a kept page waits for no turn").1, 2);
+    assert!(searches.iter().all(|search| !search.is_finished()));
+    lock.rollback().await.unwrap();
+    for search in searches {
+        assert_eq!(search.await.unwrap().unwrap().status(), 200);
+    }
+
     // The rows are kept: a new one comes within the minute.
     rows.insert("새 정책", 30, "fit").await;
     assert_eq!(list(&no, "").await.1, 2);
