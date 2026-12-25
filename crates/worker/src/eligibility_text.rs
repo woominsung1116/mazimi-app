@@ -781,11 +781,39 @@ pub fn group_without_age_limit(texts: &[&str]) -> Option<String> {
     })
 }
 
+/// Whether an entry that states an age stands beside one that states none
+/// ("(청년) 만18세~39세", "(신혼부부) 혼인신고일 7년이내"). Not where the age is
+/// named as one condition of several ("(나이) …").
+fn is_one_groups_age(texts: &[&str]) -> bool {
+    texts.iter().any(|text| {
+        let items = items(text);
+        items.iter().enumerate().any(|(at, item)| {
+            let Some(band) = stated_bands(item.text).first().map(|b| b.quote) else {
+                return false;
+            };
+            let lead = &item.text[..item.text.find(band).unwrap_or(0)];
+            let parent = item.parent.map_or("", |p| items[p].text);
+            !AGE_LABEL.is_match(lead)
+                && !AGE_LABEL.is_match(parent)
+                && items.iter().enumerate().any(|(i, other)| {
+                    i != at
+                        && other.parent == item.parent
+                        && !other.note
+                        && stated_bands(other.text).is_empty()
+                })
+        })
+    })
+}
+
 /// The band to serve in `min_age`/`max_age`, which every client shows and
 /// other lists filter by: it holds the coded and the stated ages, so a
 /// contradicted code is never shown as the limit. Several bands with a gap
-/// between them have no such pair.
-fn served_band(age: &AgeText) -> AgeBand {
+/// between them have no such pair, nor has the age of one group where no code
+/// gives one for everybody.
+fn served_band(age: &AgeText, texts: &[&str]) -> AgeBand {
+    if age.coded.is_none() && age.other_routes && is_one_groups_age(texts) {
+        return AgeBand::default();
+    }
     let mut bands: Vec<(i32, i32)> = age
         .coded
         .iter()
@@ -1207,7 +1235,7 @@ pub fn read(
         None => age_text_alone(texts),
     };
     let coded = coded.unwrap_or_default();
-    let band = age.as_ref().map_or(coded, served_band);
+    let band = age.as_ref().map_or(coded, |age| served_band(age, texts));
     // An extension of no limit says nothing.
     let capped = age.as_ref().map_or(coded.max, AgeText::upper).is_some();
     let facts = EligibilityText {
