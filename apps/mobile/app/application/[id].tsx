@@ -1,5 +1,6 @@
 import React,{useState} from "react";
-import { Pressable,ScrollView,TextInput,View } from "react-native";
+import { Pressable,ScrollView,View } from "react-native";
+import TextInput from "@/components/TextInput";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useMutation,useQuery,useQueryClient } from "@tanstack/react-query";
 import ApplicationJourneyCard from "@/components/ApplicationJourneyCard";

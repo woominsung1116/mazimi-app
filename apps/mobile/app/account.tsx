@@ -1,5 +1,6 @@
 import { useState } from "react";
-import { Pressable, ScrollView, TextInput, View } from "react-native";
+import { Pressable, ScrollView, View } from "react-native";
+import TextInput from "@/components/TextInput";
 import { notify } from "@/lib/notify";
 import { useRouter } from "expo-router";
 import { useQueryClient } from "@tanstack/react-query";

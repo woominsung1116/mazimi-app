@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Pressable, TextInput } from "react-native";
+import { Pressable } from "react-native";
+import TextInput from "@/components/TextInput";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useQuery } from "@tanstack/react-query";
 import Text from "@/components/Text";
@@ -8,6 +9,7 @@ import { useOnboardingStore } from "@/store/onboarding";
 import { useAuthStore } from "@/store/auth";
 import { api, ApiRequestError } from "@/lib/api";
 import { NICKNAME_MAX, validNickname } from "@/lib/conditions";
+import { PROFILE_LOAD_ERROR } from "@/lib/useBenefitProfile";
 import { savedOptionalAnswers } from "@/lib/optionalAnswers";
 
 export default function Onboarding() {
@@ -45,6 +47,6 @@ export default function Onboarding() {
   return <OnboardingFrame title="어떻게 불러드릴까요?" description="마지미에서 사용할 닉네임을 알려주세요." busy={loading} disabled={failed || missing} onBlocked={failed ? undefined : () => setShowError(true)} next={() => router.push(mode === "edit" ? "/onboarding/step1?mode=edit" : "/onboarding/step1")}>
     <TextInput value={nickname} onChangeText={value => { setNickname(value); if (validNickname(value)) setShowError(false); }} onBlur={() => setShowError(missing)} editable={!loading && !failed} placeholder="닉네임을 입력해 주세요" placeholderTextColor="#657281" accessibilityLabel="닉네임 (필수)" aria-invalid={showError && missing} maxLength={NICKNAME_MAX} style={[s.input, showError && missing && { borderWidth: 1, borderColor: "#F75B2B" }]} />
     {showError && missing && <Text accessibilityRole="alert" style={{ marginTop: -20, fontSize: 12, lineHeight: 18, color: "#F75B2B" }}>닉네임을 입력해 주세요. (1–{NICKNAME_MAX}자)</Text>}
-    {failed && <Pressable accessibilityRole="button" onPress={() => void profile.refetch()}><Text style={s.note}>저장된 정보를 불러오지 못했어요. 눌러서 다시 시도해 주세요.</Text></Pressable>}
+    {failed && <Pressable accessibilityRole="button" onPress={() => void profile.refetch()}><Text style={s.note}>{PROFILE_LOAD_ERROR}</Text></Pressable>}
   </OnboardingFrame>;
 }

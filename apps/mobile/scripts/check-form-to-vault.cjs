@@ -874,11 +874,36 @@ test('reminder sync: replaces every vault reminder from the stored list, leaves 
   assert.deepEqual(notif.scheduled.map(n => n.id), ['other'], 'web schedules nothing');
 });
 
+test('M10: an entry saved without a file gets its file in place; one that has a file keeps it', async () => {
+  reset();
+  const other = await V.addVaultEntry(USER, { type: 'other', name: '통장' });
+  const bare = await V.addVaultEntry(USER, { type: 'income_proof', name: '소득증명원' });
+  const patch = { type: 'income_proof', name: '부모님 소득증명원', issuedAt: '2026-10-01T00:00:00.000Z', expiresAt: null, mimeType: 'application/pdf' };
+  const attach = id => V.storeVaultFile(USER, { bytes: new Uint8Array(MAGIC.pdf) }, patch, { extension: 'pdf', attachTo: id });
+  const filled = await attach(bare.id);
+  assert.deepEqual({ ...filled, fileUri: null }, { ...bare, name: patch.name, issuedAt: patch.issuedAt, mimeType: 'application/pdf', encrypted: true }, 'the same entry');
+  assert.deepEqual((await docs()).map(d => d.id), [bare.id, other.id], 'no second entry, same order');
+  assert.equal(files('docs').length, 1);
+  await assert.rejects(attach(bare.id), /already has a file/);
+  await assert.rejects(attach('doc_missing'), /not found/);
+  assert.equal(files('docs').length, 1, 'a refused file leaves nothing behind');
+  // The startup sweep keeps it, and it opens.
+  await V.sweepVaultLeftovers();
+  assert.ok(await V.decryptVaultFile(USER, filled));
+  // Restored from a backup: listed, but the file is not on this device.
+  fs.rmSync(files('docs')[0]);
+  assert.equal((await attach(bare.id)).id, bare.id);
+  const screen = read('app/document-vault.tsx');
+  assert.match(screen, /const canAttach = !editing \|\| needsFile;/);
+  assert.match(screen, /needsFile=\{!!editing&&!editing\.source&&\(!editing\.fileUri\|\|missing\.has\(editing\.id\)\)\}/);
+  assert.match(screen, /\{\.\.\.patch,mimeType:file\.mimeType\},\{extension:file\.extension,started,attachTo:id\}/);
+});
+
 test('vault screen: edit sheet, reminder sync and permission ask, restored-entry cleanup, tap routing', () => {
   const screen = read('app/document-vault.tsx');
   assert.doesNotMatch(screen, /new Date\(issuedDate\)|toISOString\(\)\.split\("T"\)/, 'no UTC date as the 발급일');
   assert.match(screen, /const dates = \{ issuedAt: issuedAtIso\(issuedDate\), expiresAt: expiresDate \? expiresAtIso\(expiresDate\) : null \};/);
-  assert.match(screen, /if \(editing\) await onEdit\(editing\.id, \{ type: selectedType, name: docName, \.\.\.dates \}\);/);
+  assert.match(screen, /editing \? onEdit\(editing\.id, \{ type: selectedType, name: docName, \.\.\.dates \}, file\) : onAdd\(/);
   assert.match(screen, /void syncVaultReminders\(owner\)/, 'every shown list re-plans the reminders');
   assert.match(screen, /if\(!expiresAt\|\|Platform\.OS==="web"\)return;if\(!\(await requestPermissions\(\)/, 'permission is asked only when a 유효기간 is set');
   assert.match(screen, /onConfirm:\(\)=>void remove\(missingIds,true\)/, 'restored entries are cleared together, after a confirm, re-checked in the queue');

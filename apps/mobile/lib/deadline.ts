@@ -13,6 +13,8 @@ type DeadlineFields = {
   deadline_at?: string | null;
   application_end_at?: string | null;
   benefit_valid_until?: string | null;
+  /** Start of the intake the end dates belong to. */
+  application_start_at?: string | null;
 };
 
 /** Day number of the KST calendar day of `ms`. */
@@ -52,6 +54,13 @@ export function effectiveDeadline(program: DeadlineFields): string | null {
   return candidates.reduce((min, value) => (deadlineEndMs(value) < deadlineEndMs(min) ? value : min));
 }
 
+/** The intake has not begun: the server's state (`upcoming`), or a start still ahead (the server's own
+ * availability rule, currently_available_sql). Preparation and the assistant answer 404 until it begins. */
+export function notOpenYet(program: DeadlineFields & { program_status?: string; available?: boolean }, now = Date.now()): boolean {
+  if (program.available === false || program.program_status === "closed") return false;
+  return program.program_status === "upcoming" || Date.parse(program.application_start_at ?? "") > now;
+}
+
 /** Red from D-2 down (D-2, D-1, 오늘 마감): the one D-day colour rule (feedback F4.6). */
 export const URGENT_DAYS = 2;
 /** Home 마감 임박 shows only deadlines this many days away or fewer (F4.4). */
@@ -76,12 +85,13 @@ export function programDaysLeft(program: DeadlineFields, now = Date.now()): numb
   return Number.isNaN(days) ? null : days;
 }
 
-/** Tone of the programme's D-day: urgent at D-2 and below, closed once passed, none without a date. */
+/** Tone of the programme's D-day: urgent at D-2 and below, closed once passed, none without a date or before the intake begins. */
 export function deadlineTone(
   program: DeadlineFields & { program_status?: string; available?: boolean },
   now = Date.now(),
 ): DeadlineTone {
   if (program.available === false || program.program_status === "closed") return "closed";
+  if (notOpenYet(program, now)) return "none";
   const days = programDaysLeft(program, now);
   if (days === null) return "none";
   if (days < 0) return "closed";
@@ -90,7 +100,7 @@ export function deadlineTone(
 
 /** Still open and ending within `IMMINENT_DAYS` days (today counts). */
 export function isImminent(program: DeadlineFields & { program_status?: string }, now = Date.now()): boolean {
-  if (program.program_status === "closed") return false;
+  if (program.program_status === "closed" || notOpenYet(program, now)) return false;
   const days = programDaysLeft(program, now);
   return days !== null && days >= 0 && days <= IMMINENT_DAYS;
 }
@@ -100,13 +110,18 @@ export function notShown<T>(items: readonly T[], shown: ReadonlySet<string>, idO
   return items.filter(item => !shown.has(idOf(item))).slice(0, limit);
 }
 
-/** Card label: 마감·종료 (no longer in the catalogue), 마감, 오늘 마감, D-n, 상시 or 일정 확인. */
+/** Card label: 마감·종료 (no longer in the catalogue), 마감, "2027.03.01 모집 예정", 오늘 마감, D-n, 상시 or 일정 확인. */
 export function deadlineLabel(
   program: DeadlineFields & { program_status?: string; available?: boolean },
   now = Date.now(),
 ): string {
   if (program.available === false) return "마감·종료";
   if (program.program_status === "closed") return "마감";
+  if (notOpenYet(program, now)) {
+    // The date as the server writes an application period (YYYY.MM.DD, KST); only one still ahead is an opening date.
+    const start = Date.parse(program.application_start_at ?? "");
+    return start > now ? `${new Date(start + KST_OFFSET_MS).toISOString().slice(0, 10).replace(/-/g, ".")} 모집 예정` : "모집 예정";
+  }
   const end = effectiveDeadline(program);
   if (!end) return program.program_status === "always_open" ? "상시" : "일정 확인";
   const days = daysLeft(end, now);

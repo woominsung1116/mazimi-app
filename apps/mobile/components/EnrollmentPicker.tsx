@@ -3,12 +3,13 @@ import { Image, Pressable, StyleSheet, View, type ImageSourcePropType } from "re
 import Text from "./Text";
 import { onboardingStyle as s } from "./OnboardingFrame";
 import { fig } from "@/constants/theme";
-import { toEnrollmentCode } from "@/lib/profileCodes";
+import { NOT_STUDENT, toEnrollmentCode } from "@/lib/profileCodes";
 
 // 학적 상태 (v1.0.0 피드백 F3.4). 상태마다 뒤따르는 선택지를 1–2개씩 둔다.
-// 값은 서버의 정규 코드 그대로다: enrollment_status enrolled | on_leave | graduated | research_student | null,
-// school_type university | graduate (mazimi_core::canonical_school_type). 새 코드는 없다.
+// 값은 서버의 정규 코드 그대로다: enrollment_status enrolled | on_leave | graduated | research_student | not_student | null,
+// school_type university | graduate (mazimi_core::canonical_school_type).
 // "해당 없음"은 학생이 아니라는 뜻 하나만 남겼다 (예전 "학적을 완료"는 졸업과 헷갈렸다).
+// null은 아직 답하지 않은 것이라 어느 카드도 골라져 있지 않다.
 
 export type Enrollment = { status: string; schoolType: string };
 type FollowUp = { label: string; patch: Partial<Enrollment> };
@@ -21,7 +22,7 @@ export const ENROLLMENT_CHOICES: Choice[] = [
     question: "어느 과정을 휴학했나요? (선택)", followUps: [{ label: "대학 (전문대 포함)", patch: { schoolType: "university" } }, { label: "대학원", patch: { schoolType: "graduate" } }] },
   { value: "graduated", title: "졸업", description: "학교를 마쳤어요", image: require("../assets/figma/student-graduated.png"),
     question: "지금 상황을 골라 주세요", followUps: [{ label: "졸업했어요", patch: { status: "graduated" } }, { label: "수료 후 연구생이에요", patch: { status: "research_student" } }] },
-  { value: "", title: "해당 없음", description: "지금은 학생이 아니에요", image: require("../assets/figma/student-none.png") },
+  { value: NOT_STUDENT, title: "해당 없음", description: "지금은 학생이 아니에요", image: require("../assets/figma/student-none.png") },
 ];
 
 const SCHOOL_TYPES = ["university", "graduate"];
@@ -36,7 +37,7 @@ export function enrollmentCard(status: string) {
 export function chooseEnrollment(card: string, current: Enrollment): Enrollment {
   if (card === "enrolled" || card === "on_leave") return { status: card, schoolType: SCHOOL_TYPES.includes(current.schoolType) ? current.schoolType : "" };
   if (card === "graduated") return { status: enrollmentCard(current.status) === "graduated" ? toEnrollmentCode(current.status) ?? "graduated" : "graduated", schoolType: current.schoolType };
-  return { status: "", schoolType: "" };
+  return { status: card, schoolType: "" };
 }
 
 function isPicked(followUp: FollowUp, value: Enrollment) {

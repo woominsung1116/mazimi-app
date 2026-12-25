@@ -13,7 +13,7 @@
  */
 
 import { sensitiveRuns } from './digits';
-import { toEnrollmentCode } from '../profileCodes';
+import { NOT_STUDENT, toEnrollmentCode } from '../profileCodes';
 import { cleanSignature, type Signature } from './signature';
 export type { Signature, Stroke } from './signature';
 
@@ -245,7 +245,7 @@ export function suggest(field: TemplateField, ctx: SuggestionContext): Suggestio
     case 'email': return remembered('email');
     case 'school': return ctx.profile?.school_name ? { value: cleanValue(ctx.profile.school_name, field.type), source: 'profile', sourceLabel: '마지미 프로필' } : null;
     // A graduate's stored 학년 is the last one they were in, not a current 학년.
-    case 'grade': return ctx.profile?.school_year && toEnrollmentCode(ctx.profile.enrollment_status) !== 'graduated' ? { value: String(ctx.profile.school_year), source: 'profile', sourceLabel: '마지미 프로필' } : null;
+    case 'grade': return ctx.profile?.school_year && !['graduated', NOT_STUDENT].includes(toEnrollmentCode(ctx.profile.enrollment_status) ?? '') ? { value: String(ctx.profile.school_year), source: 'profile', sourceLabel: '마지미 프로필' } : null;
     case 'birth_date': {
       const parts = field.part === 'year2' ? null : profileBirthDate(ctx);
       return parts ? { value: dateValue(field, parts), source: 'profile', sourceLabel: '마지미 프로필' } : null;

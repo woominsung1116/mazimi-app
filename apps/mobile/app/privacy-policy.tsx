@@ -6,7 +6,7 @@ import {
   TouchableOpacity,
   StyleSheet,
 } from "react-native";
-import Text from "@/components/Text";
+import Text, { ReadingText } from "@/components/Text";
 import { useRouter } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -36,7 +36,7 @@ export default function PrivacyPolicyScreen() {
           { paddingBottom: Math.max(insets.bottom, spacing[8]) + spacing[4] },
         ]}
         showsVerticalScrollIndicator={false}
-      >
+      ><ReadingText>
         <Text style={styles.effectiveDate}>시행일: {effective}</Text>
 
         <Text style={styles.intro}>
@@ -392,7 +392,7 @@ export default function PrivacyPolicyScreen() {
         <Text style={styles.footer}>
           이 개인정보처리방침은 {effective}부터 시행합니다.
         </Text>
-      </ScrollView>
+      </ReadingText></ScrollView>
     </View>
   );
 }
