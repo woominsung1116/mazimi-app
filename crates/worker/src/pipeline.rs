@@ -8202,7 +8202,13 @@ fn normalize_youth_center(
     );
     if childs_band {
         norm.source_rule_conditions
-            .push(crate::eligibility_codes::parent_condition());
+            .push(match parse_youth_age(p["sprtTrgtMaxAge"].as_str()) {
+                Some(max) => crate::eligibility_codes::child_or_parent_condition(
+                    parse_youth_age(p["sprtTrgtMinAge"].as_str()),
+                    max,
+                ),
+                None => crate::eligibility_codes::parent_condition(),
+            });
     }
     let texts = texts_of(p, YOUTH_TEXT_FIELDS);
     let coded = mazimi_core::eligibility_text::AgeBand {

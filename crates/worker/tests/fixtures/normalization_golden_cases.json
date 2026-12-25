@@ -1562,12 +1562,28 @@
         "weight": 20
       },
       {
-        "field": "children_count",
-        "op": "gte",
-        "origin": "source_codes",
-        "severity": "label",
-        "value": 1,
-        "weight": 20
+        "any": [
+          {
+            "field": "age",
+            "op": "between",
+            "origin": "source_codes",
+            "severity": "label",
+            "value": [
+              11,
+              18
+            ],
+            "weight": 20
+          },
+          {
+            "field": "children_count",
+            "op": "gte",
+            "origin": "source_codes",
+            "severity": "label",
+            "value": 1,
+            "weight": 20
+          }
+        ],
+        "origin": "source_codes"
       }
     ]
   },

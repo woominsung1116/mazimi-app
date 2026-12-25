@@ -103,6 +103,10 @@ pub struct GovConditions {
     /// parent, a named check on `children_count`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub for_parents_of_children: bool,
+    /// The child's band, where the oldest in it may apply for themselves
+    /// ([`child_or_parent_condition`]).
+    #[serde(skip)]
+    pub childs_band: Option<(Option<i32>, i32)>,
     /// How many children 다자녀 asks for, read from the notice text
     /// ([`crate::gate::gov_groups`]): the code gives no number.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -730,6 +734,20 @@ pub fn parent_condition() -> Value {
     label_condition("children_count", "gte", json!(1))
 }
 
+/// A child's age band as a rule: whoever is inside it meets it, and anyone
+/// else is asked about children. A named check either way. A band that ends
+/// before anyone applies for themselves is only the parent's.
+pub fn child_or_parent_condition(min: Option<i32>, max: i32) -> Value {
+    if max < CHILD_APPLIES_FROM {
+        return parent_condition();
+    }
+    let own = match min {
+        Some(min) => label_condition("age", "between", json!([min, max])),
+        None => stated_upper_age_label(max),
+    };
+    json!({"any": [own, parent_condition()], RULE_ORIGIN_KEY: RULE_ORIGIN})
+}
+
 /// A stated lower age a widened band admits below: a named check.
 pub fn stated_lower_age_label(min_age: i32) -> Value {
     label_condition("age", "gte", json!(min_age))
@@ -859,7 +877,10 @@ pub fn gov_rule_conditions(conditions: &GovConditions) -> Vec<Value> {
         out.push(label_condition("gender", "eq", json!(gender)));
     }
     if conditions.for_parents_of_children {
-        out.push(parent_condition());
+        out.push(match conditions.childs_band {
+            Some((min, max)) => child_or_parent_condition(min, max),
+            None => parent_condition(),
+        });
     }
     out
 }

@@ -487,6 +487,7 @@ pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Findin
         found.push(childs_age(min, max, "the age of a child"));
         (conditions.min_age, conditions.max_age) = (None, None);
         conditions.for_parents_of_children = true;
+        conditions.childs_band = max.map(|max| (min, max));
     } else if let Some((from, quote)) = crate::eligibility_text::left_out_from(&targets) {
         if max.is_none_or(|max| max >= from) && min.is_none_or(|min| min < from) {
             conditions.max_age = Some(from - 1);
@@ -810,6 +811,48 @@ mod tests {
             assert_eq!(ages(min, target), (None, true), "{target}");
         }
         assert_eq!(ages(13, "학교 밖 청소년"), (Some(18), false));
+    }
+
+    /// 고립·은둔 청소년 (9~18): the young person may apply, and so may a
+    /// parent.
+    #[test]
+    fn a_child_inside_the_band_is_not_asked_for_children() {
+        use mazimi_core::rule_engine::{
+            evaluate, fields_to_ask, parse_rule_json, AgeBasis, RuleVerdict,
+        };
+        let seen = |band: (i32, i32), birth_year: i32, children: Option<i32>| {
+            let (conditions, _) = groups(json!({
+                "지원대상": "고립·은둔 청소년 및 그 가족(보호자)",
+                "supportConditions": {"JA0110": band.0, "JA0111": band.1},
+            }));
+            let rules = crate::eligibility_codes::gov_rule_conditions(&conditions);
+            let tree = parse_rule_json(&json!({ "all": rules })).unwrap();
+            let profile: mazimi_core::models::ProfileInput = serde_json::from_value(json!({
+                "birth_year": birth_year, "region_code": "seoul", "children_count": children,
+            }))
+            .unwrap();
+            let result = evaluate(&profile, &tree, &AgeBasis::today());
+            let asked: Vec<String> = fields_to_ask(&result.unknown_rules)
+                .map(str::to_owned)
+                .collect();
+            (result.verdict, asked)
+        };
+        use chrono::Datelike;
+        let this_year = chrono::Utc::now().year();
+        let (teen, adult) = (this_year - 16, this_year - 40);
+        assert_eq!(seen((9, 18), teen, None), (RuleVerdict::Pass, vec![]));
+        let children = vec!["children_count".to_string()];
+        assert_eq!(
+            seen((9, 18), adult, None),
+            (RuleVerdict::Unknown, children.clone())
+        );
+        assert_eq!(seen((9, 18), adult, Some(1)), (RuleVerdict::Pass, vec![]));
+        assert_eq!(
+            seen((9, 18), adult, Some(0)),
+            (RuleVerdict::Unknown, vec![])
+        );
+        // Nobody applies for themselves at two.
+        assert_eq!(seen((0, 2), teen, None), (RuleVerdict::Unknown, children));
     }
 
     fn aged(title: &str, target: &str, min: i32) -> crate::pipeline::NormalizedProgram {
