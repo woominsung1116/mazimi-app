@@ -251,8 +251,15 @@ export interface ApiProgram {
   benefit_conditions_lines?: string[];
   application_procedure?: {
     lines: {label: string; value: string | null; url: string | null; source: string}[];
-    steps: {title: string; detail: string | null}[];
+    intro?: string | null;
+    ordered?: boolean;
+    steps: {title: string; detail: string | null; source?: string}[];
   };
+  required_documents?: { id: string; document_name: string; description: string | null; is_required: boolean | null }[];
+  required_document_notes?: string[];
+  submission_documents?: string | null;
+  /** The notice states that nothing is to be submitted. */
+  no_documents_required?: boolean;
   screening_method?: string | null;
   program_type: string;       // "scholarship" | "support" | etc.
   source_type: string;

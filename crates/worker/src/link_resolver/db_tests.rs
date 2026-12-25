@@ -539,3 +539,274 @@ async fn an_unnamed_or_shared_related_homepage_keeps_the_bokjiro_page() {
     drop_welfare_snapshots(&pool, &[a_sid.clone(), b_sid.clone()]).await;
     cleanup(&pool, &[a, b], &[a_sid, b_sid]).await;
 }
+
+/// A refusal served as an ordinary page: no link passes on it, results from
+/// before it stay, and the whole site waits, across runs.
+#[tokio::test]
+async fn a_refusal_page_pauses_the_site_and_is_nobodys_pass() {
+    use crate::sources::site_pause::{self, Answer, Verdict};
+    let pool = pool().await;
+    let host = format!("www.r{}.go.kr", Uuid::new_v4().simple());
+    let url = |n: u8| format!("https://{host}/notice/view.do?no={n}");
+    let mut programmes = Vec::new();
+    for n in 1..=4 {
+        let raw = json!({"refUrlAddr1": url(n)});
+        programmes.push(programme(&pool, "youth_center", "링크 테스트 청년 월세", None, raw).await);
+    }
+    let ids: Vec<Uuid> = programmes.iter().map(|p| p.0).collect();
+    repository::sync_only(&pool, Some(&ids), 10, &[])
+        .await
+        .unwrap();
+    let due = |pool: PgPool, host: String| async move {
+        repository::claim(&pool, 100_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|(_, h)| *h == host)
+            .count()
+    };
+    assert_eq!(due(pool.clone(), host.clone()).await, 4);
+    let read = |n: u8, html: &'static str| {
+        let (pool, url) = (pool.clone(), reqwest::Url::parse(&url(n)).unwrap());
+        async move { site_pause::read(&pool, &url, &Answer::new(&url, html)).await }
+    };
+    let link = |n: usize| {
+        let (pool, id) = (pool.clone(), ids[n - 1]);
+        async move {
+            sqlx::query_as::<_, (String, Option<String>, bool, bool)>(
+                "SELECT check_status,last_failure_code,last_pass_at IS NOT NULL,next_check_at>now() FROM program_link_candidates WHERE program_id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let code = |code: &str| Observation::Error { code: code.into() };
+    const WALL: &str =
+        "<body>서비스 접속이 차단되었습니다. 현재 단말에서는 접속이 불가능합니다.</body>";
+    // Two links passed before the site began to refuse.
+    for n in [2, 4] {
+        apply(&pool, &url(n), &page(&url(n), "청년 월세", &[])).await;
+    }
+    for n in [1, 2] {
+        assert!(matches!(read(n, WALL).await, Verdict::Refused(_)));
+        apply(&pool, &url(n), &code("refused_page")).await;
+        sqlx::query("DELETE FROM link_check_hosts WHERE origin='https://'||$1")
+            .bind(&host)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM operational_events WHERE event_type='site_refuses_visitor' AND subject_id='https://'||$1")
+            .bind(&host)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert!(matches!(read(3, WALL).await, Verdict::Refused(_)));
+    apply(&pool, &url(3), &code("refused_page")).await;
+    let failed = (
+        "soft_fail".to_string(),
+        Some("unreachable:refused_page".to_string()),
+        false,
+        true,
+    );
+    let ok = ("ok".to_string(), None, true, true);
+    assert_eq!(link(1).await, failed);
+    assert_eq!(link(2).await, ok);
+    assert_eq!(link(3).await, failed);
+    assert_eq!(link(4).await, ok);
+    // A review that allows no request is no result of the link either.
+    apply(&pool, &url(4), &code("not_approved")).await;
+    assert_eq!(link(4).await, ("ok".into(), None, true, true));
+
+    // Nothing of the site is due, and a check of it sends nothing.
+    sqlx::query("UPDATE program_link_candidates SET next_check_at=now() WHERE program_id=ANY($1)")
+        .bind(&ids)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(due(pool.clone(), host.clone()).await, 0);
+    let pacer = super::check::Pacer::default();
+    assert_eq!(
+        super::check::check(&pool, &url(3), "test", &pacer).await,
+        code("site_paused")
+    );
+    assert_eq!(
+        super::check_due(&pool, &url(3), "test", &pacer, &mut ApplySummary::default()).await,
+        super::Due::Paused
+    );
+    let days = |pool: PgPool, origin: String| async move {
+        sqlx::query_scalar::<_, i32>(
+            "SELECT round(extract(epoch FROM paused_until-now())/86400)::int FROM link_check_hosts WHERE origin=$1",
+        )
+        .bind(origin)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let origin = format!("https://{host}");
+    assert_eq!(days(pool.clone(), origin.clone()).await, 1);
+    // The operator sees it, until the site answers again.
+    let event = |pool: PgPool, origin: String| async move {
+        sqlx::query_as::<_, (String, i64)>(
+            "SELECT status,occurrence_count::bigint FROM operational_events
+             WHERE event_type='site_refuses_visitor' AND subject_id=$1",
+        )
+        .bind(origin)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(
+        event(pool.clone(), origin.clone()).await,
+        [("open".to_string(), 1)]
+    );
+
+    // The pause is over and the site still refuses: at once, and for longer.
+    let over = "UPDATE link_check_hosts SET paused_until=now()-interval '1 minute' WHERE origin=$1";
+    sqlx::query(over)
+        .bind(&origin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(due(pool.clone(), host.clone()).await > 0);
+    assert!(matches!(read(1, WALL).await, Verdict::Refused(_)));
+    assert_eq!(days(pool.clone(), origin.clone()).await, 2);
+
+    // An ordinary answer ends it; the next pause is a day again.
+    sqlx::query(over)
+        .bind(&origin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    const NOTICE: &str = "<body>청년 월세 지원 공고와 신청 방법 안내입니다. 감사합니다.</body>";
+    assert!(matches!(read(3, NOTICE).await, Verdict::Page));
+    assert_eq!(
+        event(pool.clone(), origin.clone()).await,
+        [("resolved".to_string(), 2)]
+    );
+    let site = reqwest::Url::parse(&url(1)).unwrap();
+    site_pause::pause(&pool, &site, "http_403", None).await;
+    assert_eq!(days(pool.clone(), origin.clone()).await, 1);
+    // A refusal by status says nothing about the page read before it.
+    sqlx::query(over)
+        .bind(&origin)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(read(3, NOTICE).await, Verdict::Page));
+    let sids: Vec<String> = programmes.into_iter().map(|p| p.1).collect();
+    cleanup(&pool, &ids, &sids).await;
+}
+
+/// Checks every address of a site twice, all of them passed links before, and
+/// returns their states.
+async fn passed_links_after_checks(paths: &[&str], site: crate::sources::site_access_tests::Site) {
+    let pool = pool().await;
+    let urls: Vec<String> = paths.iter().map(|p| site.url(p)).collect();
+    let mut programmes = Vec::new();
+    for url in &urls {
+        let raw = json!({"refUrlAddr1": url});
+        programmes.push(programme(&pool, "youth_center", "링크 테스트 청년 월세", None, raw).await);
+    }
+    let (ids, sids): (Vec<Uuid>, Vec<String>) = programmes.into_iter().unzip();
+    repository::sync_only(&pool, Some(&ids), 10, &[])
+        .await
+        .unwrap();
+    for url in &urls {
+        apply(&pool, url, &page(url, "청년 월세", &[])).await;
+    }
+    let pacer = super::check::Pacer::default();
+    for url in urls.iter().chain(&urls) {
+        let mut results = ApplySummary::default();
+        let due = super::check_due(&pool, url, "test", &pacer, &mut results).await;
+        assert_eq!(due, super::Due::Checked, "{url}");
+        assert_eq!(
+            results.soft + results.hard + results.blocked,
+            0,
+            "{url} {results:?}"
+        );
+    }
+    let states: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT check_status,last_failure_code,last_pass_at IS NOT NULL FROM program_link_candidates WHERE program_id=ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(states, vec![("ok".to_string(), None, true); urls.len()]);
+    assert!(!site.paused().await);
+    cleanup(&pool, &ids, &sids).await;
+    site.remove().await;
+}
+
+/// Two programmes link to one house portal, with and without the last slash;
+/// three to old addresses that all end at one list. Both sites answer: every
+/// link stays "ok" and no site is paused.
+#[tokio::test]
+async fn links_that_end_at_one_page_stay_ok() {
+    use crate::sources::site_access_tests::Site;
+    for body in [
+        "<body>신혼부부 주거지원 안내 화면입니다. 메뉴를 골라 주세요.</body>".to_string(),
+        "<body><div id=\"wrap\">Loading...</div><script src=/main.js></script></body>".to_string(),
+        format!("<body>{}</body>", "주거 지원 안내 ".repeat(300)),
+    ] {
+        let site = Site::moved(&pool().await, "/s/house", "/s/house/main.ulsan", &body).await;
+        passed_links_after_checks(&["/s/house", "/s/house/"], site).await;
+        let site = Site::moved(
+            &pool().await,
+            "/info/selecSystInfo.do",
+            "/info/selecPolicyList.do",
+            &body,
+        )
+        .await;
+        let paths = [1, 2, 3].map(|n| format!("/info/selecSystInfo.do?systId=SI0000{n}"));
+        passed_links_after_checks(&paths.each_ref().map(String::as_str), site).await;
+    }
+}
+
+/// The host's day is used up: no request, no result, and the link is due
+/// again within the hour or so.
+#[tokio::test]
+async fn a_link_on_a_busy_host_is_only_postponed() {
+    let pool = pool().await;
+    let host = format!("www.b{}.go.kr", Uuid::new_v4().simple());
+    let url = format!("https://{host}/notice/1");
+    let (id, source_id) = programme(
+        &pool,
+        "youth_center",
+        "링크 테스트 청년 월세",
+        None,
+        json!({"refUrlAddr1": url}),
+    )
+    .await;
+    repository::sync_only(&pool, Some(&[id]), 10, &[])
+        .await
+        .unwrap();
+    let domain =
+        crate::sources::source_access::tests::approved_domain(&pool, &host, "/notice").await;
+    sqlx::query("UPDATE benefit_source_domains SET requests_count=max_pages_per_day,requests_day=(now() AT TIME ZONE 'Asia/Seoul')::date WHERE id=$1")
+        .bind(domain)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut results = ApplySummary::default();
+    let pacer = super::check::Pacer::default();
+    assert_eq!(
+        super::check_due(&pool, &url, "test", &pacer, &mut results).await,
+        super::Due::Deferred
+    );
+    let (status, code, minutes): (String, Option<String>, i32) = sqlx::query_as(
+        "SELECT check_status,last_failure_code,(extract(epoch FROM next_check_at-now())/60)::int
+         FROM program_link_candidates WHERE program_id=$1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((status.as_str(), code), ("unchecked", None));
+    assert!((50..=70).contains(&minutes), "{minutes}");
+    cleanup(&pool, &[id], &[source_id]).await;
+    crate::sources::source_access::tests::remove(&pool, domain).await;
+}

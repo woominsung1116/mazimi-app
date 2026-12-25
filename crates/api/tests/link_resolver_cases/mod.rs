@@ -163,6 +163,27 @@ async fn the_selected_link_replaces_the_official_url_with_a_server_chosen_label(
     let a = candidate(&pool, id, "aplyUrlAddr", app, "application", "direct").await;
     let b = candidate(&pool, id, "refUrlAddr1", notice, "notice", "direct").await;
     select(&pool, id, "selected", Some(a), Some(b)).await;
+    // The page is called the notice only when its content names the programme.
+    for (page, label) in [
+        (json!(null), "기관 사이트에서 찾기"),
+        (json!({"title":"예시군청"}), "기관 사이트에서 찾기"),
+        (json!({"title":"예시군청","names":true}), "공고 안내 보기"),
+        (
+            json!({"title":"링크 선택 검증 공고","names":false}),
+            "기관 사이트에서 찾기",
+        ),
+        (json!({"title":"링크 선택 검증 공고"}), "공고 안내 보기"),
+    ] {
+        sqlx::query("UPDATE program_link_candidates SET page=NULLIF($1,'null'::jsonb) WHERE id=$2")
+            .bind(&page)
+            .bind(b)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let policy = &program(&base, id).await["application_policy"];
+        assert_eq!(policy["notice_destination"]["url"], notice);
+        assert_eq!(policy["notice_destination"]["label"], label, "{page}");
+    }
     let detail = program(&base, id).await;
     let policy = &detail["application_policy"];
     assert_eq!(policy["destination"]["url"], app);
@@ -263,6 +284,80 @@ async fn the_selected_link_replaces_the_official_url_with_a_server_chosen_label(
     let policy = &program(&base, id).await["application_policy"];
     assert!(policy["destination"].is_null(), "{policy}");
     assert!(policy["notice_destination"].is_null());
+    sqlx::query("DELETE FROM programs WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+/// The named application site opens from its own line, through the address
+/// the worker checked, while the button keeps the resolver's choice.
+#[tokio::test]
+async fn the_named_application_site_is_a_link_once_its_address_is_checked() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let id = Uuid::new_v4();
+    let key = id.simple().to_string();
+    let gov = format!("https://www.gov.kr/portal/rcvfvrSvc/dtlEx/{key}");
+    sqlx::query("INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,is_active,official_url,application_method,raw_payload) VALUES($1,'benefit','gov_benefits',$2,'서울 청년수당','active',true,$3,'기타 온라인신청',$4)")
+        .bind(id).bind(&key).bind(&gov)
+        .bind(json!({"신청기한":"상시","detail":{"온라인신청사이트URL":"http://youth.seoul.go.kr"}}))
+        .execute(&pool).await.unwrap();
+    let online = || async {
+        let detail = program(&base, id).await;
+        let line = detail["application_procedure"]["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l["label"] == "온라인 신청")
+            .unwrap()
+            .clone();
+        (line["value"].clone(), line["url"].clone(), detail)
+    };
+    let info = candidate(&pool, id, "official_url", &gov, "information", "direct").await;
+    select(&pool, id, "selected", Some(info), Some(info)).await;
+    let (value, url, _) = online().await;
+    assert_eq!((value, url), (json!("youth.seoul.go.kr"), json!(null)));
+
+    let site = "https://youth.seoul.go.kr/";
+    let c = candidate(
+        &pool,
+        id,
+        "온라인신청사이트URL_https",
+        site,
+        "portal",
+        "direct",
+    )
+    .await;
+    let (value, url, detail) = online().await;
+    assert_eq!((value, url), (json!("youth.seoul.go.kr"), json!(site)));
+    assert_eq!(
+        detail["application_policy"]["destination"]["url"],
+        json!(gov)
+    );
+    for change in [
+        "check_status='hard_fail',first_fail_at=now()",
+        "check_status='broken',first_fail_at=now()",
+        "check_status='unchecked',first_fail_at=NULL",
+        "check_status='ok',origin='rejected'",
+        "origin='agency',kind=NULL,rank=NULL",
+        "kind='portal',rank=3,url='https://other.example.org/'",
+    ] {
+        sqlx::query(&format!(
+            "UPDATE program_link_candidates SET {change} WHERE id=$1"
+        ))
+        .bind(c)
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(online().await.1, json!(null), "{change}");
+    }
     sqlx::query("DELETE FROM programs WHERE id=$1")
         .bind(id)
         .execute(&pool)

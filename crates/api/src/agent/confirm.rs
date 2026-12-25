@@ -1359,6 +1359,7 @@ mod tests {
             title: title.into(),
             detail: String::new(),
             kind: "document",
+            groups: vec![],
         }
     }
 

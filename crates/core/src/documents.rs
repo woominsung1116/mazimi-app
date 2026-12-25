@@ -797,6 +797,97 @@ fn group_kind(pieces: &[(&str, Option<Mark>)]) -> Option<Mark> {
     })
 }
 
+/// An item that is only a title ("공통", "방문신청", "1. 본인이 신청") over
+/// lines that name papers, as those papers under that title. Every other
+/// item comes back as it is: a paper with details, a title whose lines name
+/// no paper. A line that names none stays with the paper above it.
+fn titled_papers(item: DocumentItem) -> Vec<DocumentItem> {
+    // "소득증빙서류" and "신분증(아래 중 1개)" are papers whatever stands below.
+    // So is "신청서 1부, 통장사본 1부," written over a further paper: only
+    // "증명서 발급 시" speaks of a paper without asking for it.
+    let asks_for_papers = item
+        .name
+        .split(|c: char| c.is_whitespace() || ",/()[]「」:：".contains(c))
+        .any(|word| {
+            names_document(word) && !word.ends_with("서류")
+                // A number of copies, "1부".
+                || word.trim_matches('.').strip_suffix('부').is_some_and(|n| {
+                    !n.is_empty() && n.trim_start_matches('각').chars().all(|c| c.is_ascii_digit())
+                })
+        })
+        && !["시", "경우"]
+            .iter()
+            .any(|end| item.name.trim_end().ends_with(end));
+    if names_document(&item.name)
+        || asks_for_papers
+        || !matches!(item.role, Role::Applicant | Role::Conditional)
+    {
+        return vec![item];
+    }
+    let lines: Vec<&str> = item
+        .description
+        .iter()
+        .flat_map(|d| d.lines())
+        .skip(usize::from(item.group.is_some()))
+        .collect();
+    // "신청서, 신분증 사본 각 1부" names papers as one paper does, and
+    // "대리인, 외국인인 경우 가족관계증명서" one paper with its case before it.
+    let paper = |line: &str| {
+        let line = line.trim_end_matches(['.', '*']);
+        let (outside, _) = unbracketed(line);
+        let outside: Vec<char> = outside.trim().chars().collect();
+        let end: String = outside[outside.len().saturating_sub(40)..].iter().collect();
+        names_document(&end)
+            || comma_parts(line)
+                .iter()
+                .all(|part| names_document(part.trim()))
+    };
+    // "신청인 제출서류" among the lines is a title of its own. The marks that
+    // tell what it covers are gone here, so the item stays whole.
+    if lines
+        .iter()
+        .any(|line| heading(line) || names_nothing(line))
+    {
+        return vec![item];
+    }
+    // The first line decides too: text that explains the title comes first.
+    let papers = lines.iter().filter(|line| paper(line)).count();
+    if !lines.first().is_some_and(|line| paper(line)) || papers * 2 < lines.len() {
+        return vec![item];
+    }
+    let name = item.name.trim_end_matches([':', '：']).trim();
+    let title = match &item.group {
+        Some(group) => format!("{group}: {name}"),
+        None => name.to_owned(),
+    };
+    let title_role = match (item.role, group_role(name)) {
+        (Role::Conditional, _) | (_, Role::Conditional) => Role::Conditional,
+        _ => Role::Applicant,
+    };
+    let mut out: Vec<DocumentItem> = Vec::new();
+    for line in lines {
+        match out.last_mut() {
+            Some(above) if !paper(line) => {
+                let details = above.description.get_or_insert_with(String::new);
+                details.push('\n');
+                details.push_str(line);
+            }
+            _ => out.push(DocumentItem {
+                role: role(line, Some(title_role)),
+                // "선택" over the papers says it of each.
+                is_required: required(line).or(match compact(name).as_str() {
+                    "선택" | "선택서류" => Some(false),
+                    _ => item.is_required,
+                }),
+                description: Some(title.clone()),
+                group: Some(title.clone()),
+                name: line.to_owned(),
+            }),
+        }
+    }
+    out
+}
+
 /// The checklist of a documents text, or `None` when it is not a list.
 pub fn split(text: Option<&str>) -> Option<DocumentList> {
     let text = readable(text?).replace("\r\n", "\n").replace('\r', "\n");
@@ -952,7 +1043,8 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             None => once.push(item),
         }
     }
-    list.items = once;
+    // One paper under two titles is asked of two kinds of applicant: both stay.
+    list.items = once.into_iter().flat_map(titled_papers).collect();
     // A title without lines of its own is no paper, but it counted as an
     // entry: "신청인 제출서류" over one line of papers is still a list.
     let entries = list.items.len();
@@ -971,6 +1063,81 @@ mod tests {
         split(Some(text))
             .map(|l| l.items.into_iter().map(|i| i.name).collect())
             .unwrap_or_default()
+    }
+
+    /// Production 2026-12-24: 584 titles in 297 notices stood as papers to
+    /// prepare, with the papers in their description only.
+    #[test]
+    fn a_title_over_papers_gives_the_papers() {
+        let names = |text: &str| -> Vec<(String, Option<String>)> {
+            split(Some(text))
+                .unwrap()
+                .items
+                .into_iter()
+                .map(|i| (i.name, i.group))
+                .collect()
+        };
+        let under = |name: &str, group: &str| (name.to_owned(), Some(group.to_owned()));
+        assert_eq!(
+            names("○ 공통\n - 신청서 1부\n - 통장사본\n○ 해당자\n - 가족관계증명서\n   세대가 다른 경우"),
+            [
+                under("신청서 1부", "공통"),
+                under("통장사본", "공통"),
+                under("가족관계증명서", "해당자"),
+            ]
+        );
+        let list = split(Some(
+            "○ 공통\n - 신청서 1부\n○ 해당자\n - 가족관계증명서\n   세대가 다른 경우",
+        ))
+        .unwrap();
+        assert_eq!(list.items[1].role, Role::Conditional);
+        assert_eq!(
+            list.items[1].description.as_deref(),
+            Some("해당자\n세대가 다른 경우")
+        );
+        // Each kind of applicant keeps its own paper.
+        assert_eq!(
+            names("○ 독립유공자\n - 국가보훈등록증\n○ 참전유공자\n - 국가보훈등록증"),
+            [
+                under("국가보훈등록증", "독립유공자"),
+                under("국가보훈등록증", "참전유공자")
+            ]
+        );
+        // The case a paper is for stays with that paper.
+        assert_eq!(
+            names("○ 공통\n - 통장사본\n - 대리인, 외국인인 경우 가족관계증명서(해당자)\n○ 신분증"),
+            [
+                under("통장사본", "공통"),
+                under("대리인, 외국인인 경우 가족관계증명서(해당자)", "공통"),
+                ("신분증".to_owned(), None)
+            ]
+        );
+        // A title among the lines is never dropped as a paper.
+        assert_eq!(
+            split(Some("1. 온라인 신청: 통장사본\n2. 방문 신청\n○ 필수: 신분증\n○ 신청인 제출서류\n- 통장사본"))
+                .unwrap()
+                .items[1]
+                .description
+                .as_deref(),
+            Some("필수: 신분증\n신청인 제출서류\n통장사본")
+        );
+        // Papers written in one item are papers, whatever paper follows.
+        assert_eq!(
+            names("○ 신청서 1부, 참전유공자증 사본 1부,\n - 가족관계증명서 1부\n○ 위임장 1부\n - 위임자 신분증\n○ 증명서 발급 시\n - 신분증"),
+            [
+                ("신청서 1부, 참전유공자증 사본 1부,".to_owned(), None),
+                ("위임장 1부".to_owned(), None),
+                under("신분증", "증명서 발급 시"),
+            ]
+        );
+        // A paper keeps its details, and a title over no paper its words.
+        assert_eq!(
+            names("○ 신분증\n - 주민등록증\n○ 보장항목별 안내\n - 상담센터 문의"),
+            [
+                ("신분증".to_owned(), None),
+                ("보장항목별 안내".to_owned(), None)
+            ]
+        );
     }
 
     #[test]

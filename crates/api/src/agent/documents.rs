@@ -387,7 +387,8 @@ mod tests {
             .build()
             .unwrap();
         for issuer in CATALOG {
-            if let Some(url) = issuer.url {
+            // 정부24 refuses automated visitors: check its links by hand.
+            if let Some(url) = issuer.url.filter(|url| !url.contains("gov.kr/")) {
                 let status = client.get(url).send().await.map(|r| r.status().as_u16());
                 assert_eq!(status.ok(), Some(200), "{url}");
             }

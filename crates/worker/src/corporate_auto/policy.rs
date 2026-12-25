@@ -30,6 +30,7 @@ use crate::sources::benefit_pages::{
     robots_allows, robots_crawl_delay, robots_response_looks_like_html, robots_visit_time,
     BOT_PRODUCT_TOKEN,
 };
+use crate::sources::{site_pause, source_access};
 
 /// Below this many visible characters an HTML page is treated as a script
 /// shell that needs the render lane (design §3.3).
@@ -1046,13 +1047,13 @@ impl<'a> DomainSession<'a> {
             RobotsState::Blocked(reason) => {
                 self.stopped = Some(reason);
                 if matches!(*reason, "robots_forbidden" | "robots_challenge") {
-                    self.pause_domain(Utc::now() + chrono::Duration::days(BOT_WALL_PAUSE_DAYS))
-                        .await;
+                    let until = Utc::now() + chrono::Duration::days(BOT_WALL_PAUSE_DAYS);
+                    self.pause_domain(url, reason, until).await;
                 }
             }
             RobotsState::RateLimited(until) => {
                 self.stopped = Some("rate_limited");
-                self.pause_domain(*until).await;
+                self.pause_domain(url, "rate_limited", *until).await;
             }
             _ => {}
         }
@@ -1076,6 +1077,9 @@ impl<'a> DomainSession<'a> {
         max_bytes: usize,
     ) -> (Fetched, PageState) {
         let max_bytes = max_bytes.clamp(64 * 1024, 4 * 1_048_576);
+        if let Some(reason) = self.not_allowed(url).await {
+            return (Fetched::Stopped(reason), PageState::NotProbed);
+        }
         let robots = self.robots(url).await;
         match robots.allows(&robots_target(url), gray_robots_missing) {
             Some(true) => {}
@@ -1096,12 +1100,12 @@ impl<'a> DomainSession<'a> {
         match &state {
             PageState::BotWall => {
                 self.stopped = Some("page_bot_wall");
-                self.pause_domain(Utc::now() + chrono::Duration::days(BOT_WALL_PAUSE_DAYS))
-                    .await;
+                let until = Utc::now() + chrono::Duration::days(BOT_WALL_PAUSE_DAYS);
+                self.pause_domain(url, "page_bot_wall", until).await;
             }
             PageState::RateLimited(until) => {
                 self.stopped = Some("rate_limited");
-                self.pause_domain(*until).await;
+                self.pause_domain(url, "rate_limited", *until).await;
             }
             _ => {}
         }
@@ -1118,6 +1122,13 @@ impl<'a> DomainSession<'a> {
         max_bytes: usize,
         gray_robots_missing: bool,
     ) -> Fetched {
+        // The proof file is read because the publisher asked us to, whatever
+        // the review of the domain says.
+        if url.path() != super::optout::OPTIN_PROOF_PATH {
+            if let Some(reason) = self.not_allowed(url).await {
+                return Fetched::Stopped(reason);
+            }
+        }
         let robots = self.robots(url).await;
         match robots.allows(&robots_target(url), gray_robots_missing) {
             Some(true) => {}
@@ -1131,10 +1142,22 @@ impl<'a> DomainSession<'a> {
         if let Fetched::Reply(reply) = &fetched {
             if reply.status == 429 {
                 self.stopped = Some("rate_limited");
-                self.pause_domain(reply.retry_at).await;
+                self.pause_domain(url, "rate_limited", reply.retry_at).await;
             }
         }
         fetched
+    }
+
+    /// Why the stored review of this host and path, or a pause after a
+    /// refusal another fetcher met, allows no page request now.
+    async fn not_allowed(&self, url: &Url) -> Option<&'static str> {
+        let pool = self.pool?;
+        match source_access::access(pool, url).await {
+            Ok(source_access::Access::Refused) => return Some("not_approved"),
+            Ok(_) => {}
+            Err(_) => return Some("deferred"),
+        }
+        site_pause::paused(pool, url).await.map(|_| "deferred")
     }
 
     async fn request(&mut self, url: &Url, accept: &'static str, max: usize) -> Fetched {
@@ -1186,7 +1209,10 @@ impl<'a> DomainSession<'a> {
         }
     }
 
-    async fn pause_domain(&self, until: DateTime<Utc>) {
+    async fn pause_domain(&self, url: &Url, reason: &str, until: DateTime<Utc>) {
+        if let Some(pool) = self.pool {
+            site_pause::pause(pool, url, reason, Some(until)).await;
+        }
         if let (Some(pool), Some(domain_id)) = (self.pool, self.domain_id) {
             let _ = sqlx::query(
                 "UPDATE benefit_source_domains
@@ -1204,17 +1230,24 @@ impl<'a> DomainSession<'a> {
 /// Reserves the shared per-domain request slot without requiring a crawl
 /// approval (the census and the evidence job are policy-gated themselves).
 /// The slot covers the whole request window, so no other collector using
-/// `next_request_at` starts a request to the domain meanwhile. Returns false
-/// when the domain is paused for longer than [`MAX_SLOT_WAIT`].
-async fn reserve_policy_slot(pool: &PgPool, domain_id: Uuid, interval: Duration) -> Result<bool> {
+/// `next_request_at` starts a request to the domain meanwhile. The request is
+/// counted against the domain's daily limit. Returns false when the domain is
+/// paused, or its day used up, for longer than [`MAX_SLOT_WAIT`].
+pub(crate) async fn reserve_policy_slot(
+    pool: &PgPool,
+    domain_id: Uuid,
+    interval: Duration,
+) -> Result<bool> {
     let hold = interval.max(Duration::from_secs(30));
     loop {
-        let reserved = sqlx::query_scalar::<_, bool>(
+        let reserved = sqlx::query_scalar::<_, bool>(&format!(
             "UPDATE benefit_source_domains
-             SET next_request_at = now() + make_interval(secs => $2), updated_at = now()
-             WHERE id = $1 AND (next_request_at IS NULL OR next_request_at <= now())
+             SET next_request_at = now() + make_interval(secs => $2), {count}, updated_at = now()
+             WHERE id = $1 AND (next_request_at IS NULL OR next_request_at <= now()) AND {room}
              RETURNING true",
-        )
+            count = source_access::count_requests_sql("1"),
+            room = source_access::has_room_sql("1"),
+        ))
         .bind(domain_id)
         .bind(hold.as_secs_f64())
         .fetch_optional(pool)
@@ -1223,12 +1256,14 @@ async fn reserve_policy_slot(pool: &PgPool, domain_id: Uuid, interval: Duration)
         if reserved {
             return Ok(true);
         }
-        let next: Option<DateTime<Utc>> =
-            sqlx::query_scalar("SELECT next_request_at FROM benefit_source_domains WHERE id = $1")
-                .bind(domain_id)
-                .fetch_optional(pool)
-                .await?
-                .flatten();
+        let next: Option<DateTime<Utc>> = sqlx::query_scalar(&format!(
+            "SELECT {} FROM benefit_source_domains WHERE id = $1",
+            source_access::next_turn_sql("1")
+        ))
+        .bind(domain_id)
+        .fetch_optional(pool)
+        .await?
+        .flatten();
         let Some(next) = next else {
             return Ok(false);
         };

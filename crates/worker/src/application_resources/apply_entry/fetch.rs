@@ -1,9 +1,11 @@
 //! One polite GET per URL per run. robots.txt is honoured per origin with
 //! the link resolver's 24 h cache (`link_check_hosts`), one origin is asked
 //! at most once per [`crate::link_resolver::check::MIN_HOST_INTERVAL`] (or
-//! its Crawl-delay), and the spacing doubles after each refusal or server
-//! error from that origin; after [`ORIGIN_FAILURE_LIMIT`] of them the
-//! origin is left alone for the rest of the run. Redirects are followed by
+//! its Crawl-delay), and the spacing doubles after each server error or
+//! timeout from that origin; after [`ORIGIN_FAILURE_LIMIT`] of them the
+//! origin is left alone for the rest of the run. A refusal pauses the site
+//! across runs ([`site_pause`]), and a stored source review of the host is
+//! obeyed ([`check::turn`]). Redirects are followed by
 //! hand, each hop re-checked (public HTTPS, robots under
 //! [`robots_policy_for`]), and a redirect into a
 //! sign-in page is recorded, never followed: no login, no form submission.
@@ -12,6 +14,7 @@ use crate::link_resolver::{
     check::{self, Pacer, Robots},
     classify::is_login_url,
 };
+use crate::sources::{benefit_pages::wire, site_pause};
 use reqwest::{header::LOCATION, Url};
 use sqlx::PgPool;
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -20,8 +23,7 @@ use tokio::sync::Mutex;
 const MAX_HOPS: usize = 5;
 /// Bytes read from one page (복지로 detail pages are ~100 KB, 온통청년 ~360 KB).
 pub const PAGE_BYTE_LIMIT: usize = 800_000;
-/// Refusals (403/429), server errors and timeouts from one origin before
-/// the run stops asking it.
+/// Server errors and timeouts from one origin before the run stops asking it.
 pub const ORIGIN_FAILURE_LIMIT: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,7 +39,9 @@ pub enum Fetched {
     /// robots.txt disallows it.
     Blocked,
     /// No usable response: `dns`, `timeout`, `tls`, `refused`, `connect`,
-    /// `unsafe`, `redirect_loop`, `robots_*`, `origin_backoff`.
+    /// `unsafe`, `redirect_loop`, `robots_*`, `origin_backoff`,
+    /// `not_approved`, `domain_busy`, `site_paused`, `repeated_page`,
+    /// `refused_page`.
     Error { code: String },
 }
 
@@ -114,12 +118,16 @@ impl Session {
 
     async fn fetch(&self, value: &str) -> Fetched {
         let error = |code: &str| Fetched::Error { code: code.into() };
-        let Ok(mut url) = Url::parse(value) else {
+        let Ok(requested) = Url::parse(value) else {
             return error("unsafe");
         };
+        let mut url = requested.clone();
         for _ in 0..=MAX_HOPS {
             if !mazimi_core::application_resources::public_url(url.as_str()) {
                 return error("unsafe");
+            }
+            if site_pause::paused(&self.pool, &url).await.is_some() {
+                return error(check::SITE_PAUSED);
             }
             let origin = check::origin_of(&url);
             let failures = self
@@ -146,6 +154,9 @@ impl Session {
             if !robots.allows(&url) {
                 return Fetched::Blocked;
             }
+            if let Err(code) = check::turn(&self.pool, &url).await {
+                return error(code);
+            }
             let http = match check::client(&url, &self.user_agent).await {
                 Ok(http) => http,
                 Err(code) => return error(&code),
@@ -154,7 +165,7 @@ impl Session {
             let interval = robots.interval() * 2u32.pow(failures);
             self.pacer.wait(&origin, interval).await;
             let response = match http
-                .get(url.clone())
+                .get(wire(&url))
                 .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
                 .header("Accept-Language", "ko-KR,ko;q=0.9")
                 .send()
@@ -167,9 +178,14 @@ impl Session {
                 }
             };
             let status = response.status();
-            // A refusal (403 from a bot wall, 429) or a server error slows
-            // this origin down and, after a few, stops the run asking it.
-            if matches!(status.as_u16(), 403 | 429) || status.is_server_error() {
+            // A refusal (403 from a bot wall, 429) pauses the site for every
+            // run; a server error slows this origin down and, after a few,
+            // stops this run asking it.
+            if site_pause::refuses(status) {
+                let stated = site_pause::stated_retry(response.headers(), chrono::Utc::now());
+                let reason = format!("http_{}", status.as_u16());
+                site_pause::pause(&self.pool, &url, &reason, stated).await;
+            } else if status.is_server_error() {
                 self.note_failure(&origin).await;
             }
             if status.is_redirection() {
@@ -198,7 +214,16 @@ impl Session {
                 .to_string();
             let html = if status.is_success() && content_type.contains("html") {
                 match check::read_prefix(response, PAGE_BYTE_LIMIT).await {
-                    Ok(bytes) => Some(crate::link_resolver::page::decode(&bytes, &content_type)),
+                    Ok(bytes) => {
+                        let html = crate::link_resolver::page::decode(&bytes, &content_type);
+                        let answer = site_pause::Answer::new(&requested, &html);
+                        match site_pause::read(&self.pool, &requested, &answer).await {
+                            site_pause::Verdict::Page => {}
+                            site_pause::Verdict::Unclear => return error(check::UNCLEAR_PAGE),
+                            site_pause::Verdict::Refused(_) => return error(check::REFUSED_PAGE),
+                        }
+                        Some(html)
+                    }
                     Err(code) => return error(&code),
                 }
             } else {

@@ -640,6 +640,7 @@ async fn opens_soon(pool: &mut PgConnection, program: Uuid) -> Result<bool, sqlx
 }
 
 /// Due URLs of current programmes, oldest first, with their request host.
+/// Links of a paused site stay due until the pause is over.
 /// A selected link of a programme whose window opens within 14 days is due
 /// daily even if its stored date is later (code review L1).
 pub async fn claim(pool: &PgPool, limit: i64) -> Result<Vec<(String, String)>, sqlx::Error> {
@@ -648,6 +649,7 @@ pub async fn claim(pool: &PgPool, limit: i64) -> Result<Vec<(String, String)>, s
          JOIN current_programs p ON p.id=c.program_id
          LEFT JOIN program_link_selections s ON s.program_id=c.program_id
          WHERE c.check_status<>'skipped'
+           AND NOT EXISTS (SELECT 1 FROM link_check_hosts h WHERE h.origin='https://'||c.host AND h.paused_until>now())
            AND (c.next_check_at<=now()
                 OR (c.id IN (s.selected_id, s.notice_id)
                     AND p.application_start_at > now() AND p.application_start_at <= now()+interval '14 days'
@@ -706,6 +708,8 @@ pub struct ApplySummary {
     pub hard: usize,
     pub newly_broken: usize,
     pub restored: usize,
+    /// The site did not show the page: the link keeps the result it had.
+    pub unanswered: usize,
 }
 
 /// Records one check of `url` on every candidate row with that URL and
@@ -743,8 +747,31 @@ pub async fn apply(
         .execute(pool)
         .await?;
     let now = Utc::now();
+    let no_result = match observation {
+        Observation::Error { code } => Some(code.as_str()),
+        _ => None,
+    }
+    .filter(|code| super::check::NO_RESULT.contains(code));
     for checked in &rows {
         let row = &checked.row;
+        // No answer about this link: a result it has stays. A link never
+        // checked is recorded, so that its programme does not wait for it.
+        if row.check_status != "unchecked" && no_result.is_some() {
+            summary.unanswered += 1;
+            // After a pause the site's other links go first: one page's own
+            // wording must not keep a site that answers paused.
+            let days = if no_result == Some(super::check::REFUSED_PAGE) {
+                8
+            } else {
+                1
+            };
+            sqlx::query("UPDATE program_link_candidates SET next_check_at=now()+make_interval(days=>$2) WHERE id=$1")
+                .bind(row.id)
+                .bind(days)
+                .execute(pool)
+                .await?;
+            continue;
+        }
         let live = resolve::liveness(row.view(), observation);
         let before = row.state();
         let after = resolve::observe(&before, &live, now);
@@ -779,7 +806,14 @@ pub async fn apply(
             ) => Some((
                 *status as i16,
                 final_url.chars().take(2048).collect::<String>(),
-                page.clone(),
+                page.clone().map(|mut p| {
+                    p.names = Some(mazimi_core::programme_name::page_names_programme(
+                        &row.program_title,
+                        &p.title,
+                        &p.text,
+                    ));
+                    p
+                }),
             )),
             _ => None,
         };

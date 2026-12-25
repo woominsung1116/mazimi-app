@@ -172,7 +172,9 @@ export default function ProgramDetail() {
   const periodText = reviewedPeriod ?? (days > 0 ? `마감까지 ${days}일 | 정확한 일정은 공고 확인` : deadlineLabel(p));
   const brand = p.brands?.find(b => b.is_primary) ?? p.brands?.[0];
   const contactName = p.provider_name || p.company_name;
-  const contactText = contactName ? `${contactName} | 연락처는 공고 확인` : '연락처는 공고 확인';
+  // 전화번호가 아래 신청 방법에 있으면 공고에서 찾으라고 하지 않는다
+  const phone = p.application_procedure?.lines.find(line => line.label === '전화 문의' && line.value)?.value;
+  const contactText = phone ? contactName || phone : contactName ? `${contactName} | 연락처는 공고 확인` : '연락처는 공고 확인';
   const procedureLines = p.application_procedure?.lines.filter(line => line !== methodLine && !['reviewed_notice', 'reviewed_period', 'platform_detail'].includes(line.source)) ?? [];
   const procedure = p.application_procedure && (procedureLines.length || p.application_procedure.intro || p.application_procedure.steps.length) ? { ...p.application_procedure, organization: null, lines: procedureLines } : null;
   const scrollTo = (label: string) => { setSelected(label); scroll.current?.scrollTo({ y: Math.max(0, (positions.current[label] ?? 500) - insets.top - TOP_BAR_HEIGHT), animated: true }); };

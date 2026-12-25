@@ -77,6 +77,10 @@ pub struct Resources {
     /// The worker's link selection (navigation only, never identity).
     #[serde(skip)]
     pub link: super::application_destination::LinkState,
+    /// The checked address of the application site the source names
+    /// (navigation only, never identity).
+    #[serde(skip)]
+    pub site: Option<String>,
 }
 
 impl Resources {
@@ -105,6 +109,7 @@ pub async fn load(connection: &mut PgConnection, p: &Program) -> Result<Resource
     let rows = vouched(connection, p, rows).await?;
     let mut resources = select_at(&rows, p, Utc::now());
     resources.link = super::application_destination::load(connection, p.id).await?;
+    resources.site = super::application_destination::named_link(connection, p.id).await?;
     Ok(resources)
 }
 
@@ -180,6 +185,7 @@ pub async fn load_with_identity(
     // Only what users see follows the resolver: a re-selected link must
     // not reset saved checklist progress, so the identity keeps `Pending`.
     live.link = super::application_destination::load(connection, p.id).await?;
+    live.site = super::application_destination::named_link(connection, p.id).await?;
     Ok((
         live,
         identity_at(&rows, p, now),

@@ -2,6 +2,7 @@ use super::{
     discovery, fetch, may_grace_renew, may_renew, noise_reason, Failure, NoiseRow, Observation,
     GONE_DEMOTION_THRESHOLD, GRACE_HOURS,
 };
+use crate::sources::source_access;
 use chrono::{DateTime, Utc};
 use mazimi_core::{
     application_resources::{
@@ -35,7 +36,7 @@ async fn insert(
 /// rescanned after seven days, so a newly approved host is picked up then.
 pub async fn seed(pool: &PgPool, limit: i64) -> Result<usize, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let scopes = fetch::approved_scopes(&mut *tx, None).await?;
+    let scopes = fetch::reviewed_scopes(&mut *tx, None).await?;
     let programs = sqlx::query_as::<_, Program>(&format!(
         "SELECT * FROM programs WHERE {available} AND NOT {withheld}
          AND (application_resource_scan_at IS NULL OR application_resource_scan_at < now() - interval '7 days')
@@ -231,18 +232,49 @@ pub async fn undo_download_forms(pool: &PgPool, actor: Uuid) -> Result<Vec<Uuid>
 /// per-run budget goes to rows that can actually be fetched; the rest wait,
 /// unchanged, until their host is approved. The host prefilter runs in SQL
 /// and [`fetch::scope_for`] decides, the same check the fetch repeats.
+///
+/// Hosts take turns, so one host with thousands of due rows cannot take the
+/// whole run. A host that is paused or has used its day waits unchanged;
+/// candidates stop at three quarters of the day, so the renewals of verified
+/// templates always find requests left. A kind of page (host and path, digits
+/// aside) whose last [`FAILING_KIND`] or more checks all failed is asked one
+/// page at a time, after 1, 2, 4 and so on up to 24 hours, until one is read.
 pub async fn claim(pool: &PgPool, limit: i64) -> Result<Vec<Resource>, sqlx::Error> {
-    let scopes = fetch::approved_scopes(pool, None).await?;
+    let scopes = fetch::reviewed_scopes(pool, None).await?;
     if scopes.is_empty() || limit <= 0 {
         return Ok(vec![]);
     }
     // Only resources of programs a user can act on now are probed; a closed
     // or upcoming program is neither leased nor fetched.
     let due: Vec<(Uuid, String)> = sqlx::query_as(&format!(
-        "SELECT r.id, r.url FROM program_application_resources r JOIN current_programs p ON p.id = r.program_id
-        WHERE r.status <> 'rejected' AND r.next_check_at <= now() AND r.reader IS NULL AND {available}
-          AND EXISTS (SELECT 1 FROM benefit_source_domains d WHERE {approved} AND {host})
-        ORDER BY (r.kind='template' AND r.status='verified') DESC, r.next_check_at, r.id LIMIT {CLAIM_SCAN_LIMIT}",
+        "WITH checked AS (
+            SELECT {kind} AS kind, r.checked_at, r.check_status IN ('ok','changed','unsupported') AS read
+              FROM program_application_resources r WHERE r.checked_at IS NOT NULL AND r.reader IS NULL),
+         good AS (SELECT kind, max(checked_at) AS at FROM checked WHERE read GROUP BY kind),
+         failing AS (
+            SELECT kind, max(checked_at) + make_interval(hours => LEAST(24, power(2, LEAST(count(*) / {FAILING_KIND}, 6) - 1))::int) AS again
+              FROM checked LEFT JOIN good USING(kind)
+             WHERE good.at IS NULL OR checked_at > good.at
+             GROUP BY kind HAVING count(*) >= {FAILING_KIND}),
+         due AS (
+            SELECT r.id, r.url, {URL_HOST_SQL} AS host, r.next_check_at, {renewal} AS renewal, failing.again,
+                   row_number() OVER (PARTITION BY {kind}, {renewal} ORDER BY r.next_check_at, r.id) AS of_kind
+              FROM program_application_resources r JOIN current_programs p ON p.id = r.program_id
+              LEFT JOIN failing ON failing.kind = {kind}
+             WHERE r.status <> 'rejected' AND r.next_check_at <= now() AND r.reader IS NULL AND {available}
+               AND EXISTS (SELECT 1 FROM benefit_source_domains d WHERE {approved} AND {host}
+                 AND (d.next_request_at IS NULL OR d.next_request_at <= now() + interval '1 minute') AND {room})
+               AND NOT EXISTS (SELECT 1 FROM link_check_hosts h WHERE h.origin = 'https://' || {URL_HOST_SQL} AND h.paused_until > now())),
+         open AS (
+            SELECT *, row_number() OVER (PARTITION BY host, renewal ORDER BY next_check_at, id) AS turn
+              FROM due WHERE renewal OR again IS NULL OR (of_kind = 1 AND again <= now()))
+         SELECT id, url FROM open WHERE turn <= {CLAIM_SCAN_PER_HOST}
+         ORDER BY renewal DESC, turn, next_check_at, id LIMIT {CLAIM_SCAN_LIMIT}",
+        kind = PAGE_KIND_SQL,
+        renewal = RENEWAL_SQL,
+        room = source_access::has_room_sql(&format!(
+            "(CASE WHEN {RENEWAL_SQL} THEN 1 ELSE GREATEST(1, max_pages_per_day / 4) END)"
+        )),
         available = currently_available_sql("p.", "now()"),
         approved = fetch::APPROVED_SCOPE_SQL,
         host = fetch::scope_host_sql(URL_HOST_SQL),
@@ -290,6 +322,19 @@ const URL_HOST_SQL: &str =
 /// Due rows on approved hosts examined per claim. Path filtering happens in
 /// Rust, so this bounds memory, not the lease.
 const CLAIM_SCAN_LIMIT: i64 = 5000;
+/// The same bound for one host, so rows outside its approved paths cannot
+/// hide another host.
+const CLAIM_SCAN_PER_HOST: i64 = 500;
+
+/// A verified template: users see it only while re-checks renew it.
+const RENEWAL_SQL: &str = "(r.kind='template' AND r.status='verified')";
+
+/// Failed checks in a row, over all rows of one kind of page, before that
+/// kind backs off as a whole.
+const FAILING_KIND: i64 = 20;
+/// The kind of page an address is: host and path without the trailing slash,
+/// every number replaced.
+const PAGE_KIND_SQL: &str = "regexp_replace(regexp_replace(lower(split_part(split_part(r.url,'#',1),'?',1)), '[0-9]+', '0', 'g'), '/$', '')";
 
 /// The program as it is now, if a user can still act on it
 /// (`Program::is_currently_available`, the twin of the claim filter).
@@ -485,7 +530,8 @@ const NOISE_ROWS_SQL: &str = "WITH shared AS (
   FROM program_application_resources r JOIN programs p ON p.id = r.program_id
   LEFT JOIN shared sh ON sh.url = r.url
   WHERE r.kind = 'template' AND (r.status = 'candidate'
-    OR (r.status = 'rejected' AND r.reviewed_by IS NULL AND starts_with(coalesce(r.check_error, ''), 'auto_rejected:')))
+    OR (r.status = 'rejected' AND r.reviewed_by IS NULL AND starts_with(coalesce(r.check_error, ''), 'auto_rejected:')
+      AND r.check_error NOT IN ('auto_rejected:same_page', 'auto_rejected:site_menu')))
   ORDER BY r.id";
 
 /// Candidate templates that are noise (see [`noise_reason`]) are marked
@@ -544,6 +590,63 @@ pub async fn reject_noise(pool: &PgPool, apply: bool) -> Result<NoiseSweep, sqlx
         }
     }
     Ok(done)
+}
+
+/// A link on the pages of this many programmes, of this many agencies, and on
+/// at least half of the site's pages read so far is the site's own menu.
+const MENU_PROGRAMMES: i64 = 5;
+const MENU_AGENCIES: i64 = 3;
+
+/// Marks queued rows `rejected` that can bring nothing of their own; nobody
+/// has reviewed them, and nothing is deleted.
+/// - `same_page`: the address of a shallower row of the programme plus or
+///   minus the path's trailing slash. [`fetch`] follows that redirect, so
+///   the first row reads the page.
+/// - `site_menu`: see [`MENU_PROGRAMMES`]. A form that an agency links from
+///   all its programmes has one agency and stays.
+pub async fn retire_repeats(pool: &PgPool) -> Result<(u64, u64), sqlx::Error> {
+    let slashless = |url: &str| format!("regexp_replace({url}, '^([^?#]*)/([?#]|$)', '\\1\\2')");
+    let same_page = sqlx::query(&format!(
+        "UPDATE program_application_resources r SET status='rejected', valid_until=NULL,
+            check_error='auto_rejected:same_page', revision=r.revision+1, updated_at=now(),
+            review_note='Automatically rejected: the same page as another address of this programme (trailing slash).'
+         FROM program_application_resources s
+         WHERE r.status='candidate' AND r.reviewed_by IS NULL AND r.reader IS NULL
+           AND s.program_id=r.program_id AND s.id<>r.id AND s.status<>'rejected'
+           AND (s.kind='template')=(r.kind='template') AND s.discovery_depth<r.discovery_depth
+           AND s.url<>r.url AND {}={}",
+        slashless("s.url"),
+        slashless("r.url"),
+    ))
+    .execute(pool)
+    .await?
+    .rows_affected();
+    let host = |url: &str| URL_HOST_SQL.replace("r.url", url);
+    let site_menu = sqlx::query(&format!(
+        "WITH read AS (
+            SELECT {url} AS site, count(DISTINCT r.program_id) AS programmes FROM program_application_resources r
+             WHERE r.kind<>'template' AND r.check_status IN ('ok','changed') GROUP BY 1),
+         link AS (
+            SELECT r.url, {source} AS site, count(DISTINCT r.program_id) AS programmes
+              FROM program_application_resources r JOIN programs p ON p.id=r.program_id
+             WHERE r.discovery_depth>0 AND r.reader IS NULL AND r.url<>r.source_url
+             GROUP BY 1,2
+            HAVING count(DISTINCT r.program_id)>=$1 AND count(DISTINCT p.provider_name)>=$2)
+         UPDATE program_application_resources r SET status='rejected', valid_until=NULL,
+            check_error='auto_rejected:site_menu', revision=r.revision+1, updated_at=now(),
+            review_note='Automatically rejected: this link repeats across the site''s pages (its menu), so it belongs to no programme.'
+         FROM link JOIN read USING(site)
+         WHERE r.url=link.url AND {source}=link.site AND link.programmes*2>=read.programmes
+           AND r.status='candidate' AND r.reviewed_by IS NULL AND r.reader IS NULL AND r.discovery_depth>0",
+        url = URL_HOST_SQL,
+        source = host("r.source_url"),
+    ))
+    .bind(MENU_PROGRAMMES)
+    .bind(MENU_AGENCIES)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok((same_page, site_menu))
 }
 
 fn noise_note(reason: &str) -> &'static str {
@@ -810,7 +913,24 @@ pub async fn success(
         tx.commit().await?;
         return Ok(Recorded::default());
     };
-    for c in observation.links {
+    let menu: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT url FROM program_application_resources
+         WHERE url=ANY($1) AND check_error='auto_rejected:site_menu'",
+    )
+    .bind(
+        observation
+            .links
+            .iter()
+            .map(|c| c.url.clone())
+            .collect::<Vec<_>>(),
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for c in observation
+        .links
+        .into_iter()
+        .filter(|c| !menu.contains(&c.url))
+    {
         insert(&mut tx, p, &c, &row.url, row.discovery_depth + 1).await?;
     }
     tx.commit().await?;
@@ -1601,6 +1721,176 @@ mod tests {
         );
         revoke(&pool, scope).await;
         cleanup(&pool, &p).await;
+    }
+
+    async fn queued(pool: &PgPool, p: &Program, url: &str, source: &str, depth: i32) -> Uuid {
+        sqlx::query_scalar("INSERT INTO program_application_resources(program_id,kind,url,source_url,label,program_fingerprint,discovery_depth,next_check_at)
+            VALUES($1,CASE WHEN $2 LIKE '%.pdf' THEN 'template' ELSE 'notice' END,$2,$3,'안내',$4,$5,now()-interval '1 day') RETURNING id")
+            .bind(p.id).bind(url).bind(source).bind(fingerprint(p)).bind(depth).fetch_one(pool).await.unwrap()
+    }
+
+    /// F12: a host with a long queue leaves room for the others, a kind of
+    /// page that never succeeds is asked one page at a time, and a host whose
+    /// day is used up keeps only its renewals.
+    #[tokio::test]
+    async fn hosts_take_turns_and_a_kind_that_never_succeeds_backs_off() {
+        let Some(pool) = pool().await else { return };
+        let tag = Uuid::new_v4().simple().to_string();
+        let (big, small) = (
+            format!("big-{tag}.example.org"),
+            format!("small-{tag}.example.org"),
+        );
+        let scopes = [
+            approve(&pool, &big, &["/"], "30 days").await,
+            approve(&pool, &small, &["/"], "30 days").await,
+        ];
+        let p = program(&pool).await;
+        for n in 0..45 {
+            let url = format!("https://{big}/service/{n}");
+            queued(&pool, &p, &url, &url, 0).await;
+        }
+        for n in 0..2 {
+            let url = format!("https://{small}/notice/{n}");
+            let id = queued(&pool, &p, &url, &url, 0).await;
+            // Due later than the whole queue of the other host.
+            sqlx::query("UPDATE program_application_resources SET next_check_at=now()-interval '1 minute' WHERE id=$1")
+                .bind(id).execute(&pool).await.unwrap();
+        }
+        let of = |rows: Vec<Resource>, host: String| {
+            rows.iter().filter(|r| r.url.contains(&host)).count()
+        };
+        let due = |change: &'static str| {
+            let (pool, id) = (pool.clone(), p.id);
+            async move {
+                sqlx::query(&format!("UPDATE program_application_resources SET next_check_at=now()-interval '1 day'{change} WHERE program_id=$1"))
+                    .bind(id).execute(&pool).await.unwrap();
+            }
+        };
+        let run = claim(&pool, 20).await.unwrap();
+        assert_eq!((run.len(), of(run, small.clone())), (20, 2));
+
+        // Every check of the kind failed just now: the whole kind waits, then
+        // one page is tried, and one success opens it again.
+        due(",checked_at=now(),check_status='blocked',check_error='redirect_requires_review'")
+            .await;
+        assert_eq!(of(claim(&pool, 100).await.unwrap(), big.clone()), 0);
+        due(",checked_at=now()-interval '3 hours'").await;
+        assert_eq!(of(claim(&pool, 100).await.unwrap(), big.clone()), 1);
+        sqlx::query("UPDATE program_application_resources SET check_status='ok',checked_at=now() WHERE id=(SELECT id FROM program_application_resources WHERE program_id=$1 AND url LIKE '%/service/%' LIMIT 1)")
+            .bind(p.id).execute(&pool).await.unwrap();
+        due("").await;
+        assert_eq!(of(claim(&pool, 100).await.unwrap(), big.clone()), 45);
+
+        // Three quarters of the day are used: only a renewal goes on.
+        let template = verified(&pool, &p, "template", &format!("https://{big}/form.pdf")).await;
+        due("").await;
+        sqlx::query("UPDATE benefit_source_domains SET requests_day=(now() AT TIME ZONE 'Asia/Seoul')::date, requests_count=151 WHERE id=$1")
+            .bind(scopes[0]).execute(&pool).await.unwrap();
+        let run = claim(&pool, 100).await.unwrap();
+        assert!(run.iter().any(|r| r.id == template.id));
+        assert_eq!(of(run, big.clone()), 1);
+        due("").await;
+        sqlx::query("UPDATE benefit_source_domains SET requests_count=200 WHERE id=$1")
+            .bind(scopes[0])
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(of(claim(&pool, 100).await.unwrap(), big.clone()), 0);
+        for scope in scopes {
+            revoke(&pool, scope).await;
+        }
+        cleanup(&pool, &p).await;
+    }
+
+    /// F12: the slash twin of a queued page and a link of the site's menu are
+    /// retired; a form one agency links from all its programmes, a reviewed
+    /// row and the page itself stay.
+    #[tokio::test]
+    async fn slash_twins_and_menu_links_are_retired_and_an_agency_form_stays() {
+        let Some(pool) = pool().await else { return };
+        let site = format!("https://portal-{}.example.org", Uuid::new_v4().simple());
+        let (menu, form) = (
+            format!("{site}/guide.pdf"),
+            format!("{site}/agency/form.pdf"),
+        );
+        let mut programmes = vec![];
+        let (mut pages, mut twins, mut menus, mut forms) = (vec![], vec![], vec![], vec![]);
+        for n in 0..10 {
+            let p = program(&pool).await;
+            let agency = if n < 5 {
+                "한 기관".into()
+            } else {
+                format!("기관 {n}")
+            };
+            sqlx::query("UPDATE programs SET provider_name=$2 WHERE id=$1")
+                .bind(p.id)
+                .bind(agency)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let page = format!("{site}/service?id={n}");
+            let id = queued(&pool, &p, &page, &page, 0).await;
+            sqlx::query("UPDATE program_application_resources SET check_status='ok',checked_at=now() WHERE id=$1")
+                .bind(id).execute(&pool).await.unwrap();
+            pages.push(id);
+            twins.push(queued(&pool, &p, &format!("{site}/service/?id={n}"), &page, 1).await);
+            menus.push(queued(&pool, &p, &menu, &page, 1).await);
+            if n < 5 {
+                forms.push(queued(&pool, &p, &form, &page, 1).await);
+            }
+            programmes.push(p);
+        }
+        // A person looked at this one.
+        sqlx::query("UPDATE program_application_resources SET reviewed_by=$2 WHERE id=$1")
+            .bind(menus[0])
+            .bind(Uuid::new_v4())
+            .execute(&pool)
+            .await
+            .unwrap();
+        retire_repeats(&pool).await.unwrap();
+        // The noise sweep does not bring them back.
+        reject_noise(&pool, true).await.unwrap();
+        let mut wrong = vec![];
+        for (ids, status) in [
+            (&pages[..], "candidate"),
+            (&twins[..], "rejected"),
+            (&menus[..1], "candidate"),
+            (&menus[1..], "rejected"),
+            (&forms[..], "candidate"),
+        ] {
+            for id in ids {
+                let row = reload(&pool, *id).await;
+                if row.status != status {
+                    wrong.push((row.url, row.status, status));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+        // The next page of the site does not queue the menu link again.
+        let row = reload(&pool, pages[0]).await;
+        let other = program(&pool).await;
+        let id = queued(&pool, &other, &format!("{site}/service?id=99"), &row.url, 0).await;
+        let link = |url: &str| discovery::Candidate {
+            kind: "template",
+            url: url.into(),
+            label: "안내.pdf".into(),
+        };
+        let mut seen = observation("page");
+        seen.links = vec![link(&menu), link(&format!("{site}/own.pdf"))];
+        let row = reload(&pool, id).await;
+        success(&pool, &row, &other, seen, false).await.unwrap();
+        let queued: Vec<String> = sqlx::query_scalar(
+            "SELECT url FROM program_application_resources WHERE program_id=$1 AND kind='template'",
+        )
+        .bind(other.id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(queued, [format!("{site}/own.pdf")]);
+        programmes.push(other);
+        for p in &programmes {
+            cleanup(&pool, p).await;
+        }
     }
 
     /// 7.1: a successful re-check keeps the reviewer's validity window

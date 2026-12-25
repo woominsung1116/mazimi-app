@@ -40,6 +40,10 @@ pub struct RequiredDocument {
     /// The group title the paper is listed under, when it qualifies it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub qualifier: Option<String>,
+    /// The group title as written, for the checklist: a title that stood as
+    /// a paper of its own before its papers were listed.
+    #[serde(skip)]
+    pub group: Option<String>,
 }
 
 impl RequiredDocument {
@@ -185,6 +189,7 @@ fn official(program: &Program, application: Option<&str>) -> RequiredDocuments {
                     source,
                     role: item.role,
                     qualifier,
+                    group: item.group,
                 });
             }
         }
@@ -251,6 +256,7 @@ pub async fn load(
                 source: "curated",
                 role: Role::Applicant,
                 qualifier: None,
+                group: None,
             },
         )
         .collect();

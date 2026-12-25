@@ -73,6 +73,7 @@ use super::http::PageHttp;
 use super::policy::{self, DomainSession, LiveOptOuts, TosSignal};
 use super::publish::{self, EndingScan, PublicProgramme, Published};
 use super::{reextract, VerifyMode};
+use crate::sources::source_access;
 
 /// The kill switch: `off`, `shadow`, `seeded` or `live`.
 pub const MODE_FLAG: &str = "CORPORATE_INTAKE_MODE";
@@ -2333,6 +2334,11 @@ pub(crate) async fn discover_with(
         )
         .await;
         summary.requests += session.requests();
+        // Stopped by the daily limit: the rest is read as soon as the next
+        // day's count starts.
+        let cut = shared_slot
+            && session.stopped() == Some("deferred")
+            && source_access::day_used_up(pool, domain.domain_id).await?;
         let mut tx = pool.begin().await?;
         let mut queued = 0;
         for page in &found {
@@ -2382,17 +2388,18 @@ pub(crate) async fn discover_with(
             queued += 1;
         }
         sqlx::query(
-            "INSERT INTO corporate_discovery_state (domain_id, last_run_at, next_run_at, pages_fetched, found, last_outcome, updated_at)
-             VALUES ($1, now(), now() + make_interval(secs => $2), $3, $4, $5, now())
+            &format!("INSERT INTO corporate_discovery_state (domain_id, last_run_at, next_run_at, pages_fetched, found, last_outcome, updated_at)
+             VALUES ($1, now(), CASE WHEN $6 THEN {} ELSE now() + make_interval(secs => $2) END, $3, $4, $5, now())
              ON CONFLICT (domain_id) DO UPDATE SET last_run_at = now(), next_run_at = EXCLUDED.next_run_at,
                  pages_fetched = EXCLUDED.pages_fetched, found = EXCLUDED.found,
-                 last_outcome = EXCLUDED.last_outcome, updated_at = now()",
+                 last_outcome = EXCLUDED.last_outcome, updated_at = now()", source_access::NEXT_DAY_SQL),
         )
         .bind(domain.domain_id)
         .bind(DISCOVERY_EVERY.num_seconds() as f64)
         .bind(session.requests() as i32)
         .bind(queued)
         .bind(session.stopped().unwrap_or("completed"))
+        .bind(cut)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

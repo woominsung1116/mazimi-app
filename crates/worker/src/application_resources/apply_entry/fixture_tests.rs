@@ -18,11 +18,11 @@ fn link(entry: &Entry) -> Option<&str> {
     }
 }
 
-/// Counterexample: the seeded discovery (`discovery::links`) takes the
-/// site menu's "신청하기" (to the site's main page) for an application,
-/// which is how unverified application candidates pile up today.
+/// The seeded discovery (`discovery::links`) took the site menu's "신청하기"
+/// (to the site's main page) for an application. It reads the page's own
+/// button.
 #[test]
-fn seeded_discovery_takes_site_menus_for_applications() {
+fn seeded_discovery_reads_the_content_button_not_the_site_menu() {
     let found =
         super::super::discovery::links(SEOUL_URL, fixture!("seoul_youth_policy.html"), None);
     let applications: Vec<&str> = found
@@ -32,7 +32,7 @@ fn seeded_discovery_takes_site_menus_for_applications() {
         .collect();
     assert_eq!(
         applications.first(),
-        Some(&"https://youth.seoul.go.kr/mainB.do")
+        Some(&"https://youth.seoul.go.kr/loanCrdtRcvr/step1.do?key=2310100075")
     );
 }
 

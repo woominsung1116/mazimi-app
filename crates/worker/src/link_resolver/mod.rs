@@ -15,7 +15,9 @@
 //! failures a day apart break a link and the next candidate takes over; a
 //! broken link that passes twice comes back; soft failures (timeouts, TLS
 //! errors, refused connections: kosaf, HUG, molit and kepco time out from
-//! data centres) are recorded but never demote or break a link. Daily
+//! data centres) are recorded but never demote or break a link. A site that
+//! refuses our visitor, by status or with a refusal page, is paused as a
+//! whole ([`crate::sources::site_pause`]). Daily
 //! self-metrics mark the job degraded when the share of application or
 //! notice links drops by more than 2 points or more than 1% of programmes
 //! show a link whose last check was a hard failure ([`metrics`]).
@@ -32,6 +34,7 @@ pub mod repository;
 pub mod resolve;
 pub mod vocabulary;
 
+use crate::sources::site_pause;
 use futures_util::StreamExt;
 use sqlx::PgPool;
 use std::{collections::BTreeMap, time::Duration};
@@ -43,6 +46,56 @@ const CHECK_LIMIT: Duration = Duration::from_secs(90);
 /// Re-selections a stopped run left undone, taken per run.
 const RESELECT_LIMIT: i64 = 500;
 
+/// What became of one due link.
+#[derive(Debug, PartialEq, Eq)]
+enum Due {
+    Checked,
+    /// Checked, and the database refused the result.
+    Unrecorded,
+    /// The host's interval or day is used up: no result of the link, asked
+    /// again in an hour.
+    Deferred,
+    /// Its site refuses our visitor.
+    Paused,
+}
+
+async fn check_due(
+    pool: &PgPool,
+    url: &str,
+    user_agent: &str,
+    pacer: &check::Pacer,
+    results: &mut repository::ApplySummary,
+) -> Due {
+    if let Ok(site) = reqwest::Url::parse(url) {
+        if site_pause::paused(pool, &site).await.is_some() {
+            return Due::Paused;
+        }
+    }
+    let observation = tokio::time::timeout(CHECK_LIMIT, check::check(pool, url, user_agent, pacer))
+        .await
+        .unwrap_or(classify::Observation::Error {
+            code: "timeout".into(),
+        });
+    let done = if matches!(&observation, classify::Observation::Error { code } if code == check::HOST_BUSY)
+    {
+        Due::Deferred
+    } else {
+        // One URL that cannot be recorded (a row the database refuses) never
+        // stops the lane or the run.
+        match repository::apply(pool, url, &observation, results).await {
+            Ok(()) => return Due::Checked,
+            Err(error) => {
+                tracing::warn!(error = %crate::error_safety::persisted_error(&error), "link check not recorded");
+                Due::Unrecorded
+            }
+        }
+    };
+    if let Err(error) = repository::postpone(pool, url).await {
+        tracing::warn!(error = %crate::error_safety::persisted_error(anyhow::Error::from(error)), "link check not postponed");
+    }
+    done
+}
+
 #[derive(Debug, Default, serde::Serialize)]
 pub struct Summary {
     pub sync: repository::SyncSummary,
@@ -50,6 +103,8 @@ pub struct Summary {
     pub unrecorded_urls: usize,
     pub checked_urls: usize,
     pub deferred_urls: usize,
+    /// Due links left alone because their site refused during this run.
+    pub paused_urls: usize,
     pub results: repository::ApplySummary,
 }
 
@@ -113,42 +168,32 @@ impl Job {
                 let (pool, pacer, user_agent) = (pool.clone(), pacer.clone(), user_agent.clone());
                 async move {
                     let mut local = repository::ApplySummary::default();
-                    let (mut checked, mut deferred, mut unrecorded) = (0, 0, 0);
+                    let (mut checked, mut deferred, mut unrecorded, mut paused) = (0, 0, 0, 0);
                     for url in urls {
                         if tokio::time::Instant::now() >= deadline {
                             // Still due: the next run takes it.
                             deferred += 1;
                             continue;
                         }
-                        let observation = tokio::time::timeout(
-                            CHECK_LIMIT,
-                            check::check(&pool, &url, &user_agent, &pacer),
-                        )
-                        .await
-                        .unwrap_or(classify::Observation::Error {
-                            code: "timeout".into(),
-                        });
-                        checked += 1;
-                        // One URL that cannot be recorded (a row the database
-                        // refuses) never stops the lane or the run.
-                        if let Err(error) =
-                            repository::apply(&pool, &url, &observation, &mut local).await
-                        {
-                            unrecorded += 1;
-                            tracing::warn!(error = %crate::error_safety::persisted_error(&error), "link check not recorded");
-                            if let Err(error) = repository::postpone(&pool, &url).await {
-                                tracing::warn!(error = %crate::error_safety::persisted_error(anyhow::Error::from(error)), "link check not postponed");
+                        match check_due(&pool, &url, &user_agent, &pacer, &mut local).await {
+                            Due::Checked => checked += 1,
+                            Due::Unrecorded => {
+                                checked += 1;
+                                unrecorded += 1;
                             }
+                            Due::Deferred => deferred += 1,
+                            Due::Paused => paused += 1,
                         }
                     }
-                    Ok::<_, anyhow::Error>((checked, deferred, unrecorded, local))
+                    Ok::<_, anyhow::Error>((checked, deferred, unrecorded, paused, local))
                 }
             })
             .buffer_unordered(check::HOSTS_AT_ONCE)
             .collect::<Vec<_>>()
             .await;
         for result in results {
-            let (checked, deferred, unrecorded, local) = result?;
+            let (checked, deferred, unrecorded, paused, local) = result?;
+            summary.paused_urls += paused;
             summary.checked_urls += checked;
             summary.unrecorded_urls += unrecorded;
             summary.deferred_urls += deferred;
@@ -159,6 +204,7 @@ impl Job {
             r.hard += local.hard;
             r.newly_broken += local.newly_broken;
             r.restored += local.restored;
+            r.unanswered += local.unanswered;
         }
         Ok(summary)
     }

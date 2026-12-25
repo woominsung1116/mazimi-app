@@ -1,6 +1,6 @@
 use mazimi_core::{application_resources::public_url, models::Program};
 use reqwest::Url;
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone)]
@@ -79,7 +79,11 @@ pub fn links(base: &str, html: &str, program: Option<&str>) -> Vec<Candidate> {
     let doc = Html::parse_document(html);
     let selector = Selector::parse("a[href]").unwrap();
     let mut found: Vec<Candidate> = vec![];
-    for a in doc.select(&selector).take(1000) {
+    for a in doc
+        .select(&selector)
+        .filter(|a| !in_site_frame(a))
+        .take(1000)
+    {
         let label = a
             .text()
             .collect::<Vec<_>>()
@@ -149,6 +153,22 @@ pub fn links(base: &str, html: &str, program: Option<&str>) -> Vec<Candidate> {
         }
     }
     found
+}
+
+/// The link stands in the site's frame, by the page's own markup: a menu
+/// (`nav`), or a header or footer that belongs to no article or section.
+/// The frame is on every page and says nothing about the programme.
+fn in_site_frame(a: &ElementRef<'_>) -> bool {
+    let mut frame = false;
+    for element in a.ancestors().filter_map(ElementRef::wrap) {
+        match element.value().name() {
+            "nav" => return true,
+            "header" | "footer" => frame = true,
+            "main" | "article" | "section" => return false,
+            _ => {}
+        }
+    }
+    frame
 }
 
 /// Query keys that carry a session or a tracking tag, never page identity.
@@ -642,6 +662,26 @@ pub fn template_candidate_allowed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A file in the site's menu, header or footer is on every page; the same
+    /// markup inside the article is the notice's own.
+    #[test]
+    fn links_of_the_site_frame_are_not_the_notices() {
+        let html = r#"<body><header><a href="/guide.pdf">Guide</a></header><nav><a href="/menu.pdf">안내</a></nav>
+          <main><header><a href="/form.hwp">신청서.hwp</a></header><footer><a href="/plan.pdf">계획서.pdf</a></footer>
+          <nav><a href="/tab.pdf">다음</a></nav></main><footer><a href="/policy.pdf">방침</a></footer></body>"#;
+        let found: Vec<String> = links("https://www.city.go.kr/notice?id=5", html, None)
+            .into_iter()
+            .map(|c| c.url)
+            .collect();
+        assert_eq!(
+            found,
+            [
+                "https://www.city.go.kr/form.hwp",
+                "https://www.city.go.kr/plan.pdf"
+            ]
+        );
+    }
+
     #[test]
     fn discovers_relative_templates_and_cross_domain_application_but_not_unsafe_links() {
         let html = r#"<a href="https://naver.me/abc">프로그램 신청하기</a><a href="/download?no=3">신청서 및 제출서류（서식）.hwp</a><a href="javascript:submit()">신청하기</a><a href="http://127.0.0.1/a.pdf">신청서.pdf</a><a href="/login">로그인</a>"#;

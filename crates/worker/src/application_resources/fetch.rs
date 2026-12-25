@@ -1,12 +1,15 @@
 //! No arbitrary outbound client: approval, shared pacing, robots and DNS
-//! pinning are checked for EVERY URL. Redirects are observations, not authority.
+//! pinning are checked for EVERY URL. Redirects are observations, not
+//! authority, except one that only adds or drops the trailing slash of the
+//! path: that is the same page and is followed.
 //! Scope validation, the domain request slot and Retry-After handling come
 //! from `sources::source_access`, the same code the benefit-page collector uses.
 use crate::sources::{
     benefit_pages::{
-        build_pinned_client, fetch_robots_document, read_limited_body, robots_allows,
-        BOT_PRODUCT_TOKEN,
+        fetch_robots_document, read_limited_body, robots_allows, RobotsSlot, BOT_PRODUCT_TOKEN,
     },
+    live_page::{Connector, PinnedConnector},
+    site_pause,
     source_access::{self, SlotOutcome},
 };
 use chrono::{DateTime, Utc};
@@ -18,6 +21,7 @@ use reqwest::{
 use sqlx::{FromRow, PgPool};
 use std::{
     collections::HashMap,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -89,6 +93,8 @@ pub(crate) struct Scope {
     pub(crate) allowed_path_prefixes: Vec<String>,
     pub(crate) crawler_contact_url: String,
     pub(crate) min_request_interval_ms: i32,
+    /// `false`: reviewed, and the review allows no request.
+    pub(crate) approved: bool,
 }
 
 /// An approved, unexpired, direct-collection domain scope (alias `d`). The
@@ -98,6 +104,10 @@ pub(crate) const APPROVED_SCOPE_SQL: &str =
     AND d.compliance_status='approved' AND d.robots_status='allowed'
     AND d.approval_expires_at>now() AND d.collection_mode='direct_public'";
 
+/// A review of the domain (alias `d`) has said something, for or against.
+const REVIEWED_SQL: &str = "(d.compliance_status<>'pending' OR d.verification_status='rejected'
+      OR d.robots_status='blocked' OR d.collection_mode='blocked')";
+
 /// SQL that is true when the host expression `host` is the scope's domain,
 /// or one of its subdomains where the scope allows them. A coarse prefilter
 /// only: [`scope_for`] makes the decision.
@@ -105,14 +115,16 @@ pub(crate) fn scope_host_sql(host: &'static str) -> String {
     format!("(d.domain={host} OR (d.allow_subdomains AND right({host},length(d.domain)+1)='.'||d.domain))")
 }
 
-/// Approved scopes, most specific domain first; `host` narrows the list.
-pub(crate) async fn approved_scopes<'e, E: sqlx::PgExecutor<'e>>(
+/// Reviewed domains, most specific first; `host` narrows the list. The ones
+/// that allow no request are in it: they cover their hosts too ([`scope_for`]).
+pub(crate) async fn reviewed_scopes<'e, E: sqlx::PgExecutor<'e>>(
     db: E,
     host: Option<&str>,
 ) -> Result<Vec<Scope>, sqlx::Error> {
     sqlx::query_as::<_, Scope>(&format!(
-        "SELECT id,domain,allow_subdomains,allowed_path_prefixes,crawler_contact_url,min_request_interval_ms
-         FROM benefit_source_domains d WHERE {APPROVED_SCOPE_SQL} AND ($1::text IS NULL OR {host})
+        "SELECT id,domain,allow_subdomains,allowed_path_prefixes,COALESCE(crawler_contact_url,'') AS crawler_contact_url,
+                min_request_interval_ms, COALESCE({APPROVED_SCOPE_SQL},false) AS approved
+         FROM benefit_source_domains d WHERE {REVIEWED_SQL} AND ($1::text IS NULL OR {host})
          ORDER BY length(d.domain) DESC",
         host = scope_host_sql("$1")
     ))
@@ -122,22 +134,35 @@ pub(crate) async fn approved_scopes<'e, E: sqlx::PgExecutor<'e>>(
 }
 
 /// The approved scope a public URL falls inside (host and path prefix), if
-/// any. Nothing outside one is seeded, claimed or fetched.
+/// any: the most specific reviewed domain that covers the host decides, so a
+/// sub-domain that is switched off never falls back to its parent. Nothing
+/// outside a scope is seeded, claimed or fetched.
 pub(crate) fn scope_for<'a>(scopes: &'a [Scope], value: &str) -> Option<&'a Scope> {
     if !mazimi_core::application_resources::public_url(value) {
         return None;
     }
-    scopes.iter().find(|s| {
-        source_access::validate_scope(
+    let url = Url::parse(value).ok()?;
+    let scope = covering(scopes, &url)?;
+    (scope.approved
+        && source_access::validate_scope(
             value,
-            &s.domain,
-            s.allow_subdomains,
-            &s.allowed_path_prefixes,
+            &scope.domain,
+            scope.allow_subdomains,
+            &scope.allowed_path_prefixes,
         )
-        .is_ok()
-    })
+        .is_ok())
+    .then_some(scope)
+}
+/// The most specific reviewed domain that covers the host of `url`.
+pub(crate) fn covering<'a>(scopes: &'a [Scope], url: &Url) -> Option<&'a Scope> {
+    let host = url.host_str()?;
+    scopes
+        .iter()
+        .find(|s| mazimi_core::source_policy::host_is_within(host, &s.domain, s.allow_subdomains))
 }
 pub struct Page {
+    /// Where the page was read: the address asked, or its other slash form.
+    pub url: Url,
     pub bytes: Vec<u8>,
     pub content_type: String,
     pub content_disposition: Option<String>,
@@ -150,10 +175,15 @@ pub struct Page {
 pub struct Session {
     robots: HashMap<(Uuid, String), String>,
     deadline: Instant,
+    connector: Arc<dyn Connector>,
 }
 impl Session {
     pub fn new(budget: Duration) -> Self {
+        Self::with_connector(budget, Arc::new(PinnedConnector))
+    }
+    pub(crate) fn with_connector(budget: Duration, connector: Arc<dyn Connector>) -> Self {
         Self {
+            connector,
             robots: HashMap::new(),
             deadline: Instant::now() + budget,
         }
@@ -224,6 +254,32 @@ async fn fetch(
     value: &str,
     limit: usize,
 ) -> Result<Page, FetchError> {
+    match fetch_once(pool, session, value, limit).await {
+        Err(FetchError::Redirect(Some(target))) if same_page(value, &target) => {
+            fetch_once(pool, session, &target, limit).await
+        }
+        result => result,
+    }
+}
+
+/// The two addresses differ in nothing but the trailing slash of the path.
+pub(crate) fn same_page(a: &str, b: &str) -> bool {
+    let (Ok(a), Ok(b)) = (Url::parse(a), Url::parse(b)) else {
+        return false;
+    };
+    a.origin() == b.origin()
+        && a.query() == b.query()
+        && a.path() != b.path()
+        && a.path().strip_suffix('/').unwrap_or(a.path())
+            == b.path().strip_suffix('/').unwrap_or(b.path())
+}
+
+async fn fetch_once(
+    pool: &PgPool,
+    session: &mut Session,
+    value: &str,
+    limit: usize,
+) -> Result<Page, FetchError> {
     if !mazimi_core::application_resources::public_url(value) {
         return Err(FetchError::Unsafe);
     }
@@ -231,20 +287,32 @@ async fn fetch(
     let host = url.host_str().ok_or(FetchError::Unsafe)?;
     // Approval is re-read here, not trusted from the claim: it can be
     // revoked or expire between the two.
-    let scopes = approved_scopes(pool, Some(host)).await?;
+    let scopes =
+        reviewed_scopes(pool, Some(&host.trim_end_matches('.').to_ascii_lowercase())).await?;
     let scope = scope_for(&scopes, value).ok_or(FetchError::Approval)?;
+    if let Some(until) = site_pause::paused(pool, &url).await {
+        return Err(FetchError::Cooldown(until));
+    }
     let user_agent = format!("{BOT_PRODUCT_TOKEN}/1.0 (+{})", scope.crawler_contact_url);
-    let client = build_pinned_client(&url, &user_agent, Duration::from_secs(15))
+    let (client, request_url) = session
+        .connector
+        .connect(&url, &user_agent, Duration::from_secs(15))
         .await
         .map_err(|_| FetchError::Unsafe)?;
     if session.robots_allow(scope.id, &url).is_none() {
         reserve(pool, session, scope).await?;
         let document = fetch_robots_document(
             &client,
-            &url,
+            &request_url,
             &user_agent,
             Duration::from_secs(15),
             robots_policy_for(&url),
+            Some(RobotsSlot {
+                pool,
+                domain_id: scope.id,
+                interval_ms: i64::from(scope.min_request_interval_ms),
+                max_wait: session.remaining(),
+            }),
         )
         .await
         .map_err(|_| FetchError::Robots)?;
@@ -259,7 +327,7 @@ async fn fetch(
     }
     reserve(pool, session, scope).await?;
     let response = client
-        .get(url)
+        .get(request_url)
         .send()
         .await
         .map_err(|_| FetchError::Network)?;
@@ -272,12 +340,18 @@ async fn fetch(
                 Err(_) => FetchError::Network,
             })?;
     }
+    if site_pause::refuses(status) {
+        let stated = site_pause::stated_retry(response.headers(), Utc::now());
+        let reason = format!("http_{}", status.as_u16());
+        let until = site_pause::pause(pool, &url, &reason, stated).await;
+        source_access::defer_domain(pool, scope.id, until).await?;
+    }
     if status.is_redirection() {
         let target = response
             .headers()
             .get(LOCATION)
             .and_then(|h| h.to_str().ok())
-            .and_then(|value| response.url().join(value).ok())
+            .and_then(|value| url.join(value).ok())
             .filter(|url| mazimi_core::application_resources::public_url(url.as_str()))
             .map(|url| url.to_string());
         return Err(FetchError::Redirect(target));
@@ -300,7 +374,22 @@ async fn fetch(
     let bytes = read_limited_body(response, limit)
         .await
         .map_err(|_| FetchError::Body)?;
+    if content_type.contains("html") {
+        let html = crate::link_resolver::page::decode(&bytes, &content_type);
+        let answer = site_pause::Answer::new(&url, &html);
+        match site_pause::read(pool, &url, &answer).await {
+            site_pause::Verdict::Page => {}
+            site_pause::Verdict::Unclear => {
+                return Err(FetchError::Cooldown(Utc::now() + chrono::Duration::days(1)))
+            }
+            site_pause::Verdict::Refused(until) => {
+                source_access::defer_domain(pool, scope.id, until).await?;
+                return Err(FetchError::Cooldown(until));
+            }
+        }
+    }
     Ok(Page {
+        url,
         bytes,
         content_type,
         content_disposition,
@@ -348,6 +437,7 @@ mod tests {
                 allowed_path_prefixes: serde_json::from_value(r["prefixes"].clone()).unwrap(),
                 crawler_contact_url: String::new(),
                 min_request_interval_ms: 0,
+                approved: true,
             })
             .collect();
         scopes.sort_by_key(|s| std::cmp::Reverse(s.domain.len()));
@@ -454,5 +544,153 @@ mod tests {
             "User-agent: Yeti\nAllow: /\n\nUser-agent: Googlebot\nAllow: /\n".into(),
         );
         assert_eq!(session.robots_allow(scope, &form), Some(false));
+    }
+
+    /// Maps the approved address to a site on this machine; every other
+    /// guard runs as in production.
+    struct Loopback(std::net::SocketAddr);
+
+    #[async_trait::async_trait]
+    impl Connector for Loopback {
+        async fn connect(
+            &self,
+            url: &Url,
+            user_agent: &str,
+            timeout: Duration,
+        ) -> anyhow::Result<(reqwest::Client, Url)> {
+            let mut local = Url::parse(&format!("http://{}", self.0))?;
+            local.set_path(url.path());
+            local.set_query(url.query());
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .user_agent(user_agent)
+                .timeout(timeout)
+                .build()?;
+            Ok((client, local))
+        }
+    }
+
+    #[test]
+    fn only_the_trailing_slash_of_the_path_may_differ() {
+        let base = "https://www.city.go.kr/a?x=1";
+        assert!(same_page(base, "https://www.city.go.kr/a/?x=1"));
+        assert!(same_page("https://www.city.go.kr/a/?x=1", base));
+        for other in [
+            base,
+            "https://www.city.go.kr/a/?x=2",
+            "https://www.city.go.kr/a/",
+            "https://www.city.go.kr/b/?x=1",
+            "https://city.go.kr/a/?x=1",
+            "http://www.city.go.kr/a/?x=1",
+        ] {
+            assert!(!same_page(base, other), "{other}");
+        }
+    }
+
+    /// A site that sends every address to its trailing-slash form: the page
+    /// is read, each request counts (robots.txt and the redirect too), and
+    /// the approved daily limit ends the day for this collector.
+    #[tokio::test]
+    async fn a_slash_redirect_is_read_and_every_request_counts() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let Ok(database) = std::env::var("TEST_DATABASE_URL") else {
+            eprintln!("TEST_DATABASE_URL unset; skipping database-backed fetch test");
+            return;
+        };
+        let pool = PgPool::connect(&database).await.unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counted = hits.clone();
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            async move {
+                use axum::response::{Html, IntoResponse, Redirect};
+                match uri.path() {
+                    "/robots.txt" => "User-agent: *\nDisallow: /admin\n".into_response(),
+                    "/service/1/" => Html("<main>청년 월세 지원 안내 본문</main>").into_response(),
+                    "/service/1" => Redirect::permanent("/service/1/?id=7").into_response(),
+                    _ => Redirect::permanent("/elsewhere").into_response(),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let domain = format!("{}.example.org", Uuid::new_v4().simple());
+        let id =
+            crate::sources::source_access::tests::approved_domain(&pool, &domain, "/service").await;
+        sqlx::query("UPDATE benefit_source_domains SET max_pages_per_day=6 WHERE id=$1")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The interval is tested elsewhere: here the next slot is always free.
+        let free = {
+            let pool = pool.clone();
+            tokio::spawn(async move {
+                loop {
+                    let _ = sqlx::query(
+                        "UPDATE benefit_source_domains SET next_request_at=NULL WHERE id=$1",
+                    )
+                    .bind(id)
+                    .execute(&pool)
+                    .await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+        };
+        let mut session =
+            Session::with_connector(Duration::from_secs(60), Arc::new(Loopback(address)));
+        let used = || {
+            sqlx::query_scalar::<_, i32>(
+                "SELECT requests_count FROM benefit_source_domains WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+        };
+        let page = get(
+            &pool,
+            &mut session,
+            &format!("https://{domain}/service/1?id=7"),
+            10_000,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            page.url.as_str(),
+            format!("https://{domain}/service/1/?id=7")
+        );
+        // robots.txt, the redirect and the page.
+        assert_eq!((hits.load(Ordering::SeqCst), used().await.unwrap()), (3, 3));
+        // Any other redirect stays an observation for a reviewer.
+        let other = get(
+            &pool,
+            &mut session,
+            &format!("https://{domain}/service/2"),
+            10_000,
+        )
+        .await;
+        assert!(matches!(other, Err(FetchError::Redirect(Some(_)))));
+        for _ in 0..4 {
+            let _ = get(
+                &pool,
+                &mut session,
+                &format!("https://{domain}/service/1?id=7"),
+                10_000,
+            )
+            .await;
+        }
+        let refused = get(
+            &pool,
+            &mut session,
+            &format!("https://{domain}/service/2"),
+            10_000,
+        )
+        .await;
+        assert!(matches!(refused, Err(FetchError::Cooldown(_))));
+        assert_eq!((hits.load(Ordering::SeqCst), used().await.unwrap()), (6, 6));
+        free.abort();
+        crate::sources::source_access::tests::remove(&pool, id).await;
     }
 }

@@ -85,6 +85,7 @@ use super::intake::{self, same_host_links, url_key};
 use super::policy::{self, DomainSession, Fetched, LiveOptOuts, OptOutCheck, PageState, TosSignal};
 use super::reverify;
 use crate::operations;
+use crate::sources::source_access;
 
 /// The kill switch: `off`, `shadow` or `live`.
 pub const MODE_FLAG: &str = "CORPORATE_ALT_SOURCES_MODE";
@@ -446,6 +447,8 @@ pub(crate) async fn run_with(
         })
         .collect();
     let mut reads: Vec<PageRead> = Vec::new();
+    // Programmes a host's daily limit kept from being searched to the end.
+    let mut cut_short: HashSet<Uuid> = HashSet::new();
     if !searchable.is_empty() {
         let search_ids: Vec<Uuid> = searchable.iter().map(|b| b.program_id).collect();
         let hosts = select_hosts(pool, &search_ids).await?;
@@ -486,7 +489,7 @@ pub(crate) async fn run_with(
             if wanted.is_empty() {
                 continue;
             }
-            let (found, requests) = search_host(
+            let (found, requests, cut) = search_host(
                 pool,
                 http,
                 host,
@@ -498,6 +501,9 @@ pub(crate) async fn run_with(
             .await;
             summary.requests += requests;
             reads.extend(found);
+            if cut {
+                cut_short.extend(wanted.iter().map(|w| w.program_id));
+            }
         }
     }
     summary.pages = reads.len();
@@ -506,7 +512,14 @@ pub(crate) async fn run_with(
             .iter()
             .filter(|r| r.program_id == programme.program_id)
             .collect();
-        let outcome = settle(pool, switches, programme, &mine).await?;
+        let outcome = settle(
+            pool,
+            switches,
+            programme,
+            &mine,
+            cut_short.contains(&programme.program_id),
+        )
+        .await?;
         *summary.outcomes.entry(outcome.as_str()).or_default() += 1;
     }
     Ok(summary)
@@ -933,8 +946,8 @@ fn rank(url: &Url, depth: usize, wanted: &[Wanted<'_>]) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// Searches one host for every programme in `wanted`: the page reads and
-/// the requests sent.
+/// Searches one host for every programme in `wanted`: the page reads, the
+/// requests sent, and whether the host's daily limit cut the search short.
 async fn search_host(
     pool: &PgPool,
     http: &dyn PageHttp,
@@ -943,7 +956,7 @@ async fn search_host(
     gray_generic_tos: bool,
     test_spacing: Option<std::time::Duration>,
     check: fn(&CandidateRow) -> Result<Url, &'static str>,
-) -> (Vec<PageRead>, u32) {
+) -> (Vec<PageRead>, u32, bool) {
     let shared_slot = test_spacing.is_none();
     let mut session = DomainSession::new(
         http,
@@ -1120,7 +1133,12 @@ async fn search_host(
             }
         }
     }
-    (reads, session.requests())
+    let cut = shared_slot
+        && session.stopped() == Some("deferred")
+        && source_access::day_used_up(pool, host.domain_id)
+            .await
+            .unwrap_or(false);
+    (reads, session.requests(), cut)
 }
 
 /// The offer key of the membership `html` states for one brand of `scope`,
@@ -1195,12 +1213,15 @@ fn tos_from_str(raw: &str) -> Option<TosSignal> {
     .find(|signal| signal.as_str() == raw)
 }
 
-/// Writes one programme's round: its page reads, then the exit it takes.
+/// Writes one programme's round: its page reads, then the exit it takes. A
+/// search the daily limit cut short is no round: the page may be among those
+/// not read. It goes on when the next day's count starts.
 async fn settle(
     pool: &PgPool,
     switches: Switches,
     programme: &Blocked,
     reads: &[&PageRead],
+    cut_short: bool,
 ) -> Result<Outcome> {
     let Switches { mode, intake_live } = switches;
     let mut tx = pool.begin().await?;
@@ -1246,7 +1267,7 @@ async fn settle(
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()")
         .fetch_one(&mut *tx)
         .await?;
-    let rounds = programme.rounds + i32::from(programme.sources_closed);
+    let rounds = programme.rounds + i32::from(programme.sources_closed && !cut_short);
     let mut detail = String::new();
     let mut adopted: Option<Uuid> = None;
     // A page the switch refused (a person rejected it, another programme
@@ -1292,7 +1313,7 @@ async fn settle(
     let outcome = match decided {
         Some(outcome) => outcome,
         None if sighted => Outcome::Sighted,
-        None if retire_due(programme.blocked_since, rounds, now) => {
+        None if !cut_short && retire_due(programme.blocked_since, rounds, now) => {
             let refusal = std::mem::take(&mut detail);
             detail = format!(
                 "every source closed to our reader since {}; {rounds} searches found no official page that states it",
@@ -1317,10 +1338,10 @@ async fn settle(
         _ => SEARCH_EVERY,
     };
     sqlx::query(
-        "INSERT INTO corporate_alternate_searches
+        &format!("INSERT INTO corporate_alternate_searches
              (program_id, state, blocked_since, rounds, pages_read, next_round_at, last_round_at,
               last_outcome, last_detail, adopted_candidate_id, settled_at)
-         VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6), now(), $7, NULLIF($8, ''), $9,
+         VALUES ($1, $2, $3, $4, $5, CASE WHEN $10 THEN {} ELSE now() + make_interval(secs => $6) END, now(), $7, NULLIF($8, ''), $9,
                  CASE WHEN $2 <> 'searching' THEN now() END)
          ON CONFLICT (program_id) DO UPDATE SET
              state = EXCLUDED.state, blocked_since = EXCLUDED.blocked_since, rounds = EXCLUDED.rounds,
@@ -1328,7 +1349,7 @@ async fn settle(
              next_round_at = EXCLUDED.next_round_at, last_round_at = now(),
              last_outcome = EXCLUDED.last_outcome, last_detail = EXCLUDED.last_detail,
              adopted_candidate_id = EXCLUDED.adopted_candidate_id, settled_at = EXCLUDED.settled_at,
-             updated_at = now()",
+             updated_at = now()", source_access::NEXT_DAY_SQL),
     )
     .bind(programme.program_id)
     .bind(match outcome {
@@ -1343,6 +1364,7 @@ async fn settle(
     .bind(outcome.as_str())
     .bind(detail.chars().take(300).collect::<String>())
     .bind(adopted)
+    .bind(cut_short && matches!(outcome, Outcome::NoAlternate))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

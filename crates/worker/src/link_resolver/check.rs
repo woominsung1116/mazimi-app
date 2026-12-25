@@ -4,11 +4,16 @@
 //! nothing beyond the page itself is read. Every hop is re-validated
 //! (public HTTPS, DNS pinned to a public address), robots.txt is honoured
 //! per origin with a 24 h cache, one origin is asked at most once a second
-//! (or its Crawl-delay), and at most four hosts are checked at once.
+//! (or its Crawl-delay), and at most four hosts are checked at once. A
+//! stored source review is obeyed ([`turn`]).
 use super::classify::Observation;
 use super::page;
 use crate::sources::benefit_pages::{
-    build_pinned_client, robots_allows, robots_crawl_delay, robots_response_looks_like_html,
+    build_pinned_client, robots_allows, robots_crawl_delay, robots_response_looks_like_html, wire,
+};
+use crate::sources::{
+    site_pause,
+    source_access::{next_turn, Turn},
 };
 use chrono::{DateTime, Utc};
 use mazimi_core::source_policy::{RobotsAnswer, RobotsPolicy, RobotsVerdict};
@@ -33,6 +38,23 @@ pub const ROBOTS_TTL_HOURS: i64 = 24;
 /// An origin whose robots.txt did not answer is not asked again for this long.
 pub const UNREACHABLE_TTL_HOURS: i64 = 6;
 pub const HOSTS_AT_ONCE: usize = 4;
+/// The failure code of a link whose 200 page was a refusal.
+pub(crate) use site_pause::REFUSED_PAGE;
+/// The failure code of a link a stored source review does not let us open.
+pub(crate) const NOT_APPROVED: &str = "not_approved";
+/// The failure code of a link whose host may be asked again only later: no
+/// request was sent, so it is no result of the link.
+pub(crate) const HOST_BUSY: &str = "domain_busy";
+/// The failure code of a page that shows what another address just showed.
+pub(crate) const UNCLEAR_PAGE: &str = "repeated_page";
+/// Codes that say nothing about the link: no request was sent for it, or the
+/// site did not show the page. A result the link has stays.
+pub(crate) const NO_RESULT: &[&str] = &[NOT_APPROVED, SITE_PAUSED, UNCLEAR_PAGE, REFUSED_PAGE];
+/// The failure code of a link whose site is paused after a refusal.
+pub(crate) const SITE_PAUSED: &str = "site_paused";
+/// The longest wait for an approved domain's shared slot (their interval is
+/// 30 s), so robots.txt and the page fit one check.
+const MAX_TURN_WAIT: Duration = Duration::from_secs(35);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Robots {
@@ -154,22 +176,42 @@ pub(crate) async fn read_prefix(
     Ok(body)
 }
 
-/// What `/robots.txt` of `origin` answers, following up to five redirects
-/// (RFC 9309 2.3.1.2). Policy is applied by the caller ([`robots`]).
-async fn fetch_robots(origin: &Url, user_agent: &str, pacer: &Pacer) -> RobotsAnswer {
-    let unavailable = |code: &str| RobotsAnswer::Unavailable(code.into());
+/// One request to `url`, if the stored source review of its host and path
+/// allows it, taking the host's shared slot. `Err`: no request, and why.
+pub(crate) async fn turn(pool: &PgPool, url: &Url) -> Result<(), &'static str> {
+    match next_turn(pool, url, MAX_TURN_WAIT).await {
+        Turn::Go => Ok(()),
+        Turn::Refused => Err(NOT_APPROVED),
+        Turn::Later => Err(HOST_BUSY),
+    }
+}
+
+/// What `/robots.txt` of the page `origin` answers, following up to five
+/// redirects (RFC 9309 2.3.1.2). Policy is applied by the caller
+/// ([`robots`]). `Err`: the review of the page (or of a host the redirect
+/// leads to) allows no request now, which says nothing about robots.txt.
+async fn fetch_robots(
+    pool: &PgPool,
+    origin: &Url,
+    user_agent: &str,
+    pacer: &Pacer,
+) -> Result<RobotsAnswer, &'static str> {
+    let unavailable = |code: &str| Ok(RobotsAnswer::Unavailable(code.into()));
     let mut url = origin.join("/robots.txt").expect("robots path joins");
     for _ in 0..=MAX_HOPS {
         if !mazimi_core::application_resources::public_url(url.as_str()) {
             // Fail closed: a robots.txt redirected off the public web.
             return unavailable("robots_redirect");
         }
+        // robots.txt is read for the page, so the page's review decides.
+        let same_host = url.host_str() == origin.host_str();
+        turn(pool, if same_host { origin } else { &url }).await?;
         let http = match client(&url, user_agent).await {
             Ok(http) => http,
             Err(code) => return unavailable(&code),
         };
         pacer.wait(&origin_of(&url), MIN_HOST_INTERVAL).await;
-        let response = match http.get(url.clone()).send().await {
+        let response = match http.get(wire(&url)).send().await {
             Ok(r) => r,
             Err(error) => return unavailable(&transport_code(&error)),
         };
@@ -188,18 +230,18 @@ async fn fetch_robots(origin: &Url, user_agent: &str, pacer: &Pacer) -> RobotsAn
                 None => return unavailable("robots_redirect"),
             }
         }
-        return match status {
+        return Ok(match status {
             StatusCode::OK => match read_prefix(response, MAX_ROBOTS_BYTES).await {
                 Ok(bytes) => answer_from_body(&bytes),
-                Err(code) => unavailable(&code),
+                Err(code) => RobotsAnswer::Unavailable(code),
             },
             s if s == StatusCode::TOO_MANY_REQUESTS || s.is_server_error() => {
-                unavailable(&format!("robots_http_{}", s.as_u16()))
+                RobotsAnswer::Unavailable(format!("robots_http_{}", s.as_u16()))
             }
             s if s.is_client_error() => RobotsAnswer::ClientError(s.as_u16()),
             // 1xx/2xx other than 200: no robots.txt to read.
             s => RobotsAnswer::ClientError(s.as_u16()),
-        };
+        });
     }
     unavailable("robots_redirect")
 }
@@ -288,7 +330,11 @@ pub async fn robots(
             return policy.verdict(&cached_answer(&status, body, code)).into();
         }
     }
-    let answer = fetch_robots(origin, user_agent, pacer).await;
+    let answer = match fetch_robots(pool, origin, user_agent, pacer).await {
+        Ok(answer) => answer,
+        // Nothing was read: not kept.
+        Err(code) => return Robots::Unreachable { code: code.into() },
+    };
     let (status, body, code) = cache_row(&answer);
     if let Err(error) = sqlx::query(
         "INSERT INTO link_check_hosts(origin,robots_status,robots_body,failure_code,fetched_at)
@@ -308,15 +354,21 @@ pub async fn robots(
     policy.verdict(&answer).into()
 }
 
-/// One check of `value`: robots first, then GET with manual redirects.
+/// One check of `value`: robots first, then GET with manual redirects. A
+/// refusal pauses the site ([`site_pause`]); it is a soft failure of the
+/// link, whatever its status said.
 pub async fn check(pool: &PgPool, value: &str, user_agent: &str, pacer: &Pacer) -> Observation {
     let error = |code: &str| Observation::Error { code: code.into() };
-    let Ok(mut url) = Url::parse(value) else {
+    let Ok(requested) = Url::parse(value) else {
         return error("unsafe");
     };
+    let mut url = requested.clone();
     for _ in 0..=MAX_HOPS {
         if !mazimi_core::application_resources::public_url(url.as_str()) {
             return error("unsafe");
+        }
+        if site_pause::paused(pool, &url).await.is_some() {
+            return error(SITE_PAUSED);
         }
         let robots = robots(pool, &url, user_agent, pacer, RobotsPolicy::Strict).await;
         if let Robots::Unreachable { code } = &robots {
@@ -326,13 +378,16 @@ pub async fn check(pool: &PgPool, value: &str, user_agent: &str, pacer: &Pacer) 
         if !robots.allows(&url) {
             return Observation::Blocked;
         }
+        if let Err(code) = turn(pool, &url).await {
+            return error(code);
+        }
         let http = match client(&url, user_agent).await {
             Ok(http) => http,
             Err(code) => return error(&code),
         };
         pacer.wait(&origin_of(&url), robots.interval()).await;
         let response = match http
-            .get(url.clone())
+            .get(wire(&url))
             .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
             .header("Accept-Language", "ko-KR,ko;q=0.9")
             .send()
@@ -342,6 +397,11 @@ pub async fn check(pool: &PgPool, value: &str, user_agent: &str, pacer: &Pacer) 
             Err(e) => return error(&transport_code(&e)),
         };
         let status = response.status();
+        if site_pause::refuses(status) {
+            let stated = site_pause::stated_retry(response.headers(), Utc::now());
+            let reason = format!("http_{}", status.as_u16());
+            site_pause::pause(pool, &url, &reason, stated).await;
+        }
         if status.is_redirection() {
             if let Some(next) = response
                 .headers()
@@ -361,7 +421,16 @@ pub async fn check(pool: &PgPool, value: &str, user_agent: &str, pacer: &Pacer) 
             .to_string();
         let facts = if status.is_success() && content_type.contains("html") {
             match read_prefix(response, page::PAGE_BYTE_LIMIT).await {
-                Ok(bytes) => Some(page::analyze(&page::decode(&bytes, &content_type))),
+                Ok(bytes) => {
+                    let html = page::decode(&bytes, &content_type);
+                    let answer = site_pause::Answer::new(&requested, &html);
+                    match site_pause::read(pool, &requested, &answer).await {
+                        site_pause::Verdict::Page => {}
+                        site_pause::Verdict::Unclear => return error(UNCLEAR_PAGE),
+                        site_pause::Verdict::Refused(_) => return error(REFUSED_PAGE),
+                    }
+                    Some(page::analyze(&html))
+                }
                 Err(code) => return error(&code),
             }
         } else {
