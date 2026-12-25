@@ -382,7 +382,7 @@ services:
         limits:
           # Full public catalogues, deduplication caches and detail lookups
           # overlap here. Leave headroom for the daily run without swapping.
-          memory: ${WORKER_MEMORY_LIMIT:-768m}
+          memory: ${WORKER_MEMORY_LIMIT:-1536m}
           pids: 256
 
   # Live official-page fetch for the agent's check_official_page (MCP over
