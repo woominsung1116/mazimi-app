@@ -53,9 +53,12 @@ async fn list_and_detail_serve_cleaned_text_and_keep_the_stored_text() {
     assert_eq!(detail["benefit_conditions"], "ㅇ 만 19~34세\nㅇ 무주택");
     assert_eq!(
         detail["benefit_conditions_lines"],
-        json!(["만 19~34세", "무주택"])
+        json!(["필수 조건\n· 만 19~34세\n· 무주택"])
     );
-    assert_eq!(detail["benefit_conditions_display"], "만 19~34세\n무주택");
+    assert_eq!(
+        detail["benefit_conditions_display"],
+        "필수 조건\n· 만 19~34세\n· 무주택"
+    );
     let stored: String = sqlx::query_scalar("SELECT summary FROM programs WHERE id=$1")
         .bind(id)
         .fetch_one(&pool)
