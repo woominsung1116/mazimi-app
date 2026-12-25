@@ -6,9 +6,9 @@
 use anyhow::{Context, Result};
 use sqlx::{
     postgres::{PgConnectOptions, PgPoolOptions},
-    PgPool,
+    Connection, PgPool,
 };
-use std::{str::FromStr, time::Duration};
+use std::{future::Future, str::FromStr, task::Poll, time::Duration};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PoolRole {
@@ -37,12 +37,32 @@ impl PoolRole {
         }
     }
 
+    /// Together with one migration, backup or `psql` session at a time these
+    /// fit the 15 sessions of the hosted pooler (docs/oracle-runbook.md).
     fn default_max_connections(self) -> u32 {
         match self {
-            Self::Api => 8,
+            Self::Api => 7,
             Self::Worker => 5,
             Self::OneShot => 2,
             Self::Migration => 1,
+        }
+    }
+
+    /// Whether every connection is opened at start and kept. A refused session
+    /// fails a request at once, so the API takes its share before it needs
+    /// it; the others give theirs back.
+    fn keeps_all_open(self) -> bool {
+        self == Self::Api
+    }
+
+    /// How long to wait for a connection. A person waits for the API, which
+    /// answers 503 after this ([`is_unavailable`]); a job can wait longer.
+    fn acquire_timeout_secs(self) -> Result<u64> {
+        match self {
+            Self::Api => parse_bounded_u64("API_DB_ACQUIRE_TIMEOUT_SECS", 3, 1, 120),
+            Self::Worker | Self::OneShot | Self::Migration => {
+                parse_bounded_u64("DB_ACQUIRE_TIMEOUT_SECS", 15, 1, 120)
+            }
         }
     }
 }
@@ -85,12 +105,7 @@ impl DatabaseConfig {
             role,
             max_connections,
             min_connections,
-            acquire_timeout: Duration::from_secs(parse_bounded_u64(
-                "DB_ACQUIRE_TIMEOUT_SECS",
-                15,
-                1,
-                120,
-            )?),
+            acquire_timeout: Duration::from_secs(role.acquire_timeout_secs()?),
             idle_timeout: Duration::from_secs(parse_bounded_u64(
                 "DB_IDLE_TIMEOUT_SECS",
                 300,
@@ -118,6 +133,12 @@ impl DatabaseConfig {
     }
 }
 
+/// How often [`keep_all_open`] looks for a missing or a dead connection.
+const REFILL: Duration = Duration::from_secs(5);
+
+/// A connection idle for longer is tested before use.
+const TRUSTED_IDLE: Duration = Duration::from_secs(30);
+
 /// Connect with bounded exponential backoff. The URL is never included in an
 /// error or log field, so credentials cannot be exposed by startup failures.
 pub async fn connect_database(config: &DatabaseConfig) -> Result<PgPool> {
@@ -130,8 +151,20 @@ pub async fn connect_database(config: &DatabaseConfig) -> Result<PgPool> {
             .max_connections(config.max_connections)
             .min_connections(config.min_connections)
             .acquire_timeout(config.acquire_timeout)
-            .idle_timeout(Some(config.idle_timeout))
-            .max_lifetime(Some(config.max_lifetime));
+            .idle_timeout((!config.role.keeps_all_open()).then_some(config.idle_timeout))
+            .max_lifetime(Some(config.max_lifetime))
+            // sqlx tests a connection when it comes back and again before the
+            // next use. Between busy uses the second test is a round trip to
+            // another region that finds nothing.
+            .test_before_acquire(false)
+            .before_acquire(|connection, meta| {
+                Box::pin(async move {
+                    if meta.idle_for > TRUSTED_IDLE {
+                        connection.ping().await?;
+                    }
+                    Ok(true)
+                })
+            });
 
         let result = tokio::time::timeout(
             config.connect_timeout,
@@ -140,7 +173,12 @@ pub async fn connect_database(config: &DatabaseConfig) -> Result<PgPool> {
         .await;
 
         match result {
-            Ok(Ok(pool)) => return Ok(pool),
+            Ok(Ok(pool)) => {
+                if config.role.keeps_all_open() {
+                    tokio::spawn(keep_all_open(pool.clone()));
+                }
+                return Ok(pool);
+            }
             Ok(Err(error)) if attempt < config.connect_attempts => {
                 tracing::warn!(
                     role = ?config.role,
@@ -179,6 +217,82 @@ pub async fn connect_database(config: &DatabaseConfig) -> Result<PgPool> {
     }
 
     unreachable!("connect_attempts is validated to be at least one")
+}
+
+/// Open connections until the pool has its maximum, and again whenever one was
+/// lost, until the pool closes. The idle ones are tested here, so that no
+/// request waits for a test. Not a condition of the start: beside the old
+/// process of a deploy the sessions may all be taken, and one is enough to
+/// serve. sqlx's own minimum would fail the start then, and does not try
+/// again after a refusal.
+async fn keep_all_open(pool: PgPool) {
+    let most = pool.options().get_max_connections();
+    let mut refused = false;
+    while !pool.is_closed() {
+        // One after the other, so that requests find the rest. A connection
+        // the database has ended stays in the pool until somebody uses it.
+        for _ in 0..pool.num_idle() {
+            let Some(mut idle) = pool.try_acquire() else {
+                break;
+            };
+            if !matches!(tokio::time::timeout(REFILL, idle.ping()).await, Ok(Ok(()))) {
+                drop(idle.detach());
+            }
+        }
+        while pool.size() < most {
+            // A new one is opened only while no other is idle, which `acquire`
+            // decides when it is first polled. Requests get the idle ones
+            // back before the new one is there.
+            let idle: Vec<_> = std::iter::from_fn(|| pool.try_acquire()).collect();
+            let mut opening = std::pin::pin!(pool.acquire());
+            let first = std::future::poll_fn(|cx| Poll::Ready(opening.as_mut().poll(cx))).await;
+            drop(idle);
+            let opened = match first {
+                Poll::Ready(opened) => opened,
+                Poll::Pending => opening.await,
+            };
+            if let Err(error) = opened {
+                if !refused {
+                    tracing::warn!(
+                        open = pool.size(),
+                        most,
+                        category = database_error_category(&error),
+                        "not all database connections could be opened; trying on"
+                    );
+                }
+                refused = true;
+                break;
+            }
+        }
+        if refused && pool.size() >= most {
+            tracing::info!(most, "all database connections are open");
+            refused = false;
+        }
+        tokio::select! {
+            () = pool.close_event() => return,
+            () = tokio::time::sleep(REFILL) => {}
+        }
+    }
+}
+
+/// Whether `error` says that there is no connection to work on, not that the
+/// work failed: the pool is exhausted, the server or its pooler refused one
+/// more session, or the connection broke.
+pub fn is_unavailable(error: &sqlx::Error) -> bool {
+    match error {
+        sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_) => true,
+        // too_many_connections; admin_shutdown, crash_shutdown and
+        // cannot_connect_now while the database restarts; and the hosted
+        // pooler's own refusal: XX000 like any internal error, so known by its
+        // text ("max clients reached in session mode").
+        sqlx::Error::Database(e) => {
+            matches!(
+                e.code().as_deref(),
+                Some("53300" | "57P01" | "57P02" | "57P03")
+            ) || e.message().contains("max clients")
+        }
+        _ => false,
+    }
 }
 
 fn database_error_category(error: &sqlx::Error) -> &'static str {
@@ -240,7 +354,21 @@ pub fn validate_database_url(database_url: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_database_url;
+    use super::{validate_database_url, PoolRole};
+
+    #[test]
+    fn default_pools_fit_the_hosted_pooler() {
+        let sessions: u32 = [
+            PoolRole::Api,
+            PoolRole::Worker,
+            PoolRole::OneShot,
+            PoolRole::Migration,
+        ]
+        .map(PoolRole::default_max_connections)
+        .iter()
+        .sum();
+        assert!(sessions <= 15, "{sessions}");
+    }
 
     #[test]
     fn accepts_supabase_session_pooler() {

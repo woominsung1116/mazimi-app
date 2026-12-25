@@ -21,12 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
-use super::recommendation_cache::{self, Snapshot};
+use super::recommendation_cache::{self, Snapshot, FIRST_SNAPSHOT_WAIT};
 use super::recommendations::{self, Placed};
-
-/// How long a signed-in viewer's list waits for the first snapshot of the
-/// process before the stored verdicts alone gate it.
-const FIRST_SNAPSHOT_WAIT: Duration = Duration::from_secs(5);
 
 /// What the request asks for in place of the saved answer: a picked filter
 /// wins, for that attribute only.
@@ -84,7 +80,7 @@ impl Standing {
             .as_ref()
             .and_then(|p| p.region_code.clone().zip(p.city_code.clone()));
         // Without a snapshot a guest's list is right but for its order; a
-        // viewer's would show what their answers rule out.
+        // viewer's would show what their answers rule out: it waits a little.
         let wait = viewer.map_or(Duration::ZERO, |_| FIRST_SNAPSHOT_WAIT);
         let placed = match recommendation_cache::at_hand(pool, wait).await {
             Some(snapshot) => Some(placed(pool, &snapshot, profile, gate, asked).await),
@@ -136,6 +132,15 @@ impl Standing {
     pub(crate) fn mix(&self) -> Option<Mix> {
         let placed = self.placed.as_ref()?;
         (!placed.for_most.is_empty()).then(|| Mix::of(placed.for_most.clone(), placed.answers))
+    }
+
+    /// The place of every row that has one other than [`Place::General`].
+    pub(crate) fn places(&self) -> std::collections::HashMap<Uuid, Place> {
+        self.placed
+            .iter()
+            .flat_map(|placed| placed.places())
+            .chain(self.ruled_out.iter().map(|id| (*id, Place::Outside)))
+            .collect()
     }
 
     /// The rows a list to browse leaves out.

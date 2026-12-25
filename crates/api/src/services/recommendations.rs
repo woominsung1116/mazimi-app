@@ -35,14 +35,12 @@ pub async fn preview(
     limit: Option<usize>,
     member: Option<Uuid>,
 ) -> Result<RecommendationResult, (StatusCode, Json<Value>)> {
-    let mut tx = pool.begin().await.map_err(crate::errors::internal_error)?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
+    super::recommendation_cache::await_first(pool).await;
+    let mut connection = pool
+        .acquire()
         .await
         .map_err(crate::errors::internal_error)?;
-    let result = preview_page(&mut tx, input, scope, &[], &[], limit, member).await?;
-    tx.commit().await.map_err(crate::errors::internal_error)?;
-    Ok(result)
+    preview_page(&mut connection, input, scope, &[], &[], limit, member).await
 }
 
 pub(super) async fn preview_on(
@@ -94,9 +92,7 @@ pub(crate) async fn preview_page(
 ) -> Result<RecommendationResult, (StatusCode, Json<Value>)> {
     let now = Utc::now();
     let (input, school) = prepare_input(&mut *connection, input).await?;
-    let snapshot = super::recommendation_cache::snapshot(&mut *connection)
-        .await
-        .map_err(crate::errors::internal_error)?;
+    let snapshot = super::recommendation_cache::snapshot(&mut *connection).await?;
     let evaluated = evaluated(
         &snapshot,
         &input,
@@ -114,60 +110,43 @@ pub(crate) async fn preview_page(
             .map_err(crate::errors::internal_error)?,
         None => HashSet::new(),
     };
-    // The member's own copy takes the place of the best ranked one.
-    let mut own: HashMap<usize, &RecommendationItem> = HashMap::new();
-    for item in &evaluated.items {
-        if let Some(programme) = snapshot
-            .copies
-            .get(&item.program_id)
-            .filter(|_| used.contains(&item.program_id))
-        {
-            own.entry(*programme).or_insert(item);
+    // Rows closed or withdrawn since the snapshot was read are never served.
+    let mut closed: HashSet<Uuid> = HashSet::new();
+    let all = loop {
+        let all = listed(&evaluated, &snapshot, &used, &closed);
+        // One round over the page is the rule. Once a row is gone the whole
+        // list is read, so a mass withdrawal does not take a round per page.
+        let served = if closed.is_empty() { limit } else { None };
+        let ids: Vec<Uuid> = all
+            .iter()
+            .take(served.unwrap_or(usize::MAX))
+            .copied()
+            .chain(largest_amount(&all))
+            .map(|item| item.program_id)
+            .collect();
+        let gone = not_current(&mut *connection, &ids)
+            .await
+            .map_err(crate::errors::internal_error)?;
+        if gone.is_empty() {
+            break all;
         }
-    }
-    let all: Vec<&RecommendationItem> = evaluated
-        .items
-        .iter()
-        .filter(|item| !evaluated.copies.contains(&item.program_id))
-        .map(|item| {
-            snapshot
-                .copies
-                .get(&item.program_id)
-                .and_then(|programme| own.get(programme).copied())
-                .unwrap_or(item)
-        })
-        .collect();
-
-    // A corporate offer's amounts are no support money (pays_support). The
-    // sums add only "조건 확인됨" rows: a total over rows left 확인 필요 would
-    // claim money the user may not get (audit L8, FACT-20261007-002).
-    let paid = |i: &&&RecommendationItem| {
-        mazimi_core::pays_support(&i.program_type) && evidence_level(i) == EvidenceLevel::Verified
+        closed.extend(gone);
+        super::recommendation_cache::corrected();
     };
+
     let estimated_monthly: i64 = all
         .iter()
-        .filter(paid)
+        .filter(|i| paid(i))
         .filter_map(|i| i.benefit_amount_monthly)
         .map(|v| v as i64)
         .sum();
     let estimated_semester: i64 = all
         .iter()
-        .filter(paid)
+        .filter(|i| paid(i))
         .filter_map(|i| i.benefit_amount_semester)
         .map(|v| v as i64)
         .sum();
-    // The largest stated amount the sums count, served whatever the limit
-    // (the home hero shows it next to a page of four).
-    let yearly = |i: &RecommendationItem| {
-        (i.benefit_amount_monthly.unwrap_or(0) as i64 * 12)
-            .max(i.benefit_amount_semester.unwrap_or(0) as i64 * 2)
-    };
-    let largest_amount_item = all
-        .iter()
-        .filter(paid)
-        .filter(|i| yearly(i) > 0)
-        .max_by_key(|i| yearly(i))
-        .map(|i| (*i).clone());
+    let largest_amount_item = largest_amount(&all).cloned();
     let total = all.len();
     let verified_count = all.iter().filter(|item| item.verified).count();
 
@@ -191,6 +170,72 @@ pub(crate) async fn preview_page(
         verified_section_enabled: section_enabled,
         largest_amount_item,
     })
+}
+
+/// The served order: the items without `closed` rows and without the copies
+/// another one stands for. The member's own copy (`used`) takes the place of
+/// the best ranked one.
+fn listed<'a>(
+    evaluated: &'a Evaluated,
+    snapshot: &super::recommendation_cache::Snapshot,
+    used: &HashSet<Uuid>,
+    closed: &HashSet<Uuid>,
+) -> Vec<&'a RecommendationItem> {
+    let open = |item: &&RecommendationItem| !closed.contains(&item.program_id);
+    let mut own: HashMap<usize, &RecommendationItem> = HashMap::new();
+    for item in evaluated.items.iter().filter(open) {
+        if let Some(programme) = snapshot
+            .copies
+            .get(&item.program_id)
+            .filter(|_| used.contains(&item.program_id))
+        {
+            own.entry(*programme).or_insert(item);
+        }
+    }
+    evaluated
+        .items
+        .iter()
+        .filter(open)
+        .filter(|item| !evaluated.copies.contains(&item.program_id))
+        .map(|item| {
+            snapshot
+                .copies
+                .get(&item.program_id)
+                .and_then(|programme| own.get(programme).copied())
+                .unwrap_or(item)
+        })
+        .collect()
+}
+
+/// A corporate offer's amounts are no support money (pays_support). The
+/// sums add only "조건 확인됨" rows: a total over rows left 확인 필요 would
+/// claim money the user may not get (audit L8, FACT-20261007-002).
+fn paid(item: &RecommendationItem) -> bool {
+    mazimi_core::pays_support(&item.program_type) && evidence_level(item) == EvidenceLevel::Verified
+}
+
+/// The largest stated amount the sums count, served whatever the limit
+/// (the home hero shows it next to a page of four).
+fn largest_amount<'a>(all: &[&'a RecommendationItem]) -> Option<&'a RecommendationItem> {
+    let yearly = |i: &RecommendationItem| {
+        (i.benefit_amount_monthly.unwrap_or(0) as i64 * 12)
+            .max(i.benefit_amount_semester.unwrap_or(0) as i64 * 2)
+    };
+    all.iter()
+        .copied()
+        .filter(|i| paid(i) && yearly(i) > 0)
+        .max_by_key(|i| yearly(i))
+}
+
+/// Which of `ids` are not in `current_programs` now.
+async fn not_current(connection: &mut sqlx::PgConnection, ids: &[Uuid]) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar(
+        "SELECT listed.id FROM unnest($1::uuid[]) AS listed(id) \
+          WHERE NOT EXISTS (SELECT 1 FROM current_programs WHERE current_programs.id = listed.id)",
+    )
+    .bind(ids)
+    .fetch_all(connection)
+    .await
 }
 
 /// The rows of `snapshot` another source also publishes that `user` saved,
@@ -237,9 +282,7 @@ pub(crate) async fn condition_statuses(
 ) -> Result<(Vec<(Uuid, ConditionStatus, bool)>, bool), (StatusCode, Json<Value>)> {
     let now = Utc::now();
     let (input, school) = prepare_input(&mut *connection, input).await?;
-    let snapshot = super::recommendation_cache::snapshot(&mut *connection)
-        .await
-        .map_err(crate::errors::internal_error)?;
+    let snapshot = super::recommendation_cache::snapshot(&mut *connection).await?;
     let evaluated = evaluated(
         &snapshot,
         &input,
@@ -409,6 +452,13 @@ impl Placed {
         for_most.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         placed.for_most = for_most.into_iter().map(|(_, id)| id).collect();
         placed
+    }
+
+    /// The rows with a place other than [`Place::General`].
+    pub(super) fn places(&self) -> impl Iterator<Item = (Uuid, Place)> + '_ {
+        self.groups
+            .iter()
+            .flat_map(|(place, ids)| ids.iter().map(|id| (*id, *place)))
     }
 
     /// The rows whose place is `wanted`, which [`Place::General`] is not.
@@ -901,30 +951,20 @@ async fn hydrate(
     snapshot: &super::recommendation_cache::Snapshot,
     items: &mut [RecommendationItem],
 ) -> Result<(), sqlx::Error> {
-    use super::recommendation_cache::Hydration;
+    use super::recommendation_cache::{CacheConfig, Hydration};
+    let max_age = CacheConfig::current().max_age;
     let missing: Vec<Uuid> = {
         let cached = snapshot.hydration.lock().expect("hydration lock");
         items
             .iter()
             .map(|item| item.program_id)
-            .filter(|id| !cached.contains_key(id))
+            .filter(|id| cached.get(id).is_none_or(|h| h.read.elapsed() >= max_age))
             .collect()
     };
     if !missing.is_empty() {
-        let listed: Vec<(&Program, Option<&Value>)> = missing
-            .iter()
-            .filter_map(|id| {
-                let row = snapshot.row(*id)?;
-                let rule = snapshot.rules.get(id);
-                Some((
-                    &row.row.program,
-                    rule.and_then(|r| r.hard_filter_json.as_ref()),
-                ))
-            })
-            .collect();
-        let mut evidence = super::evidence::load(&mut *connection, &listed).await?;
         let guides: Vec<GuideText> = sqlx::query_as(
-            "SELECT id, application_method, submission_documents, screening_method, summary
+            "SELECT id, application_method, submission_documents, screening_method, summary,
+                    last_synced_at
              FROM programs WHERE id = ANY($1)",
         )
         .bind(&missing)
@@ -932,10 +972,31 @@ async fn hydrate(
         .await?;
         let mut guides: HashMap<Uuid, GuideText> =
             guides.into_iter().map(|guide| (guide.0, guide)).collect();
+        // Evidence names the last sync, which is no reason to read a row
+        // of the snapshot again.
+        let programs: Vec<Program> = missing
+            .iter()
+            .filter_map(|id| {
+                let mut program = snapshot.row(*id)?.row.program.clone();
+                program.last_synced_at = guides.get(id).and_then(|guide| guide.5);
+                Some(program)
+            })
+            .collect();
+        let listed: Vec<(&Program, Option<&Value>)> = programs
+            .iter()
+            .map(|program| {
+                let rule = snapshot.rules.get(&program.id);
+                (program, rule.and_then(|r| r.hard_filter_json.as_ref()))
+            })
+            .collect();
+        let mut evidence = super::evidence::load(&mut *connection, &listed).await?;
+        let read = std::time::Instant::now();
         let mut cached = snapshot.hydration.lock().expect("hydration lock");
         for id in missing {
-            let (_, application_method, submission_documents, screening_method, summary) =
-                guides.remove(&id).unwrap_or((id, None, None, None, None));
+            let (_, application_method, submission_documents, screening_method, summary, _) =
+                guides
+                    .remove(&id)
+                    .unwrap_or((id, None, None, None, None, None));
             let row = snapshot.row(id).map(|r| &r.row.program);
             let application_method = row
                 .and_then(mazimi_core::scholarship::for_program)
@@ -946,6 +1007,7 @@ async fn hydrate(
             cached.insert(
                 id,
                 std::sync::Arc::new(Hydration {
+                    read,
                     application_method,
                     submission_documents,
                     screening_method,
@@ -1603,13 +1665,14 @@ pub(crate) fn decision_columns() -> &'static str {
 }
 
 /// `(id, application_method, submission_documents, screening_method,
-/// summary)` of a listed row.
+/// summary, last_synced_at)` of a listed row.
 type GuideText = (
     Uuid,
     Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<DateTime<Utc>>,
 );
 
 /// One catalogue row as the list reads it ([`catalogue_columns`]).

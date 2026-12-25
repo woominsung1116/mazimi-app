@@ -285,10 +285,8 @@ async fn serve_test_app(app: axum::Router) -> String {
     let addr: SocketAddr = listener.local_addr().unwrap();
 
     tokio::spawn(async move {
-        // GovernorLayer's SmartIpKeyExtractor (used by every route group in
-        // build_app_with_env) requires `ConnectInfo<SocketAddr>` in the
-        // request extensions. Without it every request 500s with
-        // "Unable To Extract Key!" before ever reaching a handler. Mirror
+        // The rate limits read the peer from `ConnectInfo<SocketAddr>` in the
+        // request extensions. Mirror
         // main.rs's production server setup so the test harness actually
         // exercises the real request path.
         axum::serve(
@@ -7583,6 +7581,252 @@ async fn oauth_handoff_limit_admits_a_shared_address_while_token_routes_stay_str
         statuses.push(
             client
                 .post(format!("{base}/api/v1/auth/refresh"))
+                .json(&json!({"refresh_token":"not-a-token"}))
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16(),
+        );
+    }
+    assert_eq!(statuses, [401, 401, 401, 401, 401, 429]);
+}
+
+/// A mobile carrier puts many people behind one address: what one of them
+/// does must not use up the others' allowance.
+#[tokio::test]
+async fn people_behind_one_address_do_not_use_up_each_others_allowance() {
+    let base = start_test_server().await;
+    let client = Client::new();
+    let providers = |token: Option<String>| {
+        let mut request = client.get(format!("{base}/api/v1/auth/providers"));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        async move { request.send().await.unwrap() }
+    };
+    let (_, busy, _) = create_test_user(&base).await;
+    let mut refused = None;
+    for _ in 0..200 {
+        let response = providers(Some(busy.clone())).await;
+        if response.status() == 429 {
+            refused = Some(response);
+            break;
+        }
+        assert_eq!(response.status(), 200);
+    }
+    let refused = refused.expect("a member has an allowance");
+    // The neighbours: another member, guests, and more refreshes than the
+    // strict bucket holds.
+    for _ in 0..7 {
+        let (_, token, refresh) = create_test_user(&base).await;
+        assert_eq!(providers(Some(token)).await.status(), 200);
+        assert_eq!(providers(None).await.status(), 200);
+        let refreshed = client
+            .post(format!("{base}/api/v1/auth/refresh"))
+            .json(&json!({"refresh_token": refresh}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refreshed.status(), 200);
+    }
+    assert_eq!(refused.headers()["retry-after"], "1");
+    assert_eq!(
+        refused.json::<Value>().await.unwrap(),
+        json!({"error": "Too many requests"})
+    );
+}
+
+/// A body that does not arrive holds none of the places for requests in work.
+#[tokio::test]
+async fn unfinished_bodies_keep_nobody_out() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    migrate_once().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let app = api::build_app_with_env(pool, JWT_SECRET.into(), "local".into());
+    let base = serve_test_app(app).await;
+    let host = base.strip_prefix("http://").unwrap();
+    let mut open = Vec::new();
+    // Several accounts behind one address do not get all the memory.
+    for _ in 0..6 {
+        let (_, _, token) = create_test_user(&base).await;
+        for _ in 0..4 {
+            let mut connection = tokio::net::TcpStream::connect(host).await.unwrap();
+            let head = format!(
+                "POST /api/v1/recommend/preview HTTP/1.1\r\nhost: a\r\ncontent-type: application/json\r\n\
+                 authorization: Bearer {token}\r\nx-forwarded-for: 192.0.2.1\r\ncontent-length: 200000\r\n\r\n{}",
+                " ".repeat(100_000)
+            );
+            connection.write_all(head.as_bytes()).await.unwrap();
+            open.push(connection);
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let profile = r#"{"birth_year": 2001, "region_code": "busan"}"#;
+    let large = format!("{}{profile}", " ".repeat(900_000));
+    let client = Client::new();
+    let post = |body: String| {
+        client
+            .post(format!("{base}/api/v1/recommend/preview"))
+            .header("x-forwarded-for", "198.51.100.7")
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+    };
+    let started = std::time::Instant::now();
+    assert_eq!(post(large.clone()).await.unwrap().status(), 200);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    open.clear();
+
+    // More than one address may have on their way: the rest is refused at
+    // once, and a body that comes with its request passes, also from there.
+    for _ in 0..100 {
+        let mut connection = tokio::net::TcpStream::connect(host).await.unwrap();
+        let head = "POST /api/v1/recommend/preview HTTP/1.1\r\nhost: a\r\ncontent-type: application/json\r\n\
+             x-forwarded-for: 198.51.100.7\r\ntransfer-encoding: chunked\r\n\r\n1\r\n \r\n";
+        connection.write_all(head.as_bytes()).await.unwrap();
+        open.push(connection);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let mut refused = 0;
+    for connection in &mut open {
+        let mut answer = [0; 12];
+        let wait = std::time::Duration::from_millis(5);
+        if let Ok(Ok(_)) = tokio::time::timeout(wait, connection.read_exact(&mut answer)).await {
+            assert_eq!(&answer, b"HTTP/1.1 503");
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 36);
+    assert_eq!(post(profile.into()).await.unwrap().status(), 200);
+    open.clear();
+    let announced = client
+        .post(format!("{base}/api/v1/recommend/preview"))
+        .header("x-forwarded-for", "198.51.100.7")
+        .body(" ".repeat(1_100_000));
+    let announced = announced.send().await;
+    assert!(announced.is_err() || announced.unwrap().status() == 413);
+
+    // Small ones and larger ones.
+    for i in 0..128 {
+        let sent = if i % 2 == 0 { 1 } else { 100_000 };
+        let mut connection = tokio::net::TcpStream::connect(host).await.unwrap();
+        let head = format!(
+            "POST /api/v1/recommend/preview HTTP/1.1\r\nhost: a\r\ncontent-type: application/json\r\n\
+             x-forwarded-for: 203.0.113.{}\r\ncontent-length: 200000\r\n\r\n{}",
+            i % 4,
+            " ".repeat(sent)
+        );
+        connection.write_all(head.as_bytes()).await.unwrap();
+        open.push(connection);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let started = std::time::Instant::now();
+    let read = client.get(format!("{base}/api/v1/auth/providers")).send();
+    assert_eq!(read.await.unwrap().status(), 200);
+    assert_eq!(post(profile.into()).await.unwrap().status(), 200);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+
+    // The ones that stand still are given up. One that keeps coming is not,
+    // however long it takes.
+    let slow = async {
+        let mut connection = tokio::net::TcpStream::connect(host).await.unwrap();
+        let head = format!(
+            "POST /api/v1/recommend/preview HTTP/1.1\r\nhost: a\r\ncontent-type: application/json\r\n\
+             x-forwarded-for: 198.51.100.8\r\ncontent-length: {}\r\n\r\n",
+            26 + profile.len()
+        );
+        connection.write_all(head.as_bytes()).await.unwrap();
+        for _ in 0..26 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            connection.write_all(b" ").await.unwrap();
+        }
+        connection.write_all(profile.as_bytes()).await.unwrap();
+        let mut answer = [0; 12];
+        connection.read_exact(&mut answer).await.unwrap();
+        answer
+    };
+    let mut answer = [0; 12];
+    let ended = open[0].read_exact(&mut answer);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(25), ended);
+    let (ended, slow) = tokio::join!(ended, slow);
+    ended.expect("an unfinished body is given up").unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 408");
+    assert_eq!(&slow, b"HTTP/1.1 200");
+    // Large bodies are still read, up to the limit.
+    drop(open);
+    assert_eq!(post(large).await.unwrap().status(), 200);
+    let answer = post(" ".repeat(1_100_000)).await;
+    assert!(answer.is_err() || answer.unwrap().status() == 413);
+}
+
+/// All connections in use: a bounded wait and a 503 the app may retry, never a
+/// request that hangs, and an API that is only busy stays ready.
+#[tokio::test]
+async fn a_busy_api_answers_503_soon_and_stays_ready() {
+    migrate_once().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .acquire_timeout(std::time::Duration::from_secs(14))
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let app = api::build_app_with_env(pool.clone(), JWT_SECRET.into(), "local".into());
+    let base = serve_test_app(app).await;
+    let client = Client::new();
+    let get = |path: &str, address: String| {
+        let request = client
+            .get(format!("{base}{path}"))
+            .header("x-forwarded-for", address)
+            .timeout(std::time::Duration::from_secs(20));
+        async move { request.send().await.unwrap() }
+    };
+    assert_eq!(get("/ready", "198.51.100.1".into()).await.status(), 200);
+
+    let held = [pool.acquire().await.unwrap(), pool.acquire().await.unwrap()];
+    // Past the kept answer: the check itself finds no connection.
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    assert_eq!(get("/ready", "198.51.100.1".into()).await.status(), 200);
+
+    // More requests than may be in work, from many addresses.
+    let started = std::time::Instant::now();
+    let answers = futures_util::future::join_all((0..100).map(|i| {
+        let answer = get("/api/v1/campus/universities", format!("203.0.113.{i}"));
+        async move { (answer.await, started.elapsed()) }
+    }))
+    .await;
+    let mut early = 0;
+    for (answer, after) in &answers {
+        assert_eq!(answer.status(), 503);
+        assert_eq!(answer.headers()["retry-after"], "2");
+        assert!(after.as_secs_f64() < 16.0, "{after:?}");
+        early += usize::from(after.as_secs_f64() < 12.0);
+    }
+    assert_eq!(early, 36, "64 in work, the others refused after 10 seconds");
+    drop(held);
+    let after = get("/api/v1/campus/universities", "203.0.113.1".into()).await;
+    assert_eq!(after.status(), 200);
+}
+
+/// Caddy replaces X-Forwarded-For. Even through a proxy that appends to it,
+/// inventing addresses gives no new guesses.
+#[tokio::test]
+async fn invented_addresses_give_no_new_guesses() {
+    let base = start_test_server().await;
+    let client = Client::new();
+    let mut statuses = Vec::new();
+    for attempt in 0..6 {
+        statuses.push(
+            client
+                .post(format!("{base}/api/v1/auth/refresh"))
+                .header(
+                    "x-forwarded-for",
+                    format!("198.51.100.{attempt}, 203.0.113.7"),
+                )
                 .json(&json!({"refresh_token":"not-a-token"}))
                 .send()
                 .await

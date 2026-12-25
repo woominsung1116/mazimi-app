@@ -1,7 +1,7 @@
 use axum::{
     extract::{Query, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -93,6 +93,8 @@ async fn viewer(
 pub async fn programs(
     State(pool): State<PgPool>,
     State(secret): State<crate::JwtSecret>,
+    State(searches): State<crate::limits::SearchShare>,
+    Extension(client): Extension<crate::limits::Client>,
     headers: HeaderMap,
     Query(query): Query<CampusQuery>,
 ) -> Result<(HeaderMap, Json<Value>), Error> {
@@ -103,6 +105,7 @@ pub async fn programs(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
+    let _place = searches.enter(client, query.q.as_deref()).await?;
     // `None` binds NULL: `university_id = NULL` matches no row, so only the
     // common offers are selected.
     let school_id = match viewer(&pool, &secret, &headers, &query.school).await? {

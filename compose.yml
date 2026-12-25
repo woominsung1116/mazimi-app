@@ -72,7 +72,12 @@ services:
       - RUST_LOG=info
       - PUBLIC_API_BASE_URL=https://${DOMAIN}
       - API_RUN_MIGRATIONS_ON_STARTUP=false
-      - API_DB_MAX_CONNECTIONS=${API_DB_MAX_CONNECTIONS:-8}
+      # The defaults share the 15 sessions of the hosted database pooler:
+      # API 7, worker 5, a one-shot job 2, one session left for a migration, a
+      # backup or psql. After the pooler is set to 30: 20, 5, 2, three left
+      # (docs/oracle-runbook.md).
+      - API_DB_MAX_CONNECTIONS=${API_DB_MAX_CONNECTIONS:-7}
+      - API_DB_ACQUIRE_TIMEOUT_SECS=${API_DB_ACQUIRE_TIMEOUT_SECS:-3}
       - DB_CONNECT_ATTEMPTS=${DB_CONNECT_ATTEMPTS:-6}
       - DB_CONNECT_TIMEOUT_SECS=${DB_CONNECT_TIMEOUT_SECS:-10}
       - DB_ACQUIRE_TIMEOUT_SECS=${DB_ACQUIRE_TIMEOUT_SECS:-15}
@@ -191,7 +196,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 768m
+          # More than twice what it holds when a sync changes every catalogue row and
+          # the old rows are still in use beside the new ones.
+          memory: 1536m
           pids: 256
 
   worker:
@@ -220,6 +227,7 @@ services:
       - DATABASE_URL=${DATABASE_URL}
       - KAKAO_BIZ_API_KEY=${KAKAO_BIZ_API_KEY:-}
       - KAKAO_BIZ_SENDER_KEY=${KAKAO_BIZ_SENDER_KEY:-}
+      - API_DB_ACQUIRE_TIMEOUT_SECS
       - API_DB_MAX_CONNECTIONS
       - APPLICATION_RESOURCES_ENABLED
       - FORM_AUTO_ENABLED

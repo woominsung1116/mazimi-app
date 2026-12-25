@@ -1,7 +1,9 @@
 use axum::{
+    body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    Json,
+    response::{IntoResponse, Response},
+    Extension, Json,
 };
 use mazimi_core::categories::{self, Categories, CategoryRow};
 use mazimi_core::corporate_categories;
@@ -13,12 +15,16 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::limits::{Client, SearchShare};
+use crate::services::candidates::{self, Candidate, CANDIDATES};
 use crate::services::catalogue_search::{self, Search};
+use crate::services::public_cache;
 use crate::services::standing::{Asked, Mix, Standing};
 
 // ── Query parameters ────────────────────────────────────────────────────────
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
+/// Every field is part of a guest's cache key by its `Debug` form.
 pub struct ProgramQuery {
     /// Search text ([`crate::services::catalogue_search`]): every
     /// whitespace-separated term must occur in the title, provider or
@@ -450,6 +456,55 @@ pub(crate) fn viewer_headers(viewer: Option<Uuid>) -> HeaderMap {
     headers
 }
 
+/// The turns at reading the whole catalogue, for the client of a request.
+struct Turns {
+    searches: SearchShare,
+    client: Client,
+}
+
+impl Turns {
+    async fn enter(
+        &self,
+        text: Option<&str>,
+    ) -> Result<crate::fair_queue::Turn, (StatusCode, Json<Value>)> {
+        self.searches.enter(self.client, text).await
+    }
+}
+
+/// The response `load` computes. A guest's is the same for every guest with
+/// the same `request` and may be up to a minute old
+/// ([`crate::services::public_cache`]); a signed-in viewer's is always
+/// computed for them.
+///
+/// `turn`: whose turn to take for the whole of it, and the text searched for.
+async fn viewer_response<T: Serialize>(
+    turn: Option<(&Turns, Option<&str>)>,
+    viewer: Option<Uuid>,
+    request: String,
+    load: impl std::future::Future<Output = Result<T, (StatusCode, Json<Value>)>>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let body = async {
+        // Before the first query: a search that cannot run costs none.
+        let _turn = match turn {
+            Some((turns, text)) => Some(turns.enter(text).await?),
+            None => None,
+        };
+        let answer = load.await?;
+        serde_json::to_vec(&answer)
+            .map(Bytes::from)
+            .map_err(crate::errors::internal_error)
+    };
+    let body = match viewer {
+        Some(_) => body.await?,
+        None => (*public_cache::ANSWERS.serve(request, body).await?).clone(),
+    };
+    let json = [(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    )];
+    Ok((viewer_headers(viewer), json, body).into_response())
+}
+
 // ── GET /api/v1/programs/corporate-categories ────────────────────────────────
 
 #[derive(Debug, Serialize)]
@@ -476,19 +531,39 @@ pub struct CorporateCategoryCounts {
 pub async fn corporate_category_counts(
     State(pool): State<PgPool>,
     State(secret): State<crate::JwtSecret>,
+    State(searches): State<SearchShare>,
+    Extension(client): Extension<Client>,
     headers: HeaderMap,
     Query(params): Query<ProgramQuery>,
-) -> Result<(HeaderMap, Json<CorporateCategoryCounts>), (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let viewer = crate::auth::bearer_user(&headers, &secret.0);
+    let request = format!("corporate-categories {params:?}");
+    let turns = Turns { searches, client };
+    viewer_response(
+        Some((&turns, params.q.as_deref())),
+        viewer,
+        request,
+        category_counts(&pool, &secret, &headers, &params),
+    )
+    .await
+}
+
+async fn category_counts(
+    pool: &PgPool,
+    secret: &crate::JwtSecret,
+    headers: &HeaderMap,
+    params: &ProgramQuery,
+) -> Result<CorporateCategoryCounts, (StatusCode, Json<Value>)> {
     let search = catalogue_search::read(
-        &pool,
+        pool,
         params.q.as_deref(),
         params.region.as_deref(),
         params.district.as_deref(),
     )
     .await
     .map_err(db_error)?;
-    let standing = viewer_standing(&pool, &secret, &headers, &params, search.as_ref()).await;
-    let filter = list_filter(&params, search.as_ref(), &standing, false)?;
+    let standing = viewer_standing(pool, secret, headers, params, search.as_ref()).await;
+    let filter = list_filter(params, search.as_ref(), &standing, false)?;
     // The stored chip (mazimi_core::corporate_categories::refresh). A row not
     // filled yet (NULL) has no chip but is in 전체, as in the list.
     let sql = format!(
@@ -500,7 +575,7 @@ pub async fn corporate_category_counts(
     );
     let q = sqlx::query_as::<_, (Option<String>, i64)>(&sql).persistent(false);
     let mut rows = bind_all!(q, filter.binds)
-        .fetch_all(&pool)
+        .fetch_all(pool)
         .await
         .map_err(db_error)?;
     let total = rows.iter().map(|(_, n)| n).sum();
@@ -517,13 +592,11 @@ pub async fn corporate_category_counts(
             })
         })
         .collect();
-    Ok((
-        viewer_headers(standing.viewer),
-        Json(CorporateCategoryCounts { items, total }),
-    ))
+    Ok(CorporateCategoryCounts { items, total })
 }
 
 /// One positional bind of [`ListFilter`].
+#[derive(Debug)]
 pub(crate) enum Bind {
     Text(String),
     Static(&'static str),
@@ -538,7 +611,7 @@ pub(crate) enum Bind {
 macro_rules! bind_all {
     ($query:expr, $binds:expr) => {{
         let mut q = $query;
-        for bind in &$binds {
+        for bind in $binds.iter() {
             q = match bind {
                 Bind::Text(v) => q.bind(v.clone()),
                 Bind::Static(v) => q.bind(*v),
@@ -562,21 +635,14 @@ pub(crate) struct ListFilter {
     order: ListOrder,
     /// What only the order reads, bound after `binds`.
     order_binds: Vec<Bind>,
-    /// The rows for nearly everybody mixed into a list to browse.
-    mix: Option<MixSql>,
+    /// The rows for nearly everybody mixed into a member's list to browse.
+    mix: Option<Mix>,
     /// SQL list: the copy of a programme with the lowest value is listed.
     copy_rank: String,
-}
-
-/// [`Mix`] over the parameters of a list.
-struct MixSql {
-    /// The parameter with the rows, in their own order.
-    rows: usize,
-    first: i64,
-    every: i64,
-    /// SQL: the row is one left to check or one the viewer fails, which stay
-    /// after all others.
-    behind: String,
+    /// Without a search: `where_clause` before what depends on the viewer,
+    /// and how many of `binds` it has.
+    shared: Option<(String, usize)>,
+    by_region: bool,
 }
 
 /// How a list orders its rows; every field is SQL.
@@ -584,16 +650,10 @@ enum ListOrder {
     /// [`search_order`]: by the match.
     Search(String),
     Browse {
-        /// The first keys: the rows left to check after all others, then the
-        /// ones the viewer fails; under a region filter the
-        /// [`UNRESOLVED_REGION_SQL`] rows last.
+        /// The first keys of a guest's list: the rows left to check after all
+        /// others; under a region filter the [`UNRESOLVED_REGION_SQL`] rows
+        /// last.
         late: String,
-        /// The rows whose own conditions the viewer meets before the rest.
-        /// Empty for a guest, else ends in a comma.
-        fits: String,
-        /// The viewer's [`Place`] of a row, for the finer order: conditions
-        /// they meet before the rest. Empty for a guest, else ends in a comma.
-        place: String,
     },
 }
 
@@ -602,27 +662,38 @@ impl ListOrder {
     /// offers another order while searching (the app hides the control and
     /// still sends `sort`).
     ///
-    /// Browsing, the viewer's place comes first and the chosen sort orders
-    /// the rows of one place. "마감 빠른 순" stays an order of deadlines
-    /// among the rows that fit the viewer's own conditions, which come first
-    /// with or without a date, and among the others; there the place decides
-    /// among the rows closing in the same week.
+    /// A member's list to browse is ordered by [`candidates::arrange`].
     fn sql(&self, sort: Option<&str>) -> String {
-        let (late, fits, place) = match self {
-            Self::Search(sql) => return sql.clone(),
-            Self::Browse { late, fits, place } => (late, fits, place),
-        };
-        match sort {
-            Some("deadline") => format!(
-                "{late}, {fits}{UPCOMING_SQL} ASC, {}, {place}{}",
-                &*DEADLINE_WEEK, &*DEADLINE_ORDER
-            ),
-            Some("benefit_desc") => format!("{late}, {place}{UPCOMING_SQL} ASC, {}", &*BENEFIT_ORDER),
-            // deadline_asc is the default
-            _ => format!(
-                "{late}, {place}{UPCOMING_SQL} ASC, LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC"
-            ),
+        match self {
+            Self::Search(sql) => sql.clone(),
+            Self::Browse { late } => {
+                let (week, order) = browse_order(sort);
+                let week = week.map(|week| format!("{week}, ")).unwrap_or_default();
+                format!("{late}, {week}{order}")
+            }
         }
+    }
+}
+
+/// The chosen sort of a list to browse, as SQL. A member's [`Place`] comes
+/// first and the sort orders the rows of one place. "마감 빠른 순" stays an
+/// order of deadlines among the rows that fit the member's own conditions,
+/// which come first with or without a date, and among the others; there the
+/// place decides among the rows closing in the same week, the first part.
+fn browse_order(sort: Option<&str>) -> (Option<String>, String) {
+    match sort {
+        Some("deadline") => (
+            Some(format!("{UPCOMING_SQL} ASC, {}", &*DEADLINE_WEEK)),
+            DEADLINE_ORDER.clone(),
+        ),
+        Some("benefit_desc") => (None, format!("{UPCOMING_SQL} ASC, {}", &*BENEFIT_ORDER)),
+        // deadline_asc is the default
+        _ => (
+            None,
+            format!(
+                "{UPCOMING_SQL} ASC, LEAST(deadline_at, application_end_at, benefit_valid_until) ASC NULLS LAST, id ASC"
+            ),
+        ),
     }
 }
 
@@ -1083,10 +1154,12 @@ pub(crate) fn list_filter(
              FROM programs b WHERE b.id = programs.id AND b.income_median_bands IS NOT NULL), true)"
         ));
     }
+    let mut shared = None;
     if search.is_none() {
         // The gate of every list to browse ([`crate::services::standing`]);
         // the stored verdict again for a row newer than the snapshot.
         let hidden = bind(Bind::Uuids(standing.hidden()));
+        shared = Some((format!("WHERE {}", conditions.join(" AND ")), hidden - 1));
         let kept = bind(Bind::Uuids(standing.kept()));
         demoted = format!("({demoted} AND NOT (programs.id = ANY(${kept})))");
         open_tier = format!("({open_tier} AND NOT (programs.id = ANY(${kept})))");
@@ -1107,7 +1180,6 @@ pub(crate) fn list_filter(
     };
     let fails = of(Place::Fails);
     let another_way = of(Place::AnotherWay);
-    let mut behind = String::new();
     let order = match search.zip(order) {
         Some((search, named)) => {
             let outside = of(Place::Outside);
@@ -1132,33 +1204,12 @@ pub(crate) fn list_filter(
                   WHEN {} OR {open_tier} THEN 1 ELSE 0 END)",
                 of(Place::Open)
             );
-            behind = format!("{late} > 0");
-            let late = format!("{late} ASC");
-            let late = match (unresolved_last, standing.viewer) {
-                (false, _) => late,
-                // A region left open is one more thing to check.
-                (true, Some(_)) => format!("{late}, {UNRESOLVED_REGION_SQL} ASC"),
-                (true, None) => format!("{UNRESOLVED_REGION_SQL} ASC, {late}"),
+            let late = if unresolved_last {
+                format!("{UNRESOLVED_REGION_SQL} ASC, {late}")
+            } else {
+                late
             };
-            let (fits, place) = match standing.viewer {
-                Some(_) => {
-                    let (several, one) = (of(Place::MeetsSeveral), of(Place::Meets));
-                    let broadly =
-                        among(Bind::Uuids(standing.rows(|row| {
-                            matches!(row, Place::ForMost | Place::MeetsBroadly)
-                        })));
-                    (
-                        format!("({several} OR {one}) DESC, "),
-                        format!(
-                            "(CASE WHEN {several} THEN 0 WHEN {one} THEN 1 \
-                              WHEN programs.id = ANY(${broadly}) THEN 2 ELSE 3 END) ASC, "
-                        ),
-                    )
-                }
-                // Nobody asked a guest anything.
-                None => Default::default(),
-            };
-            ListOrder::Browse { late, fits, place }
+            ListOrder::Browse { late }
         }
     };
     // Which copy of a programme is listed after the member's own: an open
@@ -1172,16 +1223,7 @@ pub(crate) fn list_filter(
     // Nothing is mixed into "마감 임박", which lists what closes soon.
     let mix = standing
         .mix()
-        .filter(|_| !behind.is_empty() && params.closing_within.is_none())
-        .map(|Mix { rows, first, every }| {
-            order_binds.push(Bind::Uuids(rows));
-            MixSql {
-                rows: binds.len() + order_binds.len(),
-                first,
-                every,
-                behind,
-            }
-        });
+        .filter(|_| search.is_none() && params.closing_within.is_none());
     let copy_rank = if region.is_some() {
         copy_rank
     } else {
@@ -1197,6 +1239,8 @@ pub(crate) fn list_filter(
         order_binds,
         mix,
         copy_rank,
+        shared,
+        by_region: region.is_some(),
     })
 }
 
@@ -1262,24 +1306,138 @@ const COPIES_JOIN: &str = "LEFT JOIN program_copies copy ON copy.program_id = pr
 /// The number of rows a list shows: one per programme.
 const ROWS_SQL: &str = "COUNT(DISTINCT COALESCE(copy.programme, programs.id))";
 
-/// The copies `viewer` saved, tracks, prepares or has an alert on, as a
-/// predicate over `programs.id`; the viewer's id is a value this server
-/// verified, bound at `param`.
+/// Where a member saves, tracks, prepares or has an alert on a programme.
+const USES: [(&str, &str); 5] = [
+    ("user_bookmarks", ""),
+    ("user_program_states", ""),
+    ("application_preparations", ""),
+    ("application_journeys", ""),
+    ("alert_subscriptions", " AND used.enabled"),
+];
+
+/// The copies `viewer` has in [`USES`], as a predicate over `programs.id`;
+/// the viewer's id is a value this server verified, bound at `param`.
 fn used_copy_sql(param: usize) -> String {
-    let uses = [
-        ("user_bookmarks", ""),
-        ("user_program_states", ""),
-        ("application_preparations", ""),
-        ("application_journeys", ""),
-        ("alert_subscriptions", " AND used.enabled"),
-    ]
-    .map(|(table, only)| {
+    let uses = USES.map(|(table, only)| {
         format!(
             "EXISTS (SELECT 1 FROM {table} used \
               WHERE used.user_id = ${param} AND used.program_id = programs.id{only})"
         )
     });
     format!("(copy.programme IS NOT NULL AND ({}))", uses.join(" OR "))
+}
+
+/// The rows of the shared filter `shared_where`, in the chosen order.
+async fn read_candidates(
+    pool: &PgPool,
+    sort: Option<&str>,
+    shared_where: &str,
+    binds: &[Bind],
+) -> sqlx::Result<Vec<Candidate>> {
+    let started = std::time::Instant::now();
+    let (week, order) = browse_order(sort);
+    let week = week.map_or("0::bigint".to_owned(), |week| {
+        format!("dense_rank() OVER (ORDER BY {week})")
+    });
+    let sql = format!(
+        "SELECT programs.id, copy.programme, {YOUTH_FIT_SQL} AS verdict, \
+                {UNRESOLVED_REGION_SQL} AS unresolved, {OPEN_STATE_SQL} AS open_state, \
+                COALESCE(normalized_payload->>'scope_note' = '{}', false) AS area_open, \
+                COALESCE(cardinality(regions), 0) BETWEEN 1 AND {} AS regional, \
+                {week} AS week, row_number() OVER (ORDER BY {order}) AS rank \
+           FROM catalogue_programs programs {COPIES_JOIN} {shared_where}",
+        mazimi_core::structural::NOTE_NATIONAL_AREA_CONDITION,
+        mazimi_core::structural::SIDO_COUNT - 1,
+    );
+    let q = sqlx::query_as::<_, Candidate>(&sql).persistent(false);
+    let rows = bind_all!(q, binds).fetch_all(pool).await?;
+    tracing::debug!(
+        took_ms = started.elapsed().as_millis() as u64,
+        rows = rows.len(),
+        "list candidates read"
+    );
+    Ok(rows)
+}
+
+/// One page of a member's list to browse and its total: chosen from the
+/// shared candidates for this member now, the page's rows read afresh.
+/// `turns`: for the turn at reading the candidates; `None` when it is held.
+async fn member_page(
+    pool: &PgPool,
+    sort: Option<&str>,
+    filter: &ListFilter,
+    (shared_where, shared_binds): &(String, usize),
+    (viewer, standing): (Uuid, &Standing),
+    turns: Option<&Turns>,
+    (per_page, offset): (i64, i64),
+) -> Result<(Vec<ListRow>, i64), (StatusCode, Json<Value>)> {
+    let binds = &filter.binds[..*shared_binds];
+    let used = USES
+        .map(|(table, only)| {
+            format!("SELECT used.program_id FROM {table} used WHERE used.user_id = $1{only}")
+        })
+        .join(" UNION ");
+    let own: Vec<Option<Uuid>> = sqlx::query_scalar(&used)
+        .bind(viewer)
+        .fetch_all(pool)
+        .await
+        .map_err(db_error)?;
+    let person = candidates::Viewer {
+        places: standing.places(),
+        kept: standing.kept().into_iter().collect(),
+        mix: filter.mix.as_ref(),
+        gate: standing.gate,
+        own: own.into_iter().flatten().collect(),
+        by_region: filter.by_region,
+    };
+    // The text of the query and its values: everything the rows depend on.
+    let key = format!("{:?} {shared_where} {binds:?}", browse_order(sort));
+    let list_columns = &*LIST_COLUMNS;
+    let category_columns = categories::columns_sql("programs");
+    let page_sql = format!(
+        "SELECT {list_columns}, {YOUTH_FIT_SQL} AS youth_fit, {category_columns}, \
+                0::bigint AS total_rows \
+           FROM catalogue_programs programs {shared_where} AND programs.id = ANY(${})",
+        binds.len() + 1
+    );
+    let mut again = true;
+    loop {
+        let rows = CANDIDATES
+            .serve(key.clone(), async {
+                let _turn = match turns {
+                    Some(turns) => Some(turns.enter(None).await?),
+                    None => None,
+                };
+                read_candidates(pool, sort, shared_where, binds)
+                    .await
+                    .map_err(db_error)
+            })
+            .await?;
+        let ids = candidates::arrange(&rows, &person);
+        let total = ids.len() as i64;
+        let ids: Vec<Uuid> = ids
+            .into_iter()
+            .skip(offset as usize)
+            .take(per_page as usize)
+            .collect();
+        if ids.is_empty() {
+            return Ok((Vec::new(), total));
+        }
+        let q = sqlx::query_as::<_, ListRow>(&page_sql).persistent(false);
+        let mut page = bind_all!(q, binds)
+            .bind(&ids)
+            .fetch_all(pool)
+            .await
+            .map_err(db_error)?;
+        // A row left the catalogue since the candidates were read.
+        if page.len() < ids.len() && again {
+            public_cache::clear();
+            again = false;
+            continue;
+        }
+        page.sort_by_key(|row| ids.iter().position(|id| *id == row.program.id));
+        return Ok((page, total));
+    }
 }
 
 /// One page of the rows `filter` keeps and the total. Of one programme's
@@ -1320,49 +1478,17 @@ async fn list_page(
     // Rank IDs in the same snapshot and fetch wide text/JSON columns only
     // for this page. Every sort ends in the unique ID so pagination and the
     // final output share exactly the same order, including ties.
-    // The rows for nearly everybody, numbered among themselves, take their
-    // places between the others; none of those is moved past another.
-    let (ranked, place, mixed, mix_join) = match &filter.mix {
-        None => (
-            "matched",
-            format!("row_number() OVER (ORDER BY {order}) AS page_order"),
-            String::new(),
-            String::new(),
-        ),
-        Some(MixSql {
-            rows,
-            first,
-            every,
-            behind,
-        }) => (
-            "ranked",
-            format!(
-                "row_number() OVER (PARTITION BY mix.n IS NULL ORDER BY mix.n, {order}) AS n, \
-                 mix.n IS NOT NULL AS for_most, ({behind}) AS behind"
-            ),
-            format!(
-                ", matched AS MATERIALIZED ( \
-                    SELECT page_id, programme, copy_rank, row_number() OVER (ORDER BY behind, \
-                           CASE WHEN for_most THEN {first} + (n - 1) * {every} + 0.5 ELSE n END) \
-                           AS page_order FROM ranked)"
-            ),
-            format!(
-                "LEFT JOIN unnest(${rows}::uuid[]) WITH ORDINALITY mix(program_id, n) \
-                 ON mix.program_id = programs.id"
-            ),
-        ),
-    };
     let items_sql = format!(
-        "WITH {ranked} AS MATERIALIZED ( \
+        "WITH matched AS MATERIALIZED ( \
             SELECT programs.id AS page_id, copy.programme, \
                    copies.copy_rank, \
-                   {place} \
+                   row_number() OVER (ORDER BY {order}) AS page_order \
               FROM catalogue_programs programs {COPIES_JOIN} \
               LEFT JOIN LATERAL ( \
                    SELECT ROW({OPEN_STATE_SQL} = {CLOSED}, NOT {own}, {copy_rank}) AS copy_rank \
                     WHERE copy.programme IS NOT NULL OFFSET 0) copies ON true \
-              {texts} {mix_join} {where_clause} \
-         ){mixed}, page AS MATERIALIZED ( \
+              {texts} {where_clause} \
+         ), page AS MATERIALIZED ( \
             SELECT page_id, page_order, count(*) OVER () AS total_rows FROM matched \
              WHERE programme IS NULL OR NOT EXISTS ( \
                    SELECT 1 FROM matched other WHERE other.programme = matched.programme \
@@ -1403,24 +1529,50 @@ async fn list_page(
 pub async fn list_programs(
     State(pool): State<PgPool>,
     State(secret): State<crate::JwtSecret>,
+    State(searches): State<SearchShare>,
+    Extension(client): Extension<Client>,
     headers: HeaderMap,
-    Query(mut params): Query<ProgramQuery>,
-) -> Result<(HeaderMap, Json<ProgramListResponse>), (StatusCode, Json<Value>)> {
+    Query(params): Query<ProgramQuery>,
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let viewer = crate::auth::bearer_user(&headers, &secret.0);
+    let request = format!("programs {params:?}");
+    let turns = Turns { searches, client };
+    let text = search_text(params.q.as_deref());
+    // A member's list to browse reads the whole catalogue only when its rows
+    // are not kept, and takes the turn there ([`member_page`]).
+    let browses = viewer.is_some() && text.is_none();
+    viewer_response(
+        (!browses).then_some((&turns, text.as_deref())),
+        viewer,
+        request,
+        program_list(&pool, &secret, &headers, &params, browses.then_some(&turns)),
+    )
+    .await
+}
+
+async fn program_list(
+    pool: &PgPool,
+    secret: &crate::JwtSecret,
+    headers: &HeaderMap,
+    params: &ProgramQuery,
+    turns: Option<&Turns>,
+) -> Result<ProgramListResponse, (StatusCode, Json<Value>)> {
     let page = params.page.unwrap_or(1).clamp(1, 1_000_000);
     let per_page = params.per_page.unwrap_or(20).clamp(1, 100);
     let offset = (page - 1) * per_page;
     let mut search = catalogue_search::read(
-        &pool,
+        pool,
         params.q.as_deref(),
         params.region.as_deref(),
         params.district.as_deref(),
     )
     .await
     .map_err(db_error)?;
-    let standing = viewer_standing(&pool, &secret, &headers, &params, search.as_ref()).await;
+    let standing = viewer_standing(pool, secret, headers, params, search.as_ref()).await;
     let viewer = standing.viewer;
     // The home screen of the installed apps asks for what closes soon in the
     // saved region and leaves the saved district out.
+    let mut params = params.clone();
     if params.closing_within.is_some() && params.district.is_none() {
         params.district = standing
             .home
@@ -1428,21 +1580,31 @@ pub async fn list_programs(
             .filter(|(region, _)| params.region.as_deref() == Some(region))
             .map(|(_, district)| district.clone());
     }
-    let list = |search: Option<Search>| {
-        let (pool, params, standing) = (&pool, &params, &standing);
-        async move {
-            let filter = list_filter(params, search.as_ref(), standing, true)?;
-            list_page(
+    let (params, standing) = (&params, &standing);
+    let list = |search: Option<Search>| async move {
+        let filter = list_filter(params, search.as_ref(), standing, true)?;
+        if let (Some(viewer), Some(shared)) = (viewer, &filter.shared) {
+            return member_page(
                 pool,
                 params.sort.as_deref(),
                 &filter,
-                viewer,
-                per_page,
-                offset,
+                shared,
+                (viewer, standing),
+                turns,
+                (per_page, offset),
             )
-            .await
-            .map_err(db_error)
+            .await;
         }
+        list_page(
+            pool,
+            params.sort.as_deref(),
+            &filter,
+            viewer,
+            per_page,
+            offset,
+        )
+        .await
+        .map_err(db_error)
     };
     let (mut rows, mut total) = list(search.clone()).await?;
     // Nothing found: the programmes whose support text has the words, then
@@ -1456,7 +1618,7 @@ pub async fn list_programs(
             (rows, total) = list(Some(wide)).await?;
         }
         if total == 0 {
-            let nearest = catalogue_search::corrected(&pool, &first)
+            let nearest = catalogue_search::corrected(pool, &first)
                 .await
                 .map_err(db_error)?;
             if let Some(nearest) = nearest {
@@ -1484,17 +1646,13 @@ pub async fn list_programs(
 
     let has_next = offset + per_page < total;
 
-    // The list depends on the viewer's token: never share it between users.
-    Ok((
-        viewer_headers(viewer),
-        Json(ProgramListResponse {
-            items,
-            total,
-            page,
-            per_page,
-            has_next,
-        }),
-    ))
+    Ok(ProgramListResponse {
+        items,
+        total,
+        page,
+        per_page,
+        has_next,
+    })
 }
 
 // ── GET /api/v1/programs/{id} ────────────────────────────────────────────────
