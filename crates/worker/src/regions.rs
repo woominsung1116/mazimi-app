@@ -748,7 +748,16 @@ pub fn government_scope(payload: &Value) -> Scope {
                 .any(|t| has_place_residence_condition(t) || has_vicinity_wording(t))
             {
                 let title = payload["서비스명"].as_str().unwrap_or("");
-                national_local_scope(title, &texts, "", nationwide)
+                let scope = national_local_scope(title, &texts, "", nationwide);
+                let what = payload["지원내용"].as_str().unwrap_or("");
+                if scope.regions.is_empty() && area_limit::limits_applicants(title, &[], what) {
+                    Scope {
+                        note: Some(NOTE_NATIONAL_AREA_CONDITION),
+                        ..scope
+                    }
+                } else {
+                    scope
+                }
             } else {
                 Scope {
                     regions: vec![],

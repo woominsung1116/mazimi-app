@@ -40,7 +40,13 @@ re!(
 // "주소지 관할 보훈청에 … 제출", "사업장 소재지 관할 공단 지사로 청구".
 re!(
     OFFICE,
-    r"(?:주소지|거주지|소재지)\s*(?:를\s*)?(?:관할|인근|기준|읍|면|동|시|군|구)[^.\n]{0,60}?(?:에|에서|으로|로)\s[^.\n]{0,80}?(?:접수|제출|신청|청구|문의|예약|방문)"
+    r"(?:주소지|거주지|소재지)\s*(?:를\s*)?(?:관할|인근|기준|읍|면|동|시|군|구)[^.\n]{0,60}?(?:에|에서|으로|로)\s([^.\n]{0,80}?)(?:접수|제출|신청|청구|문의|예약|방문)"
+);
+// Someone who does or has done something there ("1년 이상 영농하는 자가"),
+// between the place and the application: no office.
+re!(
+    DONE_THERE,
+    r"[0-9]\s*(?:년|개월|일)|이상|계속|(?:하는|하고|하며|있는|[가-힣]한|[가-힣]된)\s"
 );
 // Words that put someone or something in the place; 거주지 alone does not.
 re!(HELD_THERE, r"거주(?:[^지]|$)|주민등록");
@@ -52,9 +58,13 @@ re!(
     CRITERIA,
     r"기준|자격|요건|대상|조건|상이|다르|다름|다를|따라|따름|별도"
 );
-// What may not be drawn twice names other benefits, not areas.
+// What may not be drawn twice names other benefits, not areas: "농어촌
+// 양육수당 … 중복 불가". Only the benefit's own name goes.
 re!(DOUBLE, r"중복[^.\n]{0,12}(?:불가|방지|금지|제외|제한)");
-re!(SENTENCE_END, r"[.;]|이며|하며|으로서|로서");
+re!(
+    BENEFIT_NAME,
+    r"[가-힣]+\s+[가-힣]*(?:수당|급여|보조금|지원금|장학금|바우처|연금)"
+);
 
 re!(
     RANKING,
@@ -65,16 +75,36 @@ re!(
     RANKING_HEAD,
     r"(?:우선\s*순위|우대|가점|가산점|우선\s*(?:선발|선정))(?:\s*(?:대상자?|기준|사항))?[^가-힣]*$"
 );
+re!(
+    BOTH,
+    r"(?:기준|자격|요건|조건|대상자?)\s*(?:및|와|과|·|ㆍ|･|,|/)"
+);
 re!(LABEL, r"^(?:[\(\[<]([^\)\]>]{1,20})[\)\]>]|([^:]{1,30}):)");
 re!(ONE_OF, r"중\s*(?:어느\s*)?(?:하나|1개|한\s*가지|한\s*개)");
 re!(
     CLAUSE_END,
     r"[.;()]|으로서|로서|이며|하며|하고|이고|뿐만|\s중(?:에서)?\s"
 );
-// "… 우대", "관내 거주자 우선 선발", "가격 차등", "… 기업은 1인 이상도 가능".
+// "… 우대", "관내 거주자 우선 선발", "가격 차등".
 re!(
     EXTRA,
-    r"(?:우대|가점|가산점|우선(?:\s*(?:선발|선정|지원|배정))?)[^가-힣]*$|(?:가격|요금)\s*차등|도\s*(?:지원\s*|신청\s*)?가능"
+    r"(?:우대|가점|가산점|우선(?:\s*(?:선발|선정|지원|배정))?)[^가-힣]*$|(?:가격|요금)\s*차등"
+);
+// "단, 고용위기지역 소재 기업은 1인 이상도 가능": an exception to the rule before
+// it, which holds without the area.
+re!(
+    RELAXED,
+    r"^[^가-힣]*(?:단|다만)\s*,.*도\s*(?:지원\s*|신청\s*)?가능"
+);
+// "관내 거주자로 한부모 우대", "관내 거주 청년은 …": the area is a condition of
+// the preference, or of everything.
+re!(CONDITION, r"[가-힣](?:으?로|은|는|이|가|중)\s");
+// An entry of a list that is the people of the area and nothing else.
+re!(RESIDENTS, r"(?:주민|거주자)(?:\s*등)?[^가-힣]*$");
+// Other words for a kind of area, read only before a notice is released.
+re!(
+    REMOTE,
+    r"(?:^|[^가-힣])(?:의료\s*|교육\s*|문화\s*)?(?:(?:소외|취약|낙후|벽|오|격오)지|(?:소외|취약|낙후)\s*지역|도서\s*산간|도내(?:[^가-힣]|$))"
 );
 /// Two or three entries may also be a condition and a preference: "관내 거주
 /// 청년, 장애인 우대".
@@ -88,6 +118,15 @@ re!(
 // A particle that ends a noun phrase, and one that may follow it.
 re!(PHRASE_END, r"(?:과|와|에서|의|을|를|은|는|에)[^가-힣]*$");
 re!(PARTICLE, r"(?:에게|에|을|를|의|은|는|이|으?로)?[^가-힣]*$");
+// Who gets support besides people: "관내 농업법인", "농어촌 학교", "저소득계층".
+re!(
+    BODY,
+    r"(?:기업|업체|사업장|법인|조합|단체|학교|대학|마을|상인|점포|어가|임가|계층|소년)$"
+);
+// "인근 구난업체를 활용": a firm that does the work gets nothing.
+re!(OBJECT, r"[을를][^가-힣]*$");
+// "주소 : 부산 해운대구 …": where an office is.
+re!(ADDRESS_LINE, r"^[^가-힣]*(?:주소|위치|장소)\s*[:：]");
 /// The words of "관내 저소득 한부모 가정" before the last.
 const PHRASE: usize = 6;
 
@@ -104,24 +143,32 @@ pub(super) fn limits_applicants(title: &str, who: &[&str], what: &str) -> bool {
     let beside = who.iter().map(Vec::len).sum::<usize>() > 1;
     if who
         .iter()
-        .any(|items| has_local_scope_hint(&left_over(items, beside)))
+        .any(|items| names_an_area(&left_over(items, beside)))
     {
         return true;
     }
     let what: String = plain(what)
         .lines()
-        .filter(|line| FOR_WHOM.is_match(line) || people_of_an_area(line))
+        .filter(|line| !ADDRESS_LINE.is_match(line))
+        .filter(|line| FOR_WHOM.is_match(line) || people_of_an_area(line) || REMOTE.is_match(line))
         .flat_map(|line| [line, "\n"])
         .collect();
-    has_local_scope_hint(&left_over(&items(&what), true))
+    names_an_area(&left_over(&items(&what), true))
+}
+
+fn names_an_area(text: &str) -> bool {
+    has_local_scope_hint(text) || REMOTE.is_match(text)
 }
 
 /// Whether a line speaks of the people of an area: "관내 벼 재배 농가에 육묘
 /// 지원", not "관내 가맹점에서 사용".
+///
+/// Firms, corporations, schools and villages count as people do.
 fn people_of_an_area(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().collect();
     (0..words.len()).any(|at| {
-        names_people(&PARTICLE.replace(words[at], "")) && {
+        let who = PARTICLE.replace(words[at], "");
+        (names_people(&who) || BODY.is_match(&who) && !OBJECT.is_match(words[at])) && {
             let from = (at.saturating_sub(PHRASE)..at)
                 .rev()
                 .find(|before| PHRASE_END.is_match(words[*before]))
@@ -162,7 +209,7 @@ fn left_over(items: &[Item], beside: bool) -> String {
     let one_way_in = |at: usize| {
         std::iter::successors(items[at].parent, |at| items[*at].parent).any(|head| {
             let text = items[head].text;
-            (RANKING_HEAD.is_match(text) || ONE_OF.is_match(text))
+            (ranks_only(text) || ONE_OF.is_match(text))
                 && (0..items.len()).any(|other| {
                     items[other].parent == Some(head) && !items[other].note && !local[other]
                 })
@@ -174,6 +221,12 @@ fn left_over(items: &[Item], beside: bool) -> String {
         .collect()
 }
 
+/// Whether a heading heads a ranking, and not the conditions as well: "선정기준
+/// 및 우선순위" does both.
+fn ranks_only(head: &str) -> bool {
+    RANKING_HEAD.is_match(head) && !BOTH.is_match(head)
+}
+
 /// One line without the area words that rank applicants, name an office, or
 /// say that the address does not matter.
 fn without_other_uses(line: &str, beside: bool) -> String {
@@ -183,15 +236,15 @@ fn without_other_uses(line: &str, beside: bool) -> String {
     let line = if held {
         line
     } else {
-        let line: String = SENTENCE_END
-            .split(&line)
-            .filter(|sentence| !DOUBLE.is_match(sentence))
-            .flat_map(|sentence| [sentence, " "])
-            .collect();
+        let line = if DOUBLE.is_match(&line) {
+            BENEFIT_NAME.replace_all(&line, " ").into_owned()
+        } else {
+            line.into_owned()
+        };
         OFFICE
             .replace_all(&line, |c: &Captures| {
                 let office = c.get(0).expect("group 0");
-                if KEPT_THERE.is_match(&line[office.start()..]) {
+                if KEPT_THERE.is_match(&line[office.start()..]) || DONE_THERE.is_match(&c[1]) {
                     office.as_str().to_owned()
                 } else {
                     " ".to_owned()
@@ -217,14 +270,28 @@ fn without_other_uses(line: &str, beside: bool) -> String {
     if label.is_some_and(|label| RANKING.is_match(label.as_str())) {
         return String::new();
     }
+    if RELAXED.is_match(&line) {
+        return String::new();
+    }
     CLAUSE_END
         .split(&line)
-        .filter(|clause| {
-            let entries = clause.split(',').count();
-            !(EXTRA.is_match(clause) && (entries == 1 || entries >= LISTED))
-        })
+        .filter(|clause| !(EXTRA.is_match(clause) && only_ranks(clause)))
         .flat_map(|clause| [clause, " "])
         .collect()
+}
+
+/// Whether the area in a preference is one of the preferred, not a condition
+/// they share.
+fn only_ranks(clause: &str) -> bool {
+    let entries: Vec<&str> = clause.split(',').collect();
+    match entries.len() {
+        1 => !CONDITION.is_match(clause),
+        LISTED.. => entries
+            .iter()
+            .filter(|entry| names_an_area(entry))
+            .all(|entry| RESIDENTS.is_match(entry)),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -293,6 +360,22 @@ mod tests {
         }
     }
 
+    /// A ministry's support text is read for a limit, not for a place: the
+    /// addresses of its offices close nothing.
+    #[test]
+    fn a_ministrys_support_text_may_hold_the_limit() {
+        let who = "○ 상담이 필요한 청소년 중 거주지 인근 센터에 상담을 예약한 자";
+        for (what, expected) in [
+            ("○ 센터 현황\n· 주소 : 부산 해운대구 센텀동로 41", None),
+            ("인근 구난업체를 활용하여 견인", None),
+            ("산사태취약지역 현장점검", None),
+            ("관내에 주민등록을 두고 거주하고 있는 청소년", OPEN),
+            ("관내 소재 대학에 재학 중인 학생에게 지급", OPEN),
+        ] {
+            assert_eq!(note("중앙행정기관", "", who, what), expected, "{what}");
+        }
+    }
+
     /// The same words where they limit who may apply, or may.
     #[test]
     fn an_area_that_limits_who_may_apply_stays_to_check() {
@@ -320,6 +403,22 @@ mod tests {
             // A cited law whose area is the limit.
             "「접경지역 지원 특별법」에 따른 지역의 청년",
             "각 지자체별 지원 기준에 맞는 대학생",
+            // A word about other benefits takes only itself away.
+            "관내 원예농가(중복수혜 불가)",
+            "관내 중소기업으로 타 사업과 중복지원 불가",
+            "농어촌 소재 기업(타 사업 중복지원 제외)",
+            // The area is a condition of what follows it.
+            "○ 청년\n○ 관내 거주 청년은 재학생도 신청 가능",
+            "○ 농업인\n○ 농촌지역 거주자는 귀농인도 지원 가능",
+            "○ 청년\n○ 관내 거주자로 한부모, 장애인, 다자녀, 수급자 우대",
+            "○ 청년\n○ 관내 거주 청년, 한부모, 장애인, 다자녀 우대\n○ 신청은 온라인",
+            // Work or business at the address, not an office.
+            "○ 농업인\n○ 주소지 시군에 1년 이상 계속 영농하는 자가 신청",
+            "○ 소재지 관할 시군에서 1년 이상 영업한 업체가 신청",
+            // One heading for the conditions and the ranking.
+            "○ 신청자격\n○ 선정기준 및 우선순위\n- 관내 1년 이상 거주자\n- 소득이 낮은 자",
+            // Other words for an area beside one that is explained.
+            "○ 소외지역 독거노인 등 취약계층\n○ 주소지에 관계없이 신청",
             "지방대출신청년",
         ] {
             assert_eq!(note("중앙행정기관", "", who, ""), OPEN, "{who}");
@@ -330,6 +429,12 @@ mod tests {
             "○ 관내 벼 재배 농가에 육묘장 지원",
             "○ 신청자격 : 관내 벼 재배 고령농업인",
             "○ 인구감소지역 거주자 30% 추가",
+            "관내 농업법인, 영농회, 작목반에 드론 구입비 지원",
+            "관내 중소기업에 인건비 지원",
+            "농어촌 학교에 도서 지원",
+            "비수도권 기업 보증료 감면",
+            "관내 취약계층 유소년, 청소년의 스포츠 참여 확대",
+            "관내 저소득계층 건강보험료 지원",
         ] {
             assert_eq!(note("공공기관", "", "저소득층", what), OPEN, "{what}");
         }
