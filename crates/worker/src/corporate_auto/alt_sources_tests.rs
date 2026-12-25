@@ -1400,6 +1400,65 @@ async fn a_page_a_person_rejected_is_never_read_nor_approved_again() {
     cleanup(&pool, &w).await;
 }
 
+/// A search the host's daily limit cut short is no round towards retirement
+/// and goes on when the next Korean day starts.
+#[tokio::test]
+async fn a_search_the_daily_limit_cut_short_is_no_round() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let (_closed, closed_base, open, open_base) = two_hosts(offer("10", "12")).await;
+    let w = world(
+        &pool,
+        &closed_base,
+        &open_base,
+        true,
+        90,
+        Some(("snippet", "robots_disallow")),
+    )
+    .await;
+    let http = LoopbackHttp::new(UA);
+    let search = |state: &'static str| {
+        let (pool, http, w) = (&pool, &http, &w);
+        async move {
+            sqlx::query(&format!(
+                "UPDATE benefit_source_domains SET {state} WHERE id = ANY($1)"
+            ))
+            .bind([w.open_domain, w.closed_domain])
+            .execute(pool)
+            .await
+            .unwrap();
+            sqlx::query("UPDATE corporate_alternate_searches SET next_round_at = now() WHERE program_id = $1")
+                .bind(w.program)
+                .execute(pool)
+                .await
+                .unwrap();
+            let only_this = Some(vec![w.program]);
+            let summary = run_with(pool, LIVE, false, http, only_this, None, loopback).await;
+            assert_eq!(only(&summary.unwrap()), "no_alternate");
+            sqlx::query_as::<_, (i32, bool)>(
+                "SELECT rounds, next_round_at = ((now() AT TIME ZONE 'Asia/Seoul')::date + 1)::timestamp AT TIME ZONE 'Asia/Seoul'
+                 FROM corporate_alternate_searches WHERE program_id = $1",
+            )
+            .bind(w.program)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        }
+    };
+    let used = "requests_count = max_pages_per_day, requests_day = (now() AT TIME ZONE 'Asia/Seoul')::date";
+    for _ in 0..4 {
+        assert_eq!(search(used).await, (0, true));
+    }
+    // A host that is closed to us for days is a search without a result.
+    let paused = "requests_count = 0, next_request_at = now() + interval '5 days'";
+    assert_eq!(search(paused).await, (1, false));
+    assert_eq!(open.hits_of("/robots.txt"), 0);
+    cleanup(&pool, &w).await;
+}
+
 /// Security review L1 and I1: retirement touches a hidden, unretired
 /// corporate programme only, and one that changed meanwhile is skipped
 /// with nothing written instead of failing the run.
@@ -1990,7 +2049,9 @@ async fn a_refused_switch_is_written_down_and_the_round_goes_on_to_retirement() 
     };
     let programme = blocked_row(&w, 40, 3);
     assert_eq!(
-        settle(&pool, LIVE, &programme, &[&read]).await.unwrap(),
+        settle(&pool, LIVE, &programme, &[&read], false)
+            .await
+            .unwrap(),
         Outcome::Sighted
     );
     sqlx::query("UPDATE corporate_alternate_pages SET matched_since = now() - interval '25 hours' WHERE program_id = $1")
@@ -1998,7 +2059,9 @@ async fn a_refused_switch_is_written_down_and_the_round_goes_on_to_retirement() 
     sqlx::query("INSERT INTO benefit_source_candidates (domain_id, url, canonical_url, discovered_via, status, candidate_kind) VALUES ($1, $2, $2, 'manual', 'rejected', 'detail')")
         .bind(w.open_domain).bind(&student).execute(&pool).await.unwrap();
     assert_eq!(
-        settle(&pool, LIVE, &programme, &[&read]).await.unwrap(),
+        settle(&pool, LIVE, &programme, &[&read], false)
+            .await
+            .unwrap(),
         Outcome::Retired
     );
     let page_row: (String, Option<String>) = sqlx::query_as(
@@ -2039,7 +2102,7 @@ async fn a_programme_that_changed_under_the_round_is_left_alone() {
     sqlx::query("UPDATE program_source_holds SET resolved_at = now(), resolution = 'program_updated' WHERE program_id = $1")
         .bind(w.program).execute(&pool).await.unwrap();
     assert_eq!(
-        settle(&pool, LIVE, &programme, &[]).await.unwrap(),
+        settle(&pool, LIVE, &programme, &[], false).await.unwrap(),
         Outcome::Changed
     );
     let read = PageRead {

@@ -1279,6 +1279,53 @@ async fn discovery_queues_found_offer_pages_as_branded_review_candidates() {
     let _ = seed;
 }
 
+/// The daily limit stops a discovery: it goes on when the next Korean day
+/// starts, not a week later.
+#[tokio::test]
+async fn discovery_stopped_by_the_daily_limit_goes_on_after_midnight() {
+    let Some(pool) = db().await else {
+        eprintln!("TEST_DATABASE_URL unset; skipping");
+        return;
+    };
+    let _guard = DB_LOCK.lock().await;
+    let site = Site::default();
+    let base = serve(site.clone()).await;
+    let f = domain(&pool).await;
+    candidate(&pool, &f, &format!("{base}/shop"), true).await;
+    let http = LoopbackHttp::new(UA);
+    let next = |state: &'static str| {
+        let (pool, http, id) = (&pool, &http, f.domain_id);
+        async move {
+            sqlx::query(&format!(
+                "UPDATE benefit_source_domains SET {state} WHERE id = $1"
+            ))
+            .bind(id)
+            .execute(pool)
+            .await
+            .unwrap();
+            let run = discover_with(pool, Mode::Shadow, http, Some(vec![id]), None, loopback);
+            assert_eq!(run.await.unwrap().domains, 1);
+            let next: (bool, bool) = sqlx::query_as(
+                "DELETE FROM corporate_discovery_state WHERE domain_id = $1
+                 RETURNING next_run_at = ((now() AT TIME ZONE 'Asia/Seoul')::date + 1)::timestamp AT TIME ZONE 'Asia/Seoul',
+                           next_run_at > now() + interval '6 days'",
+            )
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            next
+        }
+    };
+    let used = "requests_count = max_pages_per_day, requests_day = (now() AT TIME ZONE 'Asia/Seoul')::date";
+    assert_eq!(next(used).await, (true, false));
+    // A site that is paused after a refusal is not the limit.
+    let paused = "requests_count = 0, next_request_at = now() + interval '5 days'";
+    assert_eq!(next(paused).await, (false, true));
+    assert_eq!(site.total(), 0);
+    retire(&pool, &f).await;
+}
+
 // ── precision classes (2026-10-31 hand check of 23 accepts) ───────────────
 //
 // Every case is a real page's sentence (CorelDRAW, Capture One, Kotlin,
