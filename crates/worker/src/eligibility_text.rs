@@ -194,14 +194,18 @@ struct StatedBand<'a> {
 
 /// The bands `text` states about the applicant's age. An age in a list of
 /// people left out is none, whether it leaves out everybody of that age or
-/// narrows one group ("대규모기업 근로자(만 45세 미만)").
+/// narrows one group ("대규모기업 근로자(만 45세 미만)"). Where it is open what
+/// they are left out of, only the age of everybody is none.
 fn stated_bands(text: &str) -> Vec<StatedBand<'_>> {
     let items = items(text);
-    let left_out: Vec<std::ops::Range<usize>> = (0..items.len())
+    let listed = (0..items.len())
         .filter(|at| is_left_out(&items, *at))
-        .map(|at| {
-            let from = items[at].text.as_ptr() as usize - text.as_ptr() as usize;
-            from..from + items[at].text.len()
+        .map(|at| items[at].text);
+    let left_out: Vec<std::ops::Range<usize>> = listed
+        .chain(left_out(text).iter().map(|entry| entry.words))
+        .map(|words| {
+            let from = words.as_ptr() as usize - text.as_ptr() as usize;
+            from..from + words.len()
         })
         .collect();
     let mut found = Vec::new();
@@ -340,7 +344,7 @@ fn age_text(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
     };
     let bands: Vec<StatedBand> = bands.into_iter().filter(|b| !complement(&b.band)).collect();
     if bands.is_empty() {
-        return None;
+        return left_out_to_check(texts, coded);
     }
     let (stated, quote) = distinct(&bands);
     // "65세 이하" beside a code of 65세 이상: the upper bound was entered as
@@ -642,67 +646,122 @@ pub fn younger_admitted(texts: &[&str], min: i32) -> Option<String> {
     })
 }
 
-// "지원 제외 대상", "※ 제외대상", "신청대상 제외자", and nothing else.
+// "지원 제외 대상", "※ 제외대상", "소득심사 제외 대상", "참여 제한", and
+// nothing else, or with the people behind it: "제외 대상 : 65세 이상, …".
 re!(
     LEFT_OUT_HEADING,
-    r"^[^가-힣0-9]*(?:[가-힣]+\s?){0,2}제외\s?(?:대상)?자?[^가-힣0-9]*$"
+    r"^[^가-힣0-9]*(?:(?:[가-힣]+\s?){0,3}제외|(?:신청|참여)\s?제한)\s?(?:대상)?\s?자?(?:[^가-힣0-9]*$|\s?[)\]]?\s?[:：])"
 );
-// The same with the people behind it: "제외 대상 : 65세 이상, …".
+// Of these, left out of the benefit itself: no other noun before 제외, which
+// may spare people a payment or a duty ("본인부담 제외 대상").
 re!(
-    LEFT_OUT_LABEL,
-    r"^[^가-힣0-9]*(?:[가-힣]+\s?){0,2}제외\s?(?:대상)?자?\s?[)\]]?\s?[:：]"
+    OF_THE_BENEFIT,
+    r"^[^가-힣0-9]*(?:(?:(?:지원|신청|참여|가입|선정)\s?(?:대상)?\s?)?제외|(?:신청|참여)\s?제한)\s?(?:대상)?\s?자?[^가-힣0-9]*$"
 );
-// "만 75세 이상자 등", "75세 이상인 사람은 지원 대상에서 제외", "65세 이상은
-// 국가예방접종지원 대상", and nothing else.
+// "만 75세 이상자 등", "65세 이상은 국가예방접종지원 대상", and nothing else.
 re!(
     WHOLE_AGE,
-    r"^(?:만\s?)?(\d{2,3})\s?세\s?이상(?:인)?\s?(?:자|사람|분)?(?:\s?등)?(?:(?P<out>(?:은|는)?\s?(?:지원\s?)?(?:대상에서\s?)?제외)|(?:은|는)\s[가-힣\s]*지원\s?대상)?[\s.]*$"
+    r"^(?:만\s?)?(\d{2,3})\s?세\s?이상(?:인)?\s?(?:자|사람|분)?(?:\s?등)?(?:(?:은|는)\s[가-힣\s]*지원\s?대상)?[\s.]*$"
 );
 // "(1961.1.1. 이전 출생)" repeats the age.
 re!(BIRTHS, r"\([^()]*출생[^()]*\)");
+re!(EXCEPTION, r"단[\s,]|다만|예외|가능|허용|포함");
 /// Below this whoever is left out may be a parent who applies for a child.
 const LEFT_OUT_FROM: i32 = 20;
 
-/// Whether `items[at]` stands in a list of people left out: under such a
-/// heading, at any depth, or behind such a label on its own line.
-fn is_left_out(items: &[Item], at: usize) -> bool {
-    LEFT_OUT_LABEL.is_match(items[at].text)
-        || std::iter::successors(items[at].parent, |parent| items[*parent].parent).any(|parent| {
-            let above = items[parent].text;
-            LEFT_OUT_HEADING.is_match(above) || LEFT_OUT_LABEL.is_match(above)
-        })
+/// The words of `text` that head a list of people left out.
+fn left_out_heading(text: &str) -> Option<&str> {
+    LEFT_OUT_HEADING.find(text).map(|heading| heading.as_str())
 }
 
-/// The age from which on the text leaves everybody out, and its words: an
-/// entry of its own in a list of those left out, or a line that says so. Not
-/// where anything follows it (an exception), or the text names the age once
-/// more.
-pub fn left_out_from(text: &str) -> Option<(i32, String)> {
+/// Whether `items[at]` stands in a list of people left out of the benefit:
+/// under such a heading, at any depth, or behind it on its own line.
+fn is_left_out(items: &[Item], at: usize) -> bool {
+    std::iter::successors(Some(at), |at| items[*at].parent)
+        .filter_map(|at| left_out_heading(items[at].text))
+        .any(|heading| OF_THE_BENEFIT.is_match(heading))
+}
+
+/// An entry of a list of people left out that is everybody from `age` on.
+struct LeftOut<'a> {
+    age: i32,
+    words: &'a str,
+    /// Out of the whole benefit, without an exception. Else it is open what
+    /// they are left out of, and the age refuses nobody.
+    certain: bool,
+}
+
+/// The ages from which on `text` leaves everybody out. Certain only under a
+/// heading [`OF_THE_BENEFIT`] on the outermost level that nothing follows on
+/// that level: one below or before another section may be that section's.
+fn left_out(text: &str) -> Vec<LeftOut<'_>> {
     let items = items(text);
-    let once = |age: i32| {
-        let named = Regex::new(&format!(r"(?:^|\D){age}\s?세")).expect("a number");
-        named.find_iter(text).count() == 1
-    };
-    items.iter().enumerate().find_map(|(at, item)| {
-        if items.iter().any(|below| below.parent == Some(at)) {
-            return None;
-        }
-        let label = LEFT_OUT_LABEL
-            .find(item.text)
-            .map_or(0, |label| label.end());
-        let listed = is_left_out(&items, at);
+    let mut out = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        let own = left_out_heading(item.text);
+        let above = item
+            .parent
+            .and_then(|p| Some((p, left_out_heading(items[p].text)?)));
+        let Some((head, heading)) = own.map(|own| (at, own)).or(above) else {
+            continue;
+        };
+        let of_the_whole = OF_THE_BENEFIT.is_match(heading)
+            && items[head].parent.is_none()
+            && !items[head + 1..].iter().any(|item| item.parent.is_none())
+            && !items.iter().any(|below| below.parent == Some(at));
         let mut depth = 0i32;
         let outside = |c: char| {
             depth += i32::from(c == '(') - i32::from(c == ')');
             c == ',' && depth == 0
         };
-        item.text[label..].split(outside).find_map(|entry| {
-            let words = BIRTHS.replace_all(entry, "");
-            let whole = WHOLE_AGE.captures(words.trim())?;
-            let age = whole[1].parse().ok()?;
-            let out = listed || whole.name("out").is_some();
-            (out && age >= LEFT_OUT_FROM && once(age)).then(|| (age, quote(entry)))
-        })
+        for words in item.text[own.map_or(0, str::len)..].split(outside) {
+            let Some(whole) = WHOLE_AGE.captures(&bare(words)).map(|c| c[1].to_owned()) else {
+                continue;
+            };
+            let Ok(age) = whole.parse() else { continue };
+            if age < LEFT_OUT_FROM {
+                continue;
+            }
+            let named = Regex::new(&format!(r"(?:^|\D){age}\s?세")).expect("a number");
+            let from = words.as_ptr() as usize - text.as_ptr() as usize;
+            out.push(LeftOut {
+                age,
+                words,
+                certain: of_the_whole
+                    && named.find_iter(text).count() == 1
+                    && !BIRTHS.replace_all(words, "").contains('(')
+                    && !EXCEPTION.is_match(&text[from..]),
+            });
+        }
+    }
+    out
+}
+
+/// The age from which on the texts leave everybody out for certain, and the
+/// words that say so.
+pub fn left_out_from(texts: &[&str]) -> Option<(i32, String)> {
+    let all = texts.iter().flat_map(|text| left_out(text));
+    all.filter(|entry| entry.certain)
+        .map(|entry| (entry.age, quote(entry.words)))
+        .min()
+}
+
+/// The age fact of a row whose text states no age but leaves out, open in
+/// what of, everybody from an age on that the code admits: theirs to check,
+/// and nobody else's.
+fn left_out_to_check(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
+    let all = texts.iter().flat_map(|text| left_out(text));
+    let entry = all.min_by_key(|entry| entry.age)?;
+    let admitted =
+        coded.min.is_none_or(|min| min < entry.age) && coded.max.is_none_or(|max| max >= entry.age);
+    admitted.then(|| AgeText {
+        coded: Some(coded),
+        stated: vec![AgeBand {
+            min: coded.min,
+            max: Some(entry.age - 1),
+        }],
+        other_routes: false,
+        quote: quote(entry.words),
     })
 }
 

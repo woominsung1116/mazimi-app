@@ -113,14 +113,15 @@ fn an_agreeing_or_unrelated_age_changes_nothing() {
 
 #[test]
 fn an_age_among_those_left_out_is_no_stated_age() {
-    for text in [
+    // The code as 보조금24's gate leaves it: below the age left out.
+    for (text, max) in [
         // 8647e6d8
-        "○ 국민 누구나\n○ 지원 제외 대상\n ④ 대규모기업 근로자(만 45세 미만)\n ⑥ 만 75세 이상자 등",
+        ("○ 국민 누구나\n○ 지원 제외 대상\n ④ 대규모기업 근로자(만 45세 미만)\n ⑥ 만 75세 이상자 등", 74),
         // b344cc9f
-        "제외 대상 : 생후6개월 ~ 14세(2012.1.1.~2026.8.31.출생), 65세 이상(1961.1.1. 이전 출생)은 국가예방접종지원 대상",
-        "※ 제외대상\n - 공무원\n  * 만 45세 미만 군인",
+        ("제외 대상 : 생후6개월 ~ 14세(2012.1.1.~2026.8.31.출생), 65세 이상(1961.1.1. 이전 출생)은 국가예방접종지원 대상", 64),
+        ("※ 제외대상\n - 공무원\n  * 만 45세 미만 군인", 80),
     ] {
-        assert_eq!(ages(text, band(15, 80)), None, "{text}");
+        assert_eq!(ages(text, band(15, max)), None, "{text}");
     }
     // The list has ended, or the words only sound like one.
     for text in [
@@ -130,6 +131,29 @@ fn an_age_among_those_left_out_is_no_stated_age() {
         let stated = ages(text, band(15, 80)).map(|(stated, _)| stated);
         assert_eq!(stated, Some(vec![band(19, 39)]), "{text}");
     }
+}
+
+/// Where it is open what people are left out of, those of that age check it
+/// and nobody else does.
+#[test]
+fn an_exclusion_open_in_meaning_is_a_check_for_its_age_only() {
+    for text in [
+        "○ 구직자\n○ 소득심사 제외 대상\n - 만 75세 이상자",
+        "○ 구직자\n○ 본인부담 제외 대상 : 만 75세 이상자",
+        "○ 1유형 : 청년\n※ 제외대상\n - 만 75세 이상자\n○ 2유형 : 국민 누구나",
+        "○ 지원 제외 대상\n - 만 75세 이상자(재직자는 가능)",
+        "○ 지원 제외 대상\n - 만 75세 이상자\n  * 단, 재직자는 가능",
+    ] {
+        for code in [band(15, 75), band(15, None)] {
+            let expected = Some((vec![band(15, 74)], code));
+            assert_eq!(ages(text, code), expected, "{text}");
+        }
+        assert_eq!(ages(text, band(15, 74)), None, "{text}");
+    }
+    // Other ages below such words may be real ones: read, as without them.
+    let text = "○ (휴학생 제외) : 만 19~39세";
+    let expected = Some((vec![band(19, 39)], band(19, 39)));
+    assert_eq!(ages(text, band(19, 34)), expected);
 }
 
 #[test]

@@ -411,10 +411,11 @@ pub fn ages(
 ///   several, the benefit starts below the target or a first child is served.
 /// - "women only" on a notice that names a father or either parent claims
 ///   nothing, unless they are named to be left out.
-/// - "만 75세 이상자" among those left out, beside a code of up to 75, or of
+/// - "만 75세 이상자" among those left out of the benefit, beside a code of up to 75, or of
 ///   more: the highest age admitted is 74.
 pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Finding> {
-    let target = texts(payload, GOV_TARGET_FIELDS).join("\n");
+    let targets = texts(payload, GOV_TARGET_FIELDS);
+    let target = targets.join("\n");
     let benefit = payload["지원내용"].as_str().unwrap_or("");
     let multi_child = conditions
         .target_household_types
@@ -439,7 +440,7 @@ pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Findin
         found.push(childs_age(min, max, "the age of a child"));
         (conditions.min_age, conditions.max_age) = (None, None);
         conditions.for_parents_of_children = true;
-    } else if let Some((from, quote)) = crate::eligibility_text::left_out_from(&target) {
+    } else if let Some((from, quote)) = crate::eligibility_text::left_out_from(&targets) {
         if max.is_none_or(|max| max >= from) && min.is_none_or(|min| min < from) {
             conditions.max_age = Some(from - 1);
             found.push(Finding::applied(AGE_LEFT_OUT, band(min, max), quote));
@@ -491,9 +492,10 @@ mod tests {
         };
         for text in [
             "○ 국민 누구나\r\n\r\n○ 지원 제외 대상\r\n ① 공무원\r\n ⑥ 만 75세 이상자 등",
-            "○ 구직자\n※ 제외대상\n- 75세 이상인 사람",
-            "○ 구직자\n - 만 75세 이상인 자는 지원 대상에서 제외",
-            "○ 구직자\n제외 대상 : 공무원, 75세 이상(1951.1.1. 이전 출생)은 국가예방접종지원 대상",
+            "○ 구직자\n○ 제외대상\n- 75세 이상인 사람",
+            "○ 구직자\n○ 신청 제외자\n- 75세 이상인 사람\n- 공무원",
+            "○ 구직자\n○ 참여 제한 대상\n- 75세 이상인 사람",
+            "구직자\n제외 대상 : 공무원, 75세 이상(1951.1.1. 이전 출생)은 국가예방접종지원 대상",
         ] {
             assert_eq!(max(text, 75), Some(74), "{text}");
             assert_eq!(max(text, 120), Some(74), "{text}");
@@ -503,6 +505,19 @@ mod tests {
         }
         for text in [
             "○ 지원대상\n ① 구직자\n ② 만 75세 이상자",
+            // Spared a payment or a duty, not left out of the benefit.
+            "○ 구직자\n○ 본인부담 제외 대상\n - 만 75세 이상자",
+            "○ 구직자\n○ 구직활동 의무 제외 대상\n - 만 75세 이상자",
+            "○ 구직자\n○ 소득심사 제외 대상 : 만 75세 이상자",
+            "○ 구직자\n※ 면접 제외자\n - 만 75세 이상자",
+            "○ 연령 제한 : 75세 이상",
+            // One section of several, or what it is part of is open.
+            "○ 1유형 : 청년\n※ 제외대상\n - 만 75세 이상자\n○ 2유형 : 국민 누구나",
+            "○ 1유형 : 청년\n○ 제외대상\n - 만 75세 이상자\n○ 2유형 : 국민 누구나",
+            "○ 구직자\n제외 대상 : 만 75세 이상자",
+            "○ 소득심사\n※ 제외대상\n - 만 75세 이상자",
+            "○ 소득심사\n - 만 75세 이상인 자는 대상에서 제외",
+            "○ 제외 대상\n ① 만 75세 이상자\n ② 공무원\n ※ 단, 1호는 재직자이면 신청 가능",
             // Not everybody of that age.
             "○ 지원 제외 대상\n - 만 75세 이상 공무원",
             "○ 지원 제외 대상\n - 만 75세 이상자(재직자는 가능)",
