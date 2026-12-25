@@ -682,13 +682,13 @@ fn evaluate_snapshot(
         let place = place_of(
             &decision,
             &row.program,
-            outside_group(cached, &audience_profile),
+            closed_by_answer(cached, &audience_profile),
             demoted_place(cached, gate),
             row.facts(None)
                 .holder
                 .map(|holder| audience_profile.holdings.verdict(&holder))
                 == Some(RuleVerdict::Fail)
-                || audience::too_old_for_youth(&cached.audience, &audience_profile)
+                || outside_group(cached, &audience_profile)
                 || match &decision {
                     // The source's word for the applicant alone leaves a row to
                     // check; so does a business without an answer about work.
@@ -713,8 +713,18 @@ fn evaluate_snapshot(
             && input.children_count.is_some_and(|children| children > 0)
             && applicant != Some(ReviewEffect::Demote)
             && for_children_only(cached, &decision);
+        // The source says an organisation applies, its text names a small business,
+        // and the user runs one.
+        let for_their_business = place == Place::Open
+            && matches!(decision, Err(ExclusionReason::NotIndividual))
+            && applicant.is_none()
+            && audience_profile.self_employed
+            && cached.audience.names_owner
+            && !cached.audience.outside_stated_ages(&audience_profile)
+            && !cached.audience.leaves_unasked(&audience_profile);
         places.push(match place {
             place if over && !place.hidden() => Place::Fails,
+            _ if for_their_business => Place::General,
             _ if for_their_child => Place::General,
             place
                 if place < Place::AnotherWay
@@ -2380,8 +2390,8 @@ const AGE_GROUP_YEARS: i32 = 40;
 
 /// The [`Place`] of one catalogue row: `outside` and `demoted` as the lists
 /// to browse read them, then its decision. `fails`: the user answered against
-/// what they must hold, is too old for a row that names only the young, or is
-/// no organisation.
+/// what they must hold, is outside the ages of the group a row is for, or is no
+/// organisation.
 /// `contradicted`: their answer contradicts the only state (a student, in a
 /// job, without one) that the text names.
 fn place_of(
@@ -2436,6 +2446,15 @@ pub(super) fn outside_group(
     profile: &AudienceProfile,
 ) -> bool {
     audience::outside_group(&cached.audience, cached.row.facts(None).tier(), profile)
+}
+
+/// Whether an answer puts them there, which hides the row from the lists to
+/// browse ([`audience::closed_by_answer`]); an age puts it last.
+pub(super) fn closed_by_answer(
+    cached: &super::recommendation_cache::SnapshotRow,
+    profile: &AudienceProfile,
+) -> bool {
+    audience::closed_by_answer(&cached.audience, cached.row.facts(None).tier(), profile)
 }
 
 /// The stored verdict as it reads for this user. A row for disabled children

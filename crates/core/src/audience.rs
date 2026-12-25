@@ -128,6 +128,8 @@ pub struct Audience {
     pub circumstance: bool,
     /// Whom the text names, read where [`Self::applicant`] is no individual.
     pub named: crate::applicant_state::Named,
+    /// Its text names a business that one person runs.
+    pub names_owner: bool,
     /// What the row says its applicant is doing now.
     pub states: crate::applicant_state::States,
     /// The lowest age the source states, which an age group is read by.
@@ -1449,6 +1451,7 @@ pub fn classify(t: &AudienceText) -> Audience {
                 _ => read(),
             }
         },
+        names_owner: crate::applicant_state::Named::names_owner(whole_target),
         states: crate::applicant_state::States::read(t.title, whole_target),
         childless: crate::youth_fit::Childless::read(
             t.title,
@@ -1723,6 +1726,26 @@ pub fn outside_group(
         .any(|check| check.status == RuleVerdict::Fail)
 }
 
+/// Whether an answer, not the age, puts the user outside the group. An age
+/// alone leaves a row at the end of a list: a relative may be looking for the
+/// person it is for.
+pub fn closed_by_answer(
+    audience: &Audience,
+    tier: Option<crate::youth_fit::Tier>,
+    profile: &AudienceProfile,
+) -> bool {
+    outside_group(audience, tier, profile)
+        && outside_group(
+            audience,
+            tier,
+            &AudienceProfile {
+                age: None,
+                youngest_age: None,
+                ..*profile
+            },
+        )
+}
+
 /// The membership check of a row. `audience` is its [`classify`] result;
 /// `tier` its stored youth_fit verdict and target. Pass = known inside a
 /// modelled group; Fail = a closed list known outside every group, or a
@@ -1859,11 +1882,6 @@ fn beyond_youth(audience: &Audience, profile: &AudienceProfile) -> Option<RuleVe
     } else {
         RuleVerdict::Unknown
     })
-}
-
-/// Whether the user is too old for a row that names only the young.
-pub fn too_old_for_youth(audience: &Audience, profile: &AudienceProfile) -> bool {
-    beyond_youth(audience, profile) == Some(RuleVerdict::Fail)
 }
 
 /// The checks of the reserved-group parts: none when the row is reserved

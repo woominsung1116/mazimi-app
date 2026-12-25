@@ -208,10 +208,12 @@ async fn placed(
         }
     }
     recommendations::places_by_answers(snapshot, &answers, gate, |cached| {
-        if recommendations::outside_group(cached, &answers) {
+        if recommendations::closed_by_answer(cached, &answers) {
             Place::Outside
         } else if let Some(place) = recommendations::demoted_place(cached, gate) {
             place
+        } else if recommendations::outside_group(cached, &answers) {
+            Place::Fails
         } else if cached
             .audience
             .through_family(cached.row.facts(None).tier(), &answers)
@@ -230,7 +232,7 @@ async fn ruled_out(pool: &PgPool, answers: &AudienceProfile) -> Vec<Uuid> {
     match recommendation_cache::rows_for_groups(pool).await {
         Ok(rows) => rows
             .iter()
-            .filter(|row| recommendations::outside_group(row, answers))
+            .filter(|row| recommendations::closed_by_answer(row, answers))
             .map(|row| row.row.program.id)
             .collect(),
         Err(error) => {

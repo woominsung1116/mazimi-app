@@ -125,12 +125,12 @@ impl States {
                     "누구나|청년|직장인|근로자|취업준비생|미취업|일반인|[시도군구]민|주민|성인|신혼|고령자",
                 ],
                 [
-                    "재직중|재직하[는고]|재직자|근무중|근무하[는고]",
+                    "재직중|재직하[는고]|재직자|근무중|근무하[는고]|기업체?(?:실무자|현장교사)",
                     "재직자|재직청년|근로자|직장인|노동자|장기근속|계약학과",
                     "",
                     "구직|미취업|실업|실직|퇴직|이직|퇴사|산재|재해|취업|채용|학생|재학|창업|자영업\
                      |소상공인|프리랜서|예술인|특수|누구나|자녀|유족|가구|가정|배우자|사업주|사업장\
-                     |경력|했던|이력|[시도군구]민|거주하|거주자|부모|군인|농업|농가|기관|단체|회원",
+                     |경력|했던|이력|현장교사|[시도군구]민|거주하|거주자|부모|군인|농업|농가|기관|단체|회원",
                     "구직|미취업|실업|실직|프리랜서|자영업|[시도군구]민|주민|청년|누구나|학생",
                 ],
                 [
@@ -155,18 +155,32 @@ impl States {
         static EARNINGS: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new("(?:근로|사업)소득[^\n.]{0,20}이있는").expect("static pattern compiles")
         });
+        // A job as a labelled condition ("(재직요건) … 재직중인 자"), but not one
+        // that somebody may still be hired into or that their own work meets.
+        static JOB_REQUIRED: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+            ["재직요건", "취업|채용|자영업|프리랜서"]
+                .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+        });
         let title = squash(title);
         let target: String = target
             .chars()
             .filter(|c| *c == '\n' || !c.is_whitespace())
             .collect();
+        let [job_required, other_work] = &*JOB_REQUIRED;
         let [student, worker, jobless] = &*WORDS;
         let [business, person] = &*BUSINESS;
         Self {
             student: student.read(&title, &target),
-            worker: worker.read(&title, &target),
+            worker: match worker.read(&title, &target) {
+                _ if job_required.is_match(&target) && !other_work.is_match(&target) => Need::Only,
+                need => need,
+            },
             jobless: jobless.read(&title, &target),
-            business: if business.is_match(&title) && !person.is_match(&title) {
+            // Who plans a business has no answer that says so.
+            business: if business.is_match(&title)
+                && !person.is_match(&title)
+                && !names_founder(&target)
+            {
                 Need::Named
             } else {
                 Need::No
@@ -224,6 +238,23 @@ impl States {
     }
 }
 
+/// The words for somebody who plans a business.
+static FOUNDER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        "창업(?:을)?(?:희망|준비|예정|하려는|하고자)|예비[^가-힣]{0,2}(?:창업(?:자|가|기업)?|1인)\
+         |등록할예정",
+    )
+    .expect("static pattern compiles")
+});
+
+/// Whether a text (no spaces) names somebody who plans a business.
+fn names_founder(text: &str) -> bool {
+    FOUNDER.is_match(text)
+        || crate::youth_fit::PRE_FOUNDER_WORDS
+            .iter()
+            .any(|word| text.contains(word))
+}
+
 /// Whom a row names, where its source says that a business or an institution
 /// applies. The source says so of rows for would-be founders, patients or
 /// artists too, so it closes a row only with a text that agrees.
@@ -241,11 +272,10 @@ pub enum Named {
 
 impl Named {
     pub fn read(title: &str, summary: &str, target: &str) -> Self {
-        static PATTERNS: LazyLock<[Regex; 7]> = LazyLock::new(|| {
+        static PATTERNS: LazyLock<[Regex; 6]> = LazyLock::new(|| {
             [
                 // Who is left out is not who is named.
-                "[^\n.○※,]*(?:제외|불가|아닌)[^\n.○※,]*",
-                "창업(?:을)?(?:희망|준비|예정|하려는|하고자)|예비[^가-힣]{0,2}(?:창업|1인)|등록할예정",
+                "[^\n.○※,(]*(?:제외|불가|아닌)[^\n.○※,)]*",
                 // Whom a business hires, and the count of its staff.
                 "고용|채용|사업주|종업원|상시",
                 "(?:청년|청소년|학생|[초중고]교생|근로자|노동자|종사자|예술인|농업인|농민|농가\
@@ -264,7 +294,7 @@ impl Named {
             ]
             .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
         });
-        let [left_out, founder, staff, person, someone, institution, owner] = &*PATTERNS;
+        let [left_out, staff, person, someone, institution, owner] = &*PATTERNS;
         let [title, summary, target] = [title, summary, target].map(|text| {
             let text: String = text
                 .chars()
@@ -272,12 +302,6 @@ impl Named {
                 .collect();
             left_out.replace_all(&text, "").into_owned()
         });
-        let founder = |text: &String| {
-            founder.is_match(text)
-                || crate::youth_fit::PRE_FOUNDER_WORDS
-                    .iter()
-                    .any(|word| text.contains(word))
-        };
         let read = target.chars().any(char::is_alphanumeric);
         let names_person = target
             .split(['\n', '○', '※', '•', '▸'])
@@ -285,13 +309,38 @@ impl Named {
             .any(|line| {
                 person.is_match(line) || someone.is_match(line) && !institution.is_match(line)
             });
-        if !read || names_person || [&title, &summary, &target].into_iter().any(founder) {
+        if !read
+            || names_person
+            || [&title, &summary, &target]
+                .into_iter()
+                .any(|text| names_founder(text))
+        {
             Self::Person
         } else if owner.is_match(&target) || owner.is_match(&title) {
             Self::Owner
         } else {
             Self::Institution
         }
+    }
+
+    /// Whether an item of the sentence on who the row is for is a business one
+    /// person runs, of whatever trade: "소상공인, 예비창업자, 중소기업". A firm
+    /// of one trade or size ("수출 중소기업") leaves that to check.
+    pub fn names_owner(target: &str) -> bool {
+        static OWNER: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(
+                "^[^가-힣0-9]*(?:소상공인|자영업자|개인사업자|1인(?:창조)?기업)[^가-힣]*$\
+                 |상시근로자없이사업을영위하는자",
+            )
+            .expect("static pattern compiles")
+        });
+        target
+            .split(['\n', ',', '·', '○', '※'])
+            .flat_map(|item| item.split('및'))
+            .any(|item| {
+                let item: String = item.chars().filter(|c| !c.is_whitespace()).collect();
+                OWNER.is_match(&item)
+            })
     }
 
     /// Whether the answer about work leaves nobody the row names whom the
@@ -337,6 +386,8 @@ mod tests {
             ),
             ("인천예술인 상담창구", "- 피해가 발생한 예술인 및 단체"),
             ("수능이후 고3학생 프로그램 지원", "고성군 관내 고3학생"),
+            // The bracket leaves out, not the line it stands in.
+            ("혁신인재 육성", "○ 예비창업자가 있는 대학(개인 신청 불가)"),
             // Nothing to read.
             ("상권 지원", ""),
         ] {
@@ -370,6 +421,60 @@ mod tests {
         assert!(Named::Owner.excludes(Some("unemployed")));
         assert!(!Named::Owner.excludes(Some("self_employed")));
         assert!(!Named::Owner.excludes(None));
+    }
+
+    /// a3a0b5b5, 8f64d5b4, 1a6b850a.
+    #[test]
+    fn a_planned_business_contradicts_no_answer_and_is_no_running_one() {
+        let centre = "○ 상시근로자 없이 사업을 영위하는 자\n - (예비) 1인 창조기업";
+        let clinic = "○ 1357중소기업통합콜센터\n - 소상공인, 예비창업자, 중소기업, 벤처기업";
+        for (title, target, owner) in [
+            ("1인 창조기업 지원센터", centre, true),
+            ("소상공인 원스톱기업애로종합지원", clinic, true),
+            ("스타트업 온라인 법률지원", "○ 예비 창업자", false),
+        ] {
+            for work in ["unemployed", "employed", "self_employed"] {
+                let states = States::read(title, target);
+                assert_eq!(states.verdict(None, Some(work)), None, "{title} {work}");
+            }
+            assert_eq!(Named::names_owner(target), owner, "{title}");
+        }
+        // 0e6edd40, 5c7841f9-like, d216a26f
+        for target in [
+            "중소기업",
+            "○ LPG충전사업자, 도시가스사업자",
+            "법에 따라 설립된 소상공인연합회",
+        ] {
+            assert!(!Named::names_owner(target), "{target}");
+        }
+    }
+
+    /// 01624fe8, df87879c, 08dac48c; 18209b5f pays whoever is hired later.
+    #[test]
+    fn a_job_a_text_requires_is_a_condition() {
+        let read = |title, target, work| States::read(title, target).verdict(None, Some(work));
+        let degree = "- (최종학력) 고등학교 졸업자\n- (재직요건) 산업체 재직기간이 2년 이상이며, 현재 지원대상 기업에 재직중인 자\n- (성적) 직전 학기 성적이 100점 만점에 70점 이상일 경우 (전문학사 취득 전 재직경력이 2년 이상)";
+        let title = "고졸 후학습자 장학금 (희망사다리Ⅱ유형)";
+        assert_eq!(read(title, degree, "unemployed"), Some(RuleVerdict::Fail));
+        assert_eq!(
+            read(title, degree, "self_employed"),
+            Some(RuleVerdict::Unknown)
+        );
+        assert_eq!(read(title, degree, "employed"), None);
+        let trade = "□ 교육대상 : 수출입 등 무역 관련 기업 실무자";
+        let title = "FTA 전문인력 양성을 위한 교육 제공";
+        assert_eq!(read(title, trade, "preparing"), Some(RuleVerdict::Fail));
+        assert_eq!(read(title, trade, "employed"), None);
+        let teacher = "직업계고 현장실습생을 지도한 기업현장교사를 대상으로 지원합니다.";
+        assert_eq!(
+            read("현장실습 기업현장교육 지원", teacher, "unemployed"),
+            Some(RuleVerdict::Unknown)
+        );
+        // ad4690fb
+        let own = "근로자, 1인 자영업자 중 요건 해당자 (재직요건) 소속 사업장에 3개월 이상 근로";
+        assert_eq!(read("생활안정자금(융자)", own, "self_employed"), None);
+        let hired = "(3) 재직요건 : 중소·중견 기업에 취업(재직)이 확인된 자";
+        assert_eq!(read("고교 취업연계 장려금 지원", hired, "unemployed"), None);
     }
 
     /// 8c988e07; 43b0b534 names earners and asks for no earnings.

@@ -833,3 +833,116 @@ async fn a_row_of_businesses_that_takes_founders_is_no_certain_failure() {
         assert_eq!(listed, want, "{employment:?}");
     }
 }
+
+/// Rows for the young or the old alone, where only the age closes the way:
+/// last in the list of whoever it leaves out, for they may look for a
+/// relative. An answer hides ("not disabled").
+#[tokio::test]
+async fn an_age_alone_puts_a_row_last_and_an_answer_hides_it() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("ages{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    for (title, source, payload, closes_in) in [
+        (
+            "청년 월세 지원",
+            "local_welfare",
+            serde_json::json!({"lifeNmArray": "청년"}),
+            1,
+        ),
+        (
+            "노인 식사배달",
+            "gov_benefits",
+            serde_json::json!({"사용자구분": "개인", "지원대상": "○ 결식이 우려되는 저소득 노인"}),
+            2,
+        ),
+        (
+            "장애인 냉난방비",
+            "gov_benefits",
+            serde_json::json!({"사용자구분": "개인", "지원대상": "○ 등록장애인 중 기초생활수급자"}),
+            3,
+        ),
+        (
+            "마음 상담",
+            "gov_benefits",
+            serde_json::json!({"사용자구분": "개인", "지원대상": "○ 국민 누구나"}),
+            30,
+        ),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,regions,deadline_at,raw_payload) \
+             VALUES('policy',$1,$2,$3,'active',true,'{}',now() + $4 * interval '1 day',$5) RETURNING id",
+        )
+        .bind(source)
+        .bind(format!("{tag}-{title}"))
+        .bind(format!("{title} {tag}"))
+        .bind(closes_in)
+        .bind(payload)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO program_brands(program_id,brand_id,relationship_type,is_primary) VALUES($1,$2,'redeemable_at',true)")
+            .bind(id)
+            .bind(brand)
+            .execute(&pool)
+            .await
+            .unwrap();
+        rows.push(id);
+    }
+    let [young, old, _disabled, everybody] = rows[..] else {
+        unreachable!()
+    };
+    let (user, token, _) = create_test_user(&base).await;
+    let mut seen = Vec::new();
+    for age in [27, 70] {
+        sqlx::query("UPDATE user_profiles SET birth_year = $2, birth_date = NULL, has_disability_answer = false WHERE user_id = $1")
+            .bind(user)
+            .bind(chrono::Datelike::year(&Utc::now()) - age)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let body: Value = Client::new()
+            .get(format!(
+                "{base}/api/v1/programs?brand_id={brand}&sort=deadline"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let listed: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        seen.push((age, listed));
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(seen[0].1.last(), Some(&old), "{seen:?}");
+    assert_eq!(seen[1].1.last(), Some(&young), "{seen:?}");
+    assert!(
+        seen.iter()
+            .all(|(_, listed)| listed.len() == 3 && listed.contains(&everybody)),
+        "{seen:?}"
+    );
+}
