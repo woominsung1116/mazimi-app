@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import termios
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -45,7 +46,9 @@ case "$*" in
   *"caddy validate"*) [ -z "${CADDYFILE_BAD:-}" ] || exit 1 ;;
   *"caddy reload"*) [ -z "${RELOAD_FAILS:-}" ] || exit 1 ;;
   *" build "*) [ -z "${BUILD_FAILS:-}" ] || exit 1 ;;
-  *" up -d api worker web") [ -z "${UP_FAILS:-}" ] || exit 1 ;;
+  *" up -d api worker web") if [ -n "${UP_HANGS:-}" ]; then
+       /bin/sleep 60 & echo $! > "%(calls)s.hung"; kill -s "$UP_HANGS" "$PPID"; wait; fi
+     [ -z "${UP_FAILS:-}" ] || exit 1 ;;
   *api-migrate*) [ -z "${MIGRATE_FAILS:-}" ] || exit 1 ;;
 esac'''
 
@@ -320,6 +323,16 @@ class Deploy(HostScripts):
         foreground = [own == front for own, front in
                       (line.split() for line in Path(f'{self.calls}.groups').read_text().splitlines())]
         self.assertEqual(foreground, [True, False, False], 'the start, then the rollback')
+
+    def test_a_start_that_hangs_when_interrupted_is_ended(self):
+        """Compose 5.3 does after Ctrl+C, and the services are down meanwhile."""
+        for signal in ('INT', 'HUP'):
+            with self.subTest(signal):
+                began = time.monotonic()
+                self.assertPutBack(self.deploy(UP_HANGS=signal))
+                self.assertLess(time.monotonic() - began, 40)
+                hung = Path(f'{self.calls}.hung').read_text().strip()
+                self.assertNotEqual(subprocess.run(['ps', '-p', hung], capture_output=True).returncode, 0)
 
     def test_half_replaced_containers_are_removed_before_every_start(self):
         """Compose leaves a twin when an `up` is interrupted, and fails on its name."""

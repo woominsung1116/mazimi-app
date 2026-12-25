@@ -218,6 +218,26 @@ remove_twins() {
     done
 }
 
+# `up` in the background: an interrupted compose (5.3) can hang for good, and
+# bash runs its traps only once a command in the foreground has ended.
+UP_PID=""
+start() {
+    local status=0
+    $COMPOSE up -d "$@" </dev/null &
+    UP_PID=$!
+    wait "$UP_PID" || status=$?
+    UP_PID=""
+    return "$status"
+}
+# Killed, not asked: what it leaves half done, put_back clears up.
+stop_start() {
+    [[ -n "$UP_PID" ]] || return 0
+    # Compose is a child of the docker command.
+    kill -KILL $(pgrep -P "$UP_PID") "$UP_PID" 2>/dev/null
+    wait "$UP_PID" 2>/dev/null
+    sleep 1 # Docker may still answer its last request
+}
+
 # The image to go back to: the one that runs and is healthy; else the last one
 # that was (`last-good`); else, before the first `last-good`, that of a stopped
 # container. Never `latest`, and never one that runs but is not healthy: their
@@ -269,6 +289,7 @@ on_exit() {
     # The terminal may be gone.
     { echo; } 2>/dev/null || exec >>"$REPO_ROOT/backups/deploy-rollback.log" 2>&1
     [[ "$SWITCHED" != true ]] || status=1
+    stop_start
     # Docker obeys Ctrl+C even where this script ignores it. A second Ctrl+C
     # would stop the rollback halfway, with no service running. So the rest runs
     # as a background job, in a process group the terminal does not signal.
@@ -543,7 +564,7 @@ for service in "${APP_SERVICES[@]}"; do
 done
 STARTED=true
 remove_twins "${APP_SERVICES[@]}" caddy
-$COMPOSE up -d "${SERVICES[@]}" || STARTED=false
+start "${SERVICES[@]}" || STARTED=false
 keep_networks
 
 log "Running health checks (up to 120s for each service)..."
@@ -558,7 +579,7 @@ done
 # it first and starts it only when api and web are healthy, and every site on
 # this host, those of other projects too, is away meanwhile.
 PROXY_KEEP=--force-recreate
-$COMPOSE up -d --no-deps caddy || die "Deployment aborted because the proxy did not start"
+start --no-deps caddy || die "Deployment aborted because the proxy did not start"
 keep_networks
 _wait_proxy || die "Deployment aborted because the proxy does not answer"
 # A changed Caddyfile does not recreate the container.
