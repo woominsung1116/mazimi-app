@@ -7416,8 +7416,8 @@ mod normalization_golden_tests {
         assert_eq!((entry_error.min_age, entry_error.max_age), (None, None));
         assert!(entry_error.eligibility_text.is_none());
 
-        // The row's own text is all that is left. cf70e979, 5562fd85: it
-        // also admits people by something else than their age.
+        // The row's own text is all that is left. cf70e979, 5562fd85: the age
+        // is one group's, and the others have none, so no limit is served.
         for (text, band) in [
             (
                 "◉ 소득기준\r\n - (청년) 신청일 기준 만18세~39세이하로 연소득 5천만원 이하\r\n - (청년 외) 연소득 6천만원 이하(기혼자는 부부합산임)\r\n - (신혼부부) 신청일 기준 혼인신고일 7년이내인 부부, 부부합산 연소득 7천5백만원 이하",
@@ -7429,7 +7429,7 @@ mod normalization_golden_tests {
             ),
         ] {
             let row = norm("34", "99", text);
-            assert_eq!((row.min_age, row.max_age), band);
+            assert_eq!((row.min_age, row.max_age), (None, None));
             let age = row.eligibility_text.and_then(|t| t.age).expect("stated");
             assert_eq!(age.coded, None);
             assert_eq!(
@@ -7440,6 +7440,14 @@ mod normalization_golden_tests {
                 }]
             );
             assert!(age.other_routes, "{text}");
+        }
+        // Everybody's: the only entry, or a condition among others.
+        for text in [
+            "- 만 18세 ~ 39세 미취업 청년",
+            "- (나이) 만 18세 ~ 39세\r\n- (소득) 기준중위소득 150% 이하",
+        ] {
+            let row = norm("34", "99", text);
+            assert_eq!((row.min_age, row.max_age), (Some(18), Some(39)), "{text}");
         }
 
         // Real bands: 34–39 (ae89b350), 35–39, 40–49, 30–45, 1–99, 19–99.
