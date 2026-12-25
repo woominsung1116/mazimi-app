@@ -204,14 +204,18 @@ impl States {
     }
 
     /// The profile field whose answer confirms the only state the text names:
-    /// what fails the row for whoever is not in it is met by whoever is.
+    /// what fails the row for whoever is not in it is met by whoever is. Who
+    /// must both study and work ("재직요건을 충족한 학생") is confirmed by both.
     /// `student`: at a university now.
     pub fn confirmed(&self, student: bool, employment: Option<&str>) -> Option<&'static str> {
         let worker = matches!(employment, Some("employed" | "new_hire"));
         let jobless = matches!(employment, Some("unemployed" | "preparing"));
-        if self.student == Need::Only && student {
+        let no_work = self.worker == Need::No && self.jobless == Need::No;
+        if self.student == Need::Only && student && no_work {
             Some("enrollment_status")
-        } else if self.worker == Need::Only && worker || self.jobless == Need::Only && jobless {
+        } else if (self.worker == Need::Only && worker || self.jobless == Need::Only && jobless)
+            && (self.student == Need::No || student)
+        {
             Some("employment_status")
         } else {
             None
@@ -259,33 +263,39 @@ impl States {
 pub enum Family {
     Newlywed,
     SingleParent,
+    /// Who lives in or leaves a home for single parents: not every one does.
+    SingleParentHome,
 }
 
 impl Family {
     /// The family of a title that names nobody beside it ("신혼부부 및 청년").
-    /// What stands in brackets says of what or where ("(매입,전세)").
+    /// What stands in brackets says of what or where ("(매입,전세)"), unless
+    /// it names another group ("(조손가정수당)").
     pub fn read(title: &str) -> Option<Self> {
-        static WORDS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+        static WORDS: LazyLock<[Regex; 6]> = LazyLock::new(|| {
             [
                 r"\([^)]*\)|\[[^\]]*\]",
                 "신혼(?:부부|가구|가정)",
                 "한부모",
-                "[·ㆍ・,/&]|및|등(?:주택|의|을|에)|또는|다자녀|출산|신생아|임신|임산부|임부|미혼|맞벌이\
-                 |청년(?:과|신혼부부청년)|부부청년|다문화|조손|노인|장애|취약계층",
+                "[·ㆍ・,/&]|및|등(?:주택|의|을|에)|또는|청년(?:과|신혼부부청년)|부부청년",
+                "다자녀|출산|신생아|임신|임산부|임부|미혼|맞벌이|다문화|조손|노인|장애|취약계층",
+                "시설|퇴소|입소",
             ]
             .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
         });
-        let [brackets, newlywed, single_parent, others] = &*WORDS;
+        let [brackets, newlywed, single_parent, others, group, home] = &*WORDS;
         // Who is about to marry has no answer that says so.
         if title.contains("예비") {
             return None;
         }
+        let whole = squash(title);
         let title = squash(&brackets.replace_all(title, ""));
-        if others.is_match(&title) {
+        if others.is_match(&title) || group.is_match(&whole) {
             return None;
         }
         match (newlywed.is_match(&title), single_parent.is_match(&title)) {
             (true, false) => Some(Self::Newlywed),
+            (false, true) if home.is_match(&title) => Some(Self::SingleParentHome),
             (false, true) => Some(Self::SingleParent),
             _ => None,
         }
@@ -300,18 +310,17 @@ impl Family {
         children: Option<i32>,
     ) -> RuleVerdict {
         match (self, marital) {
-            (Self::Newlywed, Some("unmarried")) | (Self::SingleParent, Some("married")) => {
-                RuleVerdict::Fail
-            }
+            (Self::Newlywed, Some("unmarried"))
+            | (Self::SingleParent | Self::SingleParentHome, Some("married")) => RuleVerdict::Fail,
             (Self::Newlywed, Some("married")) => match newlywed {
                 Some(true) => RuleVerdict::Pass,
                 Some(false) => RuleVerdict::Fail,
                 None => RuleVerdict::Unknown,
             },
-            (Self::SingleParent, Some("unmarried")) => match children {
+            (_, Some("unmarried")) => match children {
                 Some(0) => RuleVerdict::Fail,
-                Some(_) => RuleVerdict::Pass,
-                None => RuleVerdict::Unknown,
+                Some(_) if self == Self::SingleParent => RuleVerdict::Pass,
+                _ => RuleVerdict::Unknown,
             },
             _ => RuleVerdict::Unknown,
         }
@@ -321,7 +330,7 @@ impl Family {
     pub fn field(self) -> &'static str {
         match self {
             Self::Newlywed => "newlywed",
-            Self::SingleParent => "target_group",
+            Self::SingleParent | Self::SingleParentHome => "target_group",
         }
     }
 }
@@ -447,7 +456,7 @@ mod tests {
     use super::*;
 
     /// f5829f75, d2294062, 5128231a, 257d45c8, fa82287d, 5d7c2cee, 288b1fc0,
-    /// 52c6c22f, 9f24ca91.
+    /// 52c6c22f, 9f24ca91, 10dfdcf6, a3915c7e, d0fed97a.
     #[test]
     fn a_state_or_family_named_alone_is_confirmed_or_denied_by_the_answers() {
         let award = States::read(
@@ -460,6 +469,18 @@ mod tests {
         // Students beside others: being one of them confirms nothing alone.
         let homes = States::read("행복주택 공급", "대학생, 청년(19~39세 등), 고령자");
         assert_eq!(homes.confirmed(true, None), None);
+        // Who needs both a job and a place at a university.
+        let both = States::read(
+            "고졸 후학습자 장학생 지원",
+            "(재직요건) 선발학기 심사개시일 기준 산업체 재직기간이 2년 이상이며, 현재 재단이 인정하는 \
+             기업체에 재직 중인 자",
+        );
+        assert_eq!(both.confirmed(false, Some("employed")), None);
+        assert_eq!(both.confirmed(true, None), None);
+        assert_eq!(
+            both.confirmed(true, Some("employed")),
+            Some("employment_status")
+        );
 
         for (title, want) in [
             (
@@ -472,6 +493,11 @@ mod tests {
             ),
             ("한부모가족 아동양육비 지원", Some(Family::SingleParent)),
             ("한부모가족 임대주택 특별공급", Some(Family::SingleParent)),
+            (
+                "한부모가족 복지시설 퇴소자 자립 지원",
+                Some(Family::SingleParentHome),
+            ),
+            ("저소득 한부모가족 자립지원(조손가정수당)", None),
             ("전북특별자치도 신혼부부 및 청년 임대보증금 지원사업", None),
             (
                 "완주군 청년·신혼부부·다자녀가구 주택전세자금 대출이자 지원사업",
@@ -505,6 +531,20 @@ mod tests {
             (Family::SingleParent, Some("unmarried"), None, Some(0), Fail),
             (Family::SingleParent, Some("unmarried"), None, None, Unknown),
             (Family::SingleParent, None, None, Some(1), Unknown),
+            (
+                Family::SingleParentHome,
+                Some("unmarried"),
+                None,
+                Some(1),
+                Unknown,
+            ),
+            (
+                Family::SingleParentHome,
+                Some("married"),
+                None,
+                Some(1),
+                Fail,
+            ),
         ] {
             assert_eq!(family.verdict(marital, newlywed, children), want);
         }

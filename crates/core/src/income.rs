@@ -486,21 +486,70 @@ pub fn decision_bound(program: &Program) -> Option<f64> {
     (ceiling > floor && ceiling <= code).then_some(ceiling)
 }
 
-/// Whether the row is coded for the lowest band alone and the answer is not
-/// inside it, nor inside a ceiling the notice states. Such a row is for
-/// recipients of a benefit, whom nobody asked: the loose code refuses nobody
-/// ([`check`]), and nobody meets the row by the rest of it either.
+/// Recipients of a benefit for low incomes, wherever a text on who the row is
+/// for names them.
+const RECIPIENT_TEXT: &str = "수급|차상위|기초생활|생계급여|의료급여|주거급여|교육급여";
+/// People of low income, in the title or the summary: in the list of who may
+/// apply they may be one of several ("실업자", "노숙자", "저소득층이면서 …").
+const LOW_INCOME_TEXT: &str = "저소득|취약|한부모";
+/// Most people of 65 or older receive it: no sign of the lowest band.
+const PENSION_TEXT: &str = "기초연금";
+
+/// SQL: whether the text of a row with coded bands names recipients or low
+/// incomes as the people it is for ([`names_recipients`]); the decision query
+/// stores it as `income_recipient_text`. Binds nothing.
+pub fn recipient_text_sql() -> String {
+    format!(
+        "(CASE WHEN {CODED_BANDS_SQL} THEN \
+         concat_ws(' ', title, summary, raw_payload->>'지원대상') !~ '{PENSION_TEXT}' \
+         AND (concat_ws(' ', title, summary, raw_payload->>'지원대상') ~ '{RECIPIENT_TEXT}' \
+         OR concat_ws(' ', title, summary) ~ '{LOW_INCOME_TEXT}') ELSE false END)"
+    )
+}
+
+/// The decision query's flag when present, else the loaded text itself.
+fn names_recipients(program: &Program) -> bool {
+    if let Some(flag) = program
+        .normalized_payload
+        .as_ref()
+        .and_then(|p| p.get("income_recipient_text"))
+        .and_then(Value::as_bool)
+    {
+        return flag;
+    }
+    let [summary, target, ..] = bound_fields(program).map(Option::unwrap_or_default);
+    let title = program.title.as_str();
+    let any = |texts: &[&str], words: &str| {
+        words
+            .split('|')
+            .any(|word| texts.iter().any(|text| text.contains(word)))
+    };
+    let whole = [title, summary, target];
+    !any(&whole, PENSION_TEXT)
+        && (any(&whole, RECIPIENT_TEXT) || any(&[title, summary], LOW_INCOME_TEXT))
+}
+
+/// Whether the row is coded for the lowest band alone, the answer is not
+/// inside it nor inside a ceiling the notice states, and the text agrees: it
+/// names recipients or low incomes ([`names_recipients`]) or states a ceiling
+/// the answer is above. Such a row is for recipients of a benefit, whom
+/// nobody asked: the loose code refuses nobody ([`check`]), and nobody meets
+/// the row by the rest of it either.
 pub fn leaves_recipients(program: &Program, band: Option<&str>) -> bool {
     let Some(IncomeCondition::MedianBands(bands)) = condition(program) else {
         return false;
     };
     let lowest = MEDIAN_RUN[0].1;
-    let inside = |bound: f64| band_verdict(bound, band) == RuleVerdict::Pass;
-    median_bound(&bands) == Some(lowest)
-        && !inside(lowest)
-        && !notice_bounds(program)
-            .iter()
-            .any(|(bound, kind)| *kind == BoundKind::Ceiling && inside(f64::from(*bound)))
+    if median_bound(&bands) != Some(lowest) || band_verdict(lowest, band) == RuleVerdict::Pass {
+        return false;
+    }
+    let ceilings: Vec<RuleVerdict> = notice_bounds(program)
+        .iter()
+        .filter(|(_, kind)| *kind == BoundKind::Ceiling)
+        .map(|(bound, _)| band_verdict(f64::from(*bound), band))
+        .collect();
+    !ceilings.contains(&RuleVerdict::Pass)
+        && (ceilings.contains(&RuleVerdict::Fail) || names_recipients(program))
 }
 
 /// The income check of one programme for one band answer.
@@ -737,17 +786,34 @@ mod tests {
     }
 
     /// 45489def is coded for the lowest band alone and states no number;
-    /// 288b1fc0 states 65 beside it; 73983a6d (기초연금) is coded up to 75.
+    /// 288b1fc0 states 65 beside it; 73983a6d (기초연금) is coded up to 75;
+    /// 4f3bbc88, a13e2881 and 8ff8d939 carry the code beside other people.
     #[test]
     fn the_lowest_band_alone_is_for_recipients() {
         let mut p = with(json!({"income_median_bands": ["0-50"]}));
+        p.raw_payload = Some(json!({"지원대상": "기초생활수급자"}));
         assert!(!leaves_recipients(&p, Some("le50")));
         for band in [None, Some("unknown"), Some("le60"), Some("le100")] {
             assert!(leaves_recipients(&p, band), "{band:?}");
         }
+        p.summary = Some("저소득 한부모 가족 및 조손가족 대상으로 현금 지원".into());
         p.raw_payload = Some(json!({"선정기준": "기준 중위소득 65% 이하인 가정"}));
         assert!(!leaves_recipients(&p, Some("le60")));
         assert!(leaves_recipients(&p, Some("le80")));
+        p.summary = None;
+        for target in [
+            "○ 문경시 관내 거주 70세 이상 노인(노인의료복지시설 입소자 제외)",
+            "- 실업자로서 구직등록을 한 자\n - 저소득층이면서, 재산기준 2.5억 이하인 자",
+            "○ 65세 이상 국민기초생활수급자, 차상위계층 또는 기초연금수급자",
+        ] {
+            p.raw_payload = Some(json!({"지원대상": target}));
+            for band in [None, Some("le100")] {
+                assert!(!leaves_recipients(&p, band), "{target}");
+            }
+        }
+        p.summary = Some("저소득 노인세대에게 국민건강보험료 지원".into());
+        p.raw_payload = None;
+        assert!(leaves_recipients(&p, None));
         for bands in [json!(["0-50", "51-75"]), json!([])] {
             let p = with(json!({"income_median_bands": bands}));
             assert!(!leaves_recipients(&p, Some("le150")));

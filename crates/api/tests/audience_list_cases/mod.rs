@@ -696,6 +696,24 @@ async fn a_group_the_text_names_is_placed_by_the_members_answer() {
             (Some(18), None),
             "fit",
         ),
+        (
+            "어르신 목욕 및 이·미용비 지원사업",
+            "○ 문경시 관내 거주 70세 이상 노인(노인의료복지시설 입소자 제외)",
+            (Some(70), None),
+            "fit",
+        ),
+        (
+            "한부모가족복지시설 퇴소자 자립정착금 지원",
+            "",
+            (None, None),
+            "fit",
+        ),
+        (
+            "고졸 후학습자 장학사업(희망사다리Ⅱ유형)",
+            "(재직요건) 산업체 재직기간이 2년 이상이며, 현재 재단이 인정하는 기업체에 재직 중인 자",
+            (None, None),
+            "fit",
+        ),
     ] {
         let row = Row {
             title,
@@ -705,11 +723,13 @@ async fn a_group_the_text_names_is_placed_by_the_members_answer() {
         };
         rows.push(insert(&pool, &tag, brand, row).await);
     }
-    let [fares, award, newlywed, single, recipients, child, support] = rows[..] else {
+    let [fares, award, newlywed, single, recipients, child, support, elderly, home, both] =
+        rows[..]
+    else {
         unreachable!()
     };
-    sqlx::query("UPDATE programs SET normalized_payload = '{\"income_median_bands\": [\"0-50\"]}' WHERE id = $1")
-        .bind(recipients)
+    sqlx::query("UPDATE programs SET normalized_payload = '{\"income_median_bands\": [\"0-50\"]}' WHERE id = ANY($1)")
+        .bind(vec![recipients, elderly])
         .execute(&pool)
         .await
         .unwrap();
@@ -776,20 +796,38 @@ async fn a_group_the_text_names_is_placed_by_the_members_answer() {
         ((None, Some("married"), None, Some(1), None), support, false),
         ((None, None, None, Some(1), None), support, false),
     ];
-    for (answers, row, before) in cases {
+    // The same at another age, or with a job.
+    let nobody = (None, None, None, None, None);
+    let parent = (None, Some("unmarried"), None, Some(1), None);
+    let student = (Some("enrolled"), None, None, None, None);
+    let more: [(i32, Option<&str>, Answers, Uuid, bool); 6] = [
+        (65, None, parent, child, false),
+        (72, None, nobody, elderly, true),
+        (33, None, parent, home, false),
+        (33, Some("employed"), nobody, both, false),
+        (33, None, student, both, false),
+        (33, Some("employed"), student, both, true),
+    ];
+    let cases = cases
+        .into_iter()
+        .map(|(answers, row, before)| (30, None, answers, row, before))
+        .chain(more);
+    for (age, work, answers, row, before) in cases {
         let (enrollment, marital, wed, children, income) = answers;
         sqlx::query(
             "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, enrollment_status = $3, \
-                 marital_status = $4, newlywed = $5, children_count = $6, income_median_band = $7 \
+                 marital_status = $4, newlywed = $5, children_count = $6, income_median_band = $7, \
+                 employment_status = $8 \
              WHERE user_id = $1",
         )
         .bind(user)
-        .bind(chrono::Datelike::year(&Utc::now()) - 30)
+        .bind(chrono::Datelike::year(&Utc::now()) - age)
         .bind(enrollment)
         .bind(marital)
         .bind(wed)
         .bind(children)
         .bind(income)
+        .bind(work)
         .execute(&pool)
         .await
         .unwrap();
@@ -811,7 +849,11 @@ async fn a_group_the_text_names_is_placed_by_the_members_answer() {
         };
         let (at_row, at_fares) = (at(row), at(fares));
         assert!(at_row.is_some(), "{answers:?} hides {row}: {body}");
-        assert_eq!(at_row < at_fares, before, "{answers:?}: {body}");
+        assert_eq!(
+            at_row < at_fares,
+            before,
+            "{age} {work:?} {answers:?}: {body}"
+        );
     }
     sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
         .bind(&tag)

@@ -785,8 +785,14 @@ fn evaluate_snapshot(
             place if over && !place.hidden() => Place::Fails,
             _ if for_their_business => Place::General,
             // The most used of them stand with the rows met, whatever the age of
-            // the child leaves to check.
-            _ if for_their_child && open && row.is_widely_used(input) => Place::Meets,
+            // the child leaves to check, unless the child is likely grown up.
+            _ if for_their_child
+                && open
+                && audience_profile.age.is_none_or(|age| age < GROWN_CHILD_AGE)
+                && row.is_widely_used(input) =>
+            {
+                Place::Meets
+            }
             _ if for_their_child => Place::General,
             place
                 if place < Place::AnotherWay
@@ -1669,8 +1675,8 @@ fn regional(prog: &Program) -> bool {
 /// (what the notice text adds to the codes, [`mazimi_core::eligibility_text`]),
 /// `display` (an auto-published corporate offer, [`auto_published_offer`])
 /// and the income codes ([`mazimi_core::income::PAYLOAD_KEYS_SQL`]) with the
-/// two text reductions the income check reads (`income_status_text`,
-/// `income_bound_text`).
+/// three text reductions the income check reads (`income_status_text`,
+/// `income_bound_text`, `income_recipient_text`).
 pub(crate) fn decision_columns() -> &'static str {
     static COLUMNS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COLUMNS.get_or_init(|| {
@@ -1687,7 +1693,8 @@ pub(crate) fn decision_columns() -> &'static str {
                                 'scope_note', normalized_payload->'scope_note', \
                                 {income_keys}, \
                                 'income_status_text', {status_text}, \
-                                'income_bound_text', {bound_text}) \
+                                'income_bound_text', {bound_text}, \
+                                'income_recipient_text', {recipient_text}) \
              AS normalized_payload, min_age, \
              max_age, regions, deadline_at, benefit_valid_until, is_active, last_synced_at, \
              created_at, updated_at, company_name, company_logo_url, benefit_category, \
@@ -1697,6 +1704,7 @@ pub(crate) fn decision_columns() -> &'static str {
             income_keys = mazimi_core::income::PAYLOAD_KEYS_SQL,
             status_text = mazimi_core::income::status_text_sql(),
             bound_text = mazimi_core::income::bound_text_sql(),
+            recipient_text = mazimi_core::income::recipient_text_sql(),
         )
     })
 }
@@ -2551,6 +2559,8 @@ fn place_among(stated: &[(ConditionKey, RuleVerdict)], ages: eligibility_text::A
 
 /// The age of majority.
 const ADULT_AGE: i32 = 19;
+/// From this age on, a parent's child is more likely grown up than small.
+const GROWN_CHILD_AGE: i32 = 50;
 
 /// Where an age band without an upper limit is taken to end, and the widest
 /// bands that still name an age group: with both ends stated 19 to 39 or 15
