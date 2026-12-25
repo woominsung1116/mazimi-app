@@ -1671,7 +1671,8 @@ fn regional(prog: &Program) -> bool {
 /// request does not pull the text of the whole catalogue, and
 /// `normalized_payload` (which repeats that text) is reduced to the keys
 /// a decision reads: `enrollment_statuses` and `audience_scope` (the
-/// structural check, [`structural::enrollment_statuses`]), `eligibility_text`
+/// structural check, [`structural::enrollment_statuses`]) with whom the text
+/// names beside the students (`beside_students_text`), `eligibility_text`
 /// (what the notice text adds to the codes, [`mazimi_core::eligibility_text`]),
 /// `display` (an auto-published corporate offer, [`auto_published_offer`])
 /// and the income codes ([`mazimi_core::income::PAYLOAD_KEYS_SQL`]) with the
@@ -1688,6 +1689,7 @@ pub(crate) fn decision_columns() -> &'static str {
              NULL::jsonb AS school_scope, NULL::jsonb AS tags, \
              jsonb_build_object('enrollment_statuses', normalized_payload->'enrollment_statuses', \
                                 'audience_scope', normalized_payload->'audience_scope', \
+                                'beside_students_text', {beside_students}, \
                                 'eligibility_text', normalized_payload->'eligibility_text', \
                                 'display', normalized_payload->'display', \
                                 'scope_note', normalized_payload->'scope_note', \
@@ -1701,6 +1703,7 @@ pub(crate) fn decision_columns() -> &'static str {
              provider_kind, NULL::jsonb AS application_steps, NULL::text AS application_method, \
              NULL::text AS submission_documents, NULL::text AS screening_method, region_districts, \
              eligibility_condition, holder_requirement, age_basis, intake",
+            beside_students = structural::beside_students_sql(),
             income_keys = mazimi_core::income::PAYLOAD_KEYS_SQL,
             status_text = mazimi_core::income::status_text_sql(),
             bound_text = mazimi_core::income::bound_text_sql(),

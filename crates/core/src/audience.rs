@@ -1055,7 +1055,7 @@ pub(crate) fn first_line(text: &str) -> &str {
 
 /// Groups named as the subject of `text` (no whitespace), ignoring a line
 /// that only favours or excludes the group.
-fn groups_in(text: &str) -> Vec<Group> {
+pub(crate) fn groups_in(text: &str) -> Vec<Group> {
     let mut groups: Vec<Group> = GROUP_TERMS
         .iter()
         .filter(|(_, terms)| terms.iter().any(|term| names_group(text, term)))
@@ -1493,8 +1493,13 @@ pub fn classify(t: &AudienceText) -> Audience {
                 let others = [t.summary, t.target]
                     .into_iter()
                     .flatten()
-                    .any(|text| names_others_beside_the_young(&squash(text)));
-                if titled && life_youth_only && !others {
+                    .any(|text| names_others_beside_the_young(&squash(text)))
+                    || summary.contains("청년부부");
+                // A title alone may name the young among others: "청년창업
+                // 특례보증" is for "소기업, 소상공인" by its text.
+                let text = format!("{summary}{lines}");
+                let young = text.is_empty() || contains_any(&text, YOUTH_TERMS);
+                if titled && life_youth_only && young && !others {
                     Some(YouthOnly::Stated)
                 } else {
                     (titled || life_youth_only).then_some(YouthOnly::Hinted)
@@ -2562,6 +2567,28 @@ mod tests {
             read("청년 주택자금 대출이자 지원", young, summary, 70).0,
             Some(RuleVerdict::Unknown)
         );
+        // 957992c2, 709ef071, cad1de28, 3591dd1f: the text names others.
+        for (title, summary) in [
+            (
+                "제천시 청년창업 특례보증 지원사업",
+                "소기업, 소상공인의 재정적 부담 경감을 통한 유능한 지역인재 확보",
+            ),
+            (
+                "원주시 정착 청년 4배 통장",
+                "관내 기업에 재직 중인 근로자의 실질 임금 수준을 개선하고",
+            ),
+            (
+                "전입 청년 이사비용 지원사업",
+                "○ 우리군 지역 전입 세대 대상 이사 시 발생하는 실비를 지원하여",
+            ),
+            (
+                "청년부부주택수당 지원",
+                "무주택 청년부부(한부모가족)에게 주거비 지원을 통한 경제적 부담 완화로",
+            ),
+        ] {
+            let found = read(title, young, Some(summary), 56);
+            assert_eq!(found, (Some(RuleVerdict::Unknown), false), "{title}");
+        }
         for title in [
             "신혼부부 및 청년 전월세 대출이자 지원사업",
             "완주군 청년·신혼부부·다자녀가구 주택 전세자금 대출이자 지원",

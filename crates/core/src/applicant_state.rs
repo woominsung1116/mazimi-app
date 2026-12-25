@@ -204,18 +204,17 @@ impl States {
     }
 
     /// The profile field whose answer confirms the only state the text names:
-    /// what fails the row for whoever is not in it is met by whoever is. Who
-    /// must both study and work ("재직요건을 충족한 학생") is confirmed by both.
+    /// what fails the row for whoever is not in it is met by whoever is. A
+    /// job never is: each row that asks for one says where or as what
+    /// ("관내 중소기업에 근무", "보육교직원"), and no answer does.
     /// `student`: at a university now.
     pub fn confirmed(&self, student: bool, employment: Option<&str>) -> Option<&'static str> {
-        let worker = matches!(employment, Some("employed" | "new_hire"));
         let jobless = matches!(employment, Some("unemployed" | "preparing"));
-        let no_work = self.worker == Need::No && self.jobless == Need::No;
-        if self.student == Need::Only && student && no_work {
+        if self.worker != Need::No {
+            None
+        } else if self.student == Need::Only && student && self.jobless == Need::No {
             Some("enrollment_status")
-        } else if (self.worker == Need::Only && worker || self.jobless == Need::Only && jobless)
-            && (self.student == Need::No || student)
-        {
+        } else if self.jobless == Need::Only && jobless && (self.student == Need::No || student) {
             Some("employment_status")
         } else {
             None
@@ -469,6 +468,26 @@ mod tests {
         // Students beside others: being one of them confirms nothing alone.
         let homes = States::read("행복주택 공급", "대학생, 청년(19~39세 등), 고령자");
         assert_eq!(homes.confirmed(true, None), None);
+        // A job says nothing of where or as what.
+        for (title, target) in [
+            (
+                "청년근로자 사랑채움",
+                "○ 경북도내 중소,중견기업에 근무 중인 19세 ~ 39세 미혼 청년",
+            ),
+            (
+                "보육교직원 여름휴가비 지원",
+                "○ 지원대상: 7월 10일 현재 근무하고 있는 보육교직원",
+            ),
+        ] {
+            let staff = States::read(title, target);
+            assert_eq!(staff.worker, Need::Only, "{title}");
+            assert_eq!(staff.confirmed(false, Some("employed")), None, "{title}");
+        }
+        let looking = States::read("청년 면접정장 대여", "미취업 청년");
+        assert_eq!(
+            looking.confirmed(false, Some("unemployed")),
+            Some("employment_status")
+        );
         // Who needs both a job and a place at a university.
         let both = States::read(
             "고졸 후학습자 장학생 지원",
@@ -477,10 +496,7 @@ mod tests {
         );
         assert_eq!(both.confirmed(false, Some("employed")), None);
         assert_eq!(both.confirmed(true, None), None);
-        assert_eq!(
-            both.confirmed(true, Some("employed")),
-            Some("employment_status")
-        );
+        assert_eq!(both.confirmed(true, Some("employed")), None);
 
         for (title, want) in [
             (

@@ -78,7 +78,8 @@ pub struct StructuralCheck {
     /// a `Pass` is never counted or stated as a condition met.
     pub exposure_only: bool,
     /// `Unknown` only because the notice states another way in (military
-    /// service above the age limit, work or study in the area): the plain
+    /// service above the age limit, work or study in the area, teachers
+    /// beside the students): the plain
     /// condition fails. Such a row is listed after the user's own rows, as
     /// one admitted by a review override is.
     pub exception: bool,
@@ -93,7 +94,8 @@ impl StructuralCheck {
             CheckKind::Age => Some("S-age"),
             CheckKind::Region => Some("S-region"),
             CheckKind::District => Some("S-district"),
-            CheckKind::School | CheckKind::Enrollment | CheckKind::Audience => None,
+            CheckKind::Enrollment => Some("S-enrollment"),
+            CheckKind::School | CheckKind::Audience => None,
         }
     }
 }
@@ -723,6 +725,41 @@ static UNIVERSITY_STUDENT_STATUSES: std::sync::LazyLock<Vec<Value>> =
             .collect()
     });
 
+/// Somebody named beside the students a text is for: "학생과 교사는",
+/// "학생·교육자용", "교직원과 재학·휴학 중인 학생". Read alike by the database.
+const BESIDE_STUDENTS: &str = "학생들?[[:space:]]*(?:[·ㆍ,/]|및|과|와|이나|또는)[[:space:]]*\
+     (?:[가-힣]{1,4}[[:space:]])?(?:[가-힣]{1,5}자|[가-힣]{0,5}(?:[교직구]원|교사|청년|주민|시민|직장인))\
+     (?:[가이은는을를의용에들도·,.)[:space:]]|$)\
+     |(?:[가-힣]자|[교직구]원|교사|청년|주민|시민|직장인)들?[[:space:]]*(?:[·ㆍ/]|및|과|와|이나|또는)\
+     [[:space:]]*(?:[가-힣·]+[[:space:]]){0,3}[가-힣]{0,4}학생";
+
+/// SQL: whether the text of a row with enrollment statuses names somebody
+/// beside the students ([`names_beside_students`]); the decision query stores
+/// it as `beside_students_text`. Binds nothing.
+pub fn beside_students_sql() -> String {
+    format!(
+        "(CASE WHEN normalized_payload->'enrollment_statuses' IS NOT NULL \
+         OR normalized_payload->>'audience_scope' = '{HIGHER_EDUCATION}' \
+         THEN concat_ws(' ', title, summary) ~ '{BESIDE_STUDENTS}' ELSE false END)"
+    )
+}
+
+/// The decision query's flag when present, else the loaded text itself.
+fn names_beside_students(program: &Program) -> bool {
+    static PATTERN: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(BESIDE_STUDENTS).expect("static pattern compiles")
+    });
+    program
+        .normalized_payload
+        .as_ref()
+        .and_then(|p| p.get("beside_students_text"))
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            let summary = program.summary.as_deref().unwrap_or("");
+            PATTERN.is_match(&format!("{} {summary}", program.title))
+        })
+}
+
 pub fn structural_checks(
     program: &Program,
     program_university_id: Option<&str>,
@@ -823,7 +860,11 @@ pub fn structural_checks_at(
                         c.status = RuleVerdict::Pass;
                     }
                 } else if !mine.is_empty() && listed.len() == statuses.len() {
-                    c.status = RuleVerdict::Fail;
+                    // The code names the students alone; the text may not.
+                    c.exception = names_beside_students(program);
+                    if !c.exception {
+                        c.status = RuleVerdict::Fail;
+                    }
                 }
                 // Else an unread answer, or a listed status no code covers.
             }
@@ -1771,5 +1812,62 @@ mod tests {
             // Answered: the same question again would settle nothing.
             assert_eq!(found.missing_field, None, "{listed}");
         }
+    }
+
+    /// a35a0e9b, 4067fb7a, 392a74c0, 45fe3831, c85783e0: teachers, staff and
+    /// others beside the students; 619dd820: students alone.
+    #[test]
+    fn a_student_code_refuses_nobody_the_text_names_beside_the_students() {
+        let check = |title: &str, summary: &str, flag: Option<bool>| {
+            let mut p = test_program("corporate_benefit");
+            p.title = title.into();
+            p.summary = Some(summary.into());
+            p.normalized_payload =
+                Some(json!({ "audience_scope": "higher_education", "beside_students_text": flag }));
+            let profile = StructuralProfile {
+                enrollment_status: Some("not_student"),
+                ..Default::default()
+            };
+            let check = structural_checks(&p, None, &profile)
+                .into_iter()
+                .find(|c| c.kind == CheckKind::Enrollment)
+                .unwrap();
+            (check.status, check.exception_target())
+        };
+        let open = (RuleVerdict::Unknown, Some("S-enrollment"));
+        let shut = (RuleVerdict::Fail, None);
+        for (title, summary, want) in [
+            ("JetBrains 학생·교사용 무료 라이선스", "", open),
+            ("학생·교육자용 Office 365 A1 무료", "", open),
+            (
+                "Paperpile 학생 50% 할인",
+                "학생, 교직원, 연구자는 할인을 받습니다.",
+                open,
+            ),
+            (
+                "부산대 산지니 AI",
+                "부산대 교직원과 재학·휴학 중인 학생은 산지니 AI에서",
+                open,
+            ),
+            (
+                "청년 취업역량강화 지원사업",
+                "재학생 및 지역 청년을 대상으로",
+                open,
+            ),
+            (
+                "대학 재학생 맞춤형 고용서비스",
+                "심층 상담을 통해 포트폴리오 설계",
+                shut,
+            ),
+            (
+                "대학생 천원의 아침밥",
+                "관내 거주 재학 및 휴학생, 최대 4학기 지원",
+                shut,
+            ),
+        ] {
+            assert_eq!(check(title, summary, None), want, "{title}");
+        }
+        // The decision query carries the flag instead of the text.
+        assert_eq!(check("Paperpile 학생 50% 할인", "", Some(true)), open);
     }
 }

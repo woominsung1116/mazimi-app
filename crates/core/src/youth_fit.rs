@@ -1414,7 +1414,8 @@ pub enum Childless {
     /// A child who is there is the only way in.
     #[default]
     Never,
-    /// A birth or an adoption, which may be on the way, or a relative's child.
+    /// A birth, an adoption or a foster child, which may be on the way, or a
+    /// relative's child.
     Expecting,
     /// The text names no child, or grown-ups beside one: the stored verdict
     /// is not the row's.
@@ -1433,17 +1434,39 @@ impl Childless {
                 "(?:아이돌보미|보육교사)들?(?:에게|의?처우|에대한|의식비|의?수당)\
                  |결혼이[주민](?:여성|자)(?:일자리|취업)\
                  |(?:[^탈]주민|[시도군구국]민)(?:에게|또는|을위한)",
-                "조부모|손주|임신부|임산부|산모|임부|태아|예비부모|난임|출산(?:가정|예정)|(?:친족|친인척)(?:포함|이|도|등)",
+                "조부모|손주|임신부|임산부|산모|임부|태아|예비부모|난임|출산(?:가정|예정)\
+                 |양육하기를희망|위탁[가-힣&&[^아]]{0,9}(?:가정|가구|부모)|조카|(?:친족|친인척)(?:포함|이|도|등)",
                 "출산|출생|임신|임산부|산모|난임|신생아|입양(?:가정)?(?:축하|장려|촉진)",
             ]
             .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
         });
+        static JOINS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"및|또는|(?:과|와)\s|[,·ㆍ/○\n]").expect("static pattern compiles")
+        });
         let [child, grown_up, expecting, birth] = &*PATTERNS;
         let text = squash(&format!("{title}\n{summary}\n{target}"));
         let title = squash(title);
+        // "6세 미만 아동 및 장애인": a group in the list of who may apply that
+        // no word of its item makes a child, under a title that names none
+        // ("청소년문화센터" is a place, "실종아동 등" names others). In a text
+        // about a school the groups are the pupils' ("한부모가정" by 학생).
+        let list = if target.trim().is_empty() {
+            summary
+        } else {
+            target
+        };
+        let titled = child.is_match(&title.replace("청소년", "").replace("아동등", ""));
+        let group = !titled
+            && !contains_any(&text, &["학생", "학교"])
+            && JOINS.split(list).map(squash).any(|item| {
+                !child.is_match(&item)
+                    && audience::groups_in(&item)
+                        .iter()
+                        .any(|group| *group != audience::Group::Child)
+            });
         if birth.is_match(&title) || expecting.is_match(&text) {
             Self::Expecting
-        } else if !child.is_match(&text) || grown_up.is_match(&text) {
+        } else if !child.is_match(&text) || grown_up.is_match(&text) || group {
             Self::Anyone
         } else {
             Self::Never
@@ -2258,6 +2281,70 @@ mod tests {
                 "어린이집 입학준비금 지원",
                 "출산장려 및 영유아교육비 부담 경감으로",
                 "",
+            ),
+            // f09941c8, cbb376ee, f7094798, 1a7e55c4: a group beside the child
+            (
+                Anyone,
+                "기초진료비 지원",
+                " 6세 미만 아동 및 장애인에게 군의료원 기초진료비 지원",
+                "○ 울진군의료원을 방문하는  6세 미만 아동 및 장애인 등록된 자",
+            ),
+            (
+                Anyone,
+                "울진군 의료원 외래접수비 감면",
+                "-  6세 미만 아동과 장애인 환자에게 기초진료비(진찰료)를 지원하여",
+                "",
+            ),
+            (
+                Anyone,
+                "실종아동 등 보호 및 지원",
+                "아동 및 장애인(지적·자폐성·정신)의 실종예방 교육 및 홍보, 장기실종 가족지원을 통해",
+                "",
+            ),
+            (
+                Anyone,
+                "청소년문화센터 수강료 감면",
+                "",
+                "○ 국민기초생활수급자\r\n○ 장애인복지카드 소지자\r\n○ 국가유공자 자녀",
+            ),
+            // 6ff56b17, 7e56a17c, e0d38309: a list of homes, the group's own
+            // children, pupils of a school
+            (
+                Never,
+                "아동발달지원계좌(디딤씨앗통장) 지원",
+                "",
+                "○ 보호대상 아동 : 만 18세 미만의 아동양육시설, 가정위탁, 공동생활가정 아동",
+            ),
+            (
+                Never,
+                "중증여성장애인 육아보조수당",
+                "취약계층인 여성장애인에게 육아보조수당을 지원하여",
+                "",
+            ),
+            (
+                Never,
+                "기숙형고 저소득층 기숙사비 지원",
+                "",
+                "○ 국가보훈대상자 또는 그 자녀\n○ 기숙형 고등학교 재학생",
+            ),
+            // 131f8ce3, 08a99268, fca8d846: who takes a child in, a nephew
+            (
+                Expecting,
+                "가정위탁 양육 지원",
+                "요보호아동을 보호, 양육하기를 희망하는 가정에 위탁 양육함으로써",
+                "",
+            ),
+            (
+                Expecting,
+                "가정위탁아동 양육보조금 지원",
+                "요보호아동을 위탁하는 가정에 대한 지원으로 아동의 건전한 성장 도모",
+                "",
+            ),
+            (
+                Expecting,
+                "농업인자녀 학자금 지원",
+                "",
+                "직접 부양하는 손자녀, 조카, 동생이 있는 농어업인",
             ),
             (
                 Never,

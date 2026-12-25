@@ -806,7 +806,7 @@ async fn a_group_the_text_names_is_placed_by_the_members_answer() {
         (33, None, parent, home, false),
         (33, Some("employed"), nobody, both, false),
         (33, None, student, both, false),
-        (33, Some("employed"), student, both, true),
+        (33, Some("employed"), student, both, false),
     ];
     let cases = cases
         .into_iter()
@@ -1254,4 +1254,147 @@ async fn an_age_alone_puts_a_row_last_and_an_answer_hides_it() {
             .all(|(_, listed)| listed.len() == 3 && listed.contains(&everybody)),
         "{seen:?}"
     );
+}
+
+/// f09941c8, 29666d3a, a35a0e9b and 957992c2: "no children", "not a student"
+/// or an age over fifty leaves a row out of the recommendations only when its
+/// text names nobody else; it is to check there, never met.
+#[tokio::test]
+async fn an_answer_leaves_out_no_row_whose_text_names_another_applicant() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("other{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    // The title, the text, the source, the payload, the verdict, listed?
+    let youth = json!({"lifeNmArray": "청년"});
+    let students = json!({"audience_scope": "higher_education"});
+    let mut rows = Vec::new();
+    for (title, text, source, payload, verdict, listed) in [
+        (
+            "기초진료비 지원",
+            "○ 울진군의료원을 방문하는  6세 미만 아동 및 장애인 등록된 자",
+            "gov_benefits",
+            None,
+            "child_only",
+            true,
+        ),
+        (
+            "가정위탁아동양육보조금 지원",
+            "○ 보호대상아동(요보호아동)을 보호. 양육하기를 희망하는 가정에 위탁.양육함으로써",
+            "gov_benefits",
+            None,
+            "child_only",
+            true,
+        ),
+        (
+            "아동수당",
+            "만 8세 미만 모든 아동",
+            "gov_benefits",
+            None,
+            "child_only",
+            false,
+        ),
+        (
+            "JetBrains 학생·교사용 무료 라이선스",
+            "인증된 학생과 교사는 개인·비상업 용도로 이용할 수 있습니다.",
+            "manual",
+            Some(&students),
+            "fit",
+            true,
+        ),
+        (
+            "대학생 무료 라이선스",
+            "인증된 대학생은 무료로 이용할 수 있습니다.",
+            "manual",
+            Some(&students),
+            "fit",
+            false,
+        ),
+        (
+            "제천시 청년창업 특례보증 지원사업",
+            "소기업, 소상공인의 재정적 부담 경감을 통한 유능한 지역인재 확보",
+            "local_welfare",
+            Some(&youth),
+            "fit",
+            true,
+        ),
+        (
+            "청년 월세 지원사업",
+            "청년의 주거비 부담 완화",
+            "local_welfare",
+            Some(&youth),
+            "fit",
+            false,
+        ),
+    ] {
+        let row = Row {
+            title,
+            target: text,
+            ages: (None, None),
+            verdict,
+        };
+        let id = insert(&pool, &tag, brand, row).await;
+        if let Some(payload) = payload {
+            sqlx::query(
+                "UPDATE programs SET source_type = $2, summary = $3, raw_payload = $4, \
+                     normalized_payload = $4 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(source)
+            .bind(text)
+            .bind(payload)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        rows.push((id, title, listed));
+    }
+    let (user, token, _) = create_test_user(&base).await;
+    sqlx::query(
+        "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, children_count = 0, \
+             has_disability_answer = true, enrollment_status = 'not_student' WHERE user_id = $1",
+    )
+    .bind(user)
+    .bind(chrono::Datelike::year(&Utc::now()) - 57)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let body: Value = Client::new()
+        .get(format!(
+            "{base}/api/v1/recommendations?scope=all&limit=500&brand_id={brand}"
+        ))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let items = body["items"].as_array().unwrap();
+    for (id, title, listed) in rows {
+        let item = items
+            .iter()
+            .find(|item| item["program_id"] == *id.to_string());
+        assert_eq!(item.is_some(), listed, "{title}: {body}");
+        if let Some(item) = item {
+            assert_eq!(item["eligibility_status"], "unknown", "{title}: {item}");
+        }
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
 }
