@@ -152,6 +152,11 @@ re!(
     r"대상|조건|자격|요건|기준|소득|재산|연령|나이|거주|주소|기간|학력|취업"
 );
 // Titles over groups that each get their part of one benefit.
+// "취업성공수당" is a part of the benefit, "취업 여부" an aspect.
+re!(
+    ENDS_ASPECT,
+    r"(대상|조건|자격|요건|기준|소득|재산|연령|나이|거주|거주지|주소|주소지|기간|기한|학력|취업|성적|수준|상태|여부|사항|형태)\s*$"
+);
 re!(WAIVES, r"(면제|감면|할인|경감)$");
 // "(신규지원 시 예외대상)": outside the rule, but on which side?
 re!(EXEMPTED, r"예외 ?대상");
@@ -825,6 +830,7 @@ fn sort_knowing(pieces: &[Piece], whom: &[bool]) -> Vec<Placed> {
             }
         }
     }
+    keep_lists_whole(pieces, &over, &mut placed);
     // "아래 요건을 모두 충족하는 자": who, and what they must meet, are one list,
     // and the line that opens it goes with it. The deepest list comes first.
     let heading: Vec<bool> = placed.iter().map(|p| p.slot == Slot::Heading).collect();
@@ -839,6 +845,56 @@ fn sort_knowing(pieces: &[Piece], whom: &[bool]) -> Vec<Placed> {
         }
     }
     placed
+}
+
+/// Lines beside one another are one list and stay together under whom the
+/// benefit is for: as a requirement, one of them would be asked of all the
+/// others. They part only where every requirement names its aspect
+/// ("소득기준 : …"), where the notice asks for all of them, or where one group
+/// stands with its conditions, one of them named. What is under one of several
+/// groups stays under it.
+fn keep_lists_whole(pieces: &[Piece], over: &[Vec<usize>], placed: &mut [Placed]) {
+    for at in 0..pieces.len() {
+        if placed[at].slot != Slot::Required || pieces[at].note {
+            continue;
+        }
+        let ups = || std::iter::successors(above(pieces, at), |up| above(pieces, *up));
+        let asked = |up: usize| ALL_OF.is_match(&pieces[up].text);
+        if over[at].iter().any(|up| asked(*up)) || ups().any(asked) {
+            continue;
+        }
+        let list: Vec<usize> = beside(pieces, over, at)
+            .into_iter()
+            .filter(|k| !pieces[*k].note)
+            .collect();
+        let is = |k: usize, slot: Slot| placed[k].slot == slot && !pieces[k].note;
+        let aspect = |k: usize| {
+            name_of(&pieces[k].text)
+                .0
+                .is_some_and(|name| ENDS_ASPECT.is_match(&unbracketed(name)))
+        };
+        let groups = list.iter().filter(|k| is(**k, Slot::Target)).count();
+        let mut asks = list.iter().filter(|k| is(**k, Slot::Required));
+        let parts = match groups {
+            0 => true,
+            1 => asks.any(|k| aspect(*k)),
+            _ => asks.all(|k| aspect(*k)),
+        };
+        let of_one_group = above(pieces, at).is_some_and(|up| {
+            is(up, Slot::Target)
+                && beside(pieces, over, up)
+                    .into_iter()
+                    .any(|k| k != up && is(k, Slot::Target))
+        });
+        if parts && !of_one_group {
+            continue;
+        }
+        for k in list {
+            if placed[k].slot == Slot::Required {
+                placed[k].slot = Slot::Target;
+            }
+        }
+    }
 }
 
 /// The lines, without the titles among them, of the list that line `at`

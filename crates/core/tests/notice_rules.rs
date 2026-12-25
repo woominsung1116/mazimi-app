@@ -596,7 +596,33 @@ fn groups_and_the_let_in_are_no_requirements() {
     let text = "○ 보호를 받은 자로서 다음 사항 중 어느 하나에 해당하는 경우\n - 만기 보호종료된 자\n - 조기 보호종료된 자";
     assert!(!shown("지원 대상", text).contains("필수 조건"));
     let listed = "○ 취약계층 범위\n - 국민기초생활보장 수급자\n - 한부모가족\n - 특수교육대상자\n - 소득인정액이 기준중위소득 60% 이하";
-    assert_eq!(sorted("지원 대상", listed), None);
+    let lines = shown("지원 대상", listed);
+    assert!(part(&lines, "지원 대상").contains("60% 이하"), "{lines}");
+    assert!(!lines.contains("필수 조건"), "{lines}");
     let unpaid = "○ 관내 어업인\n○ 전부미지급\n - 거짓으로 직불금을 신청한 경우";
     assert_eq!(sorted("지원 대상", unpaid), None);
+}
+
+/// Lines beside one another stay together, however the list is written.
+#[test]
+fn a_list_is_not_divided_between_eligible_and_required() {
+    let lists = [
+        "○ 성실납세자\n○ 장애인\n○ 다둥이 행복카드 소지차량 중 2자녀이상",
+        "1. 의료급여 수급권자\n2. 장애인\n3. 만 6세 이상 만 19세 미만",
+        "- 면접준비비용: 서천군 거주 미취업 청년\n- 취업성공수당: 서천군에 1년 이상 거주",
+        "○ 등록장애인\n○ 노인\n - 65세 이상\n○ 기초생활수급자",
+    ];
+    for list in lists {
+        let shown = shown("지원 대상", list);
+        assert!(shown.starts_with("지원 대상"), "{list}: {shown}");
+        assert!(!shown.contains("필수 조건"), "{list}: {shown}");
+    }
+    // A named aspect, a list that asks for all, one group with a named condition.
+    let apart = [
+        "○ 성실납세자\n○ 장애인\n○ 소득기준 : 중위소득 100% 이하",
+        "○ 무주택 청년 세대주\n○ 주택기준 : 보증금 2억원 이하\n○ 임차보증금 5% 이상을 지불한 자",
+    ];
+    for list in apart {
+        assert!(shown("지원 대상", list).contains("필수 조건"), "{list}");
+    }
 }

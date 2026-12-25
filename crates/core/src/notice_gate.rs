@@ -66,6 +66,11 @@ re!(CASE, r"(경우|때)$");
 // "참여 제한요건 : 34세 이하인 자" says who may take part, or who may not.
 re!(LIMIT_TITLE, r"제한 ?(요건|조건|기준|자격)$");
 
+re!(
+    MEETS,
+    r"((이하|이상|미만|이내)(인|의|에 해당하는)? ?(자|사람)|거주자|거주하는 ?(자|사람)|해당자|해당하는 ?(자|사람))$"
+);
+
 const TARGET: &str = "지원 대상";
 const REQUIRED: &str = "필수 조건";
 const EXCLUDED: &str = "제외 대상";
@@ -95,7 +100,7 @@ pub enum Reason {
     Cases,
     /// A line under one of several groups is shown without its group.
     Orphan,
-    /// A title that may announce requirements or exclusions.
+    /// What may be meant as a requirement stands among the excluded.
     UnclearTitle,
 }
 
@@ -309,20 +314,22 @@ impl Lists {
             let at = *at;
             match reason {
                 Reason::Split => {
-                    let name = self.name(at);
-                    // "소득기준: …" holds for the whole list, unless one line is enough.
-                    let for_all =
-                        CONDITION.is_match(&name) && !self.ups(at).any(|up| ONE_OF.is_match(up));
-                    if !is(at, REQUIRED) || for_all || !one_is_enough(at) {
+                    let named = |k: usize| CONDITION.is_match(&self.name(k));
+                    if !is(at, REQUIRED) || !one_is_enough(at) {
                         return false;
                     }
-                    let quoted = |k: usize| self.pieces[k].text.starts_with(['「', '｢']);
-                    let mut eligible = self.siblings(at).filter(|k| is(*k, TARGET));
-                    eligible.next().is_some_and(|first| {
-                        !name.is_empty()
-                            || (quoted(at) && quoted(first))
-                            || eligible.next().is_some()
-                    })
+                    // "소득기준: …" holds for the whole list, unless one line is enough.
+                    let for_all = named(at) && !self.ups(at).any(|up| ONE_OF.is_match(up));
+                    let groups = self.siblings(at).filter(|k| is(*k, TARGET)).count();
+                    // One group and its conditions, one of them named.
+                    let joint =
+                        groups == 1 && self.siblings(at).any(|k| is(k, REQUIRED) && named(k));
+                    // "취업애로청년: …" once as who may apply, once as asked of all.
+                    let part = self.name(at);
+                    let twice = !part.is_empty()
+                        && !named(at)
+                        && (0..self.pieces.len()).any(|k| is(k, TARGET) && self.name(k) == part);
+                    twice || (groups > 0 && !for_all && !joint)
                 }
                 Reason::Cases => {
                     let text = |k: usize| self.pieces[k].text.as_str();
@@ -330,10 +337,7 @@ impl Lists {
                     // "만 6~12세" beside "만 13~18세".
                     let measure = |k: usize| letters(&NUMBERS.replace_all(text(k), ""));
                     let bracket = |k: usize| {
-                        (is(k, REQUIRED) || is(k, TARGET))
-                            && NUMBERS.is_match(text(at))
-                            && NUMBERS.is_match(text(k))
-                            && measure(k) == measure(at)
+                        is(k, REQUIRED) && NUMBERS.is_match(text(k)) && measure(k) == measure(at)
                     };
                     is(at, REQUIRED)
                         && one_is_enough(at)
@@ -363,8 +367,12 @@ impl Lists {
                         && !self.shown[at].iter().all(under_it)
                 }
                 _ => {
-                    let title = |text: &str| LIMIT_TITLE.is_match(&bare(name(text)));
-                    is(at, EXCLUDED) && (title(&self.pieces[at].text) || self.ups(at).any(title))
+                    let text = self.pieces[at].text.as_str();
+                    let mut titles = self.ups(at).chain([text]).map(|up| bare(name(up)));
+                    // "제외대상", then "65세 이상인 자": left out, or let in?
+                    let says = NAME.splitn(text, 2).last().unwrap_or(text);
+                    let meets = MEETS.is_match(&bare(says)) && !TAKES_OUT.is_match(says);
+                    is(at, EXCLUDED) && (meets || titles.any(|title| LIMIT_TITLE.is_match(&title)))
                 }
             }
         })
