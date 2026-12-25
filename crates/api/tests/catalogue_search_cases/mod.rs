@@ -745,3 +745,146 @@ async fn a_reviewed_round_is_one_date_on_every_surface() {
         }
     }
 }
+
+/// 노후긴급자금 대부지원 stood above the housing rows of a 21-year-old who
+/// searched 월세: a row for the old alone is found, after what may be theirs.
+/// Its own name still finds it first, and nobody asked a guest their age.
+#[tokio::test]
+async fn a_search_lists_rows_for_the_old_after_what_a_young_member_may_have() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let (old, other) = ("노후 월세자금 대부", "주거 상담");
+    let c = Catalogue::new(&[
+        ("manual", old, "부산광역시", &["busan"], &[]),
+        ("manual", other, "부산광역시", &["busan"], &[]),
+    ])
+    .await;
+    c.set(other, "summary = '월세 계약을 돕습니다'").await;
+    sqlx::query("INSERT INTO program_youth_fit(program_id,verdict,target,rule,classifier_version,input_hash,reviewed_verdict,reviewed_target,reviewed_by,reviewed_at) SELECT id,'off_target','elder','S2','youth_fit_v1',repeat('a',64),'off_target','elder','test',now() FROM programs WHERE title = $1 AND program_type = $2")
+        .bind(old)
+        .bind(&c.kind)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let (user, token, _) = create_test_user(&c.base).await;
+    sqlx::query("UPDATE user_profiles SET birth_year = $2 WHERE user_id = $1")
+        .bind(user)
+        .bind(chrono::Datelike::year(&chrono::Utc::now()) - 21)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let member = Some(token.as_str());
+    let word = titles(&c.page(&[("q", "월세")], member).await);
+    let name = titles(&c.page(&[("q", old)], member).await);
+    let guest = titles(&c.page(&[("q", "월세")], None).await);
+    c.clean().await;
+
+    assert_eq!(word, [other, old]);
+    assert_eq!(name[0], old);
+    assert_eq!(guest, [old, other]);
+}
+
+/// A 26-year-old in 부산 searches 취업: a benefit they may have stands before
+/// one for the 40s and over that matches better, but the benefit whose name
+/// they typed stays first. 전체 holds what is announced too, and what closes
+/// soon in the saved region is what closes in the saved district.
+#[tokio::test]
+async fn a_members_search_and_lists_follow_their_conditions() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let c = Catalogue::new(&[
+        ("manual", "경력 재취업 지원", "부산광역시", &["busan"], &[]),
+        ("manual", "일자리 상담", "부산광역시", &["busan"], &[]),
+        (
+            "manual",
+            "해운대구 정착금",
+            "해운대구",
+            &["busan"],
+            &["26350"],
+        ),
+        ("manual", "금정구 정착금", "금정구", &["busan"], &["26410"]),
+    ])
+    .await;
+    c.set("경력 재취업 지원", "min_age = 40, max_age = 64")
+        .await;
+    c.set("일자리 상담", "summary = '취업을 돕습니다'").await;
+    let (user, token, _) = create_test_user(&c.base).await;
+    sqlx::query("UPDATE user_profiles SET birth_year = $2, city_code = '26410' WHERE user_id = $1")
+        .bind(user)
+        .bind(chrono::Datelike::year(&chrono::Utc::now()) - 26)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let of = |body: Value| titles(&body);
+    let member = Some(token.as_str());
+    let word = of(c.page(&[("q", "취업")], member).await);
+    let guest = of(c.page(&[("q", "취업")], None).await);
+    let name = of(c.page(&[("q", "경력 재취업 지원")], member).await);
+    // A region left open is one thing to check, an age is not theirs.
+    c.set("일자리 상담", "regions = '{unknown}'").await;
+    let picked_region = [("q", "취업"), ("region", "busan")];
+    let unresolved = of(c.page(&picked_region, member).await);
+
+    for title in ["해운대구 정착금", "금정구 정착금"] {
+        c.set(title, "deadline_at = now() + interval '3 days'")
+            .await;
+    }
+    let soon = [
+        ("region", "busan"),
+        ("status", "open"),
+        ("closing_within", "7"),
+    ];
+    let home = of(c.page(&soon, member).await);
+    let mut elsewhere = soon.to_vec();
+    elsewhere.push(("district", "26350"));
+    let picked = of(c.page(&elsewhere, member).await);
+    let nobody = c.page(&soon, None).await;
+
+    c.set(
+        "일자리 상담",
+        "program_status = 'upcoming', application_start_at = now() + interval '9 days'",
+    )
+    .await;
+    let all = c.page(&[], None).await;
+    let open = c.page(&[("status", "open")], None).await;
+    c.clean().await;
+
+    assert_eq!(word, ["일자리 상담", "경력 재취업 지원"]);
+    assert_eq!(unresolved, word);
+    assert_eq!(guest, ["경력 재취업 지원", "일자리 상담"]);
+    assert_eq!(name[0], "경력 재취업 지원");
+    assert_eq!(home, ["금정구 정착금"]);
+    assert_eq!(picked, ["해운대구 정착금"]);
+    assert_eq!(nobody["total"], 2);
+    assert_eq!(all["total"], 4, "{all}");
+    assert_eq!(open["total"], 3, "{open}");
+}
+
+/// "마감 빠른 순" for a 75-year-old: a benefit for their age, which has no
+/// date, stands before one for everybody that closes this week. A guest has
+/// no conditions, so there the date decides.
+#[tokio::test]
+async fn a_row_that_fits_the_member_stands_before_a_dated_general_one() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let (own, general) = ("노인 무릎인공관절 수술 지원", "생활 안정 지원");
+    let c = Catalogue::new(&[
+        ("manual", own, "보건복지부", &[], &[]),
+        ("manual", general, "보건복지부", &[], &[]),
+    ])
+    .await;
+    c.set(own, "min_age = 60").await;
+    c.set(general, "deadline_at = now() + interval '3 days'")
+        .await;
+    let (user, token, _) = create_test_user(&c.base).await;
+    sqlx::query("UPDATE user_profiles SET birth_year = $2 WHERE user_id = $1")
+        .bind(user)
+        .bind(chrono::Datelike::year(&chrono::Utc::now()) - 75)
+        .execute(&c.pool)
+        .await
+        .unwrap();
+    let sort = [("sort", "deadline")];
+    let member = titles(&c.page(&sort, Some(token.as_str())).await);
+    let guest = titles(&c.page(&sort, None).await);
+    c.clean().await;
+
+    assert_eq!(member, [own, general]);
+    assert_eq!(guest, [general, own]);
+}

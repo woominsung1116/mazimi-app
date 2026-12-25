@@ -9,6 +9,8 @@ use sqlx::PgPool;
 type Error = (StatusCode, Json<Value>);
 
 use crate::services::profile_validation::resolve_university;
+use crate::services::standing::{Asked, Standing};
+use mazimi_core::models::Place;
 
 pub async fn universities(State(pool): State<PgPool>) -> Result<Json<Value>, Error> {
     let items = sqlx::query_as::<_, (String, String, Option<String>, Vec<String>)>(
@@ -124,20 +126,31 @@ pub async fn programs(
     // Mobile sends "재학"/"휴학"; stored payloads list canonical codes next to
     // the Korean alias. Compare on the canonical code so both vocabularies
     // select the same offers.
-    let enrollment =
-        crate::services::profile_validation::enrollment_status(query.enrollment_status.as_deref())?
-            .map(mazimi_core::enrollment_status_candidates);
+    let picked =
+        crate::services::profile_validation::enrollment_status(query.enrollment_status.as_deref())?;
+    let enrollment = picked.map(mazimi_core::enrollment_status_candidates);
     // The school's own offers (mazimi_core::categories::school_offer_sql: the
     // one place a campus offer is listed) and the companies' offers for every
     // university student.
     let campus = mazimi_core::categories::campus_offer_sql("p");
+    let standing = Standing::of(
+        &pool,
+        &secret,
+        &headers,
+        Asked {
+            enrollment: picked,
+            ..Asked::default()
+        },
+    )
+    .await;
     let selection = format!(
         "FROM current_programs p
          WHERE {available} AND (
            {school_offer}
            OR (p.program_type='corporate_benefit' AND p.normalized_payload->>'audience_scope'='{higher_education}'))
            AND ($2::text[] IS NULL OR {search})
-           AND ($3::text[] IS NULL OR p.normalized_payload->'enrollment_statuses' IS NULL OR p.normalized_payload->'enrollment_statuses'='null'::jsonb OR (p.normalized_payload->'enrollment_statuses') ?| $3)",
+           AND ($3::text[] IS NULL OR p.normalized_payload->'enrollment_statuses' IS NULL OR p.normalized_payload->'enrollment_statuses'='null'::jsonb OR (p.normalized_payload->'enrollment_statuses') ?| $3)
+           AND NOT (p.id = ANY($4))",
         available = mazimi_core::currently_available_sql("p.", "now()"),
         school_offer = mazimi_core::categories::school_offer_sql("p", "$1"),
         higher_education = mazimi_core::structural::HIGHER_EDUCATION,
@@ -150,15 +163,21 @@ pub async fn programs(
     .bind(&school_id)
     .bind(&search)
     .bind(&enrollment)
+    .bind(standing.hidden())
     .fetch_one(&pool)
     .await
     .map_err(crate::errors::internal_error)?;
     let items = sqlx::query_as::<_, mazimi_core::models::Program>(&format!(
-        "SELECT p.* {selection} ORDER BY ({campus}) DESC,p.title,p.id LIMIT 100 OFFSET $4"
+        "SELECT p.* {selection} ORDER BY ({campus}) DESC, \
+         (CASE WHEN p.id = ANY($5) THEN 2 WHEN p.id = ANY($6) THEN 1 ELSE 0 END), \
+         p.title,p.id LIMIT 100 OFFSET $7"
     ))
     .bind(school_id)
     .bind(search)
     .bind(&enrollment)
+    .bind(standing.hidden())
+    .bind(standing.rows(|place| place == Place::Fails))
+    .bind(standing.rows(|place| matches!(place, Place::Open | Place::AnotherWay)))
     .bind((page - 1) * 100)
     .fetch_all(&pool)
     .await

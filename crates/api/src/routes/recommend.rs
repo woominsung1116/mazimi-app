@@ -11,7 +11,8 @@ use sqlx::PgPool;
 use crate::auth::AuthUser;
 use crate::services::application_preparation::Error;
 
-/// `?scope=youth` (default) lists youth-relevant rows; `?scope=all` is the
+/// `?scope=youth` (default) lists what fits the person, for the young the
+/// youth-relevant rows; `?scope=all` is the
 /// "전체 혜택" mode. Any other value is rejected with 400 by the extractor.
 /// `?limit=N` serves the first N items (1–[`MAX_LIMIT`]); the totals still
 /// count the whole list. Absent: every item, as before.

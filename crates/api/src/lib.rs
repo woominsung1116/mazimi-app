@@ -322,6 +322,7 @@ fn build_app_with_options(
 ) -> Router {
     // Off unless ASSISTANT_SEARCH_RERANK_ENABLED (and the classifier loads).
     services::relevance::spawn_when_ready(pool.clone(), agent.clone());
+    services::recommendation_cache::warm(pool.clone());
     if agent.config.enabled {
         agent::run::spawn_stale_sweep(pool.clone());
     }

@@ -25,4 +25,5 @@ pub(crate) mod recommendation_cache;
 pub mod recommendations;
 pub mod relevance;
 pub mod required_documents;
+pub(crate) mod standing;
 pub(crate) mod stated_conditions;

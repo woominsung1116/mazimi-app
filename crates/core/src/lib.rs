@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod agent;
 pub mod applicant_review;
+pub mod applicant_state;
 pub mod application_procedure;
 pub mod application_resources;
 pub mod application_workflow;

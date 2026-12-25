@@ -86,8 +86,9 @@ pub struct Audience {
     /// the groups of a lead line that names nobody else.
     pub groups: Vec<Group>,
     /// `groups` is the whole list of who may apply. False when the lead
-    /// line also lists someone no [`Group`] models ("기초생활수급자,
-    /// 장애인"): the row is open to them, so it never hides.
+    /// line, or under a title that names no group the list below it, also
+    /// names someone no [`Group`] models ("기초생활수급자, 장애인"): the row
+    /// is open to them, so it never hides.
     pub groups_closed: bool,
     /// Groups a youth-relevant row names outside a closed lead line (in the
     /// title or the tags: "장애인 청년 취업지원"): an open reservation. A
@@ -108,10 +109,62 @@ pub struct Audience {
     /// ([`service_stages`]); empty = not reserved by service. It decides
     /// only an answered `military_status`, so nothing stored reads it.
     pub service: Vec<ServiceStage>,
+    /// The source's lists name people no group models beside the groups
+    /// ("저소득층 및 국가유공자"). `groups_closed` is also false for an item
+    /// that names nobody at all, which a stored tier outweighs.
+    pub names_others: bool,
+    /// The group the text names does not apply: who employs, serves or buries
+    /// its members does, or anybody may ([`others_apply`]).
+    pub others_apply: bool,
+    /// The source names the family, the carers or the household of the group
+    /// as users. Nobody is asked whether they have a disabled relative, so a
+    /// "no" leaves the row to check ([`Audience::through_family`]).
+    pub family: bool,
+    /// Whether somebody without a child may use a row stored as one for
+    /// children only.
+    pub childless: crate::youth_fit::Childless,
+    /// The title names people by a circumstance no profile field asks about
+    /// ([`CIRCUMSTANCES`]).
+    pub circumstance: bool,
+    /// Whom the text names, read where [`Self::applicant`] is no individual.
+    pub named: crate::applicant_state::Named,
+    /// Its text names a business that one person runs.
+    pub names_owner: bool,
+    /// What the row says its applicant is doing now.
+    pub states: crate::applicant_state::States,
+    /// The lowest age the source states, which an age group is read by.
+    pub min_age: Option<i32>,
+    /// The title names the group the row is for ("노인 목욕비"), and not as one
+    /// of several ("노인 등"). Without it, and without a stated age, the word
+    /// "노인" in the text may be about somebody's parents or an insurance
+    /// ("노인장기요양보험료").
+    pub titled: bool,
+    /// The groups of a title whose target names only others ("시각장애인
+    /// 일자리" for who uses a 경로당): being one of those others leaves the
+    /// title's group to ask about.
+    pub title_only: Vec<Group>,
     /// The one age band the summary's first sentence names, for a row no
     /// source gives an age for. Read from prose, so it only ranks.
     pub stated_ages: Option<(i32, i32)>,
+    /// For young people alone, without an upper age that says so.
+    pub youth_only: Option<YouthOnly>,
 }
+
+/// What says that a row is for young people alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum YouthOnly {
+    /// Its title and the source's life-stage tag, and no text beside them
+    /// names others.
+    Stated,
+    /// Only one of the two.
+    Hinted,
+}
+
+/// Up to this age a person is young wherever a source says until when; the
+/// widest limits of the catalogue ("49세 이하", "50세 미만") end by
+/// [`YOUTH_LIMIT`].
+const YOUNG: i32 = 39;
+const YOUTH_LIMIT: i32 = 50;
 
 impl Audience {
     /// Whether the user's service answer is outside every stage of military
@@ -120,6 +173,29 @@ impl Audience {
         profile.military_status.is_some_and(|status| {
             !self.service.is_empty() && !self.service.iter().any(|s| s.admits(status))
         })
+    }
+
+    /// Whether the title names people by something the profile does not say of
+    /// this user: a stage of service they were not asked about, or a
+    /// circumstance nobody is asked about. No such row is met by age alone.
+    pub fn leaves_unasked(&self, profile: &AudienceProfile) -> bool {
+        self.circumstance || !self.service.is_empty() && profile.military_status.is_none()
+    }
+
+    /// Whether the user is outside every group of the row, which its source
+    /// also opens to the family of one: theirs only through a relative.
+    pub fn through_family(
+        &self,
+        tier: Option<crate::youth_fit::Tier>,
+        profile: &AudienceProfile,
+    ) -> bool {
+        self.family && {
+            let alone = Self {
+                family: false,
+                ..self.clone()
+            };
+            outside_group(&alone, tier, profile)
+        }
     }
 
     /// Whether every reading of the user's age is outside `stated_ages`.
@@ -290,6 +366,21 @@ pub(crate) const VETERAN_TERMS: &[&str] = &[
 /// listed for everyone, never passed ([`Group::Unmodelled`]).
 const UNMODELLED_TERMS: &[&str] = &["제대군인"];
 
+/// Circumstances the youth and welfare laws name a group by, which no profile
+/// field asks about: read from titles only, and only to rank.
+const CIRCUMSTANCES: &[&str] = &[
+    "자립준비",
+    "보호종료",
+    "가족돌봄",
+    "고립",
+    "은둔",
+    "경계선지능",
+    "가정밖",
+    "학교밖",
+    "출소",
+    "노숙",
+];
+
 /// People a programme names as harmed: no profile field answers it
 /// ([`Group::Unmodelled`]). Read from the programmes' own titles and target
 /// text: the general noun, as 보훈 is of [`VETERAN_TERMS`], not one word per
@@ -453,6 +544,9 @@ fn inside_other_word(text: &str, at: usize, term: &str) -> bool {
     })
 }
 
+/// The words of [`Group::Multicultural`] for people from North Korea.
+const FROM_NORTH_KOREA: &[&str] = &["북한이탈", "탈북", "새터민"];
+
 /// 복지로 target tags that reserve a programme for a flagged group.
 const TAG_GROUPS: &[(&str, Group)] = &[
     ("장애인", Group::Disability),
@@ -561,7 +655,7 @@ fn list_items_and_conjunctions(raw: &str) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LeadGroups {
     pub groups: Vec<Group>,
-    /// Some list item names no [`GROUP_TERMS`] group.
+    /// Some list item of the line names no [`GROUP_TERMS`] group.
     pub open: bool,
 }
 
@@ -570,8 +664,373 @@ pub(crate) fn lead_groups(line: &str) -> LeadGroups {
     let open = !groups.is_empty()
         && list_items_and_conjunctions(line)
             .iter()
-            .any(|item| groups_in(item).is_empty());
+            .any(|item| groups_in(item).is_empty() && !of_a_veteran(item, &groups));
     LeadGroups { groups, open }
+}
+
+/// Whether a list item is the family of the veterans named beside it
+/// ("국가유공자 및 유족"): the `veteran_family` answer covers them. The family
+/// of a disabled person is not covered by the disability answer.
+fn of_a_veteran(item: &str, groups: &[Group]) -> bool {
+    const FAMILY: &[&str] = &["유족", "유가족", "배우자", "가족", "미망인"];
+    let item = item.trim_start_matches("그");
+    groups.contains(&Group::Veteran)
+        && (item.contains(FAMILY[0]) || FAMILY.iter().any(|word| item.starts_with(word)))
+}
+
+/// How the list of `target` goes on below its first line: "○ 장애인 ○
+/// 국가유공자 ○ 의왕시민" names another group and somebody no group models.
+fn list_below(target: &str) -> LeadGroups {
+    let mut below = LeadGroups {
+        groups: Vec::new(),
+        open: false,
+    };
+    let first = lead_groups(first_line(target)).groups;
+    for line in lines_below(target) {
+        let read = lead_groups(first_line(line));
+        below.open |= read.open || read.groups.is_empty() && !of_a_veteran(&squash(line), &first);
+        below.groups.extend(read.groups);
+    }
+    below
+}
+
+/// The items of the list of `target` after its first line. Only lines marked
+/// as the first one is are items of that list; what is indented under them
+/// explains an item.
+fn lines_below(target: &str) -> Vec<&str> {
+    #[derive(PartialEq)]
+    enum Mark {
+        None,
+        Number,
+        Bullet(char),
+    }
+    let mark = |line: &str| {
+        let mut chars = line.chars();
+        match (chars.next(), chars.next()) {
+            (Some('0'..='9' | '가'..='하'), Some('.' | ')')) => Mark::Number,
+            (Some(first), _) if first.is_alphanumeric() || "「『([".contains(first) => Mark::None,
+            // The two circles sources use for one level.
+            (Some('ㅇ' | '○' | '◦' | 'o'), _) => Mark::Bullet('○'),
+            (Some(first), _) => Mark::Bullet(first),
+            (None, _) => Mark::None,
+        }
+    };
+    let mut lines = target
+        .split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    // A heading alone on its line stands above the list.
+    let heading =
+        |line: &&str| !["대상", "지원대상", "신청대상"].contains(&line.trim_end_matches(':'));
+    let Some(level) = lines.find(heading).map(mark) else {
+        return Vec::new();
+    };
+    lines.filter(|line| mark(line) == level).collect()
+}
+
+/// People no [`Group`] models, as an item of a list of who may apply.
+const OTHER_PEOPLE: &[&str] = &[
+    "비장애인",
+    "저소득층",
+    "저소득주민",
+    "저소득시민",
+    "취약계층",
+    "수급자",
+    "수급권자",
+    "다자녀",
+    "다둥이가족",
+    "다둥이가정",
+    "한부모",
+    "조손",
+    "청소년",
+    "노약자",
+    "만성질환자",
+    "외국인",
+    "외국인근로자",
+    "재외국민",
+    "영주권자",
+    "난민",
+    "내원환자",
+    "입원환자",
+    "일반인",
+    "시민",
+    "군민",
+    "구민",
+    "도민",
+    "주민",
+    "국민",
+];
+
+/// Whether the text says that somebody other than the group it names applies:
+/// who employs, serves or buries its members, or the general public. Texts
+/// without whitespace, `lead` the first line of the target.
+fn others_apply(title: &str, summary: &str, target: &str, lead: &str) -> bool {
+    static PATTERNS: LazyLock<[Regex; 5]> = LazyLock::new(|| {
+        [
+            // In a title: aid for employing them, or for whoever serves them.
+            "고용(?:장려|촉진|증진|개선|유지|지원금|지원사업|시설)|표준사업장|업소(?:지원|보상)\
+             |종사자|활동지원사(?:$|[^업])|(?:지원|수행|제공)인력|생활지원사|요양보호사|활동보조인|옹호인",
+            // In a sentence: "노인을 고용한 업체", "지원인력에 대한 처우개선".
+            "(?:장애인|노인|어르신|고령자|중장년|신중년)[가-힣]{0,2}[을를](?:신규|계속|직접)?(?:고용|채용)\
+             |(?:장애인|노인|고령자|중장년|신중년)(?:신규)?(?:고용|채용)(?:한|하는|하고|사업주|기업|업체)\
+             |업소에|(?:종사[자원]|지원사|보조인|보호사|도우미|(?:지원|수행|제공)인력)들?(?:에게|에대한|의?처우)",
+            // Whoever it is for has died.
+            "장제비|장례|장의비|사망(?:위로|조의)",
+            "(?:장제비|장례비용?|장의비)[을를]?(?:지원|지급)",
+            // "국민 모두 가능", "수어에 관심 있는 관내 주민"
+            "(?m)^[^0-9가-힣]*(?:모든|전)?[가-힣]{0,3}(?:국민|[시도군구]민|주민)(?:모두|누구나)\
+             |관심(?:이|을)?(?:있는|있으신|갖고있는|가진)(?:관내|지역|[가-힣]{1,3}[시군구])?(?:주민|[시도군구]민|국민|누구나|일반인)",
+        ]
+        .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+    });
+    let [aid, sentence, burial, burial_aid, public] = &*PATTERNS;
+    // A title that names the staff says nothing where the target goes on to
+    // name the group alone.
+    aid.is_match(title) && (groups_in(lead).is_empty() || aid.is_match(lead))
+        || [title, summary, target]
+            .iter()
+            .any(|text| sentence.is_match(text))
+        // The answer about veterans covers their survivors.
+        || !contains_any(title, VETERAN_TERMS)
+            && (burial.is_match(title) || burial_aid.is_match(summary))
+        || [summary, target].iter().any(|text| public.is_match(text))
+}
+
+/// Whether a text names the family, the carers or the household of disabled
+/// or old people as users of the programme. That it eases their burden says
+/// what it is for, not who uses it.
+fn family_uses(title: &str, texts: [&str; 2]) -> bool {
+    const RELATIVES: &str = "(?:가족|가정|가구|세대|부모|보호자|배우자|자녀)";
+    static PATTERNS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+        let disabled = "장애(?:인|아동|아|우|학생)(?:및|과|와|의|[·,/]|또는)?그?";
+        [
+            format!("{disabled}{RELATIVES}|부모(?:교육|자질|상담)|봉양|모시는가[정구]"),
+            format!(
+                "{disabled}{RELATIVES}(?:구성원)?들?(?:에|[을를](?:대상|위)|대상|의|이|$|[,·)\n])\
+                 |장애(?:인|아)의양육|보호자(?:1인|1명)|활동보조자|노인가족\
+                 |(?:노인|어르신|부모)[을를]?(?:한건물내에서)?(?:모시고|모시는(?:가[정구]|봉양|세대|자)|봉양)"
+            ),
+            // "가족의 부담 경감", not "가족의 부담 경감 및 복지지원"; what a
+            // household may earn; somebody who lives alone.
+            format!(
+                "{disabled}?{RELATIVES}(?:의|에)?[가-힣·]{{0,12}}\
+                 (?:부담|생활안정|의료비|삶의질|소득|세대원)[가-힣·]*\
+                 |(?:독[거고]|홀로)[가-힣]{{0,14}}{disabled}(?:가구|세대)"
+            ),
+            "부담[을의]?(?:경감|완화|감소)및(?:복지|생활|돌봄)?지원".to_owned(),
+        ]
+        .map(|pattern| Regex::new(&pattern).expect("static pattern compiles"))
+    });
+    let [titled, named, burden, and_support] = &*PATTERNS;
+    titled.is_match(title)
+        || texts.iter().any(|text| {
+            let text = burden.replace_all(text, |found: &regex::Captures| {
+                if and_support.is_match(&found[0]) {
+                    found[0].to_owned()
+                } else {
+                    String::new()
+                }
+            });
+            named.is_match(&text)
+        })
+}
+
+/// Whether an item of a list, naming no group, names people no group models.
+fn other_people(item: &str) -> bool {
+    groups_in(item).is_empty()
+        // "가족 중 성북구 주민" narrows who was named before it.
+        && (!item.contains('중') && OTHER_PEOPLE.iter().any(|term| item.ends_with(term))
+            || starts_with_other_people(item))
+}
+
+/// "시민과", "수급자 가구", not "주민등록을" or "국민건강보험".
+fn starts_with_other_people(item: &str) -> bool {
+    let item = ["지역", "관내", "인근"]
+        .iter()
+        .find_map(|area| item.strip_prefix(area))
+        .unwrap_or(item);
+    OTHER_PEOPLE.iter().any(|term| {
+        item.strip_prefix(term).is_some_and(|rest| {
+            !rest.starts_with("등록")
+                && (!term.ends_with("민")
+                    || rest
+                        .chars()
+                        .next()
+                        .is_none_or(|c| "이을를은는과와등들의에,·(".contains(c)))
+        })
+    })
+}
+
+/// Phrases that let in whoever is not of the group a text names.
+const ANYBODY_ELSE: &[&str] = &["포함한국민", "비장애인누구나", "일반시민", "일반주민"];
+
+/// Whom the lists of `text` name beside one of `own`: "노인, 임산부, 장애인들을
+/// 위하여", "저소득층 및 국가유공자". Only items of one list count, so a
+/// condition on the group's members ("등록장애인 중 수급자") names nobody.
+fn named_beside(text: &str, own: &[Group]) -> LeadGroups {
+    static JOINS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"및|또는|혹은|(?:과|와)\s|[,，、·ㆍ・‧∙/.]").expect("static pattern compiles")
+    });
+    static END: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("(?:들|등|세대|가구|가족|가정|본인|자녀|대상자|이용자|소지자)+$")
+            .expect("static pattern compiles")
+    });
+    // A way in by age alone, not a band the members of a group are in.
+    static AGE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^만?(\d{1,3})세(이상|이하|미만)(?:인?자|아동|어린이|어르신|노인)?$")
+            .expect("static pattern compiles")
+    });
+    #[derive(Clone, Copy, PartialEq)]
+    enum Who {
+        Of(Group),
+        Other,
+    }
+    let age = |item: &str| {
+        AGE.captures(item).map(|found| {
+            let from: i32 = found[1].parse().unwrap_or(0);
+            if &found[2] == "이상" && from >= 60 {
+                Who::Of(Group::Senior)
+            } else {
+                Who::Other
+            }
+        })
+    };
+    // The last item of a list carries the rest of its sentence, the first
+    // what stands before it.
+    let ends = |item: &str| {
+        let item = END.replace(item, "");
+        let of = |terms: &[&str]| terms.iter().any(|term| item.ends_with(term));
+        if of(OTHER_PEOPLE) {
+            return Some(Who::Other);
+        }
+        GROUP_TERMS
+            .iter()
+            .find(|(_, terms)| of(terms))
+            .map(|(group, _)| Who::Of(*group))
+            .or_else(|| age(&item))
+    };
+    let starts = |item: &str| {
+        const BEFORE: usize = 10;
+        if let Some(who) = age(item).filter(|_| groups_in(item).is_empty()) {
+            return Some(who);
+        }
+        let group = GROUP_TERMS
+            .iter()
+            .filter(|(_, terms)| terms.iter().any(|term| names_group(item, term)))
+            .filter_map(|(group, terms)| {
+                let at = terms.iter().filter_map(|term| item.find(term)).min()?;
+                let before = &item[..at];
+                (before.chars().count() <= BEFORE
+                    && !contains_any(before, &["계층", "저소득", "수급", "차상위", "일반"]))
+                .then_some((at, *group))
+            })
+            .min_by_key(|(at, _)| *at)
+            .map(|(_, group)| Who::Of(group));
+        if item.starts_with("비장애인") {
+            return Some(Who::Other);
+        }
+        group.or_else(|| other_people(item).then_some(Who::Other))
+    };
+    let mut beside = LeadGroups {
+        groups: Vec::new(),
+        open: false,
+    };
+    for part in list_parts(text) {
+        if contains_any(&part, LEFT_OUT) || part.contains("불가") {
+            continue;
+        }
+        let items: Vec<String> = JOINS
+            .split(&part)
+            .map(squash)
+            // "국가유공자와 그 가족 및 지역주민"
+            .filter(|item| !["", "가족", "그가족"].contains(&item.as_str()))
+            .collect();
+        for first in 0..items.len() {
+            let Some(who) = ends(&items[first]) else {
+                continue;
+            };
+            let mut list = vec![who];
+            for item in &items[first + 1..] {
+                let Some(who) = starts(item) else { break };
+                list.push(who);
+                if ends(item).is_none() {
+                    break;
+                }
+            }
+            if list
+                .iter()
+                .any(|who| matches!(who, Who::Of(g) if own.contains(g)))
+            {
+                for who in list {
+                    match who {
+                        Who::Other => beside.open = true,
+                        Who::Of(group) => beside.groups.push(group),
+                    }
+                }
+            }
+        }
+    }
+    let all = squash(text);
+    beside.open |= contains_any(&all, ANYBODY_ELSE);
+    // "노인, 장애인 등 부산광역시민 누구나", "장애인 등 거동불편자"
+    static AND_SUCH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("등[가-힣]{0,8}민누구나|등(?:거동불편자|취약계층|교통약자|저소득층)")
+            .expect("static pattern compiles")
+    });
+    beside.open |= AND_SUCH.is_match(&all);
+    // "노인성 질병을 가진 65세 미만": the age that opens the row is not the
+    // only way in.
+    static BELOW: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("[67][0-9]세미만|6[0-4]세이하|노인성질[병환]|초로기|(?:나이|연령)제한없")
+            .expect("static pattern compiles")
+    });
+    beside.open |= own.contains(&Group::Senior) && BELOW.is_match(&all);
+    beside
+}
+
+/// Whether an item of the list `target` lets people in by two bands of age
+/// ("7세 이하 및 65세 이상인 자"): no condition on a group, a way of its own.
+fn two_age_bands(target: &str) -> bool {
+    static BANDS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^[^0-9가-힣]*(?:만\s*)?\d+세\s*(?:이하|미만)\s*(?:및|또는|,|과|와)\s*(?:만\s*)?\d+세\s*이상")
+            .expect("static pattern compiles")
+    });
+    target.lines().any(|line| BANDS.is_match(line))
+}
+
+/// The sentences of `text`, what stands in brackets and after a colon apart.
+/// Brackets right behind a group say which of its members ("등록장애인(만성
+/// 질환자 및 18세 미만)"), so they are left out.
+fn list_parts(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    // A footnote explains the list, it is none of its items.
+    let lines = text
+        .split(['\r', '\n'])
+        .map(|line| line.split('※').next().unwrap_or(line).replace(". ", "\n"));
+    for line in lines.flat_map(|line| {
+        line.split(['\n', ':', '*'])
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    }) {
+        // One buffer for each open bracket.
+        let mut open = vec![String::new()];
+        for c in line.chars() {
+            match c {
+                '(' | '（' | '[' => open.push(String::new()),
+                ')' | '）' | ']' if open.len() > 1 => {
+                    let inside = open.pop();
+                    let before = squash(open.last().expect("the line itself"));
+                    let of_a_group = GROUP_TERMS
+                        .iter()
+                        .any(|(_, terms)| terms.iter().any(|term| before.ends_with(term)));
+                    parts.extend(inside.filter(|_| !of_a_group));
+                }
+                _ => open.last_mut().expect("the line itself").push(c),
+            }
+        }
+        parts.extend(open);
+    }
+    parts
 }
 
 pub(crate) fn first_line(text: &str) -> &str {
@@ -790,6 +1249,7 @@ pub fn classify(t: &AudienceText) -> Audience {
     } else {
         String::new()
     };
+    let whole_target = t.target.unwrap_or("");
     let t = &AudienceText {
         target: t.target.filter(|_| t.source_type != "national_welfare"),
         ..*t
@@ -825,16 +1285,45 @@ pub fn classify(t: &AudienceText) -> Audience {
     };
 
     let mut groups = Vec::new();
-    let lead = lead_groups(first_line(t.target.unwrap_or("")));
+    let mut lead = lead_groups(first_line(t.target.unwrap_or("")));
     let mut title_groups = groups_in(&title);
+    // Who learns about a group is not of it.
+    static AND_RESIDENTS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("및[가-힣]*(?:외국인|주민)").expect("static pattern compiles"));
+    lead.open |= !title_groups.is_empty()
+        && (contains_any(&title, &["인식개선", "이해교육"])
+            || lead.groups.is_empty() && AND_RESIDENTS.is_match(&title));
+    // A title that names the group says whose the list below it is.
+    if title_groups.is_empty() && !lead.groups.is_empty() {
+        let below = list_below(t.target.unwrap_or(""));
+        lead.open |= below.open;
+        lead.groups.extend(below.groups);
+    }
     if paid_service_to_others(&title, &summary) {
         title_groups.retain(|g| lead.groups.contains(g));
     }
+    static AGE_AND_OTHERS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new("(?:어르신|노인|고령자|중장년)등").expect("static pattern compiles")
+    });
+    let titled = !title_groups.is_empty() && !AGE_AND_OTHERS.is_match(&title);
+    let title_only = if lead.groups.is_empty()
+        || strong_youth
+        || title_groups.iter().any(|group| lead.groups.contains(group))
+    {
+        Vec::new()
+    } else {
+        title_groups.clone()
+    };
     for group in title_groups.into_iter().chain(lead.groups.iter().copied()) {
         if !groups.contains(&group) {
             groups.push(group);
         }
     }
+    // A tag is a way to find a programme: where the source describes it
+    // without a word about the group, the group is left to ask and rules
+    // nobody out.
+    let described = !(summary.is_empty() && target.is_empty() && central.is_empty());
+    let mut tagged_only = Vec::new();
     if let Some(tags) = t.target_tags {
         let tags: Vec<&str> = tags
             .split(',')
@@ -848,10 +1337,25 @@ pub fn classify(t: &AudienceText) -> Audience {
             .filter_map(|tag| TAG_GROUPS.iter().find(|(t, _)| t == tag).map(|(_, g)| *g))
             .collect();
         if !tags.is_empty() && tagged.len() == tags.len() {
+            let words = groups_in(&format!("{all}\n{central}"));
             for group in tagged {
                 if !groups.contains(&group) {
                     groups.push(group);
+                    if described && !words.contains(&group) {
+                        tagged_only.push(group);
+                    }
                 }
+            }
+        }
+    }
+    // The question is about a multicultural family: a person from North Korea
+    // answers it either way, so a row for them stays to be asked about.
+    if let Some(at) = groups.iter().position(|g| *g == Group::Multicultural) {
+        let named = |terms: &[&str]| contains_any(&all, terms) || contains_any(&central, terms);
+        if named(FROM_NORTH_KOREA) {
+            groups.push(Group::Unmodelled);
+            if !named(&["다문화", "결혼이민"]) {
+                groups.remove(at);
             }
         }
     }
@@ -860,6 +1364,44 @@ pub fn classify(t: &AudienceText) -> Audience {
         || youth_age_span(&central);
     let youth = strong_youth
         || (groups.is_empty() && (central_youth || contains_any(&all, WEAK_YOUTH_TERMS)));
+    // Whoever else the source lets in keeps the row open: a list names them
+    // beside the group, in the title, the target or the summary.
+    let lines: String = whole_target
+        .lines()
+        .map(|line| squash(line) + "\n")
+        .collect();
+    let others_apply = others_apply(&title, &summary, &lines, &squash(first_line(whole_target)));
+    let mut names_others = others_apply;
+    if !groups.is_empty() {
+        for text in [t.title, whole_target, t.summary.unwrap_or("")] {
+            let beside = named_beside(text, &groups);
+            names_others |= beside.open;
+            for group in beside.groups {
+                // The laws a central target cites name groups too.
+                if central.is_empty() && !groups.contains(&group) {
+                    // What a youth row names beside its lead line is no
+                    // closed list (below).
+                    lead.open |= youth;
+                    groups.push(group);
+                }
+            }
+        }
+        // "장애인 저소득주민 건강보험료": two items without a sign between.
+        static SIDE_BY_SIDE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new("장애인저소득(?:주민|층)").expect("static pattern compiles")
+        });
+        // Long-term care is for the old and for younger people with an
+        // illness of old age (노인장기요양보험법 제2조), whatever the row says.
+        names_others |= SIDE_BY_SIDE.is_match(&title)
+            || groups.contains(&Group::Senior) && title.contains("장기요양")
+            || two_age_bands(whole_target)
+            || lines_below(whole_target)
+                .iter()
+                .map(|line| squash(first_line(line)))
+                // Who comes first among the members is no way in.
+                .any(|line| !line.contains("순위") && other_people(&line));
+        lead.open |= names_others;
+    }
     let mut open_groups = Vec::new();
     if youth {
         // A lead line every item of which names a group says who among the
@@ -870,9 +1412,17 @@ pub fn classify(t: &AudienceText) -> Audience {
         // an open reservation, never a closed one (review M1).
         let (closed, open): (Vec<Group>, Vec<Group>) = groups
             .into_iter()
-            .partition(|group| !lead.open && lead.groups.contains(group));
+            // "노인" beside the young says who else, not who alone.
+            .partition(|group| {
+                !lead.open
+                    && lead.groups.contains(group)
+                    && !matches!(group, Group::Senior | Group::MiddleAged)
+            });
         groups = closed;
         open_groups = open;
+    } else if !tagged_only.is_empty() {
+        groups.retain(|group| !tagged_only.contains(group));
+        open_groups = tagged_only;
     }
     // Read after the youth signal, which it does not change.
     let applicants = [&target, &central, &summary]
@@ -887,15 +1437,93 @@ pub fn classify(t: &AudienceText) -> Audience {
         applicant,
         groups,
         groups_closed: !lead.open,
+        names_others,
+        others_apply,
+        family: family_uses(&title, [&summary, &lines]),
+        circumstance: contains_any(&title, CIRCUMSTANCES),
+        named: {
+            use crate::applicant_state::Named;
+            let read = || Named::read(t.title, t.summary.unwrap_or(""), whole_target);
+            match applicant {
+                Applicant::Individual => Named::Person,
+                // The source names a business owner, whatever the text adds.
+                Applicant::Business if read() == Named::Institution => Named::Owner,
+                _ => read(),
+            }
+        },
+        names_owner: crate::applicant_state::Named::names_owner(whole_target),
+        states: crate::applicant_state::States::read(t.title, whole_target),
+        childless: crate::youth_fit::Childless::read(
+            t.title,
+            t.summary.unwrap_or(""),
+            whole_target,
+        ),
         open_groups,
         holder: None,
         holder_unreadable: false,
         service,
+        min_age: t.min_age.filter(|min| *min > 0),
+        titled,
+        title_only,
         stated_ages: t
             .summary
             .filter(|_| t.min_age.is_none() && t.max_age.is_none())
             .and_then(|text| stated_ages(first_line(text))),
+        youth_only: (t.max_age.is_none())
+            .then(|| {
+                if not_for_the_young_themselves(&title, &format!("{summary}\n{lines}")) {
+                    return None;
+                }
+                let titled = title_names_only_the_young(&title);
+                let others = [t.summary, t.target]
+                    .into_iter()
+                    .flatten()
+                    .any(|text| names_others_beside_the_young(&squash(text)));
+                if titled && life_youth_only && !others {
+                    Some(YouthOnly::Stated)
+                } else {
+                    (titled || life_youth_only).then_some(YouthOnly::Hinted)
+                }
+            })
+            .flatten(),
     }
+}
+
+/// Whether the title (no whitespace) names 청년 and nobody beside them:
+/// "청년 월세 지원", not "신혼부부 및 청년", "청년·여성" or "청년과 어르신".
+fn title_names_only_the_young(title: &str) -> bool {
+    title.contains("청년") && !names_others_beside_the_young(title) && groups_in(title).is_empty()
+}
+
+/// Whether a title for the young is about whom a business hires, or its text
+/// opens the row to every resident. Texts without whitespace.
+fn not_for_the_young_themselves(title: &str, text: &str) -> bool {
+    static PATTERNS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+        [
+            "(?m)청년[가-힣]{0,6}[을를](?:정규직)?(?:신규)?(?:채용|고용)(?:한|시|하는|하고)\
+             |일자리를창출한|인건비지원을통해기업의|기업\\d+개사\
+             |대상\\)?:?(?:[가-힣]{0,12}및)?[가-힣]{0,4}[시군구도]민|[시군구도]민으로서",
+            "(?:하는|인)자(?:에|를|$)",
+        ]
+        .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+    });
+    let [others, whoever] = &*PATTERNS;
+    title.contains("청년")
+        && (contains_any(title, &["고용연계", "강소기업"])
+            || others.is_match(text)
+            || !text.contains("청년") && whoever.is_match(text))
+}
+
+/// Whether `text` (no whitespace) names somebody beside 청년: "신혼부부·청년",
+/// "저소득층, 청년, 신혼부부".
+fn names_others_beside_the_young(text: &str) -> bool {
+    static BESIDE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            "청년(?:층)?(?:[·ㆍ,/&+]|및|과|와|또는)|(?:[·ㆍ,/&+]|및|과|와|또는)청년|신혼|여성",
+        )
+        .expect("static pattern compiles")
+    });
+    BESIDE.is_match(text)
 }
 
 /// What the applicant verdict was read from.
@@ -976,11 +1604,18 @@ pub fn hard_exclusion(audience: &Audience, profile: &AudienceProfile) -> Option<
 /// outside, `Unknown` otherwise. The one reading of a group against a
 /// profile. Groups with no profile answer (pregnancy, farming, children)
 /// are always unknown.
-fn group_membership(group: Group, profile: &AudienceProfile) -> RuleVerdict {
-    let by_age = |floor: i32| match (profile.youngest_age.or(profile.age), profile.age) {
-        (Some(youngest), _) if youngest >= floor => RuleVerdict::Pass,
-        (_, Some(oldest)) if oldest < floor => RuleVerdict::Fail,
-        _ => RuleVerdict::Unknown,
+fn group_membership(group: Group, audience: &Audience, profile: &AudienceProfile) -> RuleVerdict {
+    // A lower age the row states beats the one its word stands for ("중장년
+    // 1인가구" from 34); one below the middle age is another group's.
+    let says_so = audience.min_age.is_some() || audience.titled;
+    let by_age = |word: i32| {
+        let from = audience.min_age.map_or(word, |min| min.min(word));
+        let member = if from < MIDDLE_AGE { word } else { from };
+        match (profile.youngest_age.or(profile.age), profile.age) {
+            (Some(youngest), _) if youngest >= member => RuleVerdict::Pass,
+            (_, Some(oldest)) if oldest < from && says_so => RuleVerdict::Fail,
+            _ => RuleVerdict::Unknown,
+        }
     };
     let by_flag = |flag: Option<bool>| match flag {
         Some(true) => RuleVerdict::Pass,
@@ -989,7 +1624,7 @@ fn group_membership(group: Group, profile: &AudienceProfile) -> RuleVerdict {
     };
     match group {
         Group::Senior => by_age(60),
-        Group::MiddleAged => by_age(40),
+        Group::MiddleAged => by_age(MIDDLE_AGE),
         Group::Disability => by_flag(profile.has_disability),
         Group::Veteran => by_flag(profile.veteran_family),
         Group::Multicultural => by_flag(profile.multicultural_family),
@@ -1002,18 +1637,20 @@ fn group_membership(group: Group, profile: &AudienceProfile) -> RuleVerdict {
     }
 }
 
+/// Where the middle-aged ("중장년") begin.
+const MIDDLE_AGE: i32 = 40;
+
 /// The group a stored youth_fit tier reserves a row for, read with its
 /// stored target: one closed part of [`membership`]. `None` for a fit row.
 pub fn tier_group(tier: crate::youth_fit::Tier) -> Option<Group> {
     use crate::youth_fit::{Target, Verdict};
     let by_target = |target: Option<Target>| match target {
         Some(Target::FarmFishery) => Group::FarmFishery,
-        Some(Target::Elder) => Group::MiddleAged,
         Some(Target::Child) => Group::Child,
         Some(Target::Disability) => Group::Disability,
         Some(Target::Veteran) => Group::Veteran,
         Some(Target::Business) => Group::SelfEmployed,
-        Some(Target::Organisation | Target::Other) | None => Group::Unmodelled,
+        Some(Target::Elder | Target::Organisation | Target::Other) | None => Group::Unmodelled,
     };
     match tier.verdict {
         Verdict::Fit => None,
@@ -1075,6 +1712,40 @@ impl Membership {
     }
 }
 
+/// Whether the user is known, by an answer or their age, to be outside the
+/// group the row is reserved for: the part of [`membership`] about who the
+/// user is, without what they hold. A list to browse leaves such a row out;
+/// nothing unanswered ever does.
+pub fn outside_group(
+    audience: &Audience,
+    tier: Option<crate::youth_fit::Tier>,
+    profile: &AudienceProfile,
+) -> bool {
+    reserved_checks(audience, tier, profile)
+        .iter()
+        .any(|check| check.status == RuleVerdict::Fail)
+}
+
+/// Whether an answer, not the age, puts the user outside the group. An age
+/// alone leaves a row at the end of a list: a relative may be looking for the
+/// person it is for.
+pub fn closed_by_answer(
+    audience: &Audience,
+    tier: Option<crate::youth_fit::Tier>,
+    profile: &AudienceProfile,
+) -> bool {
+    outside_group(audience, tier, profile)
+        && outside_group(
+            audience,
+            tier,
+            &AudienceProfile {
+                age: None,
+                youngest_age: None,
+                ..*profile
+            },
+        )
+}
+
 /// The membership check of a row. `audience` is its [`classify`] result;
 /// `tier` its stored youth_fit verdict and target. Pass = known inside a
 /// modelled group; Fail = a closed list known outside every group, or a
@@ -1086,57 +1757,10 @@ pub fn membership(
     tier: Option<crate::youth_fit::Tier>,
     profile: &AudienceProfile,
 ) -> Membership {
-    // Known outside by the service answer: that settles the row. A service
-    // answer that fits adds nothing, for length of service or rank is asked
-    // too.
+    let mut checks = reserved_checks(audience, tier, profile);
     if audience.outside_service(profile) {
-        return Membership {
-            checks: vec![StructuralCheck {
-                kind: CheckKind::Audience,
-                status: RuleVerdict::Fail,
-                missing_field: None,
-                unresolved_scope: false,
-                exposure_only: false,
-                exception: false,
-            }],
-        };
+        return Membership { checks };
     }
-    // (group, closed): text groups close with the list. A tier is the
-    // classifier's hedged reading ("…일 수 있음"), so it closes only on a
-    // flag the user answered against it; on age or anything else it admits
-    // (Pass) or stays Unknown, never a stated mismatch (review-final H-1).
-    let mut parts: Vec<Vec<(Group, bool)>> = Vec::new();
-    if !audience.groups.is_empty() {
-        parts.push(
-            audience
-                .groups
-                .iter()
-                .map(|group| (*group, audience.groups_closed))
-                .collect(),
-        );
-    }
-    if !audience.open_groups.is_empty() {
-        parts.push(audience.open_groups.iter().map(|g| (*g, false)).collect());
-    }
-    if let Some(group) = tier.and_then(tier_group) {
-        let answered_flag = group_field(group).is_some();
-        // The tier has one group per row. A "no" to it rules nobody out who is,
-        // or may be, in another group the same list of the text names, as far
-        // as an answer tells: children or farmers are never known. An age
-        // beside veterans is one more condition ("65세 이상 참전유공자").
-        let named = [&audience.groups, &audience.open_groups]
-            .into_iter()
-            .filter(|list| answered_flag && list.contains(&group))
-            .flatten()
-            .filter(|g| match g {
-                Group::Senior | Group::MiddleAged => group != Group::Veteran,
-                Group::SelfEmployed => profile.self_employed,
-                _ => group_field(**g).is_some(),
-            });
-        let groups = std::iter::once(&group).chain(named);
-        parts.push(groups.map(|g| (*g, answered_flag)).collect());
-    }
-    let mut checks = group_checks(&parts, profile);
     // The holder requirement is one more condition that must admit
     // (review C2): Pass when held, Fail (hidden) when answered "no",
     // otherwise Unknown with the field as the missing check.
@@ -1164,9 +1788,109 @@ pub fn membership(
     Membership { checks }
 }
 
+/// The checks of who the row is reserved for: the stage of service, the
+/// groups of its text and its stored tier. Known outside by the service
+/// answer settles the row; one that fits adds nothing, for length of service
+/// or rank is asked too.
+fn reserved_checks(
+    audience: &Audience,
+    tier: Option<crate::youth_fit::Tier>,
+    profile: &AudienceProfile,
+) -> Vec<StructuralCheck> {
+    if audience.outside_service(profile) {
+        return vec![StructuralCheck {
+            kind: CheckKind::Audience,
+            status: RuleVerdict::Fail,
+            missing_field: None,
+            unresolved_scope: false,
+            exposure_only: false,
+            exception: false,
+        }];
+    }
+    // (group, closed): text groups close with the list. A tier is the
+    // classifier's hedged reading ("…일 수 있음"), so it closes only on a
+    // flag the user answered against it; on age or anything else it admits
+    // (Pass) or stays Unknown, never a stated mismatch (review-final H-1).
+    let mut parts: Vec<Vec<(Group, bool)>> = Vec::new();
+    if !audience.groups.is_empty() {
+        parts.push(
+            audience
+                .groups
+                .iter()
+                .map(|group| (*group, audience.groups_closed))
+                .collect(),
+        );
+    }
+    if !audience.open_groups.is_empty() {
+        parts.push(audience.open_groups.iter().map(|g| (*g, false)).collect());
+    }
+    if let Some(group) = tier.and_then(tier_group) {
+        // The age a row for older people states decides it, as the age check;
+        // without one the user's age says only that they may be meant.
+        let by_age = tier.is_some_and(|t| t.target == Some(crate::youth_fit::Target::Elder))
+            && audience.min_age.is_some_and(|min| min > YOUNG);
+        if !by_age {
+            // The tier has one group per row. A "no" to it rules nobody out who is,
+            // or may be, in another group the same list of the text names, as far
+            // as an answer tells: children or farmers are never known. An age
+            // beside veterans is one more condition ("65세 이상 참전유공자"). Where
+            // the text lets in people no group models, or names groups but not
+            // this one, a "no" rules nobody out.
+            let answered_flag = group_field(group).is_some();
+            let closed = answered_flag
+                && !audience.names_others
+                && (audience.groups.is_empty() || audience.groups.contains(&group));
+            let named = [&audience.groups, &audience.open_groups]
+                .into_iter()
+                .filter(|list| answered_flag && list.contains(&group))
+                .flatten()
+                .filter(|g| match g {
+                    Group::Senior | Group::MiddleAged => group != Group::Veteran,
+                    Group::SelfEmployed => profile.self_employed,
+                    _ => group_field(**g).is_some(),
+                });
+            let groups = std::iter::once(&group).chain(named);
+            parts.push(groups.map(|g| (*g, closed)).collect());
+        }
+    }
+    if !audience.title_only.is_empty() {
+        parts.push(audience.title_only.iter().map(|g| (*g, false)).collect());
+    }
+    let mut checks = group_checks(&parts, audience, profile);
+    if let Some(status) = beyond_youth(audience, profile) {
+        checks.push(StructuralCheck {
+            kind: CheckKind::Audience,
+            status,
+            missing_field: None,
+            unresolved_scope: false,
+            exposure_only: false,
+            exception: false,
+        });
+    }
+    checks
+}
+
+/// A row for young people alone that states no upper age, for someone who may
+/// be beyond it: known above every limit of the catalogue, or to be asked.
+/// `None`: young, or not such a row.
+fn beyond_youth(audience: &Audience, profile: &AudienceProfile) -> Option<RuleVerdict> {
+    let only = audience.youth_only?;
+    let oldest = profile.age.filter(|age| *age > YOUNG)?;
+    let youngest = profile.youngest_age.unwrap_or(oldest);
+    Some(if only == YouthOnly::Stated && youngest > YOUTH_LIMIT {
+        RuleVerdict::Fail
+    } else {
+        RuleVerdict::Unknown
+    })
+}
+
 /// The checks of the reserved-group parts: none when the row is reserved
 /// for nobody.
-fn group_checks(parts: &[Vec<(Group, bool)>], profile: &AudienceProfile) -> Vec<StructuralCheck> {
+fn group_checks(
+    parts: &[Vec<(Group, bool)>],
+    audience: &Audience,
+    profile: &AudienceProfile,
+) -> Vec<StructuralCheck> {
     if parts.is_empty() {
         return Vec::new();
     }
@@ -1176,12 +1900,19 @@ fn group_checks(parts: &[Vec<(Group, bool)>], profile: &AudienceProfile) -> Vec<
         .map(|groups| {
             let each: Vec<RuleVerdict> = groups
                 .iter()
-                .map(|(group, _)| group_membership(*group, profile))
+                .map(|(group, _)| group_membership(*group, audience, profile))
                 .collect();
             let closed = groups.iter().all(|(_, closed)| *closed);
             if each.contains(&RuleVerdict::Pass) {
                 RuleVerdict::Pass
-            } else if closed && each.iter().all(|v| *v == RuleVerdict::Fail) {
+            } else if closed
+                && each.iter().all(|v| *v == RuleVerdict::Fail)
+                // The other answers are about the family already.
+                && !(audience.family
+                    && groups
+                        .iter()
+                        .any(|(group, _)| matches!(group, Group::Disability | Group::Senior)))
+            {
                 RuleVerdict::Fail
             } else {
                 RuleVerdict::Unknown
@@ -1207,7 +1938,9 @@ fn group_checks(parts: &[Vec<(Group, bool)>], profile: &AudienceProfile) -> Vec<
             .zip(&verdicts)
             .filter(|(_, v)| **v == RuleVerdict::Unknown)
             .flat_map(|(groups, _)| groups.iter())
-            .filter(|(group, _)| group_membership(*group, profile) == RuleVerdict::Unknown)
+            .filter(|(group, _)| {
+                group_membership(*group, audience, profile) == RuleVerdict::Unknown
+            })
             .filter_map(|(group, _)| group_field(*group))
             .collect();
         asks.sort_by_key(|field| {
@@ -1232,6 +1965,29 @@ fn group_checks(parts: &[Vec<(Group, bool)>], profile: &AudienceProfile) -> Vec<
 pub fn youth_title(title: &str) -> bool {
     let title = squash(title);
     contains_any(&title, YOUTH_TERMS) || youth_age_span(&title)
+}
+
+/// Whether the row is for the user's own age group, and whether its title
+/// says so: young people up to [`YOUNG`], older people by the groups an age
+/// meets.
+pub fn own_age_group(audience: &Audience, title: &str, profile: &AudienceProfile) -> (bool, bool) {
+    if in_youth(profile) {
+        return (audience.youth, youth_title(title));
+    }
+    let own = |group: &Group| {
+        matches!(group, Group::Senior | Group::MiddleAged)
+            && group_membership(*group, audience, profile) == RuleVerdict::Pass
+    };
+    (
+        audience.groups.iter().any(own),
+        groups_in(&squash(title)).iter().any(own),
+    )
+}
+
+/// Whether the list for young people is the user's own; an unknown age keeps
+/// it.
+pub fn in_youth(profile: &AudienceProfile) -> bool {
+    profile.age.is_none_or(|age| age <= YOUNG)
 }
 
 /// Persona interests used for ranking only.
@@ -1276,6 +2032,562 @@ pub fn student_award(program_type: &str, title: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Rows of the inspection of 6572515: the source names a way in that no
+    /// "no" and no age closes, in the title, the target or the summary. The
+    /// counterexamples below name a condition on the group's own members.
+    #[test]
+    fn a_row_goes_only_when_every_way_into_it_is_closed() {
+        let read = |title: &str, target: &str, summary: &str, tags: Option<&str>, min_age| {
+            classify(&AudienceText {
+                // A central row's target is read apart from the others.
+                source_type: if target.starts_with("권역") {
+                    "national_welfare"
+                } else {
+                    "local_welfare"
+                },
+                title,
+                target: Some(target).filter(|text| !text.is_empty()),
+                summary: Some(summary).filter(|text| !text.is_empty()),
+                target_tags: tags,
+                min_age,
+                ..Default::default()
+            })
+        };
+        let tagged = Some("장애인");
+        let old = "치매 감별검사가 필요한 만 60세 이상인 자(초로기 환자도 선정 가능)";
+        for (title, target, summary, tags, min_age) in [
+            // 4ac410a8, b5c5aa66, ab268d8d, 73f50040, 35ba87b0, 72c75538,
+            // 636dc0db, cbb376ee, aaa31cd9, 8b4e8ffa
+            ("세종 이응패스 도입", "", "* 일반 시민 이용료 2만원 / 어르신(만 70세 이상), 청소년(만 13세 ~ 만 80세), 장애인(장애인 등록자)은 패스 이용료 무료", tagged, None),
+            ("영동군 농어촌버스 무료 이용 확대", "", "교통약자(어린이, 청소년, 장애인, 70세이상)에게 농어촌버스 요금을 지원", tagged, None),
+            ("제주교통복지카드 운영", "", "65세이상 어르신 및 국가유공자, 등록장애인, 어린이, 청소년 등 대중교통이용 시 버스요금 면제", Some("장애인,보훈대상자"), None),
+            ("특별교통수단도입운영(교통약자콜택시)", "", "장애인, 노약자, 임산부 등에 교통복지 서비스를 제공하여", tagged, None),
+            ("영동군 교통약자 바우처 택시 운영", "", "지원 범위를 확대(임산부, 비휠체어 이용 중증장애인)하여 특별교통수단을 보완", tagged, None),
+            ("저소득취약계층 건강보험료지원", "", "취약계층(장애인,한부모, 만성질환등)에 대한 국민건강보험료 지원", tagged, None),
+            ("방문의료지원사업", "", "거동이 불편한 노인, 장애인, 만성질환자 등이 자신의 집에서", tagged, None),
+            ("울진군 의료원 외래접수비 감면", "", "- 6세 미만 아동과 장애인 환자에게 기초진료비(진찰료)를 지원하여", tagged, None),
+            ("행복한 가정 이루기 합동결혼식", "", "괴산군민과 외국인 근로자, 다문화가족들과 함께 할 수 있는", Some("다문화·탈북민"), None),
+            ("웹정보접근성제고", "", "장애인을 포함한 국민 모두가 공평하게 정보화의 혜택을", tagged, None),
+            // 75affb53, e1ff8c2c, 161074ae, f97b34f3, 5214c37f, e07786ac, 522dcbc4
+            ("저소득층 및 다문화.다자녀 가족 자녀 학습활동비 지원", "", "", None, None),
+            ("도시가스 미공급지역 취약계층 및 국가유공자 연료비 지원사업", "", "", None, None),
+            ("저소득층 및 국가유공자 등 명절 위문", "", "", None, None),
+            ("저소득층  및 보훈가족 위문품 구입", "", "", None, None),
+            ("수도요금감면(수급자,장애인)", "", "", None, None),
+            ("기초수급자 및 장애인 등 수도감면", "", "", None, None),
+            ("장애인 저소득주민 건강보험료 지원", "", "", None, None),
+            // a1d0c516, 139625f5, d0d174df, b9f67724, 75e0bde3, 5faa7cfb
+            ("국가유공자 등의 국가정원의 관람료 면제", "○ 국빈․외교사절단 및 그 수행자\r\n\r\n○ 7세 이하 및 65세 이상인 자(신분증 등 소지자)\r\n○ 등록된 장애인", "", None, None),
+            ("장애인 보장구 수리 및 대여사업", "○ 보장구 수리 : 등록 장애인\n\n○ 보장구 무료대여 : 일반시민", "", None, None),
+            ("장애인 보장구 무료대여 및 수리사업", "", "순천시 등록 장애인과 시민의 생활 속 이동권을 보장하고", None, None),
+            ("장애인 결혼상담서비스", "○ 만남과 결혼을 원하는 장애인, 비장애인 누구나", "", None, None),
+            // 5a56a5d3, 865e8bdf, 4662991c, 177f8a50: the word is an insurance,
+            // a hospital, one group of several or somebody's parents.
+            ("노인등 도서민 여객선 운임지원 사업", "", "도서지역 거주 74세 이상, 청소년 등에게 요금지원", None, None),
+            ("서구 저소득층 건강보험료 지원", "", "국민건강보험료 및 노인장기요양 보험료 지원", None, None),
+            ("효도수당(진주시4세대이상가정) 지원", "○ 4세대 이상 가정(만70세 이상의 직계존속)", "경로효친 4세대 이상 노인 모시는 가정", None, None),
+            ("입원환자 간병비 지원", "군립노인전문병원 입원환자", "", None, None),
+            // 628a3bd1, ff1c168d
+            ("다문화가정 청소년 직업교육훈련", "대상\n- 전국의 다문화가정 청소년\n- 재외국민, 영주권자, 난민의 청소년 자녀", "", None, None),
+            ("권역재활병원 공공재활프로그램 운영지원", "권역재활병원 내원 환자 및 지역사회 장애인으로 공공재활 프로그램이 필요한 사람에게", "", tagged, None),
+            // e73f8d1f, 923413ec
+            ("장애인 등 거동불편자 우유 지원", "○ 저소득층 중 홀로 생활하는 장애인 등 거동불편자", "", None, None),
+            ("장애인 및 지역주민 재활기구 무료대여", "○ 양구관내 장애인 및 지역주민", "", None, None),
+            ("장애인 체력단련센터 운영", "", "○ 지원대상: 장애인 및 장애인가족, 수급자 등 저소득 시민", None, None),
+            ("장애인 특별운송사업", "", "교통약자인 노인, 임산부, 장애인들을 위하여 정기적으로", None, None),
+            // 543cc9a9, 2eed4500, f3cbce2c
+            ("재가급여", "○ 65세 이상 노인 및 노인성 질병을 가진 65세 미만의 국민으로서", "", None, Some(65)),
+            ("치매감별검사비 지원", old, "어르신의 치매를 조기 발견", None, Some(60)),
+            ("어르신 국가예방접종 지원사업", "○ 인플루엔자 예방접종지원사업\n  - 대 상 자: 65세 이상 어르신, 임신부, 14세 이하 어린이 접종지원", "", None, Some(65)),
+        ] {
+            let audience = read(title, target, summary, tags, min_age);
+            assert!(!outside_group(&audience, None, &NOBODY), "{title}: {audience:?}");
+        }
+        for (title, target, summary, tags, min_age) in [
+            ("저소득 국가유공자 및 유족 위문", "", "", None, None),
+            (
+                "저소득장애인 진단서 발급비 지원",
+                "",
+                "저소득 장애인 및 그 가족의 부담 경감",
+                None,
+                None,
+            ),
+            (
+                "장애인 냉난방비",
+                "○ 등록장애인 중 기초생활수급자",
+                "",
+                None,
+                None,
+            ),
+            ("저소득층 청각장애인 재활지원", "", "", None, None),
+            // 5c33766f: which disabled people
+            (
+                "장애인 의료비 지원",
+                "○ 차상위 경감대상자인 등록장애인(만성질환자 및 18세 미만 등록장애인)",
+                "",
+                None,
+                None,
+            ),
+            (
+                "자치회관 수강료 감면(국가유공자)",
+                "등록된 국가유공자 및 가족 중 성북구 주민",
+                "",
+                None,
+                None,
+            ),
+            (
+                "저소득 재가노인 식사배달",
+                "○ 거동불편 등으로 결식이 우려되는 저소득 노인",
+                "",
+                None,
+                None,
+            ),
+            (
+                "보훈위문금 지급",
+                "○ 국가유공자 및 유족, 참전유공자",
+                "",
+                None,
+                None,
+            ),
+            (
+                "전동보장구 수리",
+                "",
+                "관내 등록장애인의 전동보장구 수리비 지원",
+                tagged,
+                None,
+            ),
+            (
+                "경로당 이용 지원",
+                "○ 만 65세 이상 어르신",
+                "",
+                None,
+                Some(65),
+            ),
+        ] {
+            let audience = read(title, target, summary, tags, min_age);
+            assert!(
+                outside_group(&audience, None, &NOBODY),
+                "{title}: {audience:?}"
+            );
+        }
+        // 3bbd712d, c8f54ac6: the one group a tier stores is not all of them.
+        let tier = Some(crate::youth_fit::Tier {
+            verdict: crate::youth_fit::Verdict::DisabilityOnly,
+            target: Some(crate::youth_fit::Target::Disability),
+        });
+        let senior = AudienceProfile {
+            age: Some(68),
+            ..NOBODY
+        };
+        for (title, target, min_age) in [
+            (
+                "도시철도 무임승차",
+                "○ 65세 이상 노인, 장애인, 국가유공자",
+                Some(65),
+            ),
+            ("장애인 보장구 대여", "○ 장애인, 65세 이상 어르신", Some(65)),
+        ] {
+            let audience = read(title, target, "", None, min_age);
+            assert!(
+                !outside_group(&audience, tier, &senior),
+                "{title}: {audience:?}"
+            );
+        }
+        // One modelled way each, both closed.
+        let ticket = read("공연 할인", "○ 장애인, 국가유공자", "", None, None);
+        assert!(outside_group(&ticket, tier, &NOBODY), "{ticket:?}");
+        let relative = AudienceProfile {
+            veteran_family: None,
+            ..NOBODY
+        };
+        assert!(!outside_group(&ticket, tier, &relative));
+        // ad816a6c: who uses a 경로당 is old, not therefore blind.
+        let massage = read(
+            "시각장애인 일자리",
+            "○ 관내 경로당 이용 대상자",
+            "경로당 이용자를 대상으로 시각장애인 안마서비스 제공",
+            None,
+            Some(65),
+        );
+        let unasked = AudienceProfile {
+            has_disability: None,
+            ..senior
+        };
+        let checks = membership(&massage, tier, &unasked);
+        assert_eq!(
+            (checks.checks()[0].status, checks.checks()[0].missing_field),
+            (RuleVerdict::Unknown, Some("has_disability"))
+        );
+    }
+
+    /// The group a title or a sentence names is whom others employ, serve,
+    /// care for or bury, or the source lets the general public in: a "no"
+    /// closes none of these. What names the family or the household of a
+    /// disabled person stays through them alone.
+    #[test]
+    fn a_no_closes_no_row_that_others_apply_for() {
+        let age = |age| AudienceProfile {
+            age: Some(age),
+            ..NOBODY
+        };
+        let read = |title: &str, target: &str, summary: &str| {
+            classify(&AudienceText {
+                source_type: "local_welfare",
+                title,
+                target: Some(target).filter(|text| !text.is_empty()),
+                summary: Some(summary).filter(|text| !text.is_empty()),
+                ..Default::default()
+            })
+        };
+        let ways = |title: &str, target: &str, summary: &str| {
+            let audience = read(title, target, summary);
+            (
+                outside_group(&audience, None, &age(45)),
+                audience.through_family(None, &age(45)),
+            )
+        };
+        let everybody = "○ 국민 모두 가능(다만, 일반국민은 진료비 감면 혜택 없음)\n\n○ 진료비 감면 대상자\n - (100% 감면) 애국지사, 전상군경, 공상군경\n - (90% 감면) 참전유공자";
+        for (title, target, summary) in [
+            // d15c3b5b, 8973fee8, 51c93c10, dad37017
+            ("노인고용촉진장려금 지원", "○ 도내에 주소지를 둔 65세 이상 노인을 고용한 경우\n- 사업자등록을한 상시 근로자수 50인 미만의 사업체", "65세 이상 노인을 고용한 업체에  분기별 고용촉진장려금 지원"),
+            ("경로우대이용업소지원", "", "경로우대 이용업소에 보상금 지급"),
+            ("중장년 취업지원프로젝트", "", "중장년을 신규채용한 제주도내 중소기업에 인건비 지원"),
+            ("경로우대업소 보상", "", "지역 어르신들에게 이미용 및 목욕 이용요금 할인서비스를 제공함으로써"),
+            // 2236d36e and six more, 7dcd0d0c
+            ("의료 서비스(광주보훈병원)", everybody, "국가유공자와 그 가족 및 지역주민에게 진료와 재활서비스 제공"),
+            ("보훈휴양원 휴양시설 제공 서비스", "○ 국민 모두 가능(다만, 일반국민은 할인 혜택 없음)\n\n○ 객실 할인 혜택 대상자\n - (70% 할인) 국가유공자 미망인", "보훈복지 대상자에게 충주보훈휴양원 이용요금 감면(대상자별 상이)"),
+            // c76f4908, d2280b8f
+            ("청각장애인 수어 교육", "○ 수어에 관심 있는 관내 주민", "수어에 관심 있는 주민에게 무료 수어교육 지원"),
+            ("장애인복지센터 운영", "", "장애인 및 지역주민의 복지증진과 여가활동"),
+            // ba6bd27e, e3a2b0b8, de0362e1, 634d4b6a
+            ("영광군 장애인복지서비스 지원인력 장기근속 수당", "", "장애인복지서비스 지원 기관에 근무하는 복지서비스 지원인력에 대한 처우개선으로"),
+            ("독거 중증장애인 활동보조 가산수당 지원", "", "활동보조인에게 가산수당을 지급하여 기피현상을 완화하고"),
+            ("장애인활동지원사 종합건강검진비 지원", "○ 장애인활동지원사", ""),
+            ("노인맞춤돌봄서비스사업 수행인력 교통비 지원", "", ""),
+            // 85ccfb5d
+            ("장수노인 장제비 지원사업", "", "군민의 장례비용 부담 경감을 위한 장제비 지원 장제비 지원"),
+        ] {
+            assert_eq!(ways(title, target, summary), (false, false), "{title}");
+        }
+        for (title, target, summary) in [
+            // a5bdabd1, 270180bb, a90d323c, f134e087, b1296bea
+            (
+                "장애인가족지원센터 긴급돌봄서비스",
+                "",
+                "돌봄이 필요한 장애인의 주 돌봄 제공자인 가족구성원의 부재 시, 장애당사자에게",
+            ),
+            (
+                "장애인가족휴식",
+                "",
+                "장애인가족의 휴식지원과 유대관계 강화",
+            ),
+            (
+                "발달장애인 등 생필품 지원사업",
+                "",
+                "발달장애인 및 그 가족의 일상적인 양육부담 경감 및 복지지원",
+            ),
+            (
+                "지적장애인평생교육 및 부모자질 함양교육 운영",
+                "",
+                "발달장애인과 그 가족에 대한 평생 복지를 제공하며",
+            ),
+            (
+                "공주시한마음장학회 장애인가정자녀 장학생 선발",
+                "○ 장애인가정자녀장학생",
+                "장애인가정자녀 학생에게 장학금 지급",
+            ),
+            // fa43673a, c4c9e97c, c08da660, 6a4419d5, c599ed69
+            (
+                "심한장애인 가구 상하수도요금 감면 지원",
+                "",
+                "심한 장애인가구 경제적 부담 경감",
+            ),
+            (
+                "장애인가구 냉난방비",
+                "",
+                "기초생활 수급 중증 장애인가구에 냉난방비 지원으로 생활안정 도모",
+            ),
+            (
+                "장애인생활지원금",
+                "",
+                "생활이 어려운 저소득 장애인 가구에게 일정한 생활지원금을 지급함으로써",
+            ),
+            (
+                "사회적약자 미술관 입장료 면제",
+                "국가유공자, 장애인, 중증장애인(보호자 1인 포함)",
+                "",
+            ),
+            (
+                "어르신 봉양수당지급",
+                "",
+                "어르신을 봉양하는 가구주에게 봉양수당을 지급하여",
+            ),
+        ] {
+            assert_eq!(ways(title, target, summary), (false, true), "{title}");
+        }
+        for (title, target, summary) in [
+            // 9a9d2b19, 172da252, bafa30a2, a8db5207, 04ee623b, 9c33c1aa,
+            // 72073c81, 42594162, f920bf11, e7c46f31
+            (
+                "노인 백내장 수술비 지원",
+                "○ 대상: 관할지역 주민으로 백내장 수술이 필요한 어르신",
+                "",
+            ),
+            (
+                "장애인활동지원 시 추가사업",
+                "",
+                "장애인의 자립생활 지원을 통해 가족의 부담 경감 및  장애인의 삶의 질 제고",
+            ),
+            (
+                "장애인활동지원 시 추가지원",
+                "",
+                "중증장애인의 자립생활 지원 및 가족의 부담 경감",
+            ),
+            (
+                "청각장애인 인공달팽이관 수술지원",
+                "",
+                "청각기능 회복 및 장애인 가정의 의료비 부담 경감 도모",
+            ),
+            (
+                "효사랑 안마사업",
+                "▢ 18세 이상 등록 시각장애인 중 안마사 자격인증을 받은 자",
+                "미취업 시각장애인 안마사를 고용, 경로당 등 복지시설 이용 어르신에게",
+            ),
+            (
+                "장애인 이미용 서비스 지원 사업",
+                "",
+                "거동이 불편한 중증장애인의 가정을 방문하여 이미용 서비스를 지원",
+            ),
+            (
+                "장애인 주택개조사업",
+                "",
+                "등록장애인 가구의 소득이 전년도 도시근로자 가구당 월평균 소득액 이하인 자",
+            ),
+            (
+                "100세 장수축하금 지원",
+                "",
+                "100세를 맞이하는 노인에 대한 공경과 예우를 표하고, '어르신을 잘 모시는 제주 조성'",
+            ),
+            (
+                "여성장애인 양육지원금 지급",
+                "",
+                "여성장애인에게 양육지원금 지급",
+            ),
+            (
+                "재가장애인 무료급식 지원",
+                "",
+                "수급자/차상위계층 중 독거 장애인 가구에 무료급식 지원",
+            ),
+            // 723f49f2, bc50f4: who is employed or buried is of the group.
+            (
+                "중증장애인지원고용",
+                "",
+                "독립적인 직업생활영위가 어려운 중증장애인의 고용 증진을 위해",
+            ),
+            (
+                "국가보훈대상자 장례서비스",
+                "",
+                "국가보훈대상자 사망 시 장례용품 지원",
+            ),
+        ] {
+            assert_eq!(ways(title, target, summary), (true, false), "{title}");
+        }
+    }
+
+    /// 440a7f and 6f9d03: "다문화가정 여부" does not ask whether somebody comes
+    /// from North Korea, so neither answer decides a row for them.
+    #[test]
+    fn the_multicultural_answer_does_not_decide_rows_for_people_from_north_korea() {
+        let status = |title: &str, target: &str, answer| {
+            let profile = AudienceProfile {
+                multicultural_family: Some(answer),
+                ..NOBODY
+            };
+            reserved_checks(&classify(&gov(title, target, "개인")), None, &profile)[0].status
+        };
+        let title = "북한이탈주민 교육지원금 지원";
+        for answer in [true, false] {
+            assert_eq!(
+                status(title, "○ 북한이탈주민 대학생", answer),
+                RuleVerdict::Unknown
+            );
+        }
+        let family = "○ 다문화가족 학령기 자녀";
+        assert_eq!(status("진로설계 지원", family, false), RuleVerdict::Fail);
+        assert_eq!(status("진로설계 지원", family, true), RuleVerdict::Pass);
+        let both = "○ 다문화가족, 북한이탈주민";
+        assert_eq!(status("정착 지원", both, false), RuleVerdict::Unknown);
+        assert_eq!(status("정착 지원", both, true), RuleVerdict::Pass);
+    }
+
+    /// Texts of 2c0bb4 (주차장), 117f04 (의왕), 3cd473 (전형료), 454bb1 (공연),
+    /// 17702f (교통약자) and 1ad300 (산재): a "no" to disability and veteran
+    /// family rules nobody out of a list that goes on to name others, nor of
+    /// a row only a source's tag puts there. A list of those groups alone, and
+    /// a title that names the group, still do.
+    #[test]
+    fn a_list_that_names_others_below_its_first_line_is_open_to_them() {
+        let out = |title: &str, target: &str| {
+            outside_group(&classify(&gov(title, target, "개인")), None, &NOBODY)
+        };
+        for (title, target) in [
+            ("금은모래지구 주차장 요금 감면", "○ 장애인\r\n○ 경형자동차 소지자\r\n○ 국가유공자"),
+            ("공영주차장 요금 감면", "국가유공자\r\n경차\r\n저공해자동차\r\n장애인"),
+            (
+                "문화시설 이용요금 감면(의왕스카이레일)",
+                "○ 장애인복지 카드 소지자\n\n○ 국가유공자증 소지자\n\n○ 의왕시민, 의왕시 소재 기업체 종사자 임직원",
+            ),
+            (
+                "대학입학전형료 면제·감액",
+                "○ 「국가보훈 기본법」 제3조제2호에 따른 국가보훈대상자\n○ 「국민기초생활 보장법」 제2조제2호에 따른 수급자",
+            ),
+            (
+                "기획공연·전시 관람료 할인",
+                "○ 복지할인 100% : 장애인, 국가유공자, 상이군경\n○ 복지할인 50% : 장애인, 국가유공자, 기초생활수급자",
+            ),
+            (
+                "교통약자 이동지원",
+                "1. 장애의 정도가 심한 장애인\n2. 임산부로서 대중교통수단의 이용이 어려운 사람",
+            ),
+            // e0cc77, 03b7ec, 6c03bf, 3d8cfd: beside the group, not of it.
+            ("장애인활동지원사 종합건강검진비 지원", ""),
+            ("장애인고용장려금", ""),
+            (
+                "다문화 가족 및 국내체류 외국인 대상 운전면허교실 운영 지원",
+                "○ 이주여성, 외국인 근로자 중심",
+            ),
+            ("다문화 이해 교육 제공", "○ 다문화에 대한 관심을 갖고 있는 노원구 주민"),
+        ] {
+            assert!(!out(title, target), "{title}");
+        }
+        for (title, target) in [
+            (
+                "사회적약자 미술관 입장료 면제",
+                "국가유공자, 장애인, 중증장애인",
+            ),
+            (
+                "문화시설 주차요금 감면",
+                "○ 장애인\n - 증명서를 지참한 사람\n○ 국가유공자",
+            ),
+            ("장애인 자립 지원", "○ 등록장애인\n○ 자립을 희망하는 사람"),
+            ("장애인 활동지원사업 추가시간 지원", "○ 중증장애인"),
+        ] {
+            assert!(out(title, target), "{title}");
+        }
+        let tagged = |title: &str, summary: &str| {
+            let audience = classify(&AudienceText {
+                source_type: "national_welfare",
+                title,
+                summary: Some(summary),
+                target_tags: Some("장애인"),
+                ..Default::default()
+            });
+            outside_group(&audience, None, &NOBODY)
+        };
+        assert!(!tagged(
+            "산재근로자 보험급여",
+            "업무상 재해를 당한 근로자와 그 유족을 지원합니다."
+        ));
+        assert!(tagged(
+            "직업능력개발운영",
+            "15세 이상 장애인의 훈련을 지원합니다."
+        ));
+    }
+
+    /// "청년 월세 지원" without an age (381 current rows): nothing changes for
+    /// the young, it is asked about from 40 and over from 51. A title that
+    /// names others beside the young says nothing against anybody.
+    #[test]
+    fn a_title_for_the_young_alone_ends_with_youth() {
+        let read = |title: &str, life_stages, summary, age| {
+            let audience = classify(&AudienceText {
+                title,
+                summary,
+                life_stages,
+                source_type: "local_welfare",
+                ..Default::default()
+            });
+            let profile = AudienceProfile {
+                age: Some(age),
+                youngest_age: Some(age),
+                ..Default::default()
+            };
+            let checks = reserved_checks(&audience, None, &profile);
+            (
+                checks.first().map(|check| check.status),
+                outside_group(&audience, None, &profile),
+            )
+        };
+        let status = |title: &str, life_stages, age| read(title, life_stages, None, age);
+        let title = "영천시 청년근로자 월세 지원";
+        let young = Some("청년");
+        assert_eq!(status(title, young, 39), (None, false));
+        assert_eq!(
+            status(title, young, 50),
+            (Some(RuleVerdict::Unknown), false)
+        );
+        assert_eq!(status(title, young, 51).0, Some(RuleVerdict::Fail));
+        // A title alone never fails anybody: 05f5d915 ("만19세 이상"),
+        // fcea03f2 ("연령 기준: 무관"); cda1b3a2 is tagged for all adults,
+        // 65bf6583 names newlyweds beside the young.
+        assert_eq!(status(title, None, 70).0, Some(RuleVerdict::Unknown));
+        assert_eq!(
+            status("청년기술창업수당", Some("청년, 중장년, 노년"), 70).0,
+            Some(RuleVerdict::Unknown)
+        );
+        let summary = Some("신혼부부·청년 1인가구의 주거 마련 지원");
+        assert_eq!(
+            read("청년 주택자금 대출이자 지원", young, summary, 70).0,
+            Some(RuleVerdict::Unknown)
+        );
+        for title in [
+            "신혼부부 및 청년 전월세 대출이자 지원사업",
+            "완주군 청년·신혼부부·다자녀가구 주택 전세자금 대출이자 지원",
+            "「일하는 기쁨」 청년·여성 일자리지원",
+        ] {
+            assert_eq!(status(title, None, 70), (None, false), "{title}");
+        }
+        // edc09d8e, faf2c78f, dd598771, 9c01d686: whom a business hires.
+        // 9a0c2168, 015ece05, fb24e490: any resident.
+        for (title, life, summary) in [
+            ("청년고용연계자금", None, "청년 소상공인의 경영활성화 및 청년 일자리를 창출한 소상공인 지원"),
+            ("청년일자리 강소기업 선정 지원사업", None, "○ 지원대상 : 정부인증을 준비 중인 관내 중소·중견기업 10개사"),
+            ("제주 콘텐츠 청년 일자리 빌드업 지원사업", young, "정규직 청년 일자리를 창출하고, 일정 기간 인건비 지원을 통해 기업의 초기 채용 부담을 완화하여"),
+            ("청년 취업지원 희망프로젝트", None, "각 사업에 참여하는 청년을 정규직 채용 시 인건비 일부 지원"),
+            ("경산청년지식놀이터", None, "ㅇ (대상) 경산시민"),
+            ("청년고리 로컬마켓", None, "ㅇ (대상) 관내 청년창업가 및 관내 시민"),
+            ("고시원 등 거주청년 주거상향 지원", None, "열악한 환경에서 3개월 이상 거주하는 자에 대하여"),
+        ] {
+            assert_eq!(read(title, life, Some(summary), 60), (None, false), "{title}");
+        }
+        // 4b414596: the young are hired, and get the benefit.
+        assert_eq!(
+            read(
+                "부산청년 취업성공풀패키지 지원",
+                young,
+                Some("부산지역 기업에 취업한 청년들에게"),
+                60
+            )
+            .0,
+            Some(RuleVerdict::Fail)
+        );
+        // 406d5285: what it spares a business is background.
+        assert_eq!(
+            read(
+                "성남시 청년 면접준비 지원사업",
+                young,
+                Some("면접을 포기하는 구직 청년들이 많음, 면접불참으로 인해 기업의 채용비용 증가"),
+                60
+            )
+            .0,
+            Some(RuleVerdict::Fail)
+        );
+        assert_eq!(
+            status("마음건강 지원", Some("청년"), 70).0,
+            Some(RuleVerdict::Unknown)
+        );
+    }
+
     /// A programme for victims is reserved for people no profile answer
     /// describes: it asks for the target and never hides, and its youth
     /// reading does not change.
@@ -1573,16 +2885,24 @@ mod tests {
                 );
             }
         }
-        // 40+ reads the age: a 45-year-old is inside; a 26-year-old stays
-        // unknown, never a stated mismatch (the tier is a hedged reading).
+        // Older people: the age the row states decides it, elsewhere (the age
+        // check). Without one nobody is known to be inside, at 45 or at 70,
+        // and nobody is a stated mismatch (the tier is a hedged reading).
         let elder = tier(Verdict::OffTarget, Some(Target::Elder));
-        let m = membership(&plain, elder, &young);
-        assert!(!m.hides());
-        assert_eq!(m.checks()[0].status, RuleVerdict::Unknown);
-        assert_eq!(
-            membership(&plain, elder, &older).checks()[0].status,
-            RuleVerdict::Pass
-        );
+        let old = AudienceProfile {
+            age: Some(70),
+            ..AudienceProfile::default()
+        };
+        for profile in [&young, &older, &old] {
+            let m = membership(&plain, elder, profile);
+            assert!(!m.hides());
+            assert_eq!(m.checks()[0].status, RuleVerdict::Unknown);
+            let stated = Audience {
+                min_age: Some(65),
+                ..plain.clone()
+            };
+            assert!(membership(&stated, elder, profile).checks().is_empty());
+        }
         // A self-employed user is inside a business-only row.
         let own = AudienceProfile {
             self_employed: true,
@@ -1633,11 +2953,15 @@ mod tests {
             veteran_family,
             ..NOBODY
         };
-        for audience in [&ticket, &lessons] {
+        // The lessons are for welfare recipients too, whom no answer tells.
+        for (audience, neither) in [
+            (&ticket, RuleVerdict::Fail),
+            (&lessons, RuleVerdict::Unknown),
+        ] {
             for (answer, expected) in [
                 (Some(true), (RuleVerdict::Pass, None)),
                 (None, (RuleVerdict::Unknown, Some("veteran_family"))),
-                (Some(false), (RuleVerdict::Fail, None)),
+                (Some(false), (neither, None)),
             ] {
                 assert_eq!(first(audience, disability, &veteran(answer)), expected);
             }
@@ -1674,9 +2998,15 @@ mod tests {
             first(&implant, tier(Verdict::ChildOnly, Target::Child), &disabled).0,
             RuleVerdict::Unknown
         );
-        // Beside a list without its group the tier is a condition of its own.
-        let veterans = classify(&gov("국가유공자 지원", "○ 국가유공자", "개인"));
-        assert!(membership(&veterans, disability, &veteran(Some(true))).hides());
+        // d7421321: beside a list that never names its group the tier is a
+        // guess ("보청기"); it asks, and the "no" rules nobody out.
+        let hearing = classify(&gov(
+            "노인 보청기 지원",
+            "○ 나주시에 거주하고 있는 만 65세 이상 노인",
+            "개인",
+        ));
+        assert_eq!(first(&hearing, disability, &senior).0, RuleVerdict::Unknown);
+        assert!(membership(&hearing, disability, &NOBODY).hides());
     }
 
     /// Review C2: an issuer offer (sponsor brand with a holder key) is
@@ -1797,17 +3127,19 @@ mod tests {
     /// 연 나이 (the upper reading) and passed a 59-year-old as 60+.
     #[test]
     fn an_age_group_on_the_birth_year_boundary_is_unknown() {
+        let old = classify(&gov("노인 목욕비 지원", "", "개인"));
+        let middle = classify(&gov("중장년 취업 지원", "", "개인"));
         let boundary = AudienceProfile {
             age: Some(60),
             youngest_age: Some(59),
             ..NOBODY
         };
         assert_eq!(
-            group_membership(Group::Senior, &boundary),
+            group_membership(Group::Senior, &old, &boundary),
             RuleVerdict::Unknown
         );
         assert_eq!(
-            group_membership(Group::MiddleAged, &boundary),
+            group_membership(Group::MiddleAged, &middle, &boundary),
             RuleVerdict::Pass
         );
         let exact = AudienceProfile {
@@ -1815,13 +3147,19 @@ mod tests {
             youngest_age: None,
             ..NOBODY
         };
-        assert_eq!(group_membership(Group::Senior, &exact), RuleVerdict::Pass);
+        assert_eq!(
+            group_membership(Group::Senior, &old, &exact),
+            RuleVerdict::Pass
+        );
         let younger = AudienceProfile {
             age: Some(59),
             youngest_age: Some(58),
             ..NOBODY
         };
-        assert_eq!(group_membership(Group::Senior, &younger), RuleVerdict::Fail);
+        assert_eq!(
+            group_membership(Group::Senior, &old, &younger),
+            RuleVerdict::Fail
+        );
     }
 
     const NOBODY: AudienceProfile = AudienceProfile {
@@ -2535,6 +3873,33 @@ mod tests {
         };
         assert!(persona_match(&renter, "benefit", "청년월세 지원"));
         assert!(!persona_match(&Persona::default(), "scholarship", "장학금"));
+    }
+
+    /// a01a72e2, fada6436, and a row that names nobody the profile leaves
+    /// open: an unasked condition is one to check until it is answered.
+    #[test]
+    fn a_condition_nobody_answered_is_left_to_check() {
+        let read = |title, target| {
+            classify(&AudienceText {
+                title,
+                target: Some(target),
+                ..Default::default()
+            })
+        };
+        let nobody = AudienceProfile::default();
+        let served = AudienceProfile {
+            military_status: Some("serving"),
+            ..Default::default()
+        };
+        let soldiers = read(
+            "전역예정군인 재취업 지원",
+            "○ 전역예정장병\n○ 전역예정장병 누구나 지원 가능",
+        );
+        assert!(soldiers.leaves_unasked(&nobody));
+        assert!(!soldiers.leaves_unasked(&served));
+        let slow = read("경계선지능청년지원", "선정된 지자체/운영기관 통해 신청");
+        assert!(slow.leaves_unasked(&served));
+        assert!(!read("청년월세 지원사업", "만 19~34세 청년").leaves_unasked(&nobody));
     }
 
     /// Titles and target texts of production rows.

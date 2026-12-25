@@ -557,6 +557,52 @@ pub struct RecommendationItem {
     /// ([`ConditionCounts`]).
     #[serde(flatten, default)]
     pub conditions: ConditionCounts,
+    /// Where the row stands in a list for this person. Ordering only.
+    #[serde(skip)]
+    pub place: Place,
+}
+
+/// Where a programme stands in a list for one person, best first: how its
+/// stated conditions meet the person's own answers. A condition nobody
+/// stated is no match, so a row open to everyone, or to every resident of the
+/// person's area, is [`Self::General`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Place {
+    /// The answers meet several conditions besides residence.
+    MeetsSeveral,
+    /// The answers meet one condition besides residence.
+    Meets,
+    /// A nationwide programme, open now, that is for nearly everybody by its
+    /// own source and whose every stated condition the answers meet. Mixed
+    /// with the rows that fit closely, not after them.
+    ForMost,
+    /// The one condition met is an age band most adults are in ("만 18~65세").
+    MeetsBroadly,
+    #[default]
+    General,
+    /// Something about the person is open: reserved for a group they were
+    /// not asked about, or a status left unanswered.
+    Open,
+    /// The person's answer is against what the row names, but its text leaves
+    /// a way in that nobody asked about: it also names the family of a group
+    /// they are not in, or graduates beside students.
+    AnotherWay,
+    /// The person fails a stated condition.
+    Fails,
+    /// The stored verdict keeps the row out of the lists to browse.
+    Demoted,
+    /// Demoted, and the person's own answers say it is not theirs.
+    DemotedFails,
+    /// Reserved for a group the person is known not to be in.
+    Outside,
+}
+
+impl Place {
+    /// Whether a list to browse, and every count beside it, leaves the row
+    /// out. A search still finds it.
+    pub fn hidden(self) -> bool {
+        self >= Self::Demoted
+    }
 }
 
 /// The conditions the server evaluated for one recommendation row, one per
@@ -806,7 +852,8 @@ impl ExclusionReason {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecommendScope {
-    /// Youth-relevant rows only (the default personal list).
+    /// The default personal list: what fits the person. For the young that is
+    /// the youth-relevant rows.
     #[default]
     Youth,
     /// Every row the user is not excluded from ("전체 혜택").
@@ -1043,6 +1090,7 @@ mod tests {
             window: None,
             categories: Default::default(),
             conditions: Default::default(),
+            place: Default::default(),
         };
         assert!(item.match_score <= 100, "score must not exceed 100");
         assert_eq!(item.program_type, "scholarship");
@@ -1077,6 +1125,7 @@ mod tests {
             window: None,
             categories: Default::default(),
             conditions: Default::default(),
+            place: Default::default(),
         };
         let json = serde_json::to_string(&item).expect("serialize");
         let decoded: RecommendationItem = serde_json::from_str(&json).expect("deserialize");
@@ -1117,6 +1166,7 @@ mod tests {
             window: None,
             categories: Default::default(),
             conditions: Default::default(),
+            place: Default::default(),
         };
         let item2 = RecommendationItem {
             eligibility_status: "unknown".into(),
@@ -1145,6 +1195,7 @@ mod tests {
             window: None,
             categories: Default::default(),
             conditions: Default::default(),
+            place: Default::default(),
         };
         let result = RecommendationResult {
             total_available: 2,

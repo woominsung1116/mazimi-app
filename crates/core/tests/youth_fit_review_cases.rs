@@ -116,7 +116,8 @@ fn the_list_predicate_exempts_the_same_tiers_as_recommendations() {
             ..Default::default()
         },
     );
-    assert!(answered_no.contains("NOT IN ('fit')"), "{answered_no}");
+    // Whom a "no" rules out is read with the text (`audience::outside_group`).
+    assert_eq!(answered_no, anon);
     let parent = youth_fit::demoted_sql(
         "p.id",
         youth_fit::GateProfile {

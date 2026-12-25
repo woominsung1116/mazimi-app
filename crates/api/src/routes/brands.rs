@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use mazimi_core::{models::Brand, normalize_brand_name};
@@ -10,6 +10,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use crate::auth::{AdminUser, AuthUser};
+use crate::services::standing::{Asked, Standing};
 
 #[derive(Debug, Deserialize)]
 pub struct BrandQuery {
@@ -99,11 +100,24 @@ fn validate_public_url(value: Option<String>) -> Result<Option<String>, ApiError
     Ok(Some(parsed.to_string()))
 }
 
+/// The viewer and the offers no list shows them: the counts are of the rows
+/// their list of the brand has ([`crate::services::standing`]).
+async fn hidden_offers(
+    pool: &PgPool,
+    secret: &crate::JwtSecret,
+    headers: &HeaderMap,
+) -> (Option<Uuid>, Vec<Uuid>) {
+    let standing = Standing::of(pool, secret, headers, Asked::default()).await;
+    (standing.viewer, standing.hidden())
+}
+
 /// GET /api/v1/brands
 pub async fn list_brands(
     State(pool): State<PgPool>,
+    State(secret): State<crate::JwtSecret>,
+    headers: HeaderMap,
     Query(params): Query<BrandQuery>,
-) -> Result<Json<BrandListResponse>, ApiError> {
+) -> Result<(HeaderMap, Json<BrandListResponse>), ApiError> {
     let page = params.page.unwrap_or(1).clamp(1, 1_000_000);
     let per_page = params.per_page.unwrap_or(30).clamp(1, 100);
     let offset = (page - 1) * per_page;
@@ -115,6 +129,7 @@ pub async fn list_brands(
         .filter(|value| !value.is_empty());
     let industry = clean_optional(params.industry, 100)?;
     let has_benefits = params.has_benefits.unwrap_or(false);
+    let (viewer, hidden) = hidden_offers(&pool, &secret, &headers).await;
 
     const FILTER: &str = "
         WHERE b.is_active = true
@@ -136,6 +151,7 @@ pub async fn list_brands(
                   FROM program_brands pb
                   JOIN current_programs p ON p.id = pb.program_id
                   WHERE pb.brand_id = b.id AND p.is_active = true AND (LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) IS NULL OR LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) > now())
+                    AND NOT (p.id = ANY($5))
               )
           )";
 
@@ -145,6 +161,7 @@ pub async fn list_brands(
         .bind(&raw_query)
         .bind(&industry)
         .bind(has_benefits)
+        .bind(&hidden)
         .fetch_one(&pool)
         .await
         .map_err(crate::errors::internal_error)?;
@@ -157,11 +174,12 @@ pub async fn list_brands(
                     FROM program_brands pb
                     JOIN current_programs p ON p.id = pb.program_id
                     WHERE pb.brand_id = b.id AND p.is_active = true AND (LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) IS NULL OR LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) > now())
+                      AND NOT (p.id = ANY($5))
                 ) AS benefit_count
          FROM brands b
          {FILTER}
          ORDER BY benefit_count DESC, b.discovery_priority DESC, b.name ASC
-         LIMIT $5 OFFSET $6"
+         LIMIT $6 OFFSET $7"
     );
 
     let items = sqlx::query_as::<_, BrandListItem>(&items_sql)
@@ -169,26 +187,32 @@ pub async fn list_brands(
         .bind(&raw_query)
         .bind(&industry)
         .bind(has_benefits)
+        .bind(&hidden)
         .bind(per_page)
         .bind(offset)
         .fetch_all(&pool)
         .await
         .map_err(crate::errors::internal_error)?;
 
-    Ok(Json(BrandListResponse {
-        items,
-        total,
-        page,
-        per_page,
-        has_next: offset + per_page < total,
-    }))
+    Ok((
+        super::programs::viewer_headers(viewer),
+        Json(BrandListResponse {
+            items,
+            total,
+            page,
+            per_page,
+            has_next: offset + per_page < total,
+        }),
+    ))
 }
 
 /// GET /api/v1/brands/{id}
 pub async fn get_brand(
     State(pool): State<PgPool>,
+    State(secret): State<crate::JwtSecret>,
+    headers: HeaderMap,
     Path(id): Path<Uuid>,
-) -> Result<Json<BrandDetailResponse>, ApiError> {
+) -> Result<(HeaderMap, Json<BrandDetailResponse>), ApiError> {
     let brand = sqlx::query_as::<_, Brand>(
         "SELECT id, name, normalized_name, company_name, industry_major,
                 industry_minor, primary_product, homepage_url, logo_url,
@@ -208,21 +232,27 @@ pub async fn get_brand(
         )
     })?;
 
+    let (viewer, hidden) = hidden_offers(&pool, &secret, &headers).await;
     let benefit_count = sqlx::query_scalar::<_, i64>(
         "SELECT COUNT(*)
          FROM program_brands pb
          JOIN current_programs p ON p.id = pb.program_id
-         WHERE pb.brand_id = $1 AND p.is_active = true AND (LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) IS NULL OR LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) > now())",
+         WHERE pb.brand_id = $1 AND p.is_active = true AND (LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) IS NULL OR LEAST(p.benefit_valid_until, p.deadline_at, p.application_end_at) > now())
+           AND NOT (p.id = ANY($2))",
     )
     .bind(id)
+    .bind(&hidden)
     .fetch_one(&pool)
     .await
     .map_err(crate::errors::internal_error)?;
 
-    Ok(Json(BrandDetailResponse {
-        brand,
-        benefit_count,
-    }))
+    Ok((
+        super::programs::viewer_headers(viewer),
+        Json(BrandDetailResponse {
+            brand,
+            benefit_count,
+        }),
+    ))
 }
 
 /// POST /api/v1/admin/brands

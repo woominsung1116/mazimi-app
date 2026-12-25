@@ -1,0 +1,948 @@
+//! One gate and one order for every surface that lists programmes
+//! (`services::standing`): a row for a group the person answered they are
+//! not in is in no list to browse and in no count, a search still finds it
+//! last, and what the person saved never disappears.
+use super::*;
+
+async fn pool() -> sqlx::PgPool {
+    PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap()
+}
+
+/// How a GET route treats programmes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Lists {
+    /// Browses the catalogue: goes through the shared gate.
+    Gated,
+    /// The recommendation decision itself, the gate's source.
+    Decides,
+    /// Shows what the person keeps or names: never hides a row.
+    Keeps,
+    /// Lists no programme, or only for administrators.
+    No,
+}
+
+/// Every public GET route of the API. A new one fails this test until
+/// somebody decides here how it treats programmes; one that is `Gated` must
+/// also be in the matrix below.
+const ROUTES: &[(&str, Lists)] = &[
+    ("/api/v1/programs", Lists::Gated),
+    ("/api/v1/programs/corporate-categories", Lists::Gated),
+    ("/api/v1/campus/programs", Lists::Gated),
+    ("/api/v1/brands", Lists::Gated),
+    ("/api/v1/brands/{id}", Lists::Gated),
+    ("/api/v1/recommendations", Lists::Decides),
+    ("/api/v1/recommendations/status", Lists::Decides),
+    ("/api/v1/assistant/bundles", Lists::Decides),
+    ("/api/v1/programs/{id}", Lists::Keeps),
+    ("/api/v1/programs/{id}/assistant", Lists::Keeps),
+    ("/api/v1/programs/{id}/progress", Lists::Keeps),
+    ("/api/v1/programs/{id}/preparation", Lists::Keeps),
+    (
+        "/api/v1/programs/{id}/application-resources/{resource_id}/form-template",
+        Lists::Keeps,
+    ),
+    (
+        "/api/v1/programs/{id}/application-resources/{resource_id}/form-pdf",
+        Lists::Keeps,
+    ),
+    ("/api/v1/dashboard", Lists::Keeps),
+    ("/api/v1/alerts", Lists::Keeps),
+    ("/api/v1/alerts/preferences/{program_id}", Lists::Keeps),
+    ("/api/v1/my/saved", Lists::Keeps),
+    ("/api/v1/my/applications", Lists::Keeps),
+    ("/api/v1/my/applications/{program_id}", Lists::Keeps),
+    ("/api/v1/my/application-journeys/{id}", Lists::Keeps),
+    ("/api/v1/assistant/briefing", Lists::Keeps),
+    ("/api/v1/assistant/conversations", Lists::Keeps),
+    ("/api/v1/assistant/conversations/{id}", Lists::Keeps),
+    ("/api/v1/assistant/runs/{id}", Lists::Keeps),
+    ("/api/v1/assistant/runs/{id}/events", Lists::Keeps),
+    ("/api/v1/auth/kakao/start", Lists::No),
+    ("/api/v1/auth/kakao/callback", Lists::No),
+    ("/api/v1/auth/google/start", Lists::No),
+    ("/api/v1/auth/google/callback", Lists::No),
+    ("/api/v1/auth/providers", Lists::No),
+    ("/api/v1/auth/me", Lists::No),
+    ("/api/v1/campus/universities", Lists::No),
+    ("/health", Lists::No),
+    ("/api/v1/health", Lists::No),
+    ("/ready", Lists::No),
+    ("/api/v1/ready", Lists::No),
+    ("/api/v1/assistant/agent", Lists::No),
+    ("/api/v1/assistant/agent/proactive", Lists::No),
+    ("/api/v1/profile", Lists::No),
+    ("/api/v1/profile/{user_id}", Lists::No),
+    ("/api/v1/profile-options", Lists::No),
+    ("/api/v1/brands/{id}/favorite", Lists::No),
+    ("/api/v1/surveys/{surface}", Lists::No),
+    ("/api/v1/alerts/notification-preferences", Lists::No),
+    ("/api/v1/my/campus-verification", Lists::No),
+    ("/api/v1/my/ai-training-consent", Lists::No),
+    ("/api/v1/my/terms-consent", Lists::No),
+    ("/api/v1/my/document-items", Lists::No),
+    ("/api/v1/payments/status", Lists::No),
+];
+
+/// The GET routes `lib.rs` registers, `/admin/` left out.
+fn registered() -> Vec<String> {
+    let source = include_str!("../../src/lib.rs");
+    source
+        .split(".route(")
+        .skip(1)
+        .filter_map(|call| {
+            // The call ends where its parentheses close.
+            let mut depth = 1;
+            let end = call.find(|c| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                depth == 0
+            })?;
+            let path = call[..end].split('"').nth(1)?;
+            let get = call[..end]
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|word| word == "get");
+            (get && !path.contains("/admin/")).then(|| path.to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn every_list_route_has_decided_how_it_treats_programmes() {
+    let registered = registered();
+    assert!(registered.len() > 30, "the reading of lib.rs is broken");
+    for path in &registered {
+        assert!(
+            ROUTES.iter().any(|(known, _)| known == path),
+            "{path} is a new GET route: list it here, and gate it with \
+             services::standing if it lists programmes to browse"
+        );
+    }
+    for (path, _) in ROUTES {
+        assert!(registered.iter().any(|r| r == path), "{path} is gone");
+    }
+}
+
+struct Row<'a> {
+    title: &'a str,
+    target: &'a str,
+    ages: (Option<i32>, Option<i32>),
+    verdict: &'a str,
+}
+
+/// An open, undated row with the target text of its source, linked to
+/// `brand` as a corporate offer of the same words would be.
+async fn insert(pool: &sqlx::PgPool, tag: &str, brand: Uuid, row: Row<'_>) -> Uuid {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO programs(id,program_type,source_type,source_id,title,program_status,regions,min_age,max_age,raw_payload,provider_kind,browse_category,is_active)
+         VALUES($1,'corporate_benefit','gov_benefits',$1::text,$2,'active',ARRAY[]::text[],$3,$4,$5,'corporate','food',true)",
+    )
+    .bind(id)
+    .bind(format!("{} {tag}", row.title))
+    .bind(row.ages.0)
+    .bind(row.ages.1)
+    .bind(json!({"지원대상": row.target, "사용자구분": "개인"}))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO program_youth_fit(program_id,verdict,target,rule,classifier_version,input_hash,reviewed_verdict,reviewed_target,reviewed_by,reviewed_at) VALUES($1,$2,NULLIF($3,''),'S2','youth_fit_v1',repeat('a',64),$2,NULLIF($3,''),'test',now())")
+        .bind(id)
+        .bind(row.verdict)
+        .bind(match row.verdict { "disability_only" => "disability", "veteran_only" => "veteran", "child_only" => "child", "off_target" => "elder", _ => "" })
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO program_brands(program_id,brand_id,relationship_type,is_primary) VALUES($1,$2,'redeemable_at',true)")
+        .bind(id)
+        .bind(brand)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+/// Texts of the source rows 2d9213dc (제대군인) and 802f269e (one of many
+/// groups is old people), and a 다문화 row.
+#[tokio::test]
+async fn an_answer_takes_the_rows_of_other_groups_out_of_every_list_and_count() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let first = base.clone();
+    let pool = pool().await;
+    let tag = format!("gate{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let row = |title, target, ages, verdict| Row {
+        title,
+        target,
+        ages,
+        verdict,
+    };
+    let general = insert(
+        &pool,
+        &tag,
+        brand,
+        row("주거비 지원", "무주택 세대구성원", (None, None), "fit"),
+    )
+    .await;
+    let mine = insert(
+        &pool,
+        &tag,
+        brand,
+        row(
+            "전입 정착금",
+            "19세 이상 34세 이하",
+            (Some(19), Some(34)),
+            "fit",
+        ),
+    )
+    .await;
+    let older = insert(
+        &pool,
+        &tag,
+        brand,
+        row(
+            "재도약 상담",
+            "50세 이상 64세 이하",
+            (Some(50), Some(64)),
+            "fit",
+        ),
+    )
+    .await;
+    let discharged = insert(&pool, &tag, brand, row(
+        "제대군인 주택우선공급",
+        "○ 국가보훈부에 등록된 10년 이상 장기복무 제대군인중 신청일 현재 「주택공급에 관한 규칙」에 따른 무주택세대구성원",
+        (Some(18), None),
+        "fit",
+    ))
+    .await;
+    let disability = insert(
+        &pool,
+        &tag,
+        brand,
+        row(
+            "보조기기 지원",
+            "등록장애인",
+            (None, None),
+            "disability_only",
+        ),
+    )
+    .await;
+    let veteran = insert(
+        &pool,
+        &tag,
+        brand,
+        row("명예수당", "국가유공자", (None, None), "veteran_only"),
+    )
+    .await;
+    let multicultural = insert(
+        &pool,
+        &tag,
+        brand,
+        row("다문화가족 정착 지원", "다문화가족", (None, None), "fit"),
+    )
+    .await;
+    // Not for old people only, and it states no age: nobody is certainly out.
+    let mixed = insert(&pool, &tag, brand, row(
+        "상수도요금 감면",
+        "○ 가구원 모두가 65세 이상인 세대\n\n○ 장애의 정도가 심한 장애인이 거주하는 세대\n\n○ 사회복지법인\n\n○ 18세 미만 3자녀 이상 세대\n\n○ 기초생활수급자",
+        (None, None),
+        "fit",
+    ))
+    .await;
+    let child = insert(
+        &pool,
+        &tag,
+        brand,
+        row("아동수당", "8세 미만의 아동", (None, None), "child_only"),
+    )
+    .await;
+    let everything = 9;
+
+    let (user, token, _) = create_test_user(&base).await;
+    let client = Client::new();
+    let get = |url: String, token: Option<String>| {
+        let client = client.clone();
+        async move {
+            let request = client.get(url);
+            let request = match token {
+                Some(token) => request.bearer_auth(token),
+                None => request,
+            };
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            response.json::<Value>().await.unwrap()
+        }
+    };
+    let ids = |body: &Value| -> Vec<Uuid> {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect()
+    };
+    let answer = |column: &'static str, value: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE user_profiles SET military_status = NULL, has_disability_answer = NULL, veteran_family_answer = NULL, is_multicultural_family_answer = NULL, birth_year = $2 WHERE user_id = $1")
+                .bind(user)
+                .bind(chrono::Datelike::year(&Utc::now()) - 26)
+                .execute(&pool)
+                .await
+                .unwrap();
+            if !column.is_empty() {
+                sqlx::query(&format!(
+                    "UPDATE user_profiles SET {column} = {value} WHERE user_id = $1"
+                ))
+                .bind(user)
+                .execute(&pool)
+                .await
+                .unwrap();
+            }
+        }
+    };
+
+    let brand_list = format!("{base}/api/v1/programs?brand_id={brand}&per_page=100");
+    for (column, no, yes, reserved) in [
+        ("military_status", "'none'", "'discharged'", discharged),
+        ("has_disability_answer", "false", "true", disability),
+        ("veteran_family_answer", "false", "true", veteran),
+        (
+            "is_multicultural_family_answer",
+            "false",
+            "true",
+            multicultural,
+        ),
+    ] {
+        for value in ["", no, yes] {
+            answer(if value.is_empty() { "" } else { column }, value).await;
+            // Its own server: the requests of one are limited per address.
+            let base = start_test_server().await;
+            let brand_list = brand_list.replace(&first, &base);
+            let out = value == no;
+            let shown = everything - usize::from(out);
+            let case = format!("{column}={value}");
+            // Every sort, and the pages of one put together.
+            for sort in ["", "&sort=deadline", "&sort=benefit_desc"] {
+                let list = get(format!("{brand_list}{sort}"), Some(token.clone())).await;
+                let listed = ids(&list);
+                assert_eq!(list["total"], shown, "{case}{sort}: {list}");
+                assert_eq!(listed.contains(&reserved), !out, "{case}{sort}");
+                let at = |id: Uuid| listed.iter().position(|row| *row == id).unwrap();
+                // Its list names a household with a disabled person: met by
+                // who says so, else one more row to check.
+                assert_eq!(
+                    at(mixed) < at(general),
+                    case == "has_disability_answer=true",
+                    "{case}{sort}"
+                );
+                // The met age band, the row for everybody, the open rows,
+                // the failed one.
+                assert!(at(mine) < at(general), "{case}{sort}");
+                assert_eq!(at(older), shown - 1, "{case}{sort}");
+                if value.is_empty() {
+                    assert_eq!((at(mine), at(general)), (0, 1), "{case}{sort}");
+                }
+                let mut paged = Vec::new();
+                for page in 1..=5 {
+                    let part = get(
+                        format!(
+                            "{base}/api/v1/programs?brand_id={brand}&per_page=2&page={page}{sort}"
+                        ),
+                        Some(token.clone()),
+                    )
+                    .await;
+                    assert_eq!(part["total"], shown, "{case}{sort} page {page}");
+                    paged.extend(ids(&part));
+                }
+                assert_eq!(paged, listed, "{case}{sort}");
+            }
+            // A declared group leads the rows left to check.
+            if value == yes && column != "military_status" {
+                let listed = ids(&get(brand_list.clone(), Some(token.clone())).await);
+                assert!(
+                    listed.iter().position(|id| *id == reserved)
+                        < listed.iter().position(|id| *id == general),
+                    "{case}: {listed:?}"
+                );
+            }
+            // The counts beside the lists.
+            let chips = get(
+                format!("{base}/api/v1/programs/corporate-categories?brand_id={brand}"),
+                Some(token.clone()),
+            )
+            .await;
+            assert_eq!(chips["total"], shown, "{case}: {chips}");
+            let detail = get(format!("{base}/api/v1/brands/{brand}"), Some(token.clone())).await;
+            assert_eq!(detail["benefit_count"], shown, "{case}: {detail}");
+            let brands = get(
+                format!("{base}/api/v1/brands?q={tag}&has_benefits=true"),
+                Some(token.clone()),
+            )
+            .await;
+            assert_eq!(
+                brands["items"][0]["benefit_count"], shown,
+                "{case}: {brands}"
+            );
+            // A search finds it, last.
+            let found = ids(&get(
+                format!("{base}/api/v1/programs?q={tag}&per_page=100"),
+                Some(token.clone()),
+            )
+            .await);
+            assert_eq!(found.len(), everything, "{case}");
+            if out {
+                assert_eq!(found.last(), Some(&reserved), "{case}");
+            }
+        }
+    }
+
+    // A child is an answer too: with one, the benefit for a child stands
+    // before what is left to check.
+    answer("children_count", "1").await;
+    let base = start_test_server().await;
+    let listed = ids(&get(brand_list.replace(&first, &base), Some(token.clone())).await);
+    let at = |id: Uuid| listed.iter().position(|row| *row == id).unwrap();
+    for open in [disability, veteran, multicultural, mixed] {
+        assert!(at(child) < at(open), "{listed:?}");
+    }
+    answer("children_count", "NULL").await;
+
+    // What the person saved stays, whatever they answer.
+    let base = start_test_server().await;
+    let brand_list = brand_list.replace(&first, &base);
+    answer("military_status", "'none'").await;
+    sqlx::query("INSERT INTO user_bookmarks(user_id,program_id) VALUES($1,$2)")
+        .bind(user)
+        .bind(discharged)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let saved = get(format!("{base}/api/v1/my/saved"), Some(token.clone())).await;
+    assert!(
+        saved.to_string().contains(&discharged.to_string()),
+        "{saved}"
+    );
+    get(
+        format!("{base}/api/v1/programs/{discharged}"),
+        Some(token.clone()),
+    )
+    .await;
+
+    // A profile without a birth year has no list, but its answers count.
+    sqlx::query("UPDATE user_profiles SET birth_year = NULL WHERE user_id = $1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let list = ids(&get(brand_list.clone(), Some(token.clone())).await);
+    assert!(
+        !list.contains(&discharged) && list.contains(&disability),
+        "{list:?}"
+    );
+
+    // A guest answered nothing: every row but the one for children (as before
+    // this gate), the reserved ones last.
+    let guest = ids(&get(brand_list.clone(), None).await);
+    assert_eq!(guest.len(), everything - 1);
+    assert!(!guest.contains(&child));
+    let first_reserved = guest
+        .iter()
+        .position(|id| [discharged, disability, veteran, multicultural, mixed].contains(id))
+        .unwrap();
+    assert_eq!(first_reserved, 3, "{guest:?}");
+
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+/// 기초연금 (65 and over), a row for old people without an age, one for
+/// children: the person's age and their answer about children decide.
+#[tokio::test]
+async fn rows_for_the_old_and_for_children_follow_the_persons_age() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("ages{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    for (title, target, min, verdict) in [
+        ("기초연금", "만 65세 이상", Some(65), "off_target"),
+        (
+            "저소득 노인 건강보험료 지원",
+            "관내 노인",
+            None,
+            "off_target",
+        ),
+        ("아동수당", "8세 미만의 아동", None, "child_only"),
+    ] {
+        let row = Row {
+            title,
+            target,
+            ages: (min, None),
+            verdict,
+        };
+        rows.push(insert(&pool, &tag, brand, row).await);
+    }
+    let (pension, elder, child) = (rows[0], rows[1], rows[2]);
+    let (user, token, _) = create_test_user(&base).await;
+    for (age, children, want) in [
+        (16, None, vec![]),
+        (16, Some(0), vec![]),
+        (22, None, vec![]),
+        (22, Some(1), vec![child]),
+        (45, None, vec![child]),
+        (45, Some(0), vec![]),
+        (62, Some(0), vec![elder]),
+        (70, Some(0), vec![pension, elder]),
+    ] {
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, children_count = $3 WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - age)
+        .bind(children)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let body: Value = Client::new()
+            .get(format!("{base}/api/v1/programs?brand_id={brand}"))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let listed: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(listed, want, "age {age}, children {children:?}: {body}");
+        assert_eq!(body["total"], want.len());
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+/// A nationwide programme whose own source names everybody (K-패스,
+/// 내일배움카드) stands among the first rows of a member who meets it, though
+/// it never closes; one whose source says no more than "해당사항없음"
+/// (건설노동자 단체보험), or leaves the member's own circumstance out, keeps
+/// its place after the dated rows. The other rows keep their order.
+#[tokio::test]
+async fn a_programme_for_nearly_everybody_is_mixed_in_near_the_top() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("most{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let everybody = json!({"JA0322": "Y", "JA0410": "Y", "JA0326": "Y", "JA0327": "Y",
+                           "JA0319": "Y", "JA0320": "Y"});
+    let no_students = json!({"JA0322": "Y", "JA0410": "Y", "JA0326": "Y", "JA0327": "Y"});
+    let nothing_said = json!({"JA0322": "Y", "JA0410": "Y"});
+    let mut rows = Vec::new();
+    for (title, flags, max_age, closes_in) in [
+        ("교통비 환급", Some(&everybody), None, None),
+        ("직업훈련 카드", Some(&no_students), Some(75), None),
+        ("단체보험 가입 지원", Some(&nothing_said), Some(64), None),
+        ("노후 상담", Some(&everybody), None, None),
+        ("생활비 대출", Some(&everybody), None, None),
+        ("근로 장려금", Some(&everybody), None, None),
+        ("청년 월세 지원", None, Some(39), Some(3)),
+        ("청년 면접 수당", None, Some(39), Some(4)),
+        ("청년 이사비 지원", None, Some(39), Some(5)),
+        ("청년 응시료 지원", None, Some(39), Some(6)),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,summary,program_status,is_active, \
+                 regions,min_age,max_age,deadline_at,raw_payload) \
+             VALUES('policy','gov_benefits',$1,$2,$2,'active',true,'{}',19,$3,now() + $4 * interval '1 day', \
+                 jsonb_build_object('사용자구분','개인','supportConditions',$5::jsonb,'지원대상',$6::text)) RETURNING id",
+        )
+        .bind(format!("{tag}-{title}"))
+        .bind(format!("{title} {tag}"))
+        .bind(max_age)
+        .bind(closes_in)
+        .bind(flags)
+        .bind(match title {
+            "근로 장려금" => "근로소득, 사업소득 또는 종교인소득이 있는 가구",
+            _ => "",
+        })
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO program_reach(program_id,percentile) VALUES($1,$2) ON CONFLICT (program_id) DO UPDATE SET percentile = $2")
+            .bind(id)
+            .bind(if title == "직업훈련 카드" { 90_i16 } else { 100 })
+            .execute(&pool)
+            .await
+            .unwrap();
+        // The training card is a service with an allowance, the advice has none.
+        let (kind, monthly) = match title {
+            "노후 상담" => ("service", None),
+            "생활비 대출" => ("loan", Some(100_000)),
+            "직업훈련 카드" => ("service", Some(50_000)),
+            "근로 장려금" => ("direct", Some(137_500)),
+            _ => ("direct", None),
+        };
+        sqlx::query("INSERT INTO program_benefit_signals(program_id,kind,monthly_amount,amount_quote,rules_version,input_hash) VALUES($1,$2,$3,CASE WHEN $3 IS NULL THEN NULL ELSE '월' END,'test',repeat('a',64)) ON CONFLICT (program_id) DO UPDATE SET kind = $2, monthly_amount = $3")
+            .bind(id)
+            .bind(kind)
+            .bind(monthly)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO program_brands(program_id,brand_id,relationship_type,is_primary) VALUES($1,$2,'redeemable_at',true)")
+            .bind(id)
+            .bind(brand)
+            .execute(&pool)
+            .await
+            .unwrap();
+        rows.push(id);
+    }
+    let [fares, training, insurance, advice, loan, credit, rent, interview, moving, test_fee] =
+        rows[..]
+    else {
+        unreachable!()
+    };
+    let (user, token, _) = create_test_user(&base).await;
+    for (enrollment, employment, sort, want) in [
+        (
+            "graduated",
+            "unemployed",
+            "deadline",
+            vec![rent, fares, interview, training, moving, test_fee],
+        ),
+        // Who earns may have the credit that asks for earnings.
+        (
+            "graduated",
+            "employed",
+            "deadline",
+            vec![rent, credit, interview, fares, moving, training, test_fee],
+        ),
+        (
+            "enrolled",
+            "unemployed",
+            "deadline",
+            vec![rent, fares, interview, moving, test_fee],
+        ),
+        // Nothing is mixed into "마감 임박".
+        (
+            "graduated",
+            "employed",
+            "deadline&closing_within=7",
+            vec![rent, interview, moving, test_fee],
+        ),
+    ] {
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, enrollment_status = $3, employment_status = $4 WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - 27)
+        .bind(enrollment)
+        .bind(employment)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let body: Value = Client::new()
+            .get(format!(
+                "{base}/api/v1/programs?brand_id={brand}&sort={sort}"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let listed: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(
+            listed[..want.len()],
+            want,
+            "{enrollment}, {employment}, {sort}: {body}"
+        );
+        // Advice, a loan and what everybody is not said to get keep their
+        // ordinary place, and are listed.
+        let mixed = !sort.contains("closing_within");
+        for (name, row) in [("advice", advice), ("loan", loan), ("insurance", insurance)] {
+            assert_eq!(listed[want.len()..].contains(&row), mixed, "{name}, {sort}");
+        }
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+/// The source's word that a business or an institution applies puts a row
+/// among the certain failures only with a text that names nobody the member
+/// could be: 1fd812f3, a3a0b5b5, 0c438fa1, 3b07e832.
+#[tokio::test]
+async fn a_row_of_businesses_that_takes_founders_is_no_certain_failure() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("firm{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    // The last one fails by its age, a certain failure to compare with. Dates
+    // put every other row after it unless its place does not.
+    for (title, target, max_age, closes_in) in [
+        ("예비창업패키지", "예비창업자", None, 30),
+        (
+            "기업 지원센터",
+            "○ 1인 또는 5인 미만의 공동사업자",
+            None,
+            31,
+        ),
+        (
+            "스포츠 액셀러레이팅",
+            "창업 7년 미만 기업\n* 예비창업자 지원 불가",
+            None,
+            32,
+        ),
+        ("아동센터 냉난방비", "목포시 지역아동센터", None, 33),
+        ("입학 축하금", "신입생", Some(20), 2),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,regions,max_age,deadline_at,raw_payload) \
+             VALUES('policy','gov_benefits',$1,$2,'active',true,'{}',$3,now() + $4 * interval '1 day', \
+                 jsonb_build_object('사용자구분',$5::text,'지원대상',$6::text)) RETURNING id",
+        )
+        .bind(format!("{tag}-{title}"))
+        .bind(format!("{title} {tag}"))
+        .bind(max_age)
+        .bind(closes_in)
+        .bind(if max_age.is_some() { "개인" } else { "법인/시설/단체" })
+        .bind(target)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO program_brands(program_id,brand_id,relationship_type,is_primary) VALUES($1,$2,'redeemable_at',true)")
+            .bind(id)
+            .bind(brand)
+            .execute(&pool)
+            .await
+            .unwrap();
+        rows.push(id);
+    }
+    let [founders, sole, firms, centre, failing] = rows[..] else {
+        unreachable!()
+    };
+    let (user, token, _) = create_test_user(&base).await;
+    let mut seen = Vec::new();
+    for employment in [Some("unemployed"), None, Some("self_employed")] {
+        sqlx::query("UPDATE user_profiles SET birth_year = $2, birth_date = NULL, employment_status = $3 WHERE user_id = $1")
+            .bind(user)
+            .bind(chrono::Datelike::year(&Utc::now()) - 27)
+            .bind(employment)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let body: Value = Client::new()
+            .get(format!(
+                "{base}/api/v1/programs?brand_id={brand}&sort=deadline"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let listed: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        seen.push((employment, listed));
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for ((employment, listed), want) in seen.into_iter().zip([
+        vec![founders, failing, sole, firms, centre],
+        vec![founders, sole, firms, failing, centre],
+        vec![founders, sole, firms, failing, centre],
+    ]) {
+        assert_eq!(listed, want, "{employment:?}");
+    }
+}
+
+/// Rows for the young or the old alone, where only the age closes the way:
+/// last in the list of whoever it leaves out, for they may look for a
+/// relative. An answer hides ("not disabled").
+#[tokio::test]
+async fn an_age_alone_puts_a_row_last_and_an_answer_hides_it() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("ages{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    for (title, source, payload, closes_in) in [
+        (
+            "청년 월세 지원",
+            "local_welfare",
+            serde_json::json!({"lifeNmArray": "청년"}),
+            1,
+        ),
+        (
+            "노인 식사배달",
+            "gov_benefits",
+            serde_json::json!({"사용자구분": "개인", "지원대상": "○ 결식이 우려되는 저소득 노인"}),
+            2,
+        ),
+        (
+            "장애인 냉난방비",
+            "gov_benefits",
+            serde_json::json!({"사용자구분": "개인", "지원대상": "○ 등록장애인 중 기초생활수급자"}),
+            3,
+        ),
+        (
+            "마음 상담",
+            "gov_benefits",
+            serde_json::json!({"사용자구분": "개인", "지원대상": "○ 국민 누구나"}),
+            30,
+        ),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,regions,deadline_at,raw_payload) \
+             VALUES('policy',$1,$2,$3,'active',true,'{}',now() + $4 * interval '1 day',$5) RETURNING id",
+        )
+        .bind(source)
+        .bind(format!("{tag}-{title}"))
+        .bind(format!("{title} {tag}"))
+        .bind(closes_in)
+        .bind(payload)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO program_brands(program_id,brand_id,relationship_type,is_primary) VALUES($1,$2,'redeemable_at',true)")
+            .bind(id)
+            .bind(brand)
+            .execute(&pool)
+            .await
+            .unwrap();
+        rows.push(id);
+    }
+    let [young, old, _disabled, everybody] = rows[..] else {
+        unreachable!()
+    };
+    let (user, token, _) = create_test_user(&base).await;
+    let mut seen = Vec::new();
+    for age in [27, 70] {
+        sqlx::query("UPDATE user_profiles SET birth_year = $2, birth_date = NULL, has_disability_answer = false WHERE user_id = $1")
+            .bind(user)
+            .bind(chrono::Datelike::year(&Utc::now()) - age)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let body: Value = Client::new()
+            .get(format!(
+                "{base}/api/v1/programs?brand_id={brand}&sort=deadline"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let listed: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        seen.push((age, listed));
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(seen[0].1.last(), Some(&old), "{seen:?}");
+    assert_eq!(seen[1].1.last(), Some(&young), "{seen:?}");
+    assert!(
+        seen.iter()
+            .all(|(_, listed)| listed.len() == 3 && listed.contains(&everybody)),
+        "{seen:?}"
+    );
+}

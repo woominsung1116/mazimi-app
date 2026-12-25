@@ -93,6 +93,20 @@ pub(crate) struct SnapshotRow {
     pub hash: String,
 }
 
+impl SnapshotRow {
+    fn of(mut row: CatalogueRow, hash: String) -> Self {
+        let audience = audience::classify(&row.facts(None).audience);
+        row.gate.drop_text();
+        let schedule = mazimi_core::intake::Schedule::of(&row.program);
+        Self {
+            row,
+            audience,
+            schedule,
+            hash,
+        }
+    }
+}
+
 /// Display text and citations of a listed row, read on first listing.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Hydration {
@@ -229,6 +243,94 @@ pub(crate) async fn snapshot(
     Ok(snapshot)
 }
 
+/// The last snapshot, without waiting for a check: one that is due runs
+/// behind the request. For the lists to browse, which are right without it
+/// but for the viewer's own answers and must not wait for a rebuild. Before
+/// the first snapshot of the process it waits up to `wait` for that one
+/// (holding no connection), then gives `None`.
+pub(crate) async fn at_hand(pool: &sqlx::PgPool, wait: Duration) -> Option<Arc<Snapshot>> {
+    /// Held by the one check behind the requests.
+    static BEHIND: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Arc::default);
+    let config = CacheConfig::current();
+    if let Some(fresh) = fresh(config) {
+        return Some(fresh);
+    }
+    let read = |pool: sqlx::PgPool| async move {
+        let mut connection = pool.acquire().await?;
+        snapshot(&mut connection).await
+    };
+    let warn = |error: sqlx::Error| tracing::warn!(%error, "catalogue snapshot check failed");
+    if config.check_interval.is_zero() {
+        return read(pool.clone()).await.map_err(warn).ok();
+    }
+    if let Ok(only) = BEHIND.clone().try_lock_owned() {
+        let pool = pool.clone();
+        tokio::spawn(async move {
+            let _only = only;
+            let _ = read(pool).await.map_err(warn);
+        });
+    }
+    let last = || {
+        let current = STATE.current.read().expect("snapshot lock");
+        current.as_ref().map(|(snapshot, _)| snapshot.clone())
+    };
+    if last().is_none() && !wait.is_zero() && !gave_up() {
+        let _ = tokio::time::timeout(wait, BEHIND.lock()).await;
+    }
+    last()
+}
+
+/// How long a new process may take for its first snapshot before it counts as
+/// ready without one. Below what a deploy waits for a healthy API (120 s in
+/// `scripts/deploy.sh`; 60 s and five checks in `compose.yml`), so that a
+/// deploy never fails on a slow catalogue.
+const FIRST_SNAPSHOT_LIMIT: Duration = Duration::from_secs(45);
+
+/// When [`warm`] began; unset where every request reads the snapshot.
+static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+/// Read the first snapshot before the first request asks for it, again after
+/// a failure until there is one.
+pub(crate) fn warm(pool: sqlx::PgPool) {
+    if CacheConfig::current().check_interval.is_zero() {
+        return;
+    }
+    BEGAN.get_or_init(Instant::now);
+    tokio::spawn(async move {
+        while !pool.is_closed() && at_hand(&pool, FIRST_SNAPSHOT_LIMIT).await.is_none() {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+}
+
+/// Whether the lists can be served by the viewer's own answers, or have
+/// waited for it long enough.
+pub(crate) fn serves_lists() -> bool {
+    BEGAN.get().is_none() || STATE.current.read().expect("snapshot lock").is_some() || gave_up()
+}
+
+fn gave_up() -> bool {
+    BEGAN
+        .get()
+        .is_some_and(|began| began.elapsed() >= FIRST_SNAPSHOT_LIMIT)
+}
+
+/// The rows whose title names a group an answer can rule out, read by
+/// themselves: what a list needs of the catalogue when there is no snapshot.
+pub(crate) async fn rows_for_groups(pool: &sqlx::PgPool) -> Result<Vec<SnapshotRow>, sqlx::Error> {
+    let rows: Vec<CatalogueRow> = sqlx::query_as(&format!(
+        "SELECT {columns} FROM current_programs \
+          WHERE title ~ '군|병역|장병|복무|예비역|장애|보훈|유공|다문화'",
+        columns = super::recommendations::catalogue_columns()
+    ))
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| SnapshotRow::of(row, String::new()))
+        .collect())
+}
+
 /// The current snapshot when its digest was checked within the interval.
 fn fresh(config: &CacheConfig) -> Option<Arc<Snapshot>> {
     let current = STATE.current.read().expect("snapshot lock");
@@ -342,18 +444,10 @@ async fn rebuild(
         }
         // Gone between the two reads (closed meanwhile): the next digest
         // check reads the catalogue again.
-        let Some(mut row) = fetched.remove(&id) else {
+        let Some(row) = fetched.remove(&id) else {
             continue;
         };
-        let audience = audience::classify(&row.facts(None).audience);
-        row.gate.drop_text();
-        let schedule = mazimi_core::intake::Schedule::of(&row.program);
-        snapshot.rows.push(Arc::new(SnapshotRow {
-            row,
-            audience,
-            schedule,
-            hash,
-        }));
+        snapshot.rows.push(Arc::new(SnapshotRow::of(row, hash)));
     }
     for rule in rules {
         snapshot.rules.insert(rule.program_id, Arc::new(rule));

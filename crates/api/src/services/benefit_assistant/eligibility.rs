@@ -2110,7 +2110,7 @@ mod tests {
         let now = chrono::Utc::now();
         let year = mazimi_core::seoul_year(now);
         // (title, verdict, target, birth year)
-        let rows: [(&str, &str, Option<&str>, i32); 6] = [
+        let rows: [(&str, &str, Option<&str>, i32); 7] = [
             (
                 "농업인 경영 지원",
                 "off_target",
@@ -2118,12 +2118,14 @@ mod tests {
                 year - 24,
             ),
             ("생활 지원", "off_target", Some("elder"), year - 24),
-            // An elder the card's own audience check passes.
+            // Old enough: listed, and still to check, as the row states no age.
             ("어르신 생활 지원", "off_target", Some("elder"), year - 62),
             ("직업병 환자 지원", "off_target", Some("other"), year - 24),
             ("생활 지원", "off_target", None, year - 24),
-            // Under 25, household unanswered.
+            // Under 25, household unanswered: a birth may be on the way, a
+            // pupil is there or not.
             ("첫만남이용권", "child_only", Some("child"), year - 24),
+            ("초등학생 입학 지원", "child_only", Some("child"), year - 24),
         ];
         for (title, verdict, target, birth_year) in rows {
             let mut p = program("policy", Some(vec!["busan"]), None, (None, None));
@@ -2144,11 +2146,14 @@ mod tests {
                 ReviewContext::none(now),
             );
             let case = format!("{title} {verdict} {target:?} {birth_year}");
-            assert_eq!(
-                Listing::of(&listed),
-                Listing::Hidden(ExclusionReason::TargetGroup),
-                "{case}: the list hides it"
-            );
+            let want = if birth_year == year - 62 || title == "첫만남이용권" {
+                Listing::Open {
+                    audience_open: true,
+                }
+            } else {
+                Listing::Hidden(ExclusionReason::TargetGroup)
+            };
+            assert_eq!(Listing::of(&listed), want, "{case}");
             let tier = mazimi_core::youth_fit::Tier::parse(verdict, target);
             let mut card =
                 assess_with_overrides(&p, None, Some(&profile), None, hard.as_ref(), &[], tier);

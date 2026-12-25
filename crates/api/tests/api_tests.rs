@@ -27,6 +27,7 @@ mod application_list_cases;
 mod application_progress_cases;
 mod application_resource_cases;
 mod assistant_cases;
+mod audience_list_cases;
 mod behavior_event_cases;
 mod campus_verification_cases;
 mod catalogue_search_cases;

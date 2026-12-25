@@ -532,7 +532,13 @@ fn empty(intent: SearchIntent) -> Search {
 }
 
 /// A row's display meta, as the candidate query reads it.
-type RowMeta = (Option<String>, bool, Option<String>, Option<String>);
+type RowMeta = (
+    Option<String>,
+    bool,
+    Option<String>,
+    Option<String>,
+    youth_fit::RowAges,
+);
 
 /// The candidate list one profile reading gives: the recommendation preview
 /// and the rows' summaries and youth_fit facts. A relaxed re-search in the
@@ -730,7 +736,16 @@ pub async fn search_with_cache(
     )
     .await?;
     let ids: Vec<Uuid> = recommendation.items.iter().map(|i| i.program_id).collect();
-    type Meta = (Uuid, Option<String>, bool, Option<String>, Option<String>);
+    type Meta = (
+        Uuid,
+        Option<String>,
+        bool,
+        Option<String>,
+        Option<String>,
+        Option<i32>,
+        Option<i32>,
+        String,
+    );
     type MetaValue = RowMeta;
     let meta: HashMap<Uuid, MetaValue> = sqlx::query_as::<_, Meta>(&format!(
         "SELECT programs.id,
@@ -738,7 +753,8 @@ pub async fn search_with_cache(
                          THEN concat_ws(' ', summary, programs.raw_payload->>'지원내용')
                          ELSE summary END, {FINANCIAL_PRODUCT_SQL},
                     COALESCE(yf.reviewed_verdict, yf.verdict),
-                    CASE WHEN yf.reviewed_verdict IS NULL THEN yf.target ELSE yf.reviewed_target END
+                    CASE WHEN yf.reviewed_verdict IS NULL THEN yf.target ELSE yf.reviewed_target END,
+                    programs.min_age, programs.max_age, programs.title
              FROM programs LEFT JOIN program_youth_fit yf ON yf.program_id = programs.id
              WHERE programs.id = ANY($1)"
     ))
@@ -748,7 +764,12 @@ pub async fn search_with_cache(
     .await
     .map_err(crate::errors::internal_error)?
     .into_iter()
-    .map(|(id, summary, financial, fit, target)| (id, (summary, financial, fit, target)))
+    .map(|(id, summary, financial, fit, target, min, max, title)| {
+        let ages = youth_fit::RowAges::new(min, max, &title).with(
+            youth_fit::Childless::read(&title, summary.as_deref().unwrap_or(""), ""),
+        );
+        (id, (summary, financial, fit, target, ages))
+    })
     .collect();
     let mut once_amounts: HashMap<Uuid, i32> = HashMap::new();
     let regions: HashMap<Uuid, Vec<String>> = sqlx::query_as::<
@@ -1024,10 +1045,10 @@ fn filter_candidates(
     let mut pool_fields: HashMap<&'static str, usize> = HashMap::new();
     let mut results: Vec<SearchResult> = Vec::new();
     for item in items {
-        let (summary, financial, fit, target) = meta
+        let (summary, financial, fit, target, ages) = meta
             .get(&item.program_id)
-            .map(|(s, f, v, t)| (s.as_deref(), *f, v.as_deref(), t.as_deref()))
-            .unwrap_or((None, false, None, None));
+            .map(|(s, f, v, t, ages)| (s.as_deref(), *f, v.as_deref(), t.as_deref(), *ages))
+            .unwrap_or_default();
         // Labelled (and listed last) only when the row is listed because
         // the question asked for its target; a row the user's own profile
         // keeps is a normal result.
@@ -1037,6 +1058,7 @@ fn filter_candidates(
                 v,
                 target.and_then(youth_fit::Target::parse),
                 gate,
+                ages,
                 &[],
             )
             .is_some()
@@ -1458,6 +1480,7 @@ mod tests {
             window: None,
             categories: Default::default(),
             conditions: Default::default(),
+            place: Default::default(),
         }
     }
 
@@ -1605,7 +1628,13 @@ mod tests {
         let mut meta = HashMap::new();
         meta.insert(
             mentioned.program_id,
-            (Some("카카오톡으로 상담해요".to_owned()), false, None, None),
+            (
+                Some("카카오톡으로 상담해요".to_owned()),
+                false,
+                None,
+                None,
+                Default::default(),
+            ),
         );
         let candidates = Candidates {
             key: (String::new(), None, String::new()),
@@ -1650,7 +1679,13 @@ mod tests {
                 row.program_id = Uuid::new_v4();
                 meta.insert(
                     row.program_id,
-                    (summary.map(str::to_owned), false, None, None),
+                    (
+                        summary.map(str::to_owned),
+                        false,
+                        None,
+                        None,
+                        Default::default(),
+                    ),
                 );
                 row
             })

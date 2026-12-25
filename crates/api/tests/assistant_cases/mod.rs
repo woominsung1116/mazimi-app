@@ -180,6 +180,108 @@ async fn assistant_reuses_hard_tree_verdict_and_retains_unknowns() {
         .unwrap();
 }
 
+/// A row its source marks as for organisations: the card fails only somebody
+/// whom its text leaves out, as the lists do, and says "to check" otherwise.
+#[tokio::test]
+async fn assistant_card_reads_the_text_of_a_row_for_organisations() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let (base, pool, user, token) = setup().await;
+    let id = program(&pool).await;
+    profile(&pool, user, Some(3)).await;
+    let mut wrong = Vec::new();
+    // 1fd812f3, 6a1a0464, 3b07e832
+    for (title, target, work, want) in [
+        ("예비창업패키지", "예비창업자", Some("employed"), "unknown"),
+        ("예비창업패키지", "예비창업자", None, "unknown"),
+        (
+            "품질경영활동 지원",
+            "도내 중소기업",
+            Some("self_employed"),
+            "unknown",
+        ),
+        ("품질경영활동 지원", "도내 중소기업", None, "unknown"),
+        (
+            "품질경영활동 지원",
+            "도내 중소기업",
+            Some("employed"),
+            "fail",
+        ),
+        (
+            "냉난방비 지원",
+            "목포시 지역아동센터",
+            Some("self_employed"),
+            "fail",
+        ),
+        ("냉난방비 지원", "목포시 지역아동센터", None, "fail"),
+    ] {
+        sqlx::query("UPDATE programs SET source_type='gov_benefits', title=$2, raw_payload=jsonb_build_object('사용자구분','법인/시설/단체','지원대상',$3::text) WHERE id=$1")
+            .bind(id)
+            .bind(title)
+            .bind(target)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE user_profiles SET employment_status=$2 WHERE user_id=$1")
+            .bind(user)
+            .bind(work)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let card = guidance(&base, &token, id).await["eligibility"].clone();
+        let says = |label: &str, detail: &str| {
+            card["checks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["label"] == label && c["detail"] == detail)
+        };
+        let right = card["status"] == want
+            && says("지원 대상", "공고에서 대상을 확인해 주세요") == (want == "unknown")
+            && says("신청 주체", "개인은 직접 신청할 수 없는 사업이에요") == (want == "fail");
+        if !right {
+            wrong.push(format!("{title} {work:?}: {card}"));
+        }
+    }
+    // A reviewer's word keeps its own sentence, whatever the text names.
+    let raw = json!({"plcySprtCn": "예비창업자 지원"});
+    sqlx::query("UPDATE programs SET source_type='youth_center', raw_payload=$2 WHERE id=$1")
+        .bind(id)
+        .bind(&raw)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO program_applicant_reviews(source_type,source_id,class,evidence,reviewer,text_hash) VALUES('youth_center',$1,'organisation','예비창업자 지원','test:A+B',$2)")
+        .bind(id.to_string())
+        .bind(mazimi_core::applicant_review::text_hash("youth_center", &raw).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let reviewed = guidance(&base, &token, id).await["eligibility"].clone();
+    sqlx::query("DELETE FROM program_applicant_reviews WHERE source_id=$1")
+        .bind(id.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM users WHERE id=$1")
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM programs WHERE id=$1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        reviewed["status"] == "fail"
+            && reviewed["checks"].as_array().unwrap().iter().any(|c| {
+                c["detail"] == "기관·기업이 신청하는 사업이라 개인은 직접 신청할 수 없어요"
+            }),
+        "{reviewed}"
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Audit H1: the card reads the list's own gates. A passing programme the
 /// list hides by its stored youth_fit verdict is never `pass`: `fail` when
 /// no individual applies (card and briefing), `unknown` when it is reserved

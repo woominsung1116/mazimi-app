@@ -67,8 +67,10 @@
 use crate::audience::{
     self, contains_any, first_line, list_items, squash, youth_age_span, AudienceText, YOUTH_TERMS,
 };
+use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
 
 /// Bump on any change to the rule *logic*. Word lists and thresholds are
 /// covered by [`classifier_version`] automatically. v2: `audience::squash`
@@ -391,7 +393,7 @@ const KEEP_SOURCES: &[&str] = &[
 /// youth programmes ("28청춘창업소").
 const EXTRA_YOUTH_TERMS: &[&str] = &["학교밖청소년", "청춘"];
 /// Pre-founders are individuals (K3).
-const PRE_FOUNDER_WORDS: &[&str] = &["예비창업", "창업팀"];
+pub(crate) const PRE_FOUNDER_WORDS: &[&str] = &["예비창업", "창업팀"];
 
 /// The target text names the general public (K2).
 const GENERAL_PUBLIC: &[&str] = &[
@@ -1389,16 +1391,121 @@ pub struct GateProfile {
     pub age: Option<i32>,
     /// The profile's household size; `None` = not answered.
     pub household_size: Option<i32>,
+    /// How many children the user has; `None` = not answered.
+    pub children_count: Option<i32>,
+}
+
+/// What a row itself says about ages, for the verdicts an age decides.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RowAges {
+    min: Option<i32>,
+    max: Option<i32>,
+    /// The title names the middle-aged ("중장년", "신중년").
+    middle_aged: bool,
+    childless: Childless,
+}
+
+/// Whether a row stored as one for children only leaves somebody without a
+/// child a way in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Childless {
+    /// A child who is there is the only way in.
+    #[default]
+    Never,
+    /// A birth or an adoption, which may be on the way, or a relative's child.
+    Expecting,
+    /// The text names no child, or grown-ups beside one: the stored verdict
+    /// is not the row's.
+    Anyone,
+}
+
+impl Childless {
+    /// Read from what the row says of who it is for.
+    pub fn read(title: &str, summary: &str, target: &str) -> Self {
+        static PATTERNS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+            [
+                "아동|영유아|영아|유아|아이|어린|미아|미숙아|소년|자녀|초등|중학|고등|중고|중·고\
+                 |학생|학교|유치원|보육|신생아|양육|육아|키즈|다둥이|둘째|셋째|손자|손녀|입학\
+                 |교복|출생|취학|부모|돌봄|드림스타트|1[0-9]세|(?:^|[^0-9])[0-9]세|개월",
+                // Who looks after the children for pay, or any resident.
+                "(?:아이돌보미|보육교사)들?(?:에게|의?처우|에대한|의식비|의?수당)\
+                 |결혼이[주민](?:여성|자)(?:일자리|취업)\
+                 |(?:[^탈]주민|[시도군구국]민)(?:에게|또는|을위한)",
+                "조부모|손주|임신부|임산부|산모|임부|태아|예비부모|난임|출산(?:가정|예정)|(?:친족|친인척)(?:포함|이|도|등)",
+                "출산|출생|임신|임산부|산모|난임|신생아|입양(?:가정)?(?:축하|장려|촉진)",
+            ]
+            .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+        });
+        let [child, grown_up, expecting, birth] = &*PATTERNS;
+        let text = squash(&format!("{title}\n{summary}\n{target}"));
+        let title = squash(title);
+        if birth.is_match(&title) || expecting.is_match(&text) {
+            Self::Expecting
+        } else if !child.is_match(&text) || grown_up.is_match(&text) {
+            Self::Anyone
+        } else {
+            Self::Never
+        }
+    }
+}
+
+impl RowAges {
+    pub fn new(min: Option<i32>, max: Option<i32>, title: &str) -> Self {
+        let title = squash(title);
+        Self {
+            min,
+            max,
+            middle_aged: contains_any(&title, &["중장년", "신중년", "장년층"]),
+            childless: Childless::Never,
+        }
+    }
+
+    pub fn with(self, childless: Childless) -> Self {
+        Self { childless, ..self }
+    }
+
+    /// Whether "no children" says that a row for children only is not theirs.
+    pub fn needs_a_child(self) -> bool {
+        self.childless == Childless::Never
+    }
+
+    /// The age from which a row for older people may be the user's: the one
+    /// it states, else where the group it names begins.
+    fn elder_from(self) -> i32 {
+        self.min
+            .filter(|min| i64::from(*min) >= MIDDLE_AGE)
+            .unwrap_or(if self.middle_aged {
+                MIDDLE_AGE as i32
+            } else {
+                SENIOR_AGE as i32
+            })
+    }
+
+    /// Whether the row states up to which age it is for, and `age` is in it.
+    fn is_the_child(self, age: i32) -> bool {
+        self.min.is_none_or(|min| age >= min) && self.max.is_some_and(|max| age <= max)
+    }
 }
 
 impl GateProfile {
-    /// Profiles record no children: age [`PARENT_AGE`]+ or a household of
-    /// [`PARENT_HOUSEHOLD`]+ stands in for "may be a parent".
+    /// Without an answer about children, age [`PARENT_AGE`]+ or a household
+    /// of [`PARENT_HOUSEHOLD`]+ stands in for "may be a parent".
     pub fn likely_parent(&self) -> bool {
         self.age.is_some_and(|age| age >= PARENT_AGE)
             || self
                 .household_size
                 .is_some_and(|size| size >= PARENT_HOUSEHOLD)
+    }
+
+    /// Whether a row for children only can be this user's: for a child they
+    /// have (or may have); without one, as the child it is for.
+    fn child_row(&self, ages: RowAges) -> bool {
+        match self.children_count {
+            None => self.likely_parent(),
+            Some(0) if ages.needs_a_child() => self.age.is_some_and(|age| ages.is_the_child(age)),
+            Some(0) => self.likely_parent() || self.age.is_some_and(|age| ages.is_the_child(age)),
+            Some(_) => true,
+        }
     }
 }
 
@@ -1408,15 +1515,16 @@ pub const PARENT_AGE: i32 = 25;
 pub const PARENT_HOUSEHOLD: i32 = 3;
 
 /// Whether a recommendation list leaves out a row with this stored verdict.
-/// A 소상공인-only row stays for a self-employed user, a disability or
-/// veteran row unless the user answered that flag "no", a child-only row for a
-/// user aged [`PARENT_AGE`] or more (young parents apply for their
-/// children), and a row whose target the user asked for (`requested`, see
+/// A 소상공인-only row stays for a self-employed user, a child-only row for a
+/// parent or a child of its age ([`GateProfile::child_row`]), a row for older
+/// people from the age it states ([`RowAges::elder_from`]), and a row whose
+/// target the user asked for (`requested`, see
 /// [`requested_targets`]) stays.
 pub fn recommendation_exclusion(
     verdict: Verdict,
     target: Option<Target>,
     profile: GateProfile,
+    ages: RowAges,
     requested: &[Target],
 ) -> Option<Exclusion> {
     if target.is_some_and(|t| requested.contains(&t)) {
@@ -1428,15 +1536,15 @@ pub fn recommendation_exclusion(
         Verdict::BusinessOnly => Some(Exclusion::NotIndividual),
         Verdict::OffTarget => match target {
             Some(Target::Organisation | Target::Business) => Some(Exclusion::NotIndividual),
+            Some(Target::Elder) if profile.age.is_some_and(|age| age >= ages.elder_from()) => None,
             _ => Some(Exclusion::TargetGroup),
         },
-        Verdict::ChildOnly if profile.likely_parent() => None,
+        Verdict::ChildOnly if profile.child_row(ages) => None,
+        Verdict::ChildOnly if ages.childless == Childless::Anyone && profile.age.is_some() => None,
         Verdict::ChildOnly => Some(Exclusion::TargetGroup),
-        // An unanswered flag is unknown and never hides its tier.
-        Verdict::DisabilityOnly if profile.has_disability != Some(false) => None,
-        Verdict::DisabilityOnly => Some(Exclusion::TargetGroup),
-        Verdict::VeteranOnly if profile.veteran_family != Some(false) => None,
-        Verdict::VeteranOnly => Some(Exclusion::TargetGroup),
+        // One group is all a verdict stores; the row may name more. Whom a
+        // "no" rules out is read with the text ([`audience::outside_group`]).
+        Verdict::DisabilityOnly | Verdict::VeteranOnly => None,
     }
 }
 
@@ -1512,27 +1620,44 @@ pub fn requested_targets(question: &str) -> Vec<Target> {
         .collect()
 }
 
-/// SQL predicate: the programme `id_expr` has a stored verdict demoted for
-/// this viewer: the same exemptions as the recommendation gate
+/// SQL predicate: the programme `id_expr` has a stored verdict that demotes it
+/// for this viewer, whatever ages the row states (the API decides those per
+/// row): the same exemptions as the recommendation gate
 /// ([`recommendation_exclusion`] with no requested target), so a
-/// self-employed viewer keeps business rows, a likely parent child rows, a
-/// viewer who has not answered "no" to the disability or veteran flag those
-/// rows. A reviewed verdict
-/// wins over the computed one; a row with no stored verdict yet is not
-/// demoted. Binds nothing.
+/// self-employed viewer keeps business rows and a likely parent child rows.
+/// A reviewed verdict wins over the computed one; a row with no stored
+/// verdict yet is not demoted. Binds nothing.
 pub fn demoted_sql(id_expr: &str, viewer: GateProfile) -> String {
     let shown: Vec<String> = Verdict::ALL
         .into_iter()
-        .filter(|v| {
-            // Off-target rows are never exempt, whatever their target.
-            *v != Verdict::OffTarget && recommendation_exclusion(*v, None, viewer, &[]).is_none()
-        })
+        .filter(|v| recommendation_exclusion(*v, None, viewer, RowAges::default(), &[]).is_none())
         .map(|v| format!("'{}'", v.as_str()))
         .collect();
     format!(
         "EXISTS (SELECT 1 FROM program_youth_fit yf_d WHERE yf_d.program_id = {id_expr} \
          AND COALESCE(yf_d.reviewed_verdict, yf_d.verdict) NOT IN ({}))",
         shown.join(", ")
+    )
+}
+
+/// SQL predicate: the programme `id_expr` is stored as one for disabled
+/// people or veteran families, and `viewer` has not said they are one.
+pub fn flag_tier_sql(id_expr: &str, viewer: GateProfile) -> String {
+    let tiers: Vec<String> = [
+        (Verdict::DisabilityOnly, viewer.has_disability),
+        (Verdict::VeteranOnly, viewer.veteran_family),
+    ]
+    .into_iter()
+    .filter(|(_, flag)| *flag != Some(true))
+    .map(|(verdict, _)| format!("'{}'", verdict.as_str()))
+    .collect();
+    if tiers.is_empty() {
+        return "false".to_owned();
+    }
+    format!(
+        "EXISTS (SELECT 1 FROM program_youth_fit yf_t WHERE yf_t.program_id = {id_expr} \
+         AND COALESCE(yf_t.reviewed_verdict, yf_t.verdict) IN ({}))",
+        tiers.join(", ")
     )
 }
 
@@ -1992,6 +2117,237 @@ mod tests {
         assert_eq!(pupils("○ 학생 및 교원", 120), Verdict::Fit);
     }
 
+    /// Rows the catalogue stores as for children only (local welfare rows
+    /// have no target text): "no children" closes the ones a child who is
+    /// there is the only way into.
+    #[test]
+    fn no_children_closes_only_what_needs_a_child_who_is_there() {
+        use Childless::{Anyone, Expecting, Never};
+        for (want, title, summary, target) in [
+            // 02bf0a2d, b3b198c6, ced5cb4a, d2ba44cc
+            (
+                Expecting,
+                "태아 기형아 검사(쿼드) 지원 사업",
+                "우리 시 임신부를 대상으로 태아 기형아 검사비를 지원하여",
+                "",
+            ),
+            (
+                Expecting,
+                "산후조리비 지원",
+                "출산가정의 산모들에게 산후조리비를 지원",
+                "",
+            ),
+            (
+                Expecting,
+                "은평구 드림스타트",
+                "신체/건강, 인지/언어, 정서/행동, 부모/가족",
+                "만 12세 이하(초등학생 이하) 취약계층 아동 및 가족, 임산부",
+            ),
+            (
+                Expecting,
+                "군산형 가사서비스 지원사업",
+                "임산부, 맞벌이, 한부모, 다자녀 가정 대상 가사서비스 지원으로",
+                "",
+            ),
+            // 5ea9779b, 6e2043c6, 9c9b28a1, 7b737bbd; 2764e738
+            (
+                Expecting,
+                "입양가정 입양축하금 지원",
+                "입양을 축하하기 위하여 입양가정에 지원",
+                "",
+            ),
+            (
+                Expecting,
+                "입양아동 가족지원 (입양축하금)",
+                "보호가 필요한 아동을 입양한 가정에",
+                "",
+            ),
+            (
+                Expecting,
+                "충청남도 입양축하금 지원",
+                "입양아동의 복지증진 강화",
+                "",
+            ),
+            (
+                Expecting,
+                "입양가정 입양장려금 지원",
+                "보호대상 아동의 건전한 입양",
+                "",
+            ),
+            (
+                Expecting,
+                "충남형 가족돌봄 지원사업",
+                "양육 공백 가정에서 조부모(4촌 이내 친족 포함)가 손자녀를 돌볼 경우",
+                "",
+            ),
+            // cbcf8ab2, 4ef1f02c, ccbd7317, 38bda1b4
+            (
+                Anyone,
+                "저소득층 선택 예방접종사업",
+                "저소득층에게 민간 의료기관에서만 실시하는 선택예방 접종(A형간염)을 무료로 지원",
+                "",
+            ),
+            (
+                Anyone,
+                "영아종일제등전담아이돌보미지원",
+                "아이돌보미의 식비 등 복리후생성 수당 지급과",
+                "",
+            ),
+            (
+                Anyone,
+                "저소득주민특별지원",
+                "저소득주민에게 자녀교통비, 월동대책비 지원",
+                "○ 자녀교통비 지원\n○ 월동대책비 지원",
+            ),
+            (
+                Anyone,
+                "차량사업소 견학",
+                "신청한 국민에게 차량사업소 견학 프로그램 제공",
+                "○ 어린이 및 중·고생, 성인",
+            ),
+            // 2b850eb6: a grandparent; 66cf9ec1: work for immigrant women
+            (
+                Expecting,
+                "울부심 생활+ 조부모 손주 돌봄 수당",
+                "영아와 유아 사이의 양육 공백을 해소하여",
+                "",
+            ),
+            (
+                Anyone,
+                "다문화가족 안정적 정착 지원",
+                "결혼이주여성 일자리 창출 및 지역아동센터 아동의 기초영어지도",
+                "",
+            ),
+            // fd0aaf45, 0064744a, 71dbbc02, 404fcaa4, 23: a school, a nursery
+            (
+                Never,
+                "입양아동의 입학준비금 지원",
+                "요보호아동의 관내 입양 촉진과 건전한 양육지원을 통하여",
+                "",
+            ),
+            (Never, "입양아동 교육비 지원", "입양가정을 지원함으로써", ""),
+            (
+                Never,
+                "다자녀학생 방과후학교 자유수강권 지원",
+                "",
+                "출산 또는 입양으로 셋 이상 자녀를 양육하는 가정의 자녀",
+            ),
+            (
+                Never,
+                "입양 및 가정위탁아동 지원",
+                "",
+                "○ 위탁아동 : 만18세 미만의 아동",
+            ),
+            (
+                Never,
+                "어린이집 입학준비금 지원",
+                "출산장려 및 영유아교육비 부담 경감으로",
+                "",
+            ),
+            (
+                Never,
+                "다함께 돌봄 사업",
+                "맞벌이 가구 등의 육아부담을 경감합니다.",
+                "",
+            ),
+        ] {
+            assert_eq!(Childless::read(title, summary, target), want, "{title}");
+        }
+        let shown = |childless, age| {
+            let profile = GateProfile {
+                age: Some(age),
+                children_count: Some(0),
+                ..GateProfile::default()
+            };
+            let ages = RowAges::new(None, None, "").with(childless);
+            let child = Some(Target::Child);
+            recommendation_exclusion(Verdict::ChildOnly, child, profile, ages, &[]).is_none()
+        };
+        assert_eq!(
+            [Never, Expecting, Anyone].map(|c| shown(c, 31)),
+            [false, true, true]
+        );
+        assert_eq!(
+            [Never, Expecting, Anyone].map(|c| shown(c, 20)),
+            [false, false, true]
+        );
+    }
+
+    /// 73983a6d (기초연금), c404c892 (노인일자리), 4b317a2b (교육급여) and a
+    /// row that names old people without an age.
+    #[test]
+    fn age_and_children_decide_the_rows_for_the_old_and_for_children() {
+        let shown = |verdict, target, min, max, title, age, children_count| {
+            let profile = GateProfile {
+                age,
+                children_count,
+                ..GateProfile::default()
+            };
+            let ages = RowAges::new(min, max, title).with(Childless::read(title, "", "아동"));
+            recommendation_exclusion(verdict, Some(target), profile, ages, &[]).is_none()
+        };
+        let elder = |min, title, age| {
+            shown(
+                Verdict::OffTarget,
+                Target::Elder,
+                min,
+                None,
+                title,
+                Some(age),
+                None,
+            )
+        };
+        assert!(elder(Some(65), "기초연금", 65) && !elder(Some(65), "기초연금", 64));
+        assert!(elder(Some(60), "노인일자리 및 사회활동 지원", 61));
+        assert!(elder(None, "저소득 노인 건강보험료 지원", 60));
+        assert!(!elder(None, "저소득 노인 건강보험료 지원", 45));
+        assert!(elder(None, "중장년 내일센터", 45) && !elder(None, "중장년 내일센터", 39));
+        assert!(!shown(
+            Verdict::OffTarget,
+            Target::Elder,
+            Some(65),
+            None,
+            "",
+            None,
+            None
+        ));
+        // Still nobody's: a farm, an organisation.
+        for target in [Target::FarmFishery, Target::Organisation] {
+            assert!(!shown(
+                Verdict::OffTarget,
+                target,
+                None,
+                None,
+                "",
+                Some(70),
+                None
+            ));
+        }
+        let child = |min, max, age, children| {
+            shown(
+                Verdict::ChildOnly,
+                Target::Child,
+                min,
+                max,
+                "",
+                Some(age),
+                children,
+            )
+        };
+        assert!(child(None, None, 22, Some(1)) && !child(None, None, 22, None));
+        assert!(child(None, None, 31, None) && !child(None, None, 31, Some(0)));
+        assert!(child(Some(6), Some(19), 16, Some(0)) && !child(Some(6), Some(12), 16, Some(0)));
+        // Nobody said they are the child: not without an answer, nor where
+        // the row states no age.
+        assert!(!child(Some(6), Some(19), 16, None) && !child(None, None, 16, Some(0)));
+        // 98ca2512, 0423f2dc: "no children" does not say none is on the way.
+        for title in ["출산장려금", "산모신생아 건강관리사 지원 확대"] {
+            let (birth, child) = (Verdict::ChildOnly, Target::Child);
+            assert!(shown(birth, child, None, None, title, Some(34), Some(0)));
+            assert!(!shown(birth, child, None, None, title, Some(20), None));
+        }
+    }
+
     #[test]
     fn recommendation_gate_keeps_self_employed_parents_disabled_and_requested() {
         use Exclusion::*;
@@ -2019,7 +2375,7 @@ mod tests {
             age: Some(22),
             ..GateProfile::default()
         };
-        let gate = |v, t, p, r: &[Target]| recommendation_exclusion(v, t, p, r);
+        let gate = |v, t, p, r: &[Target]| recommendation_exclusion(v, t, p, RowAges::default(), r);
         let org = Some(Target::Organisation);
         assert_eq!(gate(Verdict::Fit, None, young, &[]), None);
         assert_eq!(
@@ -2052,19 +2408,15 @@ mod tests {
             None
         );
         let dis = Some(Target::Disability);
-        assert_eq!(
-            gate(Verdict::DisabilityOnly, dis, answered_no, &[]),
-            Some(TargetGroup)
-        );
+        // A "no" is read with the text, which may name more than the tier
+        // does (`audience::outside_group`).
+        assert_eq!(gate(Verdict::DisabilityOnly, dis, answered_no, &[]), None);
         assert_eq!(gate(Verdict::DisabilityOnly, dis, disabled, &[]), None);
         // Audit M5: an unanswered flag never hides its tier.
         assert_eq!(gate(Verdict::DisabilityOnly, dis, young, &[]), None);
         let vet = Some(Target::Veteran);
         assert_eq!(gate(Verdict::VeteranOnly, vet, young, &[]), None);
-        assert_eq!(
-            gate(Verdict::VeteranOnly, vet, answered_no, &[]),
-            Some(TargetGroup)
-        );
+        assert_eq!(gate(Verdict::VeteranOnly, vet, answered_no, &[]), None);
     }
 
     #[test]
@@ -2233,15 +2585,23 @@ mod tests {
         };
         let sql = demoted_sql("programs.id", answered_no);
         assert!(sql.contains("yf_d.program_id = programs.id"));
-        assert!(sql.contains("COALESCE(yf_d.reviewed_verdict, yf_d.verdict) NOT IN ('fit')"));
+        assert!(sql.contains(
+            "COALESCE(yf_d.reviewed_verdict, yf_d.verdict) \
+             NOT IN ('fit', 'disability_only', 'veteran_only')"
+        ));
         assert!(!sql.contains('$'));
         let disabled = GateProfile {
             has_disability: Some(true),
             ..answered_no
         };
-        assert!(demoted_sql("p.id", disabled).contains("NOT IN ('fit', 'disability_only')"));
-        // Audit M5: unanswered flags keep both tiers in the list.
-        assert!(demoted_sql("p.id", GateProfile::default())
-            .contains("NOT IN ('fit', 'disability_only', 'veteran_only')"));
+        // The tiers of a flag not answered "yes" come after the others.
+        assert!(flag_tier_sql("p.id", disabled).contains("IN ('veteran_only')"));
+        assert!(flag_tier_sql("p.id", GateProfile::default())
+            .contains("IN ('disability_only', 'veteran_only')"));
+        let both = GateProfile {
+            veteran_family: Some(true),
+            ..disabled
+        };
+        assert_eq!(flag_tier_sql("p.id", both), "false");
     }
 }
