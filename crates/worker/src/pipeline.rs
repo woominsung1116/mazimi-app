@@ -7366,6 +7366,10 @@ mod normalization_golden_tests {
                 match field.as_str() {
                     "check" => assert!(checks.iter().any(|c| expected == c), "{item}: {checks:?}"),
                     "children_from" => assert_eq!(&children, expected, "{item}"),
+                    "stated_ages" => {
+                        let ages = &stored["eligibility_text"]["age"]["stated"];
+                        assert_eq!(ages, expected, "{item}");
+                    }
                     _ => assert_eq!(&stored[field], expected, "{item}: {field}"),
                 }
             }

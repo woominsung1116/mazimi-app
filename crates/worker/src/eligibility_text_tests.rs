@@ -111,6 +111,45 @@ fn an_agreeing_or_unrelated_age_changes_nothing() {
     }
 }
 
+#[test]
+fn an_age_among_those_left_out_is_no_stated_age() {
+    for text in [
+        // 8647e6d8
+        "○ 국민 누구나\n○ 지원 제외 대상\n ④ 대규모기업 근로자(만 45세 미만)\n ⑥ 만 75세 이상자 등",
+        // b344cc9f
+        "제외 대상 : 생후6개월 ~ 14세(2012.1.1.~2026.8.31.출생), 65세 이상(1961.1.1. 이전 출생)은 국가예방접종지원 대상",
+        "※ 제외대상\n - 공무원\n  * 만 45세 미만 군인",
+    ] {
+        assert_eq!(ages(text, band(15, 80)), None, "{text}");
+    }
+    // The list has ended, or the words only sound like one.
+    for text in [
+        "○ 제외 대상\n - 공무원\n○ 만 19세 ~ 39세",
+        "○ 지원대상(공무원 제외)\n - 만 19세 ~ 39세",
+    ] {
+        let stated = ages(text, band(15, 80)).map(|(stated, _)| stated);
+        assert_eq!(stated, Some(vec![band(19, 39)]), "{text}");
+    }
+}
+
+#[test]
+fn an_upper_bound_coded_as_the_lower_one_is_the_texts() {
+    // cf046214, d767fa89
+    for (text, n) in [
+        ("○ 65세 이하로서 전입한 자", 65),
+        ("○ 만18세 이하 진단자", 18),
+    ] {
+        let expected = Some((vec![band(None, n)], band(None, n)));
+        assert_eq!(ages(text, band(n, None)), expected, "{text}");
+    }
+    // 6dd3dad1: a whole band in the code, one group in the text.
+    let text = "18세 이하의 미혼모산모";
+    assert_eq!(
+        ages(text, band(18, 60)),
+        Some((vec![band(18, 18)], band(18, 60)))
+    );
+}
+
 fn extension(text: &str) -> Option<(i32, Option<i32>)> {
     service_extension(&[text]).map(|e| (e.years, e.max_age))
 }
