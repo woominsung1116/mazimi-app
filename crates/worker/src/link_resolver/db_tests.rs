@@ -540,10 +540,8 @@ async fn an_unnamed_or_shared_related_homepage_keeps_the_bokjiro_page() {
     cleanup(&pool, &[a, b], &[a_sid, b_sid]).await;
 }
 
-/// A refusal served as an ordinary page. The second address with the same
-/// text leaves the site in doubt and every link as it was; the third shows
-/// the refusal: the pass that rests on it is taken back, an older one stays,
-/// and the whole site waits, across runs.
+/// A refusal served as an ordinary page: no link passes on it, results from
+/// before it stay, and the whole site waits, across runs.
 #[tokio::test]
 async fn a_refusal_page_pauses_the_site_and_is_nobodys_pass() {
     use crate::sources::site_pause::{self, Answer, Verdict};
@@ -587,38 +585,37 @@ async fn a_refusal_page_pauses_the_site_and_is_nobodys_pass() {
     let code = |code: &str| Observation::Error { code: code.into() };
     const WALL: &str =
         "<body>서비스 접속이 차단되었습니다. 현재 단말에서는 접속이 불가능합니다.</body>";
-    // The fourth link passed before the site began to refuse.
-    apply(&pool, &url(4), &page(&url(4), "청년 월세", &[])).await;
-    assert!(matches!(read(1, WALL).await, Verdict::Page));
-    apply(&pool, &url(1), &page(&url(1), "정부24", &[])).await;
-    apply(&pool, &url(2), &page(&url(2), "청년 월세", &[])).await;
-    sqlx::query("UPDATE program_link_candidates SET last_pass_at=now()-interval '3 days' WHERE program_id=ANY($1)")
-        .bind(&[ids[1], ids[3]][..])
-        .execute(&pool)
-        .await
-        .unwrap();
-
-    assert!(matches!(read(2, WALL).await, Verdict::Unclear));
-    apply(&pool, &url(2), &code("repeated_page")).await;
-    for n in [1, 2, 4] {
-        assert_eq!(link(n).await, ("ok".into(), None, true, true), "{n}");
+    // Two links passed before the site began to refuse.
+    for n in [2, 4] {
+        apply(&pool, &url(n), &page(&url(n), "청년 월세", &[])).await;
     }
-    assert_eq!(
-        site_pause::paused(&pool, &url(1).parse().unwrap()).await,
-        None
-    );
-
-    let Verdict::Refused(refusal) = read(3, WALL).await else {
-        panic!("the third address shows it");
-    };
-    assert_eq!(refusal.urls, [url(1), url(2), url(3)]);
-    repository::withdraw_passes(&pool, &refusal).await.unwrap();
+    for n in [1, 2] {
+        assert!(matches!(read(n, WALL).await, Verdict::Refused(_)));
+        apply(&pool, &url(n), &code("refused_page")).await;
+        sqlx::query("DELETE FROM link_check_hosts WHERE origin='https://'||$1")
+            .bind(&host)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM operational_events WHERE event_type='site_refuses_visitor' AND subject_id='https://'||$1")
+            .bind(&host)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert!(matches!(read(3, WALL).await, Verdict::Refused(_)));
     apply(&pool, &url(3), &code("refused_page")).await;
-    let failed = |code: &str| ("soft_fail".to_string(), Some(code.to_string()), false, true);
-    assert_eq!(link(1).await, failed("refused_page"));
-    assert_eq!(link(2).await, ("ok".into(), None, true, true));
-    assert_eq!(link(3).await, failed("unreachable:refused_page"));
-    assert_eq!(link(4).await, ("ok".into(), None, true, true));
+    let failed = (
+        "soft_fail".to_string(),
+        Some("unreachable:refused_page".to_string()),
+        false,
+        true,
+    );
+    let ok = ("ok".to_string(), None, true, true);
+    assert_eq!(link(1).await, failed);
+    assert_eq!(link(2).await, ok);
+    assert_eq!(link(3).await, failed);
+    assert_eq!(link(4).await, ok);
     // A review that allows no request is no result of the link either.
     apply(&pool, &url(4), &code("not_approved")).await;
     assert_eq!(link(4).await, ("ok".into(), None, true, true));
@@ -701,6 +698,72 @@ async fn a_refusal_page_pauses_the_site_and_is_nobodys_pass() {
     assert!(matches!(read(3, NOTICE).await, Verdict::Page));
     let sids: Vec<String> = programmes.into_iter().map(|p| p.1).collect();
     cleanup(&pool, &ids, &sids).await;
+}
+
+/// Checks every address of a site twice, all of them passed links before, and
+/// returns their states.
+async fn passed_links_after_checks(paths: &[&str], site: crate::sources::site_access_tests::Site) {
+    let pool = pool().await;
+    let urls: Vec<String> = paths.iter().map(|p| site.url(p)).collect();
+    let mut programmes = Vec::new();
+    for url in &urls {
+        let raw = json!({"refUrlAddr1": url});
+        programmes.push(programme(&pool, "youth_center", "링크 테스트 청년 월세", None, raw).await);
+    }
+    let (ids, sids): (Vec<Uuid>, Vec<String>) = programmes.into_iter().unzip();
+    repository::sync_only(&pool, Some(&ids), 10, &[])
+        .await
+        .unwrap();
+    for url in &urls {
+        apply(&pool, url, &page(url, "청년 월세", &[])).await;
+    }
+    let pacer = super::check::Pacer::default();
+    for url in urls.iter().chain(&urls) {
+        let mut results = ApplySummary::default();
+        let due = super::check_due(&pool, url, "test", &pacer, &mut results).await;
+        assert_eq!(due, super::Due::Checked, "{url}");
+        assert_eq!(
+            results.soft + results.hard + results.blocked,
+            0,
+            "{url} {results:?}"
+        );
+    }
+    let states: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT check_status,last_failure_code,last_pass_at IS NOT NULL FROM program_link_candidates WHERE program_id=ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(states, vec![("ok".to_string(), None, true); urls.len()]);
+    assert!(!site.paused().await);
+    cleanup(&pool, &ids, &sids).await;
+    site.remove().await;
+}
+
+/// Two programmes link to one house portal, with and without the last slash;
+/// three to old addresses that all end at one list. Both sites answer: every
+/// link stays "ok" and no site is paused.
+#[tokio::test]
+async fn links_that_end_at_one_page_stay_ok() {
+    use crate::sources::site_access_tests::Site;
+    for body in [
+        "<body>신혼부부 주거지원 안내 화면입니다. 메뉴를 골라 주세요.</body>".to_string(),
+        "<body><div id=\"wrap\">Loading...</div><script src=/main.js></script></body>".to_string(),
+        format!("<body>{}</body>", "주거 지원 안내 ".repeat(300)),
+    ] {
+        let site = Site::moved(&pool().await, "/s/house", "/s/house/main.ulsan", &body).await;
+        passed_links_after_checks(&["/s/house", "/s/house/"], site).await;
+        let site = Site::moved(
+            &pool().await,
+            "/info/selecSystInfo.do",
+            "/info/selecPolicyList.do",
+            &body,
+        )
+        .await;
+        let paths = [1, 2, 3].map(|n| format!("/info/selecSystInfo.do?systId=SI0000{n}"));
+        passed_links_after_checks(&paths.each_ref().map(String::as_str), site).await;
+    }
 }
 
 /// The host's day is used up: no request, no result, and the link is due

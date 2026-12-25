@@ -380,13 +380,11 @@ async fn fetch_once(
         match site_pause::read(pool, &url, &answer).await {
             site_pause::Verdict::Page => {}
             site_pause::Verdict::Unclear => {
-                return Err(FetchError::Cooldown(
-                    Utc::now() + chrono::Duration::hours(1),
-                ))
+                return Err(FetchError::Cooldown(Utc::now() + chrono::Duration::days(1)))
             }
-            site_pause::Verdict::Refused(refusal) => {
-                source_access::defer_domain(pool, scope.id, refusal.until).await?;
-                return Err(FetchError::Cooldown(refusal.until));
+            site_pause::Verdict::Refused(until) => {
+                source_access::defer_domain(pool, scope.id, until).await?;
+                return Err(FetchError::Cooldown(until));
             }
         }
     }

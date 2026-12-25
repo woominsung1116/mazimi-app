@@ -115,8 +115,8 @@ pub struct LiveFetcher {
     limits: Limits,
     robots: Mutex<HashMap<String, (Instant, String)>>,
     next_visit: Mutex<HashMap<String, Instant>>,
-    /// Each host's last answers ([`site_pause`]): this service has no database.
-    answers: Mutex<HashMap<String, site_pause::Series>>,
+    /// Each host's last answer ([`site_pause`]): this service has no database.
+    answers: Mutex<HashMap<String, site_pause::Last>>,
     slots: Semaphore,
 }
 
@@ -279,7 +279,7 @@ impl LiveFetcher {
         }
     }
 
-    /// What the page is, given the host's answers before it ([`site_pause`]).
+    /// What the page is, given the host's answer before it ([`site_pause`]).
     fn reading(&self, url: &Url, html: &str) -> site_pause::Reading {
         let answer = site_pause::Answer::new(url, html);
         let host = url.host_str().unwrap_or_default().to_owned();
@@ -290,7 +290,7 @@ impl LiveFetcher {
         if answers.len() >= HOST_MAP_CAP {
             answers.clear();
         }
-        answers.entry(host).or_default().read(&answer, false)
+        answers.entry(host).or_default().read(&answer)
     }
 
     /// Leaves the host alone until `until`; the API records it for everyone.
@@ -652,7 +652,7 @@ mod tests {
         };
         let fetcher = LiveFetcher::new(Arc::new(Loopback(addr)), limits);
         let mut seen = Vec::new();
-        for n in 1..=3 {
+        for n in 1..=2 {
             let request = CheckRequest {
                 program_id: "x".into(),
                 targets: vec![target(&format!("https://www.city.go.kr/youth/{n}"))],
@@ -661,14 +661,7 @@ mod tests {
             let response = fetcher.check(&request, today).await;
             seen.push((response.outcome, response.retry_after.is_some()));
         }
-        assert_eq!(
-            seen,
-            [
-                (Outcome::Fetched, false),
-                (Outcome::Http, false),
-                (Outcome::Http, true)
-            ]
-        );
+        assert_eq!(seen, [(Outcome::Http, true), (Outcome::Cooldown, false)]);
     }
 
     /// A robots.txt that lists the crawlers that may come, without us, is

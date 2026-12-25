@@ -28,6 +28,13 @@ use uuid::Uuid;
 const WALL: &str = "<html><body><h1>서비스 접속이 차단되었습니다.</h1>
     <p>현재 접속하신 단말에서는 접속이 불가능합니다.</p></body></html>";
 
+/// What a site shows for every removed notice.
+const GONE: &str =
+    "<html><body>삭제되었거나 존재하지 않는 게시물입니다. 목록으로 돌아가 주세요.</body></html>";
+/// A page its scripts draw, as a visitor without them sees it.
+const LOADING: &str =
+    "<html><body><div id=\"wrap\">Loading...</div><script src=/main.js></script></body></html>";
+
 async fn pool() -> Option<PgPool> {
     let Ok(url) = std::env::var("TEST_DATABASE_URL") else {
         eprintln!("TEST_DATABASE_URL unset; skipping database-backed fetcher test");
@@ -38,7 +45,7 @@ async fn pool() -> Option<PgPool> {
 
 /// A host answered by this machine. Its interval is tested elsewhere: here
 /// the next slot is always free.
-struct Site {
+pub(crate) struct Site {
     pool: PgPool,
     host: String,
     asked: Arc<Mutex<Vec<String>>>,
@@ -50,7 +57,18 @@ impl Site {
         Self::at(pool, format!("{}.example.org", Uuid::new_v4().simple())).await
     }
 
+    /// A site that sends every address starting with `from` to `to`, where
+    /// `body` stands.
+    pub(crate) async fn moved(pool: &PgPool, from: &str, to: &str, body: &str) -> Self {
+        let host = format!("{}.example.org", Uuid::new_v4().simple());
+        Self::answering(pool, host, Some([from, to, body].map(str::to_owned))).await
+    }
+
     async fn at(pool: &PgPool, host: String) -> Self {
+        Self::answering(pool, host, None).await
+    }
+
+    async fn answering(pool: &PgPool, host: String, moved: Option<[String; 3]>) -> Self {
         let asked = Arc::new(Mutex::new(Vec::new()));
         let log = asked.clone();
         let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
@@ -58,7 +76,16 @@ impl Site {
             use axum::response::{Html, IntoResponse, Redirect};
             let path = uri.path().to_owned();
             log.lock().unwrap().push(path.clone());
+            let moved = moved.clone();
             async move {
+                if let Some([from, to, body]) = moved {
+                    if path == to {
+                        return Html(body).into_response();
+                    }
+                    if path.starts_with(&from) {
+                        return Redirect::permanent(&to).into_response();
+                    }
+                }
                 let last = path.rsplit('/').next().unwrap_or_default().to_owned();
                 match last.as_str() {
                     "robots.txt" => "User-agent: *\nDisallow: /admin\n".into_response(),
@@ -69,6 +96,8 @@ impl Site {
                         Redirect::permanent("/benefit/main").into_response()
                     }
                     l if l.starts_with("wall") => Html(WALL).into_response(),
+                    l if l.starts_with("gone") => Html(GONE).into_response(),
+                    l if l.starts_with("loading") => Html(LOADING).into_response(),
                     l => Html(format!(
                         "<main>청년 월세 지원 공고 {l} 신청 방법과 대상 안내</main>"
                     ))
@@ -101,7 +130,11 @@ impl Site {
         }
     }
 
-    fn url(&self, name: &str) -> String {
+    /// The address of a page: a whole path, or a name below `/benefit`.
+    pub(crate) fn url(&self, name: &str) -> String {
+        if name.starts_with('/') {
+            return format!("https://{}{name}", self.host);
+        }
         format!("https://{}/benefit/{name}", self.host)
     }
 
@@ -109,7 +142,7 @@ impl Site {
         std::mem::take(&mut *self.asked.lock().unwrap())
     }
 
-    async fn paused(&self) -> bool {
+    pub(crate) async fn paused(&self) -> bool {
         let url = Url::parse(&self.url("x")).unwrap();
         site_pause::paused(&self.pool, &url).await.is_some()
     }
@@ -162,7 +195,7 @@ impl Site {
         .unwrap()
     }
 
-    async fn remove(self) {
+    pub(crate) async fn remove(self) {
         self.free.abort();
         for sql in [
             "DELETE FROM benefit_source_candidates WHERE domain_id IN (SELECT id FROM benefit_source_domains WHERE domain=$1)",
@@ -246,58 +279,79 @@ async fn a_pause_stops_the_collectors_of_an_approved_domain() {
     site.remove().await;
 }
 
-/// A refusal served as an ordinary page. In every reader the second address
-/// with it is no page, and the third pauses the site.
+/// A page that states a refusal is no page for any reader, and pauses the site
+/// at once.
 #[tokio::test]
 async fn a_refusal_page_is_nobodys_page() {
     let Some(pool) = pool().await else { return };
     let site = Site::new(&pool).await;
-    assert!(matches!(
-        site.link("wall1").await,
-        Observation::Fetched { status: 200, .. }
-    ));
-    assert_eq!(site.link("wall2").await, error("repeated_page"));
-    assert!(!site.paused().await);
-    assert_eq!(site.link("wall3").await, error("refused_page"));
+    assert_eq!(site.link("wall1").await, error("refused_page"));
     assert!(site.paused().await);
     site.remove().await;
 
     let site = Site::new(&pool).await;
-    assert!(matches!(
-        site.apply_link("wall1").await,
-        Fetched::Page { .. }
-    ));
-    assert_eq!(site.apply_link("wall2").await, unread("repeated_page"));
-    assert_eq!(site.apply_link("wall3").await, unread("refused_page"));
-    assert!(site.paused().await);
-    site.remove().await;
-
-    // The collectors, one after the other on one site.
-    let site = Site::new(&pool).await;
-    let id = approved_domain(&pool, &site.host, "/benefit").await;
-    site.form("wall1").await.unwrap();
-    assert!(matches!(
-        site.form("wall2").await,
-        Err(FetchError::Cooldown(_))
-    ));
-    let (status, note) = site.benefit_page(id, "wall2").await;
-    assert_eq!(status, "error");
-    assert!(note.unwrap().contains("read again later"));
-    assert!(!site.paused().await);
-    let (_, note) = site.benefit_page(id, "wall3").await;
-    assert!(note.unwrap().contains("same refusal page"));
+    assert_eq!(site.apply_link("wall1").await, unread("refused_page"));
     assert!(site.paused().await);
     site.remove().await;
 
     let site = Site::new(&pool).await;
     approved_domain(&pool, &site.host, "/benefit").await;
-    site.form("wall1").await.unwrap();
-    let _ = site.form("wall2").await;
     assert!(matches!(
-        site.form("wall3").await,
+        site.form("wall1").await,
         Err(FetchError::Cooldown(_))
     ));
     assert!(site.paused().await);
+    site.remove().await;
+
+    let site = Site::new(&pool).await;
+    let id = approved_domain(&pool, &site.host, "/benefit").await;
+    let (_, note) = site.benefit_page(id, "wall1").await;
+    assert!(note.unwrap().contains("access is refused"));
+    assert!(site.paused().await);
+    site.remove().await;
+}
+
+/// Removed notices that all show one text: the first is read, the others are
+/// put off, and no reader pauses the site.
+#[tokio::test]
+async fn removed_notices_with_one_text_do_not_pause_a_site() {
+    let Some(pool) = pool().await else { return };
+    let site = Site::new(&pool).await;
+    let page = |seen: Observation| matches!(seen, Observation::Fetched { status: 200, .. });
+    assert!(page(site.link("gone1").await));
+    for name in ["gone2", "gone3", "gone4"] {
+        assert_eq!(site.link(name).await, error("repeated_page"));
+        assert_eq!(site.apply_link(name).await, unread("repeated_page"));
+    }
+    assert!(page(site.link("gone1").await));
+    assert!(!site.paused().await);
+    let id = approved_domain(&pool, &site.host, "/benefit").await;
+    for name in ["gone2", "gone3", "gone4"] {
+        assert!(matches!(
+            site.form(name).await,
+            Err(FetchError::Cooldown(_))
+        ));
+    }
+    let (status, note) = site.benefit_page(id, "gone5").await;
+    assert_eq!(status, "error");
+    assert!(note.unwrap().contains("read again later"));
+    assert!(!site.paused().await);
+    site.remove().await;
+}
+
+/// The waiting text of pages drawn by scripts is not even a doubt.
+#[tokio::test]
+async fn pages_that_still_load_do_not_pause_a_site() {
+    let Some(pool) = pool().await else { return };
+    let site = Site::new(&pool).await;
+    approved_domain(&pool, &site.host, "/benefit").await;
+    for name in ["loading1", "loading2", "loading3", "loading4"] {
+        let seen = site.link(name).await;
+        assert!(matches!(seen, Observation::Fetched { status: 200, .. }));
+        assert!(matches!(site.apply_link(name).await, Fetched::Page { .. }));
+        site.form(name).await.unwrap();
+    }
+    assert!(!site.paused().await);
     site.remove().await;
 }
 

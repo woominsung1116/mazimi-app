@@ -612,7 +612,7 @@ impl BenefitPageFetcher {
         let answer = site_pause::Answer::new(&url, &html);
         let verdict = site_pause::read(pool, &url, &answer).await;
         if matches!(verdict, site_pause::Verdict::Unclear) {
-            let until = Utc::now() + chrono::Duration::hours(1);
+            let until = Utc::now() + chrono::Duration::days(1);
             defer_candidate(
                 pool,
                 candidate,
@@ -622,14 +622,14 @@ impl BenefitPageFetcher {
             .await?;
             return Ok(FetchOutcome::Blocked);
         }
-        if let site_pause::Verdict::Refused(refusal) = verdict {
+        if let site_pause::Verdict::Refused(until) = verdict {
             block_domain(
                 pool,
                 candidate,
                 "blocked",
-                "the site gives every address the same refusal page; automated access paused",
+                "the page says that access is refused; automated access paused",
                 false,
-                Some(refusal.until),
+                Some(until),
             )
             .await?;
             return Ok(FetchOutcome::Blocked);

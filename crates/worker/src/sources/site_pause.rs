@@ -1,13 +1,14 @@
 //! A refusal stops every further request to the whole site, across runs.
 //!
-//! A site refuses in two ways. By status: 403 or 429. Or with an ordinary
-//! 200 page, which is recognised by structure and not by its words: three
-//! different addresses of one site, asked one after the other, show the same
-//! short text. After two the site is left in doubt: that answer counts for
-//! nothing, and the link keeps the result it had. A page that several
-//! addresses lead to says nothing by itself: sites move and merge pages.
+//! A site refuses by status, 403 or 429, or with a 200 page that itself says
+//! that access is refused or that a check of the visitor comes first. Nothing
+//! else pauses a site.
 //!
-//! The pause and the last answers live in `link_check_hosts`, one row per
+//! One short text for two different addresses is only a doubt (a removed
+//! notice, or a refusal in words not known here): the second address is asked
+//! again later and keeps the result it had.
+//!
+//! The pause and the last answer live in `link_check_hosts`, one row per
 //! origin, so every fetcher and every later run sees them. The first pause
 //! lasts a day (or the site's own Retry-After), each further one without an
 //! ordinary answer in between twice as long, up to a week.
@@ -22,15 +23,16 @@ use reqwest::{
 use sqlx::PgPool;
 use std::sync::LazyLock;
 
-/// Visible characters of a short page. The refusal this rule was written
-/// for has 35. Below that stand the waiting texts of pages drawn by scripts
-/// ("Loading...").
-const SHORT_TEXT: std::ops::RangeInclusive<usize> = 20..=1_000;
+/// Visible characters of a short page. A longer page is about something.
+const SHORT_TEXT: usize = 1_000;
+/// Below this stand the waiting texts of pages drawn by scripts
+/// ("Loading..."), which are alike without a doubt about the site.
+const ALIKE_FROM: usize = 20;
 /// A page that carries its content in scripts is not short, however little
 /// of it is visible before they run.
 const SHORT_HTML: usize = 30_000;
-/// The reason of a pause for pages alike, and the failure code of a link that
-/// got one.
+/// The reason of a pause for a page that states a refusal, and the failure
+/// code of a link that got one.
 pub(crate) const REFUSED_PAGE: &str = "refused_page";
 const LONGEST_PAUSE_DAYS: i64 = 7;
 /// The longest Retry-After taken at its word.
@@ -53,16 +55,34 @@ static UNSEEN: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid")
 });
 
-/// Different addresses in a row with one short text that make a refusal.
-const REFUSED_ADDRESSES: usize = 3;
+/// A page that says our visit is refused, or that the visitor is checked
+/// first. A site that only says its page is gone, closed for maintenance or
+/// for members does not refuse the visitor.
+static STATES_REFUSAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)(?:접속|접근|요청|연결|단말|아이피|\bIP)[^.!?]{0,40}(?:차단|거부)\s*(?:되었|됐|하였|했|되어\s*있|된\s*상태)",
+        r"|사람인지\s*(?:여부를\s*)?확인",
+        r"|\baccess\b(?:\s+to\b[^.!?]{0,60})?(?:\s+(?:is|was|has\s+been))?\s+(?:denied|forbidden|blocked)\b",
+        r"|\b(?:request|url|ip(?:\s+address)?|you)\s+(?:(?:is|was|are|were|has\s+been|have\s+been)\s+)?(?:blocked|rejected)\b",
+        r"|\bpermission\s+to\s+access\b|\bunusual\s+traffic\b",
+        r"|\bchecking\s+your\s+browser\b|\bverify(?:ing)?\s+(?:that\s+)?you\s+are\s+(?:a\s+)?human\b",
+        r"|\bjust\s+a\s+moment\.\.\.",
+    ))
+    .expect("valid")
+});
 
-/// One answer of a site, as compared with the ones before it.
+static TITLE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?is)<title\b[^>]*>(.*?)</title>").expect("valid"));
+
+/// One answer of a site, as compared with the one before it.
 #[derive(Debug, Clone)]
 pub(crate) struct Answer {
     /// The address asked.
     url: String,
+    /// The page states a refusal.
+    refuses: bool,
     /// Digest of a short page's text, without the words that carry a digit
-    /// (request numbers, addresses and times differ between two refusals).
+    /// (request numbers, addresses and times differ between two answers).
     text: Option<String>,
 }
 
@@ -70,7 +90,8 @@ impl Answer {
     pub(crate) fn new(requested: &Url, html: &str) -> Self {
         Self {
             url: requested.to_string(),
-            text: short_text(html),
+            refuses: states_refusal(html),
+            text: alike_text(html),
         }
     }
 }
@@ -86,61 +107,71 @@ fn address(url: &str) -> String {
     parsed.to_string()
 }
 
-/// What an ordinary-looking answer says about its site.
+/// What a 200 answer says about its site.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reading {
     /// A page.
     Page,
-    /// The text another address just gave: a refusal, or two pages alike.
-    /// It counts neither as the page nor against the site.
+    /// The text another address gave before: ask again later. It counts
+    /// neither as the page nor against the site.
     Unclear,
+    /// The page states a refusal.
     Refusal,
 }
 
-/// The addresses that gave one short text, in a row; one address and no text
-/// after any other page.
+/// The site's last short text and the first address that gave it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Series {
-    urls: Vec<String>,
+pub(crate) struct Last {
+    url: Option<String>,
     text: Option<String>,
 }
 
-impl Series {
-    /// Reads the site's next answer. `refusing`: it was paused and has given
-    /// no ordinary page since, so the same text still refuses.
-    pub(crate) fn read(&mut self, answer: &Answer, refusing: bool) -> Reading {
-        if answer.text.is_none() || answer.text != self.text {
-            *self = Self {
-                urls: vec![answer.url.clone()],
-                text: answer.text.clone(),
-            };
-            return Reading::Page;
+impl Last {
+    /// Reads the site's next answer.
+    pub(crate) fn read(&mut self, answer: &Answer) -> Reading {
+        if answer.refuses {
+            return Reading::Refusal;
         }
-        let asked = address(&answer.url);
-        if self.urls.len() < REFUSED_ADDRESSES && self.urls.iter().all(|u| address(u) != asked) {
-            self.urls.push(answer.url.clone());
+        let same_text = answer.text.is_some() && answer.text == self.text;
+        if same_text && self.url.as_deref().map(address) != Some(address(&answer.url)) {
+            return Reading::Unclear;
         }
-        match self.urls.len() {
-            _ if refusing => Reading::Refusal,
-            0 | 1 => Reading::Page,
-            n if n < REFUSED_ADDRESSES => Reading::Unclear,
-            _ => Reading::Refusal,
-        }
+        *self = Self {
+            url: Some(answer.url.clone()),
+            text: answer.text.clone(),
+        };
+        Reading::Page
     }
 }
 
+/// The visible text of a short page. One that asks the reader to sign in is
+/// a gate for members and not looked at.
 fn short_text(html: &str) -> Option<String> {
-    if html.len() > SHORT_HTML || (html.contains("<script") && APP_ROOT.is_match(html)) {
+    if html.len() > SHORT_HTML {
         return None;
     }
-    let text: String = UNSEEN
-        .replace_all(html, " ")
-        .replace("&nbsp;", " ")
-        .split_whitespace()
+    let seen = UNSEEN.replace_all(html, " ").replace("&nbsp;", " ");
+    let text = seen.split_whitespace().collect::<Vec<_>>().join(" ");
+    (text.chars().count() <= SHORT_TEXT && !text.contains("로그인")).then_some(text)
+}
+
+fn states_refusal(html: &str) -> bool {
+    let title = TITLE
+        .captures(html)
+        .map_or("", |c| c.get(1).unwrap().as_str());
+    short_text(html)
+        .is_some_and(|text| STATES_REFUSAL.is_match(&text) || STATES_REFUSAL.is_match(title))
+}
+
+fn alike_text(html: &str) -> Option<String> {
+    if html.contains("<script") && APP_ROOT.is_match(html) {
+        return None;
+    }
+    let text: String = short_text(html)?
+        .split(' ')
         .filter(|word| !word.chars().any(|c| c.is_ascii_digit()))
         .collect();
-    // A short page that asks the reader to sign in is a gate, not a refusal.
-    (SHORT_TEXT.contains(&text.chars().count()) && !text.contains("로그인"))
+    (text.chars().count() >= ALIKE_FROM)
         .then(|| mazimi_core::application_resources::digest(text.as_bytes()))
 }
 
@@ -203,8 +234,6 @@ pub(crate) async fn pause(
         "INSERT INTO link_check_hosts(origin,robots_status,fetched_at,paused_until,pause_reason,pause_count)
          VALUES($1,'unreachable',to_timestamp(0),$2,$3,1)
          ON CONFLICT(origin) DO UPDATE SET pause_reason=excluded.pause_reason,
-           last_urls=CASE WHEN $4 THEN link_check_hosts.last_urls ELSE '{}' END,
-           last_text=CASE WHEN $4 THEN link_check_hosts.last_text END,
            paused_until=GREATEST(link_check_hosts.paused_until,excluded.paused_until),
            pause_count=LEAST(link_check_hosts.pause_count+1,1000)
          RETURNING paused_until,pause_count",
@@ -212,8 +241,6 @@ pub(crate) async fn pause(
     .bind(&origin)
     .bind(until)
     .bind(reason)
-    // A refusal by status says nothing about the pages read before it.
-    .bind(reason == REFUSED_PAGE)
     .fetch_one(pool)
     .await;
     tracing::warn!(%origin, reason, %until, "site refuses our visitor; paused");
@@ -244,75 +271,53 @@ fn fingerprint(origin: &str) -> String {
     format!("site_refuses_visitor:{digest}")
 }
 
-/// The answers of a site that turned out to refuse.
-pub(crate) struct Refusal {
-    pub(crate) until: DateTime<Utc>,
-    /// The addresses that got the same text just before, and since when:
-    /// what they were read as in that time was no answer either.
-    pub(crate) urls: Vec<String>,
-    pub(crate) since: DateTime<Utc>,
-}
-
-/// What a 200 page is, given the site's answers before it.
+/// What a 200 page is, given the site's answer before it.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Verdict {
     Page,
-    /// [`Reading::Unclear`]: ask again later.
+    /// [`Reading::Unclear`].
     Unclear,
-    /// The site refuses, and is now paused.
-    Refused(Refusal),
+    /// The site refuses, and is now paused until then.
+    Refused(DateTime<Utc>),
 }
 
-/// Compares a 200 page with the site's last answers and remembers it.
+/// Compares a 200 page with the site's last answer and remembers it.
 pub(crate) async fn read(pool: &PgPool, requested: &Url, answer: &Answer) -> Verdict {
     let origin = origin_of(requested);
-    type Row = (Vec<String>, Option<String>, Option<DateTime<Utc>>, i32);
-    let last: Option<Row> = sqlx::query_as(
-        "SELECT last_urls,last_text,last_since,pause_count FROM link_check_hosts WHERE origin=$1",
+    let row: Option<(Option<String>, Option<String>, i32)> = sqlx::query_as(
+        "SELECT last_url,last_text,pause_count FROM link_check_hosts WHERE origin=$1",
     )
     .bind(&origin)
     .fetch_optional(pool)
     .await
     .unwrap_or_else(|error| {
-        log("last answers not read", error);
+        log("last answer not read", error);
         None
     });
-    let (urls, text, since, pauses) = last.unwrap_or_default();
-    let mut series = Series { urls, text };
-    let reading = series.read(answer, pauses > 0);
-    let since = since
-        .filter(|_| reading != Reading::Page)
-        .unwrap_or_else(Utc::now);
-    series.urls.retain(|url| url.chars().count() <= 2048);
+    let (url, text, pauses) = row.unwrap_or_default();
+    let mut last = Last { url, text };
+    match last.read(answer) {
+        Reading::Refusal => {
+            return Verdict::Refused(pause(pool, requested, REFUSED_PAGE, None).await)
+        }
+        Reading::Unclear => return Verdict::Unclear,
+        Reading::Page => {}
+    }
     if let Err(error) = sqlx::query(
-        "INSERT INTO link_check_hosts(origin,robots_status,fetched_at,last_urls,last_text,last_since)
-         VALUES($1,'unreachable',to_timestamp(0),$2,$3,$4)
-         ON CONFLICT(origin) DO UPDATE SET last_urls=excluded.last_urls,last_text=excluded.last_text,
-           last_since=excluded.last_since,
-           pause_count=CASE WHEN $5 THEN 0 ELSE link_check_hosts.pause_count END",
+        "INSERT INTO link_check_hosts(origin,robots_status,fetched_at,last_url,last_text)
+         VALUES($1,'unreachable',to_timestamp(0),$2,$3)
+         ON CONFLICT(origin) DO UPDATE SET last_url=excluded.last_url,last_text=excluded.last_text,
+           pause_count=0",
     )
     .bind(&origin)
-    .bind(&series.urls)
-    .bind(&series.text)
-    .bind(since)
-    .bind(reading == Reading::Page)
+    .bind(last.url.filter(|url| url.chars().count() <= 2048))
+    .bind(&last.text)
     .execute(pool)
     .await
     {
-        log("last answers not recorded", error);
+        log("last answer not recorded", error);
     }
-    match reading {
-        Reading::Page => {}
-        Reading::Unclear => return Verdict::Unclear,
-        Reading::Refusal => {
-            return Verdict::Refused(Refusal {
-                until: pause(pool, requested, REFUSED_PAGE, None).await,
-                urls: series.urls,
-                since,
-            })
-        }
-    }
-    let paused_before = pauses > 0;
-    if paused_before {
+    if pauses > 0 {
         let note = Some("the site gave an ordinary page again");
         if let Err(error) = resolve_event(pool, &fingerprint(&origin), None, note).await {
             tracing::warn!(error = %crate::error_safety::persisted_error(&error), "site refusal event not resolved");
@@ -340,55 +345,78 @@ mod tests {
 
     /// What a site that answers these pages in this order is read as.
     fn readings(pages: &[(&str, &str)]) -> Vec<Reading> {
-        let mut series = Series::default();
-        let read = |(url, html): &(&str, &str)| series.read(&answer(url, html), false);
+        let mut last = Last::default();
+        let read = |(url, html): &(&str, &str)| last.read(&answer(url, html));
         pages.iter().map(read).collect()
     }
 
     #[test]
-    fn the_same_short_page_for_three_addresses_is_a_refusal() {
-        use Reading::{Page, Refusal, Unclear};
-        let numbered = |n: &str| REFUSED.replace("0091", n);
-        let (a, b, c) = (numbered("1"), numbered("2"), numbered("3"));
+    fn a_page_that_states_a_refusal_refuses_at_once() {
+        for html in [
+            REFUSED,
+            "<body>요청하신 페이지가 보안정책에 의해 차단되었습니다. 문의 02-000-0000</body>",
+            "<body>귀하의 IP는 접속이 거부되었습니다.</body>",
+            "<title>Access Denied</title><body>Reference #18.2f</body>",
+            "<body>You don't have permission to access this resource.</body>",
+            "<body>The requested URL was rejected. Please consult with your administrator.</body>",
+            "<head><title>Just a moment...</title></head><body><div id=\"c\"></div><script src=/c.js></script></body>",
+            "<body>계속하려면 사람인지 확인하십시오.</body>",
+            "<body>Verify you are human by completing the action below.</body>",
+        ] {
+            assert_eq!(readings(&[("https://a.kr/1", html)]), [Reading::Refusal], "{html}");
+        }
+    }
+
+    #[test]
+    fn a_page_that_states_no_refusal_never_refuses() {
+        for html in [
+            "<body>삭제되었거나 존재하지 않는 게시물입니다. 목록으로 돌아가 주세요.</body>",
+            "<body>잘못된 접근입니다. 이전 화면으로 돌아가 주시기 바랍니다.</body>",
+            "<body>서비스 안정화 작업으로 이용이 제한될 예정이오니 양해 부탁드립니다.</body>",
+            "<body>접수가 마감되었습니다. 신청이 거부되었다면 이의신청을 하세요.</body>",
+            "<body>스팸 전화 차단 서비스를 신청하세요. 접속 방법 안내.</body>",
+            "<body>로봇이 아님을 확인해 주세요 <input name=name> 신청하기</body>",
+            "<body>Loading...</body>",
+        ] {
+            let pages = ["https://a.kr/1", "https://a.kr/2", "https://a.kr/3"].map(|u| (u, html));
+            assert!(!readings(&pages).contains(&Reading::Refusal), "{html}");
+        }
+        // A long page may write about refusals.
+        let long = format!("<body>{REFUSED}{}</body>", "공고 안내 ".repeat(500));
+        assert_eq!(readings(&[("https://a.kr/1", &long)]), [Reading::Page]);
+    }
+
+    #[test]
+    fn one_short_text_for_other_addresses_is_a_doubt_and_no_more() {
+        use Reading::{Page, Unclear};
+        const GONE: &str =
+            "<body>삭제되었거나 존재하지 않는 게시물입니다. 목록으로 돌아가 주세요. 1</body>";
+        let gone = |n: &str| GONE.replace('1', n);
+        let (a, b, c) = (gone("1"), gone("2"), gone("3"));
+        let other = GONE.replace("삭제", "이동");
         let (one, two, three) = (
             "https://a.kr/s?id=1",
             "https://a.kr/s?id=2",
             "https://a.kr/s?id=3",
         );
         assert_eq!(
-            readings(&[(one, &a), (two, &b), (three, &c), (one, &a)]),
-            [Page, Unclear, Refusal, Refusal]
+            readings(&[(one, &a), (two, &b), (three, &c), (two, &a), (one, &b)]),
+            [Page, Unclear, Unclear, Unclear, Page]
         );
-        // One address asked again shows nothing about the site.
+        // Another page in between: the comparison starts again.
         assert_eq!(
-            readings(&[(one, &a), (one, &b), (two, &c), (one, &a), (two, &b)]),
-            [Page, Page, Unclear, Unclear, Unclear]
+            readings(&[(one, &a), (three, &other), (two, &b), (one, &a)]),
+            [Page, Page, Page, Unclear]
         );
-        // Another page in between: the count starts again.
-        let other = REFUSED.replace("차단되었습니다", "종료되었습니다");
-        assert_eq!(
-            readings(&[
-                (one, &a),
-                (two, &b),
-                (three, &other),
-                (three, &c),
-                (two, &b)
-            ]),
-            [Page, Unclear, Page, Page, Unclear]
-        );
-        // After a pause the same text refuses at once, whoever gets it.
-        let mut series = Series::default();
-        series.read(&answer(one, &a), false);
-        assert_eq!(series.read(&answer(one, &b), true), Refusal);
-        assert_eq!(series.read(&answer(one, &other), true), Page);
     }
 
     #[test]
     fn an_address_with_and_without_its_last_slash_is_one_address() {
+        let html = "<body>울산 신혼부부 주거지원 안내 화면입니다. 메뉴를 골라 주세요.</body>";
         let pages = [
-            ("https://a.kr/s/house", REFUSED),
-            ("https://a.kr/s/house/", REFUSED),
-            ("https://a.kr/s/house#top", REFUSED),
+            ("https://a.kr/s/house", html),
+            ("https://a.kr/s/house/", html),
+            ("https://a.kr/s/house#top", html),
         ];
         assert_eq!(readings(&pages), [Reading::Page; 3]);
     }
@@ -421,8 +449,8 @@ mod tests {
         alike(&format!("<body>{}</body>", "공고 안내 ".repeat(500)));
     }
 
-    /// The stored pages of real sites: no two of them share a
-    /// short text.
+    /// The stored pages of real sites: none states a refusal, and no two of
+    /// them share a short text.
     #[test]
     fn stored_real_pages_never_look_like_a_refusal() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
@@ -439,10 +467,41 @@ mod tests {
         }
         assert!(answers.len() > 10, "{}", answers.len());
         for (i, (p, a)) in answers.iter().enumerate() {
+            assert!(!a.refuses, "{p:?}");
             for (q, b) in &answers[..i] {
                 assert!(a.text.is_none() || a.text != b.text, "{p:?} {q:?}");
             }
         }
+    }
+
+    /// Pages a visitor recorded, one JSON object per line (`url`, `ptitle`,
+    /// `text`), in the order they were read. Prints every page that is not
+    /// read as a page, by text.
+    #[test]
+    #[ignore = "needs VISITED_PAGES, a file of recorded pages"]
+    fn replay_recorded_pages() {
+        let file = std::fs::read_to_string(std::env::var("VISITED_PAGES").unwrap()).unwrap();
+        let mut last = std::collections::HashMap::<String, Last>::new();
+        let mut seen = std::collections::BTreeMap::<String, usize>::new();
+        for line in file.lines() {
+            let page: serde_json::Value = serde_json::from_str(line).unwrap();
+            let part = |key: &str| page[key].as_str().unwrap_or_default().replace('<', "&lt;");
+            let url = Url::parse(page["url"].as_str().unwrap()).unwrap();
+            let text = part("text");
+            let html = format!("<title>{}</title><body>{text}</body>", part("ptitle"));
+            let host = last.entry(origin_of(&url)).or_default();
+            let reading = host.read(&Answer::new(&url, &html));
+            let shown = match reading {
+                Reading::Page => String::new(),
+                _ => text
+                    .split_whitespace()
+                    .take(12)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            };
+            *seen.entry(format!("{reading:?} {shown}")).or_default() += 1;
+        }
+        println!("{seen:#?}");
     }
 
     #[test]

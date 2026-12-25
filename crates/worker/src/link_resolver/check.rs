@@ -427,15 +427,7 @@ pub async fn check(pool: &PgPool, value: &str, user_agent: &str, pacer: &Pacer) 
                     match site_pause::read(pool, &requested, &answer).await {
                         site_pause::Verdict::Page => {}
                         site_pause::Verdict::Unclear => return error(UNCLEAR_PAGE),
-                        site_pause::Verdict::Refused(refusal) => {
-                            // The first of the pages alike was read as a pass.
-                            if let Err(error) =
-                                super::repository::withdraw_passes(pool, &refusal).await
-                            {
-                                tracing::warn!(error = %crate::error_safety::persisted_error(&error), "refused link not withdrawn");
-                            }
-                            return error(REFUSED_PAGE);
-                        }
+                        site_pause::Verdict::Refused(_) => return error(REFUSED_PAGE),
                     }
                     Some(page::analyze(&html))
                 }

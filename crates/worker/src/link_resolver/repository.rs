@@ -700,32 +700,6 @@ pub async fn postpone(pool: &PgPool, url: &str) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// Takes back the passes that rest on a page that turned out to be a
-/// refusal: soft failures without an observation, checked again after the
-/// pause and after the site's other links. A pass from before the refusal began stays.
-pub(crate) async fn withdraw_passes(
-    pool: &PgPool,
-    refusal: &crate::sources::site_pause::Refusal,
-) -> anyhow::Result<()> {
-    let programs: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE program_link_candidates SET check_status='soft_fail',last_failure_code=$3,
-           soft_fail_count=soft_fail_count+1,first_soft_fail_at=COALESCE(first_soft_fail_at,now()),
-           http_status=NULL,final_url=NULL,page=NULL,content_hash=NULL,last_pass_at=NULL,
-           next_check_at=$2+interval '7 days',updated_at=now()
-         WHERE url=ANY($1) AND check_status='ok' AND last_pass_at>=$4 RETURNING program_id",
-    )
-    .bind(&refusal.urls)
-    .bind(refusal.until)
-    .bind(super::check::REFUSED_PAGE)
-    .bind(refusal.since)
-    .fetch_all(pool)
-    .await?;
-    for program in programs {
-        reselect(pool, program).await?;
-    }
-    Ok(())
-}
-
 #[derive(Debug, Default, serde::Serialize)]
 pub struct ApplySummary {
     pub passed: usize,
@@ -784,8 +758,8 @@ pub async fn apply(
         // checked is recorded, so that its programme does not wait for it.
         if row.check_status != "unchecked" && no_result.is_some() {
             summary.unanswered += 1;
-            // After a pause the site's other links go first: these may be
-            // removed pages of a site that answers.
+            // After a pause the site's other links go first: one page's own
+            // wording must not keep a site that answers paused.
             let days = if no_result == Some(super::check::REFUSED_PAGE) {
                 8
             } else {
