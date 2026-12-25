@@ -700,19 +700,24 @@ pub async fn postpone(pool: &PgPool, url: &str) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// Takes back the pass of a link whose page turned out to be a refusal: it
-/// is a soft failure without an observation, checked again after `until`.
-pub async fn withdraw_pass(pool: &PgPool, url: &str, until: DateTime<Utc>) -> anyhow::Result<()> {
+/// Takes back the passes that rest on a page that turned out to be a
+/// refusal: soft failures without an observation, checked again after the
+/// pause and after the site's other links. A pass from before the refusal began stays.
+pub(crate) async fn withdraw_passes(
+    pool: &PgPool,
+    refusal: &crate::sources::site_pause::Refusal,
+) -> anyhow::Result<()> {
     let programs: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE program_link_candidates SET check_status='soft_fail',last_failure_code=$3,
            soft_fail_count=soft_fail_count+1,first_soft_fail_at=COALESCE(first_soft_fail_at,now()),
            http_status=NULL,final_url=NULL,page=NULL,content_hash=NULL,last_pass_at=NULL,
-           next_check_at=$2,updated_at=now()
-         WHERE url=$1 AND check_status='ok' RETURNING program_id",
+           next_check_at=$2+interval '7 days',updated_at=now()
+         WHERE url=ANY($1) AND check_status='ok' AND last_pass_at>=$4 RETURNING program_id",
     )
-    .bind(url)
-    .bind(until)
+    .bind(&refusal.urls)
+    .bind(refusal.until)
     .bind(super::check::REFUSED_PAGE)
+    .bind(refusal.since)
     .fetch_all(pool)
     .await?;
     for program in programs {
@@ -729,6 +734,8 @@ pub struct ApplySummary {
     pub hard: usize,
     pub newly_broken: usize,
     pub restored: usize,
+    /// The site did not show the page: the link keeps the result it had.
+    pub unanswered: usize,
 }
 
 /// Records one check of `url` on every candidate row with that URL and
@@ -766,8 +773,31 @@ pub async fn apply(
         .execute(pool)
         .await?;
     let now = Utc::now();
+    let no_result = match observation {
+        Observation::Error { code } => Some(code.as_str()),
+        _ => None,
+    }
+    .filter(|code| super::check::NO_RESULT.contains(code));
     for checked in &rows {
         let row = &checked.row;
+        // No answer about this link: a result it has stays. A link never
+        // checked is recorded, so that its programme does not wait for it.
+        if row.check_status != "unchecked" && no_result.is_some() {
+            summary.unanswered += 1;
+            // After a pause the site's other links go first: these may be
+            // removed pages of a site that answers.
+            let days = if no_result == Some(super::check::REFUSED_PAGE) {
+                8
+            } else {
+                1
+            };
+            sqlx::query("UPDATE program_link_candidates SET next_check_at=now()+make_interval(days=>$2) WHERE id=$1")
+                .bind(row.id)
+                .bind(days)
+                .execute(pool)
+                .await?;
+            continue;
+        }
         let live = resolve::liveness(row.view(), observation);
         let before = row.state();
         let after = resolve::observe(&before, &live, now);

@@ -9,6 +9,8 @@ pub mod myhome_notice;
 pub mod national_welfare;
 pub mod official_seeds;
 pub mod scholarship;
+#[cfg(test)]
+mod site_access_tests;
 pub(crate) mod site_pause;
 pub(crate) mod source_access;
 pub(crate) mod welfare_detail;

@@ -36,7 +36,7 @@ async fn insert(
 /// rescanned after seven days, so a newly approved host is picked up then.
 pub async fn seed(pool: &PgPool, limit: i64) -> Result<usize, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    let scopes = fetch::approved_scopes(&mut *tx, None).await?;
+    let scopes = fetch::reviewed_scopes(&mut *tx, None).await?;
     let programs = sqlx::query_as::<_, Program>(&format!(
         "SELECT * FROM programs WHERE {available} AND NOT {withheld}
          AND (application_resource_scan_at IS NULL OR application_resource_scan_at < now() - interval '7 days')
@@ -240,7 +240,7 @@ pub async fn undo_download_forms(pool: &PgPool, actor: Uuid) -> Result<Vec<Uuid>
 /// aside) whose last [`FAILING_KIND`] or more checks all failed is asked one
 /// page at a time, after 1, 2, 4 and so on up to 24 hours, until one is read.
 pub async fn claim(pool: &PgPool, limit: i64) -> Result<Vec<Resource>, sqlx::Error> {
-    let scopes = fetch::approved_scopes(pool, None).await?;
+    let scopes = fetch::reviewed_scopes(pool, None).await?;
     if scopes.is_empty() || limit <= 0 {
         return Ok(vec![]);
     }

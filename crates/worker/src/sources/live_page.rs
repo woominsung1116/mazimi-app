@@ -18,12 +18,12 @@
 use super::{
     benefit_pages::{
         build_pinned_client, decode_page, extract_review_text, fetch_robots_document,
-        read_limited_body, retry_at, robots_allows, BOT_PRODUCT_TOKEN,
+        read_limited_body, retry_at, robots_allows, wire, BOT_PRODUCT_TOKEN,
     },
     site_pause,
     source_access::{self, SlotOutcome},
 };
-use crate::application_resources::fetch::{approved_scopes, scope_for};
+use crate::application_resources::fetch::{reviewed_scopes, scope_for};
 use chrono::{NaiveDate, Utc};
 use mazimi_core::official_page::{
     analyze, CheckRequest, CheckResponse, Outcome, Target, MAX_TARGETS,
@@ -75,7 +75,7 @@ impl Connector for PinnedConnector {
     ) -> anyhow::Result<(Client, Url)> {
         Ok((
             build_pinned_client(url, user_agent, timeout).await?,
-            url.clone(),
+            wire(url),
         ))
     }
 }
@@ -115,8 +115,8 @@ pub struct LiveFetcher {
     limits: Limits,
     robots: Mutex<HashMap<String, (Instant, String)>>,
     next_visit: Mutex<HashMap<String, Instant>>,
-    /// Each host's last answer ([`site_pause`]): this service has no database.
-    answers: Mutex<HashMap<String, site_pause::Answer>>,
+    /// Each host's last answers ([`site_pause`]): this service has no database.
+    answers: Mutex<HashMap<String, site_pause::Series>>,
     slots: Semaphore,
 }
 
@@ -279,10 +279,9 @@ impl LiveFetcher {
         }
     }
 
-    /// The page repeats the answer another address of this host just got
-    /// ([`site_pause`]): the site refuses.
-    fn refused(&self, url: &Url, html: &str) -> bool {
-        let answer = site_pause::Answer::new(url, url.as_str(), html);
+    /// What the page is, given the host's answers before it ([`site_pause`]).
+    fn reading(&self, url: &Url, html: &str) -> site_pause::Reading {
+        let answer = site_pause::Answer::new(url, html);
         let host = url.host_str().unwrap_or_default().to_owned();
         let mut answers = self
             .answers
@@ -291,13 +290,7 @@ impl LiveFetcher {
         if answers.len() >= HOST_MAP_CAP {
             answers.clear();
         }
-        let refused = answers
-            .get(&host)
-            .is_some_and(|previous| answer.repeats(previous));
-        if !refused {
-            answers.insert(host, answer);
-        }
-        refused
+        answers.entry(host).or_default().read(&answer, false)
     }
 
     /// Leaves the host alone until `until`; the API records it for everyone.
@@ -440,8 +433,14 @@ impl LiveFetcher {
                 .map_err(|_| stop(Outcome::TooLarge))?;
             let decoded =
                 decode_page(&bytes, &content_type).map_err(|_| stop(Outcome::Encoding))?;
-            if html && self.refused(&url, &decoded) {
-                return Err(self.leave(&url, Utc::now() + chrono::Duration::days(1)));
+            if html {
+                match self.reading(&url, &decoded) {
+                    site_pause::Reading::Page => {}
+                    site_pause::Reading::Unclear => return Err(stop(Outcome::Http)),
+                    site_pause::Reading::Refusal => {
+                        return Err(self.leave(&url, Utc::now() + chrono::Duration::days(1)))
+                    }
+                }
             }
             return Ok(if html {
                 extract_review_text(&decoded).1
@@ -471,7 +470,7 @@ pub async fn approved_targets(
         else {
             continue;
         };
-        let scopes = approved_scopes(pool, Some(&host)).await?;
+        let scopes = reviewed_scopes(pool, Some(&host)).await?;
         if let Some(scope) = scope_for(&scopes, value) {
             out.push((
                 scope.id,
@@ -536,11 +535,11 @@ pub async fn reserve_slot(
     )
 }
 
-/// Gives back what a visit reserved with [`reserve_slot`] did not send.
-pub async fn settle(pool: &PgPool, scope: Uuid, sent: u32) {
+/// Gives back what a visit reserved with [`reserve_slot`] at `reserved` did not send.
+pub async fn settle(pool: &PgPool, scope: Uuid, sent: u32, reserved: chrono::DateTime<Utc>) {
     let unused = REQUESTS_PER_TARGET - i32::try_from(sent).unwrap_or(REQUESTS_PER_TARGET);
     if unused > 0 {
-        if let Err(error) = source_access::return_requests(pool, scope, unused).await {
+        if let Err(error) = source_access::return_requests(pool, scope, unused, reserved).await {
             tracing::warn!(error = %crate::error_safety::persisted_error(anyhow::Error::from(error)), "unused requests not returned");
         }
     }
@@ -591,19 +590,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_host_that_gives_two_addresses_one_short_page_is_left_alone() {
-        let fetcher = LiveFetcher::new(Arc::new(PinnedConnector), Limits::default());
-        let url = |path: &str| Url::parse(&format!("https://www.city.go.kr/youth/{path}")).unwrap();
-        let wall = "<body>서비스 접속이 차단되었습니다. 접속이 불가능합니다.</body>";
-        assert!(!fetcher.refused(&url("1"), wall));
-        assert!(!fetcher.refused(&url("1"), wall));
-        assert!(fetcher.refused(&url("2"), wall));
-        assert!(!fetcher.refused(&url("3"), "<body>2026년 청년 월세 지원 공고 안내</body>"));
-        let Stop(outcome, until) = fetcher.leave(&url("2"), Utc::now() + chrono::Duration::days(1));
-        assert!(outcome == Outcome::Http && until.is_some());
-    }
-
     #[tokio::test]
     async fn no_approved_target_means_no_request() {
         let fetcher = LiveFetcher::new(Arc::new(PinnedConnector), Limits::default());
@@ -643,6 +629,46 @@ mod tests {
                 .build()?;
             Ok((client, local))
         }
+    }
+
+    /// The refusal text for a third address: the site refuses, and the API is
+    /// told to pause it. The second address is no page either.
+    #[tokio::test]
+    async fn a_refusal_page_is_recognised_without_a_database() {
+        const WALL: &str =
+            "<body>서비스 접속이 차단되었습니다. 현재 단말에서는 접속이 불가능합니다.</body>";
+        let app = axum::Router::new()
+            .route(
+                "/robots.txt",
+                axum::routing::get(|| async { "User-agent: *\nAllow: /\n" }),
+            )
+            .fallback(|| async { axum::response::Html(WALL) });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let limits = Limits {
+            min_interval: Duration::ZERO,
+            ..Limits::default()
+        };
+        let fetcher = LiveFetcher::new(Arc::new(Loopback(addr)), limits);
+        let mut seen = Vec::new();
+        for n in 1..=3 {
+            let request = CheckRequest {
+                program_id: "x".into(),
+                targets: vec![target(&format!("https://www.city.go.kr/youth/{n}"))],
+            };
+            let today = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+            let response = fetcher.check(&request, today).await;
+            seen.push((response.outcome, response.retry_after.is_some()));
+        }
+        assert_eq!(
+            seen,
+            [
+                (Outcome::Fetched, false),
+                (Outcome::Http, false),
+                (Outcome::Http, true)
+            ]
+        );
     }
 
     /// A robots.txt that lists the crawlers that may come, without us, is

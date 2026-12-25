@@ -93,6 +93,8 @@ pub(crate) struct Scope {
     pub(crate) allowed_path_prefixes: Vec<String>,
     pub(crate) crawler_contact_url: String,
     pub(crate) min_request_interval_ms: i32,
+    /// `false`: reviewed, and the review allows no request.
+    pub(crate) approved: bool,
 }
 
 /// An approved, unexpired, direct-collection domain scope (alias `d`). The
@@ -102,6 +104,10 @@ pub(crate) const APPROVED_SCOPE_SQL: &str =
     AND d.compliance_status='approved' AND d.robots_status='allowed'
     AND d.approval_expires_at>now() AND d.collection_mode='direct_public'";
 
+/// A review of the domain (alias `d`) has said something, for or against.
+const REVIEWED_SQL: &str = "(d.compliance_status<>'pending' OR d.verification_status='rejected'
+      OR d.robots_status='blocked' OR d.collection_mode='blocked')";
+
 /// SQL that is true when the host expression `host` is the scope's domain,
 /// or one of its subdomains where the scope allows them. A coarse prefilter
 /// only: [`scope_for`] makes the decision.
@@ -109,14 +115,16 @@ pub(crate) fn scope_host_sql(host: &'static str) -> String {
     format!("(d.domain={host} OR (d.allow_subdomains AND right({host},length(d.domain)+1)='.'||d.domain))")
 }
 
-/// Approved scopes, most specific domain first; `host` narrows the list.
-pub(crate) async fn approved_scopes<'e, E: sqlx::PgExecutor<'e>>(
+/// Reviewed domains, most specific first; `host` narrows the list. The ones
+/// that allow no request are in it: they cover their hosts too ([`scope_for`]).
+pub(crate) async fn reviewed_scopes<'e, E: sqlx::PgExecutor<'e>>(
     db: E,
     host: Option<&str>,
 ) -> Result<Vec<Scope>, sqlx::Error> {
     sqlx::query_as::<_, Scope>(&format!(
-        "SELECT id,domain,allow_subdomains,allowed_path_prefixes,crawler_contact_url,min_request_interval_ms
-         FROM benefit_source_domains d WHERE {APPROVED_SCOPE_SQL} AND ($1::text IS NULL OR {host})
+        "SELECT id,domain,allow_subdomains,allowed_path_prefixes,COALESCE(crawler_contact_url,'') AS crawler_contact_url,
+                min_request_interval_ms, COALESCE({APPROVED_SCOPE_SQL},false) AS approved
+         FROM benefit_source_domains d WHERE {REVIEWED_SQL} AND ($1::text IS NULL OR {host})
          ORDER BY length(d.domain) DESC",
         host = scope_host_sql("$1")
     ))
@@ -126,20 +134,31 @@ pub(crate) async fn approved_scopes<'e, E: sqlx::PgExecutor<'e>>(
 }
 
 /// The approved scope a public URL falls inside (host and path prefix), if
-/// any. Nothing outside one is seeded, claimed or fetched.
+/// any: the most specific reviewed domain that covers the host decides, so a
+/// sub-domain that is switched off never falls back to its parent. Nothing
+/// outside a scope is seeded, claimed or fetched.
 pub(crate) fn scope_for<'a>(scopes: &'a [Scope], value: &str) -> Option<&'a Scope> {
     if !mazimi_core::application_resources::public_url(value) {
         return None;
     }
-    scopes.iter().find(|s| {
-        source_access::validate_scope(
+    let url = Url::parse(value).ok()?;
+    let scope = covering(scopes, &url)?;
+    (scope.approved
+        && source_access::validate_scope(
             value,
-            &s.domain,
-            s.allow_subdomains,
-            &s.allowed_path_prefixes,
+            &scope.domain,
+            scope.allow_subdomains,
+            &scope.allowed_path_prefixes,
         )
-        .is_ok()
-    })
+        .is_ok())
+    .then_some(scope)
+}
+/// The most specific reviewed domain that covers the host of `url`.
+pub(crate) fn covering<'a>(scopes: &'a [Scope], url: &Url) -> Option<&'a Scope> {
+    let host = url.host_str()?;
+    scopes
+        .iter()
+        .find(|s| mazimi_core::source_policy::host_is_within(host, &s.domain, s.allow_subdomains))
 }
 pub struct Page {
     /// Where the page was read: the address asked, or its other slash form.
@@ -268,7 +287,8 @@ async fn fetch_once(
     let host = url.host_str().ok_or(FetchError::Unsafe)?;
     // Approval is re-read here, not trusted from the claim: it can be
     // revoked or expire between the two.
-    let scopes = approved_scopes(pool, Some(host)).await?;
+    let scopes =
+        reviewed_scopes(pool, Some(&host.trim_end_matches('.').to_ascii_lowercase())).await?;
     let scope = scope_for(&scopes, value).ok_or(FetchError::Approval)?;
     if let Some(until) = site_pause::paused(pool, &url).await {
         return Err(FetchError::Cooldown(until));
@@ -356,10 +376,18 @@ async fn fetch_once(
         .map_err(|_| FetchError::Body)?;
     if content_type.contains("html") {
         let html = crate::link_resolver::page::decode(&bytes, &content_type);
-        let answer = site_pause::Answer::new(&url, url.as_str(), &html);
-        if let Some(refusal) = site_pause::read(pool, &url, &answer).await {
-            source_access::defer_domain(pool, scope.id, refusal.until).await?;
-            return Err(FetchError::Cooldown(refusal.until));
+        let answer = site_pause::Answer::new(&url, &html);
+        match site_pause::read(pool, &url, &answer).await {
+            site_pause::Verdict::Page => {}
+            site_pause::Verdict::Unclear => {
+                return Err(FetchError::Cooldown(
+                    Utc::now() + chrono::Duration::hours(1),
+                ))
+            }
+            site_pause::Verdict::Refused(refusal) => {
+                source_access::defer_domain(pool, scope.id, refusal.until).await?;
+                return Err(FetchError::Cooldown(refusal.until));
+            }
         }
     }
     Ok(Page {
@@ -411,6 +439,7 @@ mod tests {
                 allowed_path_prefixes: serde_json::from_value(r["prefixes"].clone()).unwrap(),
                 crawler_contact_url: String::new(),
                 min_request_interval_ms: 0,
+                approved: true,
             })
             .collect();
         scopes.sort_by_key(|s| std::cmp::Reverse(s.domain.len()));

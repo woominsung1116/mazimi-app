@@ -11,6 +11,7 @@
 -- Additive only; RLS and grants of benefit_source_domains are unchanged.
 -- Rollback (do not run automatically): deploy the previous worker and API,
 -- then DROP the three columns.
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE benefit_source_domains
     ADD COLUMN IF NOT EXISTS requests_day        DATE,
     ADD COLUMN IF NOT EXISTS requests_count      INTEGER NOT NULL DEFAULT 0 CHECK (requests_count >= 0),

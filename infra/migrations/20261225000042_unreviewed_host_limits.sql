@@ -12,6 +12,7 @@
 -- Additive only; RLS and grants of link_check_hosts are unchanged.
 -- Rollback (do not run automatically): deploy the previous worker, then
 -- DROP the four columns.
+SET LOCAL lock_timeout = '5s';
 ALTER TABLE link_check_hosts
     ADD COLUMN IF NOT EXISTS next_request_at     TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS requests_day        DATE,

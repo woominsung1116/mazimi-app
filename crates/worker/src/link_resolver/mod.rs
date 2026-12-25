@@ -46,6 +46,56 @@ const CHECK_LIMIT: Duration = Duration::from_secs(90);
 /// Re-selections a stopped run left undone, taken per run.
 const RESELECT_LIMIT: i64 = 500;
 
+/// What became of one due link.
+#[derive(Debug, PartialEq, Eq)]
+enum Due {
+    Checked,
+    /// Checked, and the database refused the result.
+    Unrecorded,
+    /// The host's interval or day is used up: no result of the link, asked
+    /// again in an hour.
+    Deferred,
+    /// Its site refuses our visitor.
+    Paused,
+}
+
+async fn check_due(
+    pool: &PgPool,
+    url: &str,
+    user_agent: &str,
+    pacer: &check::Pacer,
+    results: &mut repository::ApplySummary,
+) -> Due {
+    if let Ok(site) = reqwest::Url::parse(url) {
+        if site_pause::paused(pool, &site).await.is_some() {
+            return Due::Paused;
+        }
+    }
+    let observation = tokio::time::timeout(CHECK_LIMIT, check::check(pool, url, user_agent, pacer))
+        .await
+        .unwrap_or(classify::Observation::Error {
+            code: "timeout".into(),
+        });
+    let done = if matches!(&observation, classify::Observation::Error { code } if code == check::HOST_BUSY)
+    {
+        Due::Deferred
+    } else {
+        // One URL that cannot be recorded (a row the database refuses) never
+        // stops the lane or the run.
+        match repository::apply(pool, url, &observation, results).await {
+            Ok(()) => return Due::Checked,
+            Err(error) => {
+                tracing::warn!(error = %crate::error_safety::persisted_error(&error), "link check not recorded");
+                Due::Unrecorded
+            }
+        }
+    };
+    if let Err(error) = repository::postpone(pool, url).await {
+        tracing::warn!(error = %crate::error_safety::persisted_error(anyhow::Error::from(error)), "link check not postponed");
+    }
+    done
+}
+
 #[derive(Debug, Default, serde::Serialize)]
 pub struct Summary {
     pub sync: repository::SyncSummary,
@@ -125,41 +175,14 @@ impl Job {
                             deferred += 1;
                             continue;
                         }
-                        if let Ok(site) = reqwest::Url::parse(&url) {
-                            if site_pause::paused(&pool, &site).await.is_some() {
-                                paused += 1;
-                                continue;
+                        match check_due(&pool, &url, &user_agent, &pacer, &mut local).await {
+                            Due::Checked => checked += 1,
+                            Due::Unrecorded => {
+                                checked += 1;
+                                unrecorded += 1;
                             }
-                        }
-                        let observation = tokio::time::timeout(
-                            CHECK_LIMIT,
-                            check::check(&pool, &url, &user_agent, &pacer),
-                        )
-                        .await
-                        .unwrap_or(classify::Observation::Error {
-                            code: "timeout".into(),
-                        });
-                        if matches!(&observation, classify::Observation::Error { code } if code == check::HOST_BUSY)
-                        {
-                            // The host's interval or day is used up: not a
-                            // result of the link, asked again in an hour.
-                            deferred += 1;
-                            if let Err(error) = repository::postpone(&pool, &url).await {
-                                tracing::warn!(error = %crate::error_safety::persisted_error(anyhow::Error::from(error)), "link check not postponed");
-                            }
-                            continue;
-                        }
-                        checked += 1;
-                        // One URL that cannot be recorded (a row the database
-                        // refuses) never stops the lane or the run.
-                        if let Err(error) =
-                            repository::apply(&pool, &url, &observation, &mut local).await
-                        {
-                            unrecorded += 1;
-                            tracing::warn!(error = %crate::error_safety::persisted_error(&error), "link check not recorded");
-                            if let Err(error) = repository::postpone(&pool, &url).await {
-                                tracing::warn!(error = %crate::error_safety::persisted_error(anyhow::Error::from(error)), "link check not postponed");
-                            }
+                            Due::Deferred => deferred += 1,
+                            Due::Paused => paused += 1,
                         }
                     }
                     Ok::<_, anyhow::Error>((checked, deferred, unrecorded, paused, local))
@@ -181,6 +204,7 @@ impl Job {
             r.hard += local.hard;
             r.newly_broken += local.newly_broken;
             r.restored += local.restored;
+            r.unanswered += local.unanswered;
         }
         Ok(summary)
     }

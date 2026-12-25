@@ -370,6 +370,13 @@ async fn official_page_live_check_over_mcp() {
     );
     let served = hits.load(Ordering::SeqCst);
     assert_eq!(served, 2, "robots.txt and the page");
+    let counted: i32 =
+        sqlx::query_scalar("SELECT requests_count FROM benefit_source_domains WHERE id=$1")
+            .bind(d)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(counted, 2, "the request kept for a redirect is returned");
 
     // Cached for ten minutes: no new request to the site.
     let view = goal(&base, &token, conv, "이 공고 아직 접수 중인지 확인해줘").await;
@@ -429,6 +436,26 @@ async fn official_page_live_check_over_mcp() {
     .await
     .unwrap();
     assert!(paused, "domain slot deferred");
+
+    // A site another fetcher found refusing is not asked, although its
+    // domain row is free.
+    let (walled, d) = approved_program(&pool, "/youth/open", true).await;
+    programs.push(walled);
+    domains.push(d);
+    sqlx::query(
+        "INSERT INTO link_check_hosts(origin,robots_status,fetched_at,paused_until,pause_reason,pause_count)
+         SELECT 'https://'||domain,'unreachable',to_timestamp(0),now()+interval '1 day','http_403',1
+         FROM benefit_source_domains WHERE id=$1",
+    )
+    .bind(d)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = hits.load(Ordering::SeqCst);
+    let conv = conversation(&base, &busy_token, Some(walled)).await;
+    let view = goal(&base, &busy_token, conv, "공식 페이지 확인해줘").await;
+    assert_eq!(view["results"][0]["data"]["reason"], "cooldown", "{view}");
+    assert_eq!(hits.load(Ordering::SeqCst), before);
 
     cleanup(&pool, &[user, busy_user], &programs, &domains).await;
 }

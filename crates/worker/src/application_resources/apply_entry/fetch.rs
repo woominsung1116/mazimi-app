@@ -14,7 +14,7 @@ use crate::link_resolver::{
     check::{self, Pacer, Robots},
     classify::is_login_url,
 };
-use crate::sources::site_pause;
+use crate::sources::{benefit_pages::wire, site_pause};
 use reqwest::{header::LOCATION, Url};
 use sqlx::PgPool;
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -40,7 +40,8 @@ pub enum Fetched {
     Blocked,
     /// No usable response: `dns`, `timeout`, `tls`, `refused`, `connect`,
     /// `unsafe`, `redirect_loop`, `robots_*`, `origin_backoff`,
-    /// `not_approved`, `domain_busy`, `site_paused`, `refused_page`.
+    /// `not_approved`, `domain_busy`, `site_paused`, `repeated_page`,
+    /// `refused_page`.
     Error { code: String },
 }
 
@@ -126,7 +127,7 @@ impl Session {
                 return error("unsafe");
             }
             if site_pause::paused(&self.pool, &url).await.is_some() {
-                return error("site_paused");
+                return error(check::SITE_PAUSED);
             }
             let origin = check::origin_of(&url);
             let failures = self
@@ -164,7 +165,7 @@ impl Session {
             let interval = robots.interval() * 2u32.pow(failures);
             self.pacer.wait(&origin, interval).await;
             let response = match http
-                .get(url.clone())
+                .get(wire(&url))
                 .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
                 .header("Accept-Language", "ko-KR,ko;q=0.9")
                 .send()
@@ -215,12 +216,11 @@ impl Session {
                 match check::read_prefix(response, PAGE_BYTE_LIMIT).await {
                     Ok(bytes) => {
                         let html = crate::link_resolver::page::decode(&bytes, &content_type);
-                        let answer = site_pause::Answer::new(&requested, url.as_str(), &html);
-                        if site_pause::read(&self.pool, &requested, &answer)
-                            .await
-                            .is_some()
-                        {
-                            return error(check::REFUSED_PAGE);
+                        let answer = site_pause::Answer::new(&requested, &html);
+                        match site_pause::read(&self.pool, &requested, &answer).await {
+                            site_pause::Verdict::Page => {}
+                            site_pause::Verdict::Unclear => return error(check::UNCLEAR_PAGE),
+                            site_pause::Verdict::Refused(_) => return error(check::REFUSED_PAGE),
                         }
                         Some(html)
                     }

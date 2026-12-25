@@ -419,6 +419,7 @@ pub async fn check(
             // paused, busy or out of requests for today is left out.
             let mut scopes = Vec::new();
             let mut open = Vec::new();
+            let reserved = Utc::now();
             for (scope, target) in targets {
                 let wait = if open.is_empty() {
                     SLOT_WAIT
@@ -445,7 +446,7 @@ pub async fn check(
             match tokio::time::timeout(CALL_TIMEOUT, checker.check(&request)).await {
                 Ok(Ok(response)) => {
                     for (scope, sent) in scopes.iter().zip(&response.requests) {
-                        live_page::settle(pool, *scope, *sent).await;
+                        live_page::settle(pool, *scope, *sent, reserved).await;
                     }
                     // The site asked to be left alone: the collectors and
                     // later checks wait too.

@@ -267,6 +267,23 @@ impl BenefitPageFetcher {
         }
     }
 
+    /// Tests only: reads one candidate, as a run that claimed it does.
+    #[cfg(test)]
+    pub(crate) async fn fetch_for_tests(&self, pool: &PgPool, id: Uuid) -> Result<()> {
+        let candidate = sqlx::query_as::<_, Candidate>(
+            "SELECT c.id, c.domain_id, c.url, d.domain, d.allow_subdomains, d.allowed_path_prefixes,
+                    d.min_request_interval_ms, d.crawler_contact_url, c.etag, c.last_modified,
+                    c.candidate_kind, c.discovery_depth, c.content_hash, false AS monitored,
+                    c.recheck_interval_seconds
+             FROM benefit_source_candidates c JOIN benefit_source_domains d ON d.id = c.domain_id
+             WHERE c.id = $1",
+        )
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+        self.fetch_candidate(pool, &candidate).await.map(|_| ())
+    }
+
     /// Tests only: the candidate ids the next run would claim (and claims).
     #[cfg(test)]
     pub(crate) async fn claim_ids_for_tests(&self, pool: &PgPool) -> Result<Vec<Uuid>> {
@@ -382,6 +399,19 @@ impl BenefitPageFetcher {
 
     async fn fetch_candidate(&self, pool: &PgPool, candidate: &Candidate) -> Result<FetchOutcome> {
         let url = validate_candidate_scope(candidate)?;
+        // The candidate's own domain row is approved; a more specific row may
+        // refuse this host.
+        if source_access::access(pool, &url).await? == source_access::Access::Refused {
+            let until = Utc::now() + chrono::Duration::days(1);
+            defer_candidate(
+                pool,
+                candidate,
+                "the review of this host allows no request",
+                until,
+            )
+            .await?;
+            return Ok(FetchOutcome::Blocked);
+        }
         let user_agent = format!(
             "{BOT_PRODUCT_TOKEN}/1.0 (+{})",
             candidate.crawler_contact_url
@@ -441,7 +471,7 @@ impl BenefitPageFetcher {
         }
 
         let mut request = client
-            .get(url.clone())
+            .get(wire(&url))
             .header(ACCEPT, "text/html,application/xhtml+xml;q=0.9")
             .header(ACCEPT_LANGUAGE, "ko-KR,ko;q=0.9,en;q=0.5");
         if let Some(etag) = candidate.etag.as_deref() {
@@ -579,8 +609,20 @@ impl BenefitPageFetcher {
         let last_modified = header_string(response.headers().get(LAST_MODIFIED));
         let bytes = read_limited_body(response, self.max_body_bytes).await?;
         let html = decode_page(&bytes, &content_type)?;
-        let answer = site_pause::Answer::new(&url, url.as_str(), &html);
-        if let Some(refusal) = site_pause::read(pool, &url, &answer).await {
+        let answer = site_pause::Answer::new(&url, &html);
+        let verdict = site_pause::read(pool, &url, &answer).await;
+        if matches!(verdict, site_pause::Verdict::Unclear) {
+            let until = Utc::now() + chrono::Duration::hours(1);
+            defer_candidate(
+                pool,
+                candidate,
+                "the page shows what another address of the site just showed; read again later",
+                until,
+            )
+            .await?;
+            return Ok(FetchOutcome::Blocked);
+        }
+        if let site_pause::Verdict::Refused(refusal) = verdict {
             block_domain(
                 pool,
                 candidate,
@@ -778,12 +820,52 @@ fn validate_candidate_scope(candidate: &Candidate) -> Result<Url> {
     )
 }
 
+/// Tests only: hosts answered by a server on this machine, so that a fetcher
+/// runs whole, with every guard but the DNS one.
+#[cfg(test)]
+pub(crate) mod local {
+    use super::*;
+    use std::{collections::HashMap, sync::Mutex};
+
+    static HOSTS: std::sync::LazyLock<Mutex<HashMap<String, SocketAddr>>> =
+        std::sync::LazyLock::new(Mutex::default);
+
+    pub(crate) fn serve(host: &str, at: SocketAddr) {
+        HOSTS.lock().unwrap().insert(host.into(), at);
+    }
+
+    pub(crate) fn address(host: &str) -> Option<SocketAddr> {
+        HOSTS.lock().unwrap().get(host).copied()
+    }
+}
+
+/// The address a request for `url` goes to: `url` itself.
+pub(crate) fn wire(url: &Url) -> Url {
+    #[cfg(test)]
+    if let Some(at) = url.host_str().and_then(local::address) {
+        let mut own = Url::parse(&format!("http://{at}")).expect("a socket address");
+        own.set_path(url.path());
+        own.set_query(url.query());
+        return own;
+    }
+    url.clone()
+}
+
 pub(crate) async fn build_pinned_client(
     url: &Url,
     user_agent: &str,
     timeout: Duration,
 ) -> Result<Client> {
     let host = url.host_str().ok_or_else(|| anyhow!("URL has no host"))?;
+    #[cfg(test)]
+    if local::address(host).is_some() {
+        return Ok(Client::builder()
+            .timeout(timeout)
+            .redirect(Policy::none())
+            .no_proxy()
+            .user_agent(user_agent)
+            .build()?);
+    }
     let addresses: Vec<SocketAddr> = lookup_host((host, 443))
         .await
         .context("DNS lookup failed")?
@@ -878,8 +960,8 @@ pub(crate) struct RobotsSlot<'a> {
 /// origin that does not answer (or a strict caller's HTML bot wall or
 /// redirect) is a non-permanent one. A redirect to another host (RFC 9309
 /// only) gets its own DNS-pinned client. With `slot`, each redirect followed
-/// is one more request of that domain's shared slot, and a host whose review
-/// allows none is not asked.
+/// is one more request of the host it leads to, and a host that allows none
+/// now is not asked.
 pub(crate) async fn fetch_robots_document(
     client: &Client,
     page_url: &Url,
@@ -900,7 +982,7 @@ pub(crate) async fn fetch_robots_document(
         let response = hop_client
             .as_ref()
             .unwrap_or(client)
-            .get(url.clone())
+            .get(wire(&url))
             .header(ACCEPT, "text/plain")
             // The deadline holds whatever client the caller passed: a robots.txt
             // that never answers fails closed after `timeout`.
@@ -924,20 +1006,22 @@ pub(crate) async fn fetch_robots_document(
         match robots_step(policy, response.status(), &content_type, location) {
             RobotsStep::Redirect(next) => {
                 if let Some(slot) = &slot {
-                    if source_access::access(slot.pool, &next).await?
-                        == source_access::Access::Refused
-                    {
-                        bail!("robots.txt redirects to a host that is not approved");
-                    }
-                    if source_access::reserve_request_slot(
-                        slot.pool,
-                        slot.domain_id,
-                        slot.interval_ms,
-                        slot.max_wait,
-                    )
-                    .await?
-                        != source_access::SlotOutcome::Reserved
-                    {
+                    // The page's review covers its own host, whatever path the
+                    // file stands at; another host is asked on its own terms.
+                    let free = if next.host_str() == page_url.host_str() {
+                        source_access::reserve_request_slot(
+                            slot.pool,
+                            slot.domain_id,
+                            slot.interval_ms,
+                            slot.max_wait,
+                        )
+                        .await?
+                            == source_access::SlotOutcome::Reserved
+                    } else {
+                        source_access::next_turn(slot.pool, &next, slot.max_wait).await
+                            == source_access::Turn::Go
+                    };
+                    if !free {
                         bail!("no request slot left for the robots.txt redirect");
                     }
                 }
@@ -1426,6 +1510,27 @@ enum SlotOutcome {
 /// Shared slot reservation (`sources::source_access`) plus this collector's
 /// bookkeeping: a deferred candidate is rescheduled for the end of the
 /// domain cooldown instead of stalling the batch.
+/// Leaves a candidate for later: nothing was learned about its page.
+async fn defer_candidate(
+    pool: &PgPool,
+    candidate: &Candidate,
+    reason: &str,
+    until: DateTime<Utc>,
+) -> Result<()> {
+    sqlx::query(
+        "UPDATE benefit_source_candidates
+         SET status = 'error', last_error = $2, next_check_at = $3,
+             last_checked_at = now(), updated_at = now()
+         WHERE id = $1",
+    )
+    .bind(candidate.id)
+    .bind(truncate_error(reason))
+    .bind(until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 async fn reserve_request_slot(pool: &PgPool, candidate: &Candidate) -> Result<SlotOutcome> {
     match source_access::reserve_request_slot(
         pool,
@@ -1441,17 +1546,7 @@ async fn reserve_request_slot(pool: &PgPool, candidate: &Candidate) -> Result<Sl
                 "domain request slot is reserved until {}; fetch deferred",
                 next_request_at.to_rfc3339()
             );
-            sqlx::query(
-                "UPDATE benefit_source_candidates
-                 SET status = 'error', last_error = $2, next_check_at = $3,
-                     last_checked_at = now(), updated_at = now()
-                 WHERE id = $1",
-            )
-            .bind(candidate.id)
-            .bind(truncate_error(&reason))
-            .bind(next_request_at)
-            .execute(pool)
-            .await?;
+            defer_candidate(pool, candidate, &reason, next_request_at).await?;
             warn!(
                 candidate_id = %candidate.id,
                 next_request_at = %next_request_at,

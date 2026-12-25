@@ -9,7 +9,7 @@
 use super::classify::Observation;
 use super::page;
 use crate::sources::benefit_pages::{
-    build_pinned_client, robots_allows, robots_crawl_delay, robots_response_looks_like_html,
+    build_pinned_client, robots_allows, robots_crawl_delay, robots_response_looks_like_html, wire,
 };
 use crate::sources::{
     site_pause,
@@ -39,12 +39,19 @@ pub const ROBOTS_TTL_HOURS: i64 = 24;
 pub const UNREACHABLE_TTL_HOURS: i64 = 6;
 pub const HOSTS_AT_ONCE: usize = 4;
 /// The failure code of a link whose 200 page was a refusal.
-pub(crate) const REFUSED_PAGE: &str = "refused_page";
+pub(crate) use site_pause::REFUSED_PAGE;
 /// The failure code of a link a stored source review does not let us open.
 pub(crate) const NOT_APPROVED: &str = "not_approved";
 /// The failure code of a link whose host may be asked again only later: no
 /// request was sent, so it is no result of the link.
 pub(crate) const HOST_BUSY: &str = "domain_busy";
+/// The failure code of a page that shows what another address just showed.
+pub(crate) const UNCLEAR_PAGE: &str = "repeated_page";
+/// Codes that say nothing about the link: no request was sent for it, or the
+/// site did not show the page. A result the link has stays.
+pub(crate) const NO_RESULT: &[&str] = &[NOT_APPROVED, SITE_PAUSED, UNCLEAR_PAGE, REFUSED_PAGE];
+/// The failure code of a link whose site is paused after a refusal.
+pub(crate) const SITE_PAUSED: &str = "site_paused";
 /// The longest wait for an approved domain's shared slot (their interval is
 /// 30 s), so robots.txt and the page fit one check.
 const MAX_TURN_WAIT: Duration = Duration::from_secs(35);
@@ -204,7 +211,7 @@ async fn fetch_robots(
             Err(code) => return unavailable(&code),
         };
         pacer.wait(&origin_of(&url), MIN_HOST_INTERVAL).await;
-        let response = match http.get(url.clone()).send().await {
+        let response = match http.get(wire(&url)).send().await {
             Ok(r) => r,
             Err(error) => return unavailable(&transport_code(&error)),
         };
@@ -361,7 +368,7 @@ pub async fn check(pool: &PgPool, value: &str, user_agent: &str, pacer: &Pacer) 
             return error("unsafe");
         }
         if site_pause::paused(pool, &url).await.is_some() {
-            return error("site_paused");
+            return error(SITE_PAUSED);
         }
         let robots = robots(pool, &url, user_agent, pacer, RobotsPolicy::Strict).await;
         if let Robots::Unreachable { code } = &robots {
@@ -380,7 +387,7 @@ pub async fn check(pool: &PgPool, value: &str, user_agent: &str, pacer: &Pacer) 
         };
         pacer.wait(&origin_of(&url), robots.interval()).await;
         let response = match http
-            .get(url.clone())
+            .get(wire(&url))
             .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
             .header("Accept-Language", "ko-KR,ko;q=0.9")
             .send()
@@ -416,16 +423,19 @@ pub async fn check(pool: &PgPool, value: &str, user_agent: &str, pacer: &Pacer) 
             match read_prefix(response, page::PAGE_BYTE_LIMIT).await {
                 Ok(bytes) => {
                     let html = page::decode(&bytes, &content_type);
-                    let answer = site_pause::Answer::new(&requested, url.as_str(), &html);
-                    if let Some(refusal) = site_pause::read(pool, &requested, &answer).await {
-                        // The page before this one was the same refusal.
-                        if let Err(error) =
-                            super::repository::withdraw_pass(pool, &refusal.previous, refusal.until)
-                                .await
-                        {
-                            tracing::warn!(error = %crate::error_safety::persisted_error(&error), "refused link not withdrawn");
+                    let answer = site_pause::Answer::new(&requested, &html);
+                    match site_pause::read(pool, &requested, &answer).await {
+                        site_pause::Verdict::Page => {}
+                        site_pause::Verdict::Unclear => return error(UNCLEAR_PAGE),
+                        site_pause::Verdict::Refused(refusal) => {
+                            // The first of the pages alike was read as a pass.
+                            if let Err(error) =
+                                super::repository::withdraw_passes(pool, &refusal).await
+                            {
+                                tracing::warn!(error = %crate::error_safety::persisted_error(&error), "refused link not withdrawn");
+                            }
+                            return error(REFUSED_PAGE);
                         }
-                        return error(REFUSED_PAGE);
                     }
                     Some(page::analyze(&html))
                 }
