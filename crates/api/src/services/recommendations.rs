@@ -689,18 +689,8 @@ fn evaluate_snapshot(
                 .map(|holder| audience_profile.holdings.verdict(&holder))
                 == Some(RuleVerdict::Fail)
                 || outside_group(cached, &audience_profile)
-                || match &decision {
-                    // The source's word for the applicant alone leaves a row to
-                    // check; so does a business without an answer about work.
-                    Err(ExclusionReason::NotIndividual) => {
-                        applicant == Some(ReviewEffect::Hide)
-                            || cached
-                                .audience
-                                .named
-                                .excludes(input.employment_status.as_deref())
-                    }
-                    _ => false,
-                },
+                || matches!(decision, Err(ExclusionReason::NotIndividual))
+                    && closed_to_applicant(&cached.audience, applicant, input),
             state == Some(RuleVerdict::Fail),
         );
         // An intake proven over is nobody's, as the card says; one that is
@@ -1362,7 +1352,9 @@ pub(crate) async fn decide_on(
         return Ok(None);
     };
     let reviews = super::condition_reviews::load(&mut *connection, &[prog.id]).await?;
-    let facts = gate.facts(prog, applicant);
+    let mut facts = gate.facts(prog, applicant);
+    let classified = audience::classify(&facts.audience);
+    facts.classified = Some(&classified);
     let decision = decide(
         prog,
         university_id,
@@ -1376,6 +1368,24 @@ pub(crate) async fn decide_on(
             section_enabled: verified_section_enabled(),
         },
     );
+    // The source says a business or an organisation applies, its text names
+    // somebody the user may be, and no stored verdict says otherwise: the lists
+    // show the row to check, and so does the card.
+    if matches!(decision, Err(ExclusionReason::NotIndividual))
+        && !closed_to_applicant(&classified, applicant, &input)
+        && youth_fit_gate(
+            &facts,
+            &classified,
+            &input,
+            &audience_profile(&input, mazimi_core::seoul_date(Utc::now())),
+            &[],
+        )
+        .is_ok()
+    {
+        return Ok(Some(Listing::Open {
+            audience_open: true,
+        }));
+    }
     Ok(Some(Listing::of(&decision)))
 }
 
@@ -2436,6 +2446,19 @@ fn for_children_only(
             .iter()
             .chain(&audience.open_groups)
             .all(|group| *group == audience::Group::Child)
+}
+
+/// Whether a row for businesses or organisations is closed to this user, which
+/// the lists and the card both ask: by a reviewer's word, or by a text that
+/// names nobody they could be. The source's word for the applicant alone
+/// leaves a row to check; so does a business without an answer about work.
+fn closed_to_applicant(
+    audience: &audience::Audience,
+    applicant: Option<ReviewEffect>,
+    input: &ProfileInput,
+) -> bool {
+    applicant == Some(ReviewEffect::Hide)
+        || audience.named.excludes(input.employment_status.as_deref())
 }
 
 /// Whether the user is known to be outside the group a row is reserved for

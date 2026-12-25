@@ -135,8 +135,7 @@ impl Standing {
     /// member who has any ([`Mix`]).
     pub(crate) fn mix(&self) -> Option<Mix> {
         let placed = self.placed.as_ref()?;
-        (!placed.for_most.is_empty() && std::env::var("LIST_MIX").as_deref() != Ok("off"))
-            .then(|| Mix::of(placed.for_most.clone(), placed.answers))
+        (!placed.for_most.is_empty()).then(|| Mix::of(placed.for_most.clone(), placed.answers))
     }
 
     /// The rows a list to browse leaves out.
@@ -144,6 +143,11 @@ impl Standing {
         self.rows(Place::hidden)
     }
 }
+
+/// The rows for nearly everybody come closer together for a member who told
+/// little: every other row, one in three, then one in five. `false`: one in
+/// five for every member.
+const MIX_BY_ANSWERS: bool = true;
 
 /// How a list to browse mixes the rows for nearly everybody
 /// ([`Place::ForMost`]) with the others: one comes after `first` others, then
@@ -155,18 +159,11 @@ pub(crate) struct Mix {
 }
 
 impl Mix {
-    /// `LIST_MIX` picks one of the mixes to compare, until one is chosen:
-    /// `off`, `a` one in five, `c` every other row, else (`b`) by how much
-    /// the member told: the less, the more of them.
     fn of(rows: Vec<Uuid>, answers: usize) -> Self {
-        let every = match std::env::var("LIST_MIX").as_deref() {
-            Ok("a") => 4,
-            Ok("c") => 1,
-            _ => match answers {
-                0..=2 => 1,
-                3..=4 => 2,
-                _ => 4,
-            },
+        let every = match answers {
+            0..=2 if MIX_BY_ANSWERS => 1,
+            3..=4 if MIX_BY_ANSWERS => 2,
+            _ => 4,
         };
         Self {
             rows,
