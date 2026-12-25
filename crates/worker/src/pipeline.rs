@@ -70,7 +70,10 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // who work, study, are active in or will move to the area. A birth
         // range carries its cohort_year.
         // v12: an open band from 34 or later is an entry error, not an age.
-        "youth_center" => 12,
+        // v13: the consistency gate (crate::gate): a coded district, area or
+        // child's age the record itself contradicts becomes unknown, and a
+        // bare office is shown with its government.
+        "youth_center" => 13,
         // v3 preserves application guidance already present in official APIs.
         // v5 reads explicit dated windows out of the 신청기한 text.
         // v6 maps supportConditions (ages, target groups, applicant types),
@@ -113,7 +116,10 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // birth range that is one of several routes a label.
         // It no longer closes "신청불필요", nor "OOOO년 신규모집 계획 없음"
         // beyond its year (mazimi_core::intake).
-        "gov_benefits" => 13,
+        // v14: the consistency gate: a senior code on several groups, a
+        // child's age and a women's flag refuse nobody the text names, and
+        // 다자녀 asks for the number of children the text gives.
+        "gov_benefits" => 14,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
         // into the source rule and types a 상품구분 학자금대출 row as a
@@ -160,7 +166,8 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // whole sido: collected and sido-wide (an empty district list), not
         // "districts not collected".
         // v7 (local_welfare): the same award reading as national_welfare v4.
-        "local_welfare" => 7,
+        // v8: a record without sggNm takes the town its department names.
+        "local_welfare" => 8,
         _ => 1,
     }
 }
@@ -7222,6 +7229,10 @@ pub struct NormalizedProgram {
     /// What the notice text adds to, or holds against, the codes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eligibility_text: Option<mazimi_core::eligibility_text::EligibilityText>,
+    /// What the consistency gate found ([`crate::gate`]): the source's value
+    /// beside what contradicts it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gate: Vec<crate::gate::Finding>,
     /// Hard-filter conditions compiled from source codes; written to
     /// `eligibility_rules` by [`sync_source_rule`], not stored here.
     #[serde(skip)]
@@ -7333,6 +7344,39 @@ mod normalization_golden_tests {
                 eprintln!("ACTUAL {} {}", case.name, actual);
             }
             assert_eq!(actual, case.expected, "golden mismatch: {}", case.name);
+        }
+    }
+
+    /// One real record of each kind the consistency gate ([`crate::gate`])
+    /// changes, through the normaliser: a call into the gate that is lost
+    /// fails here. `expect`: values of the stored form, `null` for none;
+    /// `check`: the finding; `children_from`: the number the rule asks for.
+    #[test]
+    fn the_gate_is_part_of_the_normaliser() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/gate_cases.json")).unwrap();
+        for case in &cases {
+            let item = case["item"].as_str().unwrap();
+            let norm = normalize(
+                case["source"].as_str().unwrap(),
+                "case",
+                &case["raw"],
+                &HashSet::new(),
+            );
+            let children = norm
+                .source_rule_conditions
+                .iter()
+                .find(|rule| rule["field"] == "children_count" && rule["value"] != 1)
+                .map_or(serde_json::Value::Null, |rule| rule["value"].clone());
+            let checks: Vec<_> = norm.gate.iter().map(|f| f.check.to_string()).collect();
+            let stored = serde_json::to_value(&norm).unwrap();
+            for (field, expected) in case["expect"].as_object().unwrap() {
+                match field.as_str() {
+                    "check" => assert!(checks.iter().any(|c| expected == c), "{item}: {checks:?}"),
+                    "children_from" => assert_eq!(&children, expected, "{item}"),
+                    _ => assert_eq!(&stored[field], expected, "{item}: {field}"),
+                }
+            }
         }
     }
 
@@ -8006,7 +8050,8 @@ fn normalize_youth_center(
         .or_else(|| p["plcyExplnCn"].as_str())
         .map(|s| s.to_string());
 
-    let provider_name = p["sprvsnInstCdNm"].as_str().map(|s| s.to_string());
+    let office = crate::gate::office_with_government(p);
+    let provider_name = office.or_else(|| p["sprvsnInstCdNm"].as_str().map(|s| s.to_string()));
 
     // URL selection: prefer the most "specific" (non-homepage) candidate.
     // aplyUrlAddr is populated on only ~19% of records and is often just the
@@ -8031,7 +8076,8 @@ fn normalize_youth_center(
     let min_age = parse_youth_age(p["sprtTrgtMinAge"].as_str());
     let max_age = parse_youth_age(p["sprtTrgtMaxAge"].as_str());
     let age_entry_error = starts_where_youth_ends(min_age, max_age);
-    let (min_age, max_age) = if age_entry_error {
+    let childs_band = crate::gate::is_childs_band(min_age, max_age);
+    let (min_age, max_age) = if age_entry_error || childs_band {
         (None, None)
     } else {
         (min_age, max_age)
@@ -8064,7 +8110,16 @@ fn normalize_youth_center(
     let keyword = p["plcyKywdNm"].as_str().unwrap_or("");
     let combined = format!("{} {} {} {}", title, lclsf, mclsf, keyword);
 
-    let scope = crate::regions::youth_scope(p);
+    let mut scope = crate::regions::youth_scope(p);
+    let mut gate = crate::gate::youth_place(p, &mut scope);
+    if childs_band {
+        let coded = |field: &str| parse_youth_age(p[field].as_str());
+        gate.push(crate::gate::childs_age(
+            coded("sprtTrgtMinAge"),
+            coded("sprtTrgtMaxAge"),
+            "the age of a child",
+        ));
+    }
     let conditions = crate::eligibility_codes::youth_conditions(p);
     let mut rule_texts = texts_of(p, YOUTH_TEXT_FIELDS);
     rule_texts.push(&title);
@@ -8123,13 +8178,24 @@ fn normalize_youth_center(
             &rule_texts,
         ),
         youth_conditions: (conditions != Default::default()).then_some(conditions),
+        gate,
         ..Default::default()
     };
     apply_age_statements(
         &texts_of(p, &["addAplyQlfcCndCn", "ptcpPrpTrgtCn", "plcyExplnCn"]),
         &mut norm,
     );
-    apply_eligibility_text(&texts_of(p, YOUTH_TEXT_FIELDS), !age_entry_error, &mut norm);
+    if childs_band {
+        norm.source_rule_conditions
+            .push(crate::eligibility_codes::parent_condition());
+    }
+    let texts = texts_of(p, YOUTH_TEXT_FIELDS);
+    let coded = mazimi_core::eligibility_text::AgeBand {
+        min: norm.min_age,
+        max: norm.max_age,
+    };
+    apply_eligibility_text(&texts, !age_entry_error && !childs_band, &mut norm);
+    crate::gate::ages(&texts, coded, &mut norm);
     norm
 }
 
@@ -8393,9 +8459,12 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
     let source_status = p["신청기한"]
         .as_str()
         .is_some_and(crate::sources::gov_benefits::declares_not_open)
-        .then_some("closed");
+        .then_some("closed")
+        // Held from every list, kept for review.
+        .or(crate::gate::is_test_entry(p).then_some("review_required"));
     let scope = crate::regions::government_scope(p);
-    let conditions = crate::eligibility_codes::gov_conditions(p);
+    let mut conditions = crate::eligibility_codes::gov_conditions(p);
+    let gate = crate::gate::gov_groups(p, &mut conditions);
     let source_rule_conditions = crate::eligibility_codes::gov_rule_conditions(&conditions);
     let documents = crate::sources::gov_benefits::detail_documents(p);
 
@@ -8429,11 +8498,17 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
         target_household_types: conditions.target_household_types,
         target_gender: conditions.target_gender,
         income_median_bands: conditions.income_median_bands,
+        gate,
         ..Default::default()
     };
     let texts = texts_of(p, &["지원대상", "선정기준"]);
     apply_age_statements(&texts, &mut norm);
+    let coded = mazimi_core::eligibility_text::AgeBand {
+        min: norm.min_age,
+        max: norm.max_age,
+    };
     apply_eligibility_text(&texts, true, &mut norm);
+    crate::gate::ages(&texts, coded, &mut norm);
     norm
 }
 

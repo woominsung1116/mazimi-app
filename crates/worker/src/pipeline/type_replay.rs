@@ -30,10 +30,10 @@ async fn select(conn: &mut PgConnection, source: &str, limit: usize) -> Result<T
     );
     let version = normalizer_version(source);
     let first = match (source, version) {
-        ("gov_benefits", 13) => 10,
+        ("gov_benefits", 14) => 10,
         ("scholarship", 10) => 8,
         ("national_welfare", 4) => 3,
-        ("local_welfare", 7) => 6,
+        ("local_welfare", 8) => 6,
         _ => bail!("no reviewed type upgrade for this source and version"),
     };
     let sql = format!(

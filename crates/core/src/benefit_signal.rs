@@ -18,7 +18,7 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 /// Bump on any change to the reading below; every row is then read again.
-pub const RULES_VERSION: &str = "benefit_signal_v4";
+pub const RULES_VERSION: &str = "benefit_signal_v5";
 
 /// The version stored with each row: [`RULES_VERSION`] with a digest of the
 /// code tables and word lists.
@@ -323,6 +323,7 @@ const NOT_RECEIVED: &[&str] = &[
     "급여액",
     "총급여",
     "보증금",
+    "임대주택비용",
     "가액",
     "분양가",
     "대출",
@@ -582,6 +583,8 @@ fn clauses(text: &str) -> Vec<Range<usize>> {
 /// larger one is a firm's, a project's or a loan's.
 const MAX_YEARLY: f64 = 18_000_000.0;
 const MAX_MONTHLY: f64 = 1_500_000.0;
+/// 1,000원 is the price of a meal or a ride as often as a discount (천원의
+/// 아침밥), and says nothing of the size: a sum counts above it.
 const MIN_WON: f64 = 1_000.0;
 
 /// The sum one applicant receives according to the support text: the first
@@ -725,7 +728,7 @@ fn received(clause: &str, found: &regex::Captures) -> Option<f64> {
             .unwrap_or(1.0);
         (won / years / 12.0, won / years)
     };
-    (won >= MIN_WON && monthly <= MAX_MONTHLY && yearly <= MAX_YEARLY).then_some(yearly / 12.0)
+    (won > MIN_WON && monthly <= MAX_MONTHLY && yearly <= MAX_YEARLY).then_some(yearly / 12.0)
 }
 
 #[cfg(test)]
@@ -1086,6 +1089,17 @@ mod tests {
         }
         let insured = json!({"plcyPvsnMthdCd": "0042008", "plcySprtCn": "질병으로 사망한 경우 1,000만원 지급"});
         assert_eq!(read("youth_center", None, &insured).amount, None);
+    }
+
+    #[test]
+    fn a_price_or_a_deposit_is_no_amount() {
+        for text in [
+            "대학생 대상 아침 식사를 1,000원에 제공",
+            "대학생 아침밥 1천원 제공",
+            "임대주택 비용 2인 1가구당 1,770만원 지원(임대주택 보증금 지급)",
+        ] {
+            assert!(gov("개인", "현금", text).amount.is_none(), "{text}");
+        }
     }
 
     #[test]

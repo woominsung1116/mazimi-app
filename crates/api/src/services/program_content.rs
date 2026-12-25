@@ -25,21 +25,10 @@ fn add(lines: &mut Vec<String>, label: &str, value: Option<&str>) {
     };
     for item in display_text::normalize(Some(value)).lines {
         let suffix = format!(" · {item}");
-        if matches!(
-            item.replace(' ', "").as_str(),
-            "" | "해당없음"
-                | "없음"
-                | "미정"
-                | "기타"
-                | "기관확인필요"
-                | "자세한사항은홈페이지참고"
-                | "null"
-                | "홈페이지참고"
-                | "첨부파일참고"
-                | "자세한사항은첨부파일또는홈페이지참고"
-        ) || lines
-            .iter()
-            .any(|line| line == &item || line.ends_with(&suffix))
+        if display_text::says_nothing(&item)
+            || lines
+                .iter()
+                .any(|line| line == &item || line.ends_with(&suffix))
         {
             continue;
         }

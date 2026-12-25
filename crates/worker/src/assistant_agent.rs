@@ -264,6 +264,8 @@ pub async fn weekly_briefings(pool: &PgPool, now: DateTime<Utc>) -> Result<Vec<O
 /// fill it in later without the notice changing (보조금24 serviceDetail; see
 /// [`changed_fields`]). `intake`: the stored intake timeline, which has the
 /// reviewed rounds the source's own dates do not show ([`Known`]).
+/// `reviewed_rules`, `source_rules` and `payload`: see [`rules_changed`]; the
+/// first format's `rules` counted every version and is no longer compared.
 const FINGERPRINT_SQL: &str = "jsonb_build_object(
     'intake', (SELECT c.intake FROM catalogue_programs c WHERE c.id=p.id),
     'deadline', jsonb_build_array(p.deadline_at, p.application_start_at, p.application_end_at, p.benefit_valid_until),
@@ -275,7 +277,11 @@ const FINGERPRINT_SQL: &str = "jsonb_build_object(
     'documents_side_data', p.source_type = 'gov_benefits',
     'documents', COALESCE((SELECT jsonb_agg(jsonb_build_array(d.document_name, d.is_required) ORDER BY d.document_name)
                            FROM program_documents d WHERE d.program_id=p.id), '[]'::jsonb),
-    'rules', (SELECT max(r.version) FROM eligibility_rules r WHERE r.program_id=p.id),
+    'reviewed_rules', (SELECT max(r.version) FROM eligibility_rules r
+                        WHERE r.program_id=p.id AND r.created_by IS DISTINCT FROM 'ingestion:source_codes'),
+    'source_rules', (SELECT md5(r.rule_json::text || COALESCE(r.hard_filter_json::text,'')) FROM eligibility_rules r
+                      WHERE r.program_id=p.id ORDER BY r.version DESC LIMIT 1),
+    'payload', md5(ingestion_stable_payload(p.source_type, p.raw_payload)::text),
     'status', p.program_status)";
 
 /// How many days ahead a stored timeline looks (crate::intake).
@@ -378,15 +384,15 @@ fn period_changes(before: &Value, after: &Value, now: DateTime<Utc>) -> Vec<&'st
 
 fn changed_fields(before: &Value, after: &Value, now: DateTime<Utc>) -> Vec<&'static str> {
     let period = period_changes(before, after, now);
-    let mut fields: Vec<&'static str> = [
-        ("rules", "자격 조건"),
-        ("documents", "제출 서류"),
-        ("amount", "지원 금액"),
-    ]
-    .into_iter()
-    .filter(|(key, _)| before.get(*key) != after.get(*key))
-    .map(|(_, label)| label)
-    .collect();
+    let mut fields: Vec<&'static str> = Vec::new();
+    if rules_changed(before, after) {
+        fields.push("자격 조건");
+    }
+    for (key, label) in [("documents", "제출 서류"), ("amount", "지원 금액")] {
+        if before.get(key) != after.get(key) {
+            fields.push(label);
+        }
+    }
     for label in period {
         if label == "공고 상태" {
             fields.push(label);
@@ -403,6 +409,20 @@ fn changed_fields(before: &Value, after: &Value, now: DateTime<Utc>) -> Vec<&'st
         fields.push("제출 서류");
     }
     fields
+}
+
+/// Whether the eligibility conditions changed. A rule a person or a reviewer
+/// wrote counts by its version. The rule compiled from the source's codes also
+/// gets a version when our reading of the same notice changes (a replay after
+/// a release), so it counts only together with a change of what the source
+/// sent. A fingerprint without these keys is older: it says nothing.
+fn rules_changed(before: &Value, after: &Value) -> bool {
+    let moved = |key: &str| {
+        before
+            .get(key)
+            .is_some_and(|old| Some(old) != after.get(key))
+    };
+    moved("reviewed_rules") || (moved("source_rules") && moved("payload"))
 }
 
 /// Whether the documents text changed. Where it is side data
@@ -493,11 +513,12 @@ pub async fn change_impacts(pool: &PgPool, now: DateTime<Utc>) -> Result<Vec<Out
                 }
                 continue;
             }
-            // The timeline is written anew every day and is no part of what
-            // was announced.
+            // The timeline is written anew every day, the payload holds
+            // every other field: neither is part of what was announced.
             let mut announced = current.clone();
             if let Some(object) = announced.as_object_mut() {
                 object.remove("intake");
+                object.remove("payload");
             }
             let period = Known::timeline(&current, now).map(|k| (k.opens, k.closes));
             let digest = format!(
@@ -952,6 +973,83 @@ mod tests {
         let mut own_now = own_filled.clone();
         own_now["conditions_only"] = json!("c");
         assert_eq!(changed_fields(&legacy, &own_now, Utc::now()), ["제출 서류"]);
+    }
+
+    /// A replay writes a new version of the source's rule for the same
+    /// notice: no message. The notice changing its codes, or a reviewed rule,
+    /// is one; a fingerprint of the earlier format compares without either.
+    #[tokio::test]
+    async fn a_replay_is_no_change_of_the_conditions() {
+        let pool = pool().await;
+        let u = user(&pool, true).await;
+        let (coded, reviewed) = (
+            saved_program(&pool, u, 60).await,
+            saved_program(&pool, u, 60).await,
+        );
+        opt_in(&pool, u, false, true, false).await;
+        let noon = kst_instant(kst_date(Utc::now()), 12, 0);
+        let send = |n: i64| {
+            let pool = pool.clone();
+            async move {
+                change_impacts(&pool, noon + Duration::days(n))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .filter(|m| m.user_id == u)
+                    .collect::<Vec<_>>()
+            }
+        };
+        let rule = |id: Uuid, age: i32, author: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("INSERT INTO eligibility_rules(program_id,rule_json,hard_filter_json,version,created_by)
+                             SELECT $1,$2,$2,COALESCE(max(version),0)+1,$3 FROM eligibility_rules WHERE program_id=$1")
+                    .bind(id)
+                    .bind(json!({"all": [{"field": "age", "op": "gte", "value": age}]}))
+                    .bind(author)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        };
+        let payload = |id: Uuid, age: i32| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("UPDATE programs SET raw_payload=$2 WHERE id=$1")
+                    .bind(id)
+                    .bind(json!({"supportConditions": {"JA0110": age}}))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        };
+        let source = crate::pipeline::SOURCE_RULE_AUTHOR;
+        for id in [coded, reviewed] {
+            payload(id, 19).await;
+            rule(id, 19, source).await;
+        }
+        assert!(send(0).await.is_empty(), "the baseline");
+        // As stored by the release before.
+        sqlx::query("UPDATE assistant_program_fingerprints SET fingerprint = fingerprint - 'reviewed_rules' - 'source_rules' - 'payload' || '{\"rules\": 1}' WHERE user_id=$1 AND program_id=$2")
+            .bind(u).bind(reviewed).execute(&pool).await.unwrap();
+        // The replay.
+        for id in [coded, reviewed] {
+            rule(id, 20, source).await;
+        }
+        assert!(send(1).await.is_empty(), "the same notice, read again");
+        // The notice.
+        payload(coded, 25).await;
+        rule(coded, 25, source).await;
+        let sent = send(2).await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].program_id, Some(coded));
+        assert!(sent[0].body.contains("자격 조건"), "{}", sent[0].body);
+        // A reviewed rule.
+        rule(reviewed, 30, "admin").await;
+        let sent = send(3).await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].program_id, Some(reviewed));
+        cleanup(&pool, &[u], &[coded, reviewed]).await;
     }
 
     /// Filling `submission_documents` in for rows collected before the

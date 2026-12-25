@@ -359,7 +359,7 @@ const ENTITY_PREFIXES: &[&str] = &[
 
 /// Province short names that open a local body's own name. Bare "광주" is
 /// listed so it collides with 경기도 광주시 and resolves to nothing.
-const SIDO_PREFIXES: &[(&str, &str)] = &[
+pub(crate) const SIDO_PREFIXES: &[(&str, &str)] = &[
     ("서울", "seoul"),
     ("부산", "busan"),
     ("대구", "daegu"),
@@ -961,13 +961,9 @@ pub fn agency_code_region(code: &str) -> Option<Vec<String>> {
 /// elsewhere ("세종문화회관" is Seoul's) or names nothing ("광주도시관리공사"
 /// is 경기도 광주시).
 ///
-/// No districts are kept: the region here is inferred from a short name or
-/// a parent's code, and naming a district would hide the row from the rest
-/// of the sido on that inference. Such rows read as "시·군·구 확인 필요" for
-/// users of their sido. Follow-up (853 current rows at 2026-12-12, 17 of
-/// them through the agency code, which names its government exactly): keep
-/// the district when the code or a full district name states it, and the
-/// whole sido when only the sido is named.
+/// No districts are kept: a town's foundation or sports centre also serves
+/// people from elsewhere, and naming a district would hide the row from
+/// them. Such rows read as "시·군·구 확인 필요" for users of their sido.
 fn local_body_scope(provider: &str, code: &str) -> Scope {
     let by_name = local_body_region(provider);
     let by_code = agency_code_region(code);
@@ -1136,9 +1132,15 @@ pub fn has_vicinity_wording(text: &str) -> bool {
 
 /// A sido name (full or short) or a 시·군·구 name standing as its own word:
 /// the character before it is not Hangul, so "원가구" is not "가구" and
-/// "도중구간" is not 중구.
+/// "도중구간" is not 중구. A place in the name of a cited law ("'경북·경남·울산
+/// 초대형산불 피해구제 … 특별법' 제19조") is the law's, not a residence.
 fn names_a_place(text: &str) -> bool {
     use crate::district_codes::DISTRICTS;
+    static LAW: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"['‘「｢][^'‘’「」｢｣\n]{1,80}(?:[^방]법|법률)\s*['’」｣]")
+            .expect("static pattern")
+    });
+    let text = &LAW.replace_all(text, " ");
     let standalone = |name: &str| {
         text.match_indices(name).any(|(at, _)| {
             text[..at]
@@ -1225,12 +1227,15 @@ mod tests {
             "연 소득 합산 50백만원 이하인 자 (단, 신혼 가구, 2자녀 이상 가구, 혁신도시 이전 공공기관종사자 또는 타 지역으로\r\n\r\n  이주하는 재개발 구역 내 세입자인 경우 60백만원 이하인 자)",
             "○ 임차보증금 2억 원(단, 수도권(서울, 경기, 인천)은 3억 원) 이하의 주택",
             "- (수도권) 신입 연봉 2,700만 원 이상\r\n   - (비수도권) 신입 연봉 2,600만 원 이상(고졸은 2,500만원)",
+            // 긴급복지 생계지원: the place is in the name of a law.
+            "거주지를 이전하는 경우\n④ '경북·경남·울산 초대형산불 피해구제 및 지원 등을 위한 특별법' 제19조를 받는 경우",
         ] {
             let scope = row(text);
             assert_eq!((scope.regions, scope.note), (vec![], None), "{text}");
         }
         for text in [
             "농촌지역에 거주하는 수급권자",
+            "「농촌지역에 거주하는 청년 신청방법」 참고",
             "농촌 지역 월 10만원, 1인당 최대 50만원",
             "연소득 5천만원 이하인 자(단, 농촌 지역 거주자)",
             "대도시 6,900만 원, 농어촌 3,500만 원 이하\n인구감소지역에 주소를 둔 자",

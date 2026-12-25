@@ -8,7 +8,9 @@
 //! [`stages`] is the single state function behind the Figma stepper. It covers
 //! 발견, 자격 확인, 서류 준비 and 신청, each `done`, `current` or `upcoming`,
 //! read from what is already recorded for the user.
-use crate::display_text::{clean, enumerator_len, is_circled_number, leading_symbol, pieces};
+use crate::display_text::{
+    clean, enumerator_len, is_circled_number, leading_symbol, pieces, readable,
+};
 use serde::Serialize;
 
 /// One step of the notice's procedure.
@@ -80,28 +82,6 @@ fn mark(piece: &str) -> Option<Mark> {
     } else {
         Mark::Hangul
     })
-}
-
-/// The HTML entities collected notices carry ("&lsquo;청년도전지원사업&rsquo;").
-fn decode_entities(text: &str) -> String {
-    const ENTITIES: &[(&str, &str)] = &[
-        ("&lsquo;", "‘"),
-        ("&rsquo;", "’"),
-        ("&ldquo;", "“"),
-        ("&rdquo;", "”"),
-        ("&middot;", "·"),
-        ("&bull;", "•"),
-        ("&nbsp;", " "),
-        ("&quot;", "\""),
-        ("&#39;", "'"),
-        ("&apos;", "'"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&amp;", "&"),
-    ];
-    ENTITIES
-        .iter()
-        .fold(text.to_owned(), |t, (entity, c)| t.replace(entity, c))
 }
 
 /// A line split at inline bullets ([`pieces`]); an inline `▷`/`▶` is an
@@ -246,9 +226,7 @@ fn intro_of(parts: Vec<String>) -> Option<String> {
 /// Segment one procedure text by its own structure: a list mark used at
 /// least twice, else an arrow chain, else the whole text as one step.
 pub fn segment(text: &str, source: &'static str) -> Steps {
-    let text = decode_entities(text)
-        .replace("\r\n", "\n")
-        .replace('\r', "\n");
+    let text = readable(text).replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
     // (piece, mark, indent). A piece split off mid-line takes its line's
     // indent when it carries the line's own mark ("① 신청 ② 심사" on one

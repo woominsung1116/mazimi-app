@@ -216,12 +216,14 @@ fn has_end(text: &str, ends: &[&str]) -> bool {
     ends.iter().any(|end| text.ends_with(end))
 }
 
-/// `text` with full-width forms ("（", "：", "２") as their ASCII ones.
+/// `text` with full-width forms ("（", "：", "２") and the prime as ASCII.
 fn half_width(text: &str) -> String {
     text.chars()
         .map(|c| match c {
             '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
             '\u{3000}' => ' ',
+            // The prime of "′25. 1.".
+            '\u{2032}' => '\'',
             _ => c,
         })
         .collect()
@@ -939,6 +941,24 @@ pub(crate) fn first_year(text: &str) -> Option<i32> {
         .filter(|c| !c.is_whitespace())
         .collect();
     scan(&squashed).years.into_iter().min()
+}
+
+/// Whether `text` counts from the applicant's own event ("상해일로부터 3년").
+pub(crate) fn since_event(text: &str) -> bool {
+    let squashed: String = half_width(text)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    SINCE_EVENT.is_match(&squashed)
+}
+
+/// The latest year `text` names.
+pub(crate) fn last_year(text: &str) -> Option<i32> {
+    let squashed: String = half_width(text)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    scan(&squashed).years.into_iter().max()
 }
 
 /// Whether `text` says applications are taken at any time ("상시신청",
