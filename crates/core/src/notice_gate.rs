@@ -80,6 +80,18 @@ re!(
     r"((이하|이상|미만|이내)(인|의|에 해당하는)? ?(자|사람)|거주자|거주하는 ?(자|사람)|해당자|해당하는 ?(자|사람))$"
 );
 
+// A heading over limits on applying: "신청제한", "선정기준(지원 제외)".
+re!(
+    LIMITS_HEAD,
+    r"(^|[(\[]|(^|[\s(\[])(중복 ?)?(신청|지원|참여|선정|지급|이용|가입|수혜|수급) ?)(제한|제외|불가) ?(대상자?|사유|기준|사항|조건|요건)?\s*[)\]]?$"
+);
+// "다른 법령에 따라 지원금을 받은 경우", "유사 급여를 받고 있는 자".
+re!(
+    RECEIVED,
+    r"(금|금액|급여|수당|연금|지원|보조|혜택|융자|대출|감면|비)(을|를)? ?(이미 |기 ?|중복 ?|중복하여 |별도로 )?(지급|지원)? ?(받은|받는|받고|받았|수령|수급|수혜)"
+);
+re!(NEVER, r"않|없|아니|아닌|못");
+
 // What a limit on income is a limit of.
 re!(
     INCOME,
@@ -121,10 +133,12 @@ pub enum Reason {
     UnclearTitle,
     /// Amounts from the income field stand as a requirement of no name.
     NoMeasure,
+    /// Money already received, under limits on applying, stands as asked for.
+    Received,
 }
 
 impl Reason {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::OnlyExcluded,
         Self::NobodyEligible,
         Self::BothSides,
@@ -136,6 +150,7 @@ impl Reason {
         Self::Orphan,
         Self::UnclearTitle,
         Self::NoMeasure,
+        Self::Received,
     ];
 }
 
@@ -409,6 +424,18 @@ impl Lists {
                         && piece.text.contains(|c: char| c.is_ascii_digit())
                         && !INCOME.is_match(&piece.text)
                 }
+                Reason::Received => {
+                    let piece = &self.pieces[at];
+                    let limits = EXCLUDING_FIELDS.contains(&piece.field)
+                        || self.ups(at).any(|up| {
+                            let up = up.trim_end_matches([' ', ':', '：']);
+                            up.chars().count() <= 24 && LIMITS_HEAD.is_match(up)
+                        });
+                    (is(at, REQUIRED) || is(at, TARGET))
+                        && limits
+                        && RECEIVED.is_match(&piece.text)
+                        && !NEVER.is_match(&piece.text)
+                }
                 _ => {
                     let text = self.pieces[at].text.as_str();
                     let mut titles = self.ups(at).chain([text]).map(|up| bare(name(up)));
@@ -526,7 +553,8 @@ fn breaks(reason: Reason, source: &[(&str, &str)], rows: &[Row], lists: &Lists) 
         | Reason::Cases
         | Reason::Orphan
         | Reason::UnclearTitle
-        | Reason::NoMeasure => {
+        | Reason::NoMeasure
+        | Reason::Received => {
             return lists
                 .find(reason, rows)
                 .map(|at| lists.pieces[at].text.clone());

@@ -300,3 +300,53 @@ fn a_limit_on_income_says_that_it_is_one() {
     let line = format!("필수 조건: {amounts}");
     assert_eq!(gate(amounts, &[&line]), None);
 }
+
+#[test]
+fn money_already_received_is_not_asked_for() {
+    let shown = |title: &str, line: &str, label: &str| {
+        let source: &'static str = format!("○ 관내 사업주\n○ {title}\n - {line}").leak();
+        gate(
+            source,
+            &["지원 대상: 관내 사업주", &format!("{label}: {line}")],
+        )
+    };
+    let limits = [
+        "신청제한",
+        "지원 제외 사항",
+        "선정기준(지원제한)",
+        "중복지원 불가 :",
+    ];
+    let received = [
+        "유사한 사업에서 장려금을 받은 경우(차액 지급)",
+        "타 기관의 월세 지원을 받고 있는 가구",
+        "같은 목적의 수당을 이미 지급받은 사람",
+    ];
+    for title in limits {
+        for line in received {
+            for label in ["필수 조건", "지원 대상"] {
+                let reason = shown(title, line, label);
+                assert_eq!(reason, Some(Reason::Received), "{title} / {line}");
+            }
+            assert_ne!(shown(title, line, "제외 대상"), Some(Reason::Received));
+        }
+    }
+    // Asked for under any other heading, even one that mentions a limit.
+    let asked = "기초생활수급자로 생계급여를 받는 가구";
+    for title in [
+        "선정기준",
+        "소득요건",
+        "연령 제한 없음",
+        "지원 대상(외국인 제외)",
+    ] {
+        assert_eq!(shown(title, asked, "필수 조건"), None, "{title}");
+    }
+    // Under limits, what must not have been received is asked for.
+    for line in ["유사한 지원을 받은 적이 없는 자", "고용보험 가입 필수"] {
+        assert_eq!(shown("신청제한", line, "필수 조건"), None, "{line}");
+    }
+    // A field may be the heading.
+    let body = "다른 장학금을 받고 있는 학생";
+    let line = [format!("필수 조건: {body}")];
+    let reason = keeps_old(&[("참여 제한", body)], &line).map(|(reason, _)| reason);
+    assert_eq!(reason, Some(Reason::Received));
+}
