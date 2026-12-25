@@ -643,6 +643,7 @@ fn evaluate_snapshot(
     let profile = structural_profile(input, school);
     let audience_profile = audience_profile(input, mazimi_core::seoul_date(now));
     let persona = persona(input);
+    let at_university = persona.student && input.school_type.as_deref() != Some("high_school");
     let mut decisions: Vec<Result<bool, ExclusionReason>> = Vec::with_capacity(snapshot.rows.len());
     let mut statuses: Vec<u8> = Vec::with_capacity(snapshot.rows.len());
     let mut places: Vec<Place> = Vec::with_capacity(snapshot.rows.len());
@@ -689,6 +690,17 @@ fn evaluate_snapshot(
                     &row.program.title,
                 ),
                 outside_ages: cached.audience.outside_stated_ages(&audience_profile),
+                named: [
+                    cached
+                        .audience
+                        .states
+                        .confirmed(at_university, input.employment_status.as_deref())
+                        .map(|field| (field, RuleVerdict::Pass)),
+                    cached
+                        .audience
+                        .family_named
+                        .map(|family| (family.field(), family_verdict(family, input))),
+                ],
             };
             evaluate_assumed(
                 &row.program,
@@ -713,14 +725,21 @@ fn evaluate_snapshot(
         } else {
             Err(ExclusionReason::NotOpen)
         };
+        let family = cached
+            .audience
+            .family_named
+            .map(|family| family_verdict(family, input));
+        // The answers settle a group its code cannot ask about.
+        let own_family = family == Some(RuleVerdict::Pass);
         if let Ok((_, item)) = &mut decision {
             if exception(item)
-                || undeclared(item)
+                || undeclared(item) && !own_family
                 || applicant == Some(ReviewEffect::Demote)
                 || cached.audience.outside_stated_ages(&audience_profile)
                 || cached.audience.leaves_unasked(&audience_profile)
                 // The administration's own work: nothing to apply for.
                 || RowValue::of(row).kind == Kind::Administration
+                || row.participation && RowValue::of(row).kind == Kind::Information
             {
                 item.place = item.place.max(Place::Open);
             }
@@ -765,10 +784,14 @@ fn evaluate_snapshot(
         places.push(match place {
             place if over && !place.hidden() => Place::Fails,
             _ if for_their_business => Place::General,
+            // The most used of them stand with the rows met, whatever the age of
+            // the child leaves to check.
+            _ if for_their_child && open && row.is_widely_used(input) => Place::Meets,
             _ if for_their_child => Place::General,
             place
                 if place < Place::AnotherWay
                     && (state.is_some()
+                        || family == Some(RuleVerdict::Fail)
                         || cached
                             .audience
                             .through_family(row.facts(None).tier(), &audience_profile)) =>
@@ -1566,6 +1589,17 @@ pub(crate) fn audience_profile(input: &ProfileInput, today: chrono::NaiveDate) -
     }
 }
 
+fn family_verdict(
+    family: mazimi_core::applicant_state::Family,
+    input: &ProfileInput,
+) -> RuleVerdict {
+    family.verdict(
+        input.marital_status.as_deref(),
+        input.newlywed,
+        input.children_count,
+    )
+}
+
 fn persona(input: &ProfileInput) -> Persona {
     let enrollment = input.enrollment_status.as_deref();
     let employment = input.employment_status.as_deref();
@@ -1595,6 +1629,9 @@ pub(crate) struct Relevance {
     /// The user is outside the age band the row's summary opens with
     /// ([`audience::Audience::outside_stated_ages`]).
     pub outside_ages: bool,
+    /// What the row's text names and the answers say something about, by
+    /// profile field: a state it asks for alone, the family of its title.
+    pub named: [Option<(&'static str, RuleVerdict)>; 2],
 }
 
 impl Relevance {
@@ -1696,6 +1733,8 @@ pub(crate) struct CatalogueRow {
     /// They name high school pupils, and university students.
     pub names_pupils: bool,
     pub names_students: bool,
+    /// The source files the row under taking part in policy (청년참여).
+    pub participation: bool,
 }
 
 /// Whether the source marks a row for people at work, for people looking for
@@ -1718,7 +1757,9 @@ pub(crate) fn catalogue_columns() -> &'static str {
             "{decision}, {raw} AS raw_payload, university_id, {AUDIENCE_COLUMNS},              {YOUTH_FIT_COLUMNS}, {categories}, {reach} AS reach, {PROVISION_COLUMNS}, \
              {NAMES_EVERYBODY_SQL} AS names_everybody, \
              COALESCE(raw_payload->'supportConditions'->>'JA0319' = 'Y', false) AS names_pupils, \
-             COALESCE(raw_payload->'supportConditions'->>'JA0320' = 'Y', false) AS names_students",
+             COALESCE(raw_payload->'supportConditions'->>'JA0320' = 'Y', false) AS names_students, \
+             COALESCE(source_type = 'youth_center' AND raw_payload->>'mclsfNm' LIKE '%청년참여%', false) \
+             AS participation",
             reach = mazimi_core::usefulness::reach_sql("current_programs.id"),
             decision = decision_columns(),
             raw = super::evidence::LIST_RAW_PAYLOAD_SQL,
@@ -1805,6 +1846,18 @@ impl GateColumns {
 impl CatalogueRow {
     pub(crate) fn facts(&self, applicant: Option<ReviewEffect>) -> RowFacts<'_> {
         self.gate.facts(&self.program, applicant)
+    }
+
+    /// Whether the row gives money or its like to the whole country, is among
+    /// the most used, and codes no income the answer is not known to be inside.
+    fn is_widely_used(&self, input: &ProfileInput) -> bool {
+        use mazimi_core::income::{condition, verdict};
+        RowValue::of(self).gives_money()
+            && condition(&self.program).is_none_or(|income| {
+                verdict(&income, input.income_median_band.as_deref()) == RuleVerdict::Pass
+            })
+            && self.program.regions.as_ref().is_none_or(Vec::is_empty)
+            && self.reach.is_some_and(|percentile| percentile >= 90)
     }
 
     /// Whether the row is a nationwide programme for nearly everybody that
@@ -2242,7 +2295,13 @@ pub(crate) fn evaluate_assumed(
         counts.add(*verdict);
     }
     let (youngest, oldest) = rule_engine::ages(input.birth_year, input.birth_date, &basis);
-    let place = place_among(&stated, eligibility_text::band_for(prog, youngest, oldest));
+    let mut place = place_among(
+        &with_named(stated, relevance.named),
+        eligibility_text::band_for(prog, youngest, oldest),
+    );
+    if mazimi_core::income::leaves_recipients(prog, input.income_median_band.as_deref()) {
+        place = place.max(Place::Open);
+    }
     let facts = review.facts;
     let mut assessment = condition_review::assess(
         input,
@@ -2410,6 +2469,34 @@ fn complete_counts(
     counts
 }
 
+/// `stated` and what the row's text names ([`Relevance::named`]), for the
+/// row's place alone: the card counts only what the source codes. A field the
+/// source codes too stays one condition, and an answer that confirms the text
+/// settles a code nobody is asked about, and the check for whom the text
+/// names when it is the only one. A "no" to the text is [`Place::AnotherWay`], decided with the place.
+fn with_named(
+    mut stated: Vec<(ConditionKey, RuleVerdict)>,
+    named: [Option<(&'static str, RuleVerdict)>; 2],
+) -> Vec<(ConditionKey, RuleVerdict)> {
+    for (field, verdict) in named.into_iter().flatten() {
+        let key = ConditionKey::Field(field);
+        let audience = |(k, _): &(ConditionKey, RuleVerdict)| *k == ConditionKey::Audience;
+        if field == "target_group"
+            && verdict == RuleVerdict::Pass
+            && stated.iter().filter(|c| audience(c)).count() == 1
+        {
+            stated.retain(|c| !audience(c));
+        }
+        match stated.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, coded)) if verdict == RuleVerdict::Pass => *coded = verdict,
+            Some(_) => {}
+            None if verdict != RuleVerdict::Fail => stated.push((key, verdict)),
+            None => {}
+        }
+    }
+    stated
+}
+
 /// The [`Place`] of a row whose `stated` conditions the profile does not
 /// fail. An open means test (income, no home of one's own) is no open group:
 /// whoever left it blank, or is within the bound and may hold the status the
@@ -2439,8 +2526,12 @@ fn place_among(stated: &[(ConditionKey, RuleVerdict)], ages: eligibility_text::A
             .count()
     };
     let age = met(|field| field == "age") > 0;
-    let age_group =
-        ages.max.unwrap_or(OLDEST).min(OLDEST) - ages.min.unwrap_or(0) <= AGE_GROUP_YEARS;
+    let widest = if ages.min.is_some() && ages.max.is_some() {
+        AGE_GROUP_YEARS
+    } else {
+        ONE_SIDED_YEARS
+    };
+    let age_group = ages.max.unwrap_or(OLDEST).min(OLDEST) - ages.min.unwrap_or(0) <= widest;
     let others = met(|field| !matches!(field, "age" | "region"));
     match others + usize::from(age && age_group) {
         // An income code is read by the caller, which knows its bounds.
@@ -2462,9 +2553,12 @@ fn place_among(stated: &[(ConditionKey, RuleVerdict)], ages: eligibility_text::A
 const ADULT_AGE: i32 = 19;
 
 /// Where an age band without an upper limit is taken to end, and the widest
-/// band that still names an age group: 19 to 39, 15 to 49, 50 and over.
+/// bands that still name an age group: with both ends stated 19 to 39 or 15
+/// to 49, but not 18 to 55, which is whoever may work or have a child; with
+/// one end, up to 39 or 50 and over.
 const OLDEST: i32 = 90;
-const AGE_GROUP_YEARS: i32 = 40;
+const AGE_GROUP_YEARS: i32 = 35;
+const ONE_SIDED_YEARS: i32 = 40;
 
 /// The [`Place`] of one catalogue row: `outside` and `demoted` as the lists
 /// to browse read them, then its decision. `fails`: the user answered against
@@ -2629,7 +2723,7 @@ fn stated_conditions(
     let mut conditions: Vec<(ConditionKey, RuleVerdict)> = Vec::new();
     let mut add = |key: ConditionKey, verdict: RuleVerdict| match conditions
         .iter_mut()
-        .find(|(k, _)| *k == key && key != ConditionKey::Distinct)
+        .find(|(k, _)| *k == key && !matches!(key, ConditionKey::Audience | ConditionKey::Distinct))
     {
         Some((_, seen)) if rank(verdict) > rank(*seen) => *seen = verdict,
         Some(_) => {}
@@ -2667,7 +2761,9 @@ enum ConditionKey {
     Field(&'static str),
     /// A rule condition over several fields, by its content (weight aside).
     Rule(Value),
-    /// Never merged (an audience group, an override replacement).
+    /// A group the text names ([`CheckKind::Audience`]), never merged.
+    Audience,
+    /// Never merged (an override replacement).
     Distinct,
 }
 
@@ -2678,7 +2774,7 @@ impl ConditionKey {
             CheckKind::Region | CheckKind::District => Self::Field("region"),
             CheckKind::School => Self::Field("school"),
             CheckKind::Enrollment => Self::Field("enrollment_status"),
-            CheckKind::Audience => Self::Distinct,
+            CheckKind::Audience => Self::Audience,
         }
     }
 
@@ -4013,6 +4109,50 @@ mod tests {
         assert_eq!(listed(40), Err(ExclusionReason::Age));
     }
 
+    /// 361dec6a: a row that names two groups shows two conditions, and a
+    /// confirmed family settles neither for its place.
+    #[test]
+    fn groups_the_text_names_are_counted_one_by_one() {
+        use RuleVerdict::{Pass, Unknown};
+        let audience = || structural::StructuralCheck {
+            kind: CheckKind::Audience,
+            status: Unknown,
+            missing_field: None,
+            unresolved_scope: false,
+            exposure_only: false,
+            exception: false,
+        };
+        let basis = rule_engine::AgeBasis::today();
+        let single = [None, Some(("target_group", Pass))];
+        for (checks, left) in [(vec![audience()], 0), (vec![audience(), audience()], 2)] {
+            let i = input("seoul", None);
+            let stated = stated_conditions(&i, &basis, &checks, None, None, &[], &[]);
+            assert_eq!(stated.len(), checks.len());
+            let named = with_named(stated, single);
+            let open = named.iter().filter(|(_, v)| *v == Unknown).count();
+            assert_eq!(open, left);
+        }
+    }
+
+    /// a8af14df states 18 to 55, which is no age group; one that ends in an
+    /// age or starts from one still is, up to 40 years.
+    #[test]
+    fn a_band_of_nearly_every_working_age_is_no_age_group() {
+        let met = [(ConditionKey::Field("age"), RuleVerdict::Pass)];
+        for (min, max, group) in [
+            (Some(18), Some(55), false),
+            (Some(18), Some(54), false),
+            (Some(18), Some(49), true),
+            (Some(19), Some(39), true),
+            (None, Some(39), true),
+            (Some(50), None, true),
+            (Some(15), Some(69), false),
+        ] {
+            let place = place_among(&met, eligibility_text::AgeBand { min, max });
+            assert_eq!(place == Place::Meets, group, "{min:?} to {max:?}");
+        }
+    }
+
     /// 4d3c2048, 716e967a, 8f937a68, f58dc896: the ages of one group beside
     /// other ways in. Who is inside meets the age, and the row is for their
     /// age group; whoever is outside, or under a child's limit, still has to
@@ -4319,6 +4459,7 @@ mod tests {
                         own_group_title: audience::youth_title(title),
                         persona: false,
                         outside_ages: false,
+                        named: [None; 2],
                     },
                     ReviewContext::none(Utc::now()),
                 )

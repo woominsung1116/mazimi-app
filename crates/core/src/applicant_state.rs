@@ -203,6 +203,21 @@ impl States {
             }
     }
 
+    /// The profile field whose answer confirms the only state the text names:
+    /// what fails the row for whoever is not in it is met by whoever is.
+    /// `student`: at a university now.
+    pub fn confirmed(&self, student: bool, employment: Option<&str>) -> Option<&'static str> {
+        let worker = matches!(employment, Some("employed" | "new_hire"));
+        let jobless = matches!(employment, Some("unemployed" | "preparing"));
+        if self.student == Need::Only && student {
+            Some("enrollment_status")
+        } else if self.worker == Need::Only && worker || self.jobless == Need::Only && jobless {
+            Some("employment_status")
+        } else {
+            None
+        }
+    }
+
     /// What the answers say of the states a row asks for: `Fail` when one
     /// contradicts the only state it names, `Unknown` when one contradicts a
     /// state it names among others, `None` when they contradict nothing.
@@ -235,6 +250,79 @@ impl States {
             }
         })
         .max_by_key(|verdict| *verdict == RuleVerdict::Fail)
+    }
+}
+
+/// A family a title names as the one a row is for, which the profile asks
+/// about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    Newlywed,
+    SingleParent,
+}
+
+impl Family {
+    /// The family of a title that names nobody beside it ("신혼부부 및 청년").
+    /// What stands in brackets says of what or where ("(매입,전세)").
+    pub fn read(title: &str) -> Option<Self> {
+        static WORDS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+            [
+                r"\([^)]*\)|\[[^\]]*\]",
+                "신혼(?:부부|가구|가정)",
+                "한부모",
+                "[·ㆍ・,/&]|및|등(?:주택|의|을|에)|또는|다자녀|출산|신생아|임신|임산부|임부|미혼|맞벌이\
+                 |청년(?:과|신혼부부청년)|부부청년|다문화|조손|노인|장애|취약계층",
+            ]
+            .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+        });
+        let [brackets, newlywed, single_parent, others] = &*WORDS;
+        // Who is about to marry has no answer that says so.
+        if title.contains("예비") {
+            return None;
+        }
+        let title = squash(&brackets.replace_all(title, ""));
+        if others.is_match(&title) {
+            return None;
+        }
+        match (newlywed.is_match(&title), single_parent.is_match(&title)) {
+            (true, false) => Some(Self::Newlywed),
+            (false, true) => Some(Self::SingleParent),
+            _ => None,
+        }
+    }
+
+    /// Whether the answers put somebody in it. A "no" is about today: who is
+    /// not married may be about to.
+    pub fn verdict(
+        self,
+        marital: Option<&str>,
+        newlywed: Option<bool>,
+        children: Option<i32>,
+    ) -> RuleVerdict {
+        match (self, marital) {
+            (Self::Newlywed, Some("unmarried")) | (Self::SingleParent, Some("married")) => {
+                RuleVerdict::Fail
+            }
+            (Self::Newlywed, Some("married")) => match newlywed {
+                Some(true) => RuleVerdict::Pass,
+                Some(false) => RuleVerdict::Fail,
+                None => RuleVerdict::Unknown,
+            },
+            (Self::SingleParent, Some("unmarried")) => match children {
+                Some(0) => RuleVerdict::Fail,
+                Some(_) => RuleVerdict::Pass,
+                None => RuleVerdict::Unknown,
+            },
+            _ => RuleVerdict::Unknown,
+        }
+    }
+
+    /// The field a source's own code for the family is read by.
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::Newlywed => "newlywed",
+            Self::SingleParent => "target_group",
+        }
     }
 }
 
@@ -357,6 +445,70 @@ impl Named {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// f5829f75, d2294062, 5128231a, 257d45c8, fa82287d, 5d7c2cee, 288b1fc0,
+    /// 52c6c22f, 9f24ca91.
+    #[test]
+    fn a_state_or_family_named_alone_is_confirmed_or_denied_by_the_answers() {
+        let award = States::read(
+            "국가장학금(Ⅰ, Ⅱ유형)",
+            "대한민국 국적을 소지한 국내 대학의 학자금 지원 9구간 이하 대학생 중 최소한의 성적 및 \
+             이수학점 기준을 충족하는 경우에 지원합니다.",
+        );
+        assert_eq!(award.confirmed(true, None), Some("enrollment_status"));
+        assert_eq!(award.confirmed(false, Some("employed")), None);
+        // Students beside others: being one of them confirms nothing alone.
+        let homes = States::read("행복주택 공급", "대학생, 청년(19~39세 등), 고령자");
+        assert_eq!(homes.confirmed(true, None), None);
+
+        for (title, want) in [
+            (
+                "신혼부부 주택(매입,전세)자금 대출이자 지원",
+                Some(Family::Newlywed),
+            ),
+            (
+                "경상북도 신혼부부 임차보증금 이자지원",
+                Some(Family::Newlywed),
+            ),
+            ("한부모가족 아동양육비 지원", Some(Family::SingleParent)),
+            ("한부모가족 임대주택 특별공급", Some(Family::SingleParent)),
+            ("전북특별자치도 신혼부부 및 청년 임대보증금 지원사업", None),
+            (
+                "완주군 청년·신혼부부·다자녀가구 주택전세자금 대출이자 지원사업",
+                None,
+            ),
+            ("익산시 신혼부부 청년 주택구입 대출이자 지원사업", None),
+            ("예비신혼부부 무료검사 및 영양제 지원", None),
+            (
+                "거제시 신혼부부·미혼모부 주택 전세자금 대출이자 지원 사업",
+                None,
+            ),
+            ("청년 월세 지원", None),
+        ] {
+            assert_eq!(Family::read(title), want, "{title}");
+        }
+        use RuleVerdict::{Fail, Pass, Unknown};
+        for (family, marital, newlywed, children, want) in [
+            (Family::Newlywed, Some("married"), Some(true), None, Pass),
+            (
+                Family::Newlywed,
+                Some("married"),
+                Some(false),
+                Some(3),
+                Fail,
+            ),
+            (Family::Newlywed, Some("married"), None, None, Unknown),
+            (Family::Newlywed, Some("unmarried"), None, None, Fail),
+            (Family::Newlywed, None, None, None, Unknown),
+            (Family::SingleParent, Some("married"), None, Some(2), Fail),
+            (Family::SingleParent, Some("unmarried"), None, Some(1), Pass),
+            (Family::SingleParent, Some("unmarried"), None, Some(0), Fail),
+            (Family::SingleParent, Some("unmarried"), None, None, Unknown),
+            (Family::SingleParent, None, None, Some(1), Unknown),
+        ] {
+            assert_eq!(family.verdict(marital, newlywed, children), want);
+        }
+    }
 
     /// Rows whose source says that a business or an institution applies.
     #[test]

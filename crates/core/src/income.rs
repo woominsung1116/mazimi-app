@@ -429,11 +429,10 @@ pub fn bound_text_sql() -> String {
     )
 }
 
-/// The one income ceiling the notice states: every stated ceiling is the
-/// same number and no floor is stated. Reads the decision query's windows
+/// Every income bound the notice states. Reads the decision query's windows
 /// when present, else the loaded text itself.
-fn stated_ceiling(program: &Program) -> Option<u32> {
-    let stated: Vec<(u32, BoundKind)> = match program
+fn notice_bounds(program: &Program) -> Vec<(u32, BoundKind)> {
+    match program
         .normalized_payload
         .as_ref()
         .and_then(|p| p.get("income_bound_text"))
@@ -449,7 +448,13 @@ fn stated_ceiling(program: &Program) -> Option<u32> {
             .flatten()
             .flat_map(stated_bounds)
             .collect(),
-    };
+    }
+}
+
+/// The one income ceiling the notice states: every stated ceiling is the
+/// same number and no floor is stated.
+fn stated_ceiling(program: &Program) -> Option<u32> {
+    let stated = notice_bounds(program);
     if stated.iter().any(|(_, kind)| *kind == BoundKind::Floor) {
         return None;
     }
@@ -479,6 +484,23 @@ pub fn decision_bound(program: &Program) -> Option<f64> {
         .last()
         .map_or(0.0, |(_, bound)| *bound);
     (ceiling > floor && ceiling <= code).then_some(ceiling)
+}
+
+/// Whether the row is coded for the lowest band alone and the answer is not
+/// inside it, nor inside a ceiling the notice states. Such a row is for
+/// recipients of a benefit, whom nobody asked: the loose code refuses nobody
+/// ([`check`]), and nobody meets the row by the rest of it either.
+pub fn leaves_recipients(program: &Program, band: Option<&str>) -> bool {
+    let Some(IncomeCondition::MedianBands(bands)) = condition(program) else {
+        return false;
+    };
+    let lowest = MEDIAN_RUN[0].1;
+    let inside = |bound: f64| band_verdict(bound, band) == RuleVerdict::Pass;
+    median_bound(&bands) == Some(lowest)
+        && !inside(lowest)
+        && !notice_bounds(program)
+            .iter()
+            .any(|(bound, kind)| *kind == BoundKind::Ceiling && inside(f64::from(*bound)))
 }
 
 /// The income check of one programme for one band answer.
@@ -712,6 +734,24 @@ mod tests {
             check(&p, Some("le60")).unwrap().verdict,
             RuleVerdict::Unknown
         );
+    }
+
+    /// 45489def is coded for the lowest band alone and states no number;
+    /// 288b1fc0 states 65 beside it; 73983a6d (기초연금) is coded up to 75.
+    #[test]
+    fn the_lowest_band_alone_is_for_recipients() {
+        let mut p = with(json!({"income_median_bands": ["0-50"]}));
+        assert!(!leaves_recipients(&p, Some("le50")));
+        for band in [None, Some("unknown"), Some("le60"), Some("le100")] {
+            assert!(leaves_recipients(&p, band), "{band:?}");
+        }
+        p.raw_payload = Some(json!({"선정기준": "기준 중위소득 65% 이하인 가정"}));
+        assert!(!leaves_recipients(&p, Some("le60")));
+        assert!(leaves_recipients(&p, Some("le80")));
+        for bands in [json!(["0-50", "51-75"]), json!([])] {
+            let p = with(json!({"income_median_bands": bands}));
+            assert!(!leaves_recipients(&p, Some("le150")));
+        }
     }
 
     /// Review R-M2: a stated floor, or a coded bound that is one tier of

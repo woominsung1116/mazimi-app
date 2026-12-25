@@ -645,6 +645,186 @@ async fn an_age_beside_another_way_in_hides_the_row_from_nobody() {
         .unwrap();
 }
 
+/// What the text names and the member answered decides the place, coded or
+/// not: 국가장학금 for a student, 신혼부부 and 한부모 rows by the family answers,
+/// a row for recipients by the income, 아동수당 for a parent. Before or after
+/// a row that every adult meets; none of them leaves the list.
+#[tokio::test]
+async fn a_group_the_text_names_is_placed_by_the_members_answer() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("named{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    for (title, target, ages, verdict) in [
+        ("교통비 지원", "", (Some(19), None), "fit"),
+        (
+            "국가장학금(Ⅰ, Ⅱ유형)",
+            "국내 대학의 학자금 지원 9구간 이하 대학생 중 최소한의 성적 기준을 충족하는 경우에 지원합니다.",
+            (None, None),
+            "fit",
+        ),
+        (
+            "신혼부부 주택(매입,전세)자금 대출이자 지원",
+            "최근 7년 이내에 혼인신고를 한 무주택 또는 1주택 신혼부부",
+            (Some(18), Some(44)),
+            "fit",
+        ),
+        (
+            "한부모가족 임대주택 특별공급",
+            "한부모가족지원법상 지원 대상 한부모가족",
+            (Some(18), None),
+            "fit",
+        ),
+        (
+            "학점은행제 학습자등록 수수료 면제",
+            "기초생활수급자",
+            (Some(19), Some(40)),
+            "fit",
+        ),
+        ("아동수당", "만 8세 미만 모든 아동", (None, None), "child_only"),
+        (
+            "한부모가족 아동양육비 지원",
+            "○ 아동 양육비 : 지원 대상자로 결정된 저소득 한부모 가구의 18세 미만의 아동",
+            (Some(18), None),
+            "fit",
+        ),
+    ] {
+        let row = Row {
+            title,
+            target,
+            ages,
+            verdict,
+        };
+        rows.push(insert(&pool, &tag, brand, row).await);
+    }
+    let [fares, award, newlywed, single, recipients, child, support] = rows[..] else {
+        unreachable!()
+    };
+    sqlx::query("UPDATE programs SET normalized_payload = '{\"income_median_bands\": [\"0-50\"]}' WHERE id = $1")
+        .bind(recipients)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO program_reach(program_id,percentile) VALUES($1,100) ON CONFLICT (program_id) DO UPDATE SET percentile = 100")
+        .bind(child)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO program_benefit_signals(program_id,kind,rules_version,input_hash) VALUES($1,'direct','test',repeat('a',64)) ON CONFLICT (program_id) DO UPDATE SET kind = 'direct'")
+        .bind(child)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let code = json!({"all": [{"op": "in", "field": "target_group", "origin": "source_codes",
+        "value": ["single_parent_or_grandparent"], "weight": 20, "severity": "label"}]});
+    sqlx::query("INSERT INTO eligibility_rules(program_id,rule_json,hard_filter_json,created_by) VALUES($1,$2,$2,'ingestion:source_codes')")
+        .bind(support)
+        .bind(code)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (user, token, _) = create_test_user(&base).await;
+    // (enrollment, married, newlywed, children, income), the row, before 교통비?
+    type Answers = (
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<bool>,
+        Option<i32>,
+        Option<&'static str>,
+    );
+    let cases: [(Answers, Uuid, bool); 14] = [
+        ((Some("enrolled"), None, None, None, None), award, true),
+        ((None, None, None, None, None), award, false),
+        (
+            (None, Some("married"), Some(true), None, None),
+            newlywed,
+            true,
+        ),
+        (
+            (None, Some("married"), Some(false), Some(3), None),
+            newlywed,
+            false,
+        ),
+        ((None, None, None, None, None), newlywed, false),
+        ((None, Some("unmarried"), None, Some(1), None), single, true),
+        (
+            (None, Some("married"), Some(false), Some(2), None),
+            single,
+            false,
+        ),
+        ((None, None, None, None, Some("le50")), recipients, true),
+        ((None, None, None, None, Some("le100")), recipients, false),
+        ((None, None, None, None, None), recipients, false),
+        (
+            (None, Some("married"), Some(false), Some(2), None),
+            child,
+            true,
+        ),
+        (
+            (None, Some("unmarried"), None, Some(1), None),
+            support,
+            true,
+        ),
+        ((None, Some("married"), None, Some(1), None), support, false),
+        ((None, None, None, Some(1), None), support, false),
+    ];
+    for (answers, row, before) in cases {
+        let (enrollment, marital, wed, children, income) = answers;
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, enrollment_status = $3, \
+                 marital_status = $4, newlywed = $5, children_count = $6, income_median_band = $7 \
+             WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - 30)
+        .bind(enrollment)
+        .bind(marital)
+        .bind(wed)
+        .bind(children)
+        .bind(income)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let body: Value = Client::new()
+            .get(format!(
+                "{base}/api/v1/programs?brand_id={brand}&sort=deadline"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let at = |id: Uuid| {
+            let id = id.to_string();
+            let items = body["items"].as_array().unwrap();
+            items.iter().position(|item| item["id"] == *id)
+        };
+        let (at_row, at_fares) = (at(row), at(fares));
+        assert!(at_row.is_some(), "{answers:?} hides {row}: {body}");
+        assert_eq!(at_row < at_fares, before, "{answers:?}: {body}");
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
 /// A nationwide programme whose own source names everybody (K-패스,
 /// 내일배움카드) stands among the first rows of a member who meets it, though
 /// it never closes; one whose source says no more than "해당사항없음"

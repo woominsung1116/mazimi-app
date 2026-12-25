@@ -135,6 +135,8 @@ pub struct Audience {
     pub names_owner: bool,
     /// What the row says its applicant is doing now.
     pub states: crate::applicant_state::States,
+    /// The family the title names alone.
+    pub family_named: Option<crate::applicant_state::Family>,
     /// The lowest age the source states, which an age group is read by.
     pub min_age: Option<i32>,
     /// The ages the text states beside other ways in: being inside meets the
@@ -1464,6 +1466,7 @@ pub fn classify(t: &AudienceText) -> Audience {
         },
         names_owner: crate::applicant_state::Named::names_owner(whole_target),
         states: crate::applicant_state::States::read(t.title, whole_target),
+        family_named: crate::applicant_state::Family::read(t.title),
         childless: crate::youth_fit::Childless::read(
             t.title,
             t.summary.unwrap_or(""),
