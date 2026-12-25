@@ -620,6 +620,28 @@ pub async fn post_webhook_text_from_env(text: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// Sends one message over every configured channel now, past the incident
+/// queue: the channel test, and a host report while the database is down.
+/// Empty when no channel is configured.
+pub async fn send_to_channels(subject: &str, text: &str) -> Vec<(&'static str, Result<()>)> {
+    let mut results = Vec::new();
+    match crate::ops_email::EmailConfig::from_env() {
+        Ok(None) => {}
+        Ok(Some(email)) => {
+            let html = crate::ops_email::html_from_text(subject, text);
+            results.push(("email", email.send(subject, text, &html).await));
+        }
+        Err(error) => results.push(("email", Err(error))),
+    }
+    if webhook_configured() {
+        results.push((
+            "webhook",
+            post_webhook_text_from_env(text).await.map(|_| ()),
+        ));
+    }
+    results
+}
+
 fn retry_delay_seconds(attempt: i32) -> i64 {
     let exponent = attempt.saturating_sub(1).min(8) as u32;
     (60_i64.saturating_mul(2_i64.pow(exponent))).min(21_600)

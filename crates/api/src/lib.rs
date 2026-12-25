@@ -602,7 +602,8 @@ fn build_app_with_options(
         )
         .route(
             "/api/v1/admin/benefit-source-domains",
-            post(routes::discovery::upsert_source_domain),
+            get(routes::discovery::list_expiring_source_domains)
+                .post(routes::discovery::upsert_source_domain),
         )
         .route(
             "/api/v1/admin/benefit-source-domains/{id}/approval",

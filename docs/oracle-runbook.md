@@ -11,7 +11,7 @@ PostgreSQL은 Supabase에 유지**하는 것이다. DB까지 VM으로 옮기는 
 Internet → OCI NSG (22/80/443만) → Caddy → Web / API
                                       └── Worker (외부 포트 없음)
 API / Worker ── TLS ── Supabase PostgreSQL
-백업 ──────────────── OCI Object Storage 또는 별도 S3 저장소
+백업 ──────────────── 암호화해서 서버 밖 저장소 (기본값 꺼짐, 5장)
 ```
 
 2026-12-08에 확인한 운영 구성은 VM이 `ap-osaka-1`(일본), Supabase DB가 `ap-northeast-2`(서울)이고, DB 백업은 VM의 `/opt/mazimi/backups`에 매일 만들어 7일이 지나면 지운다(`mazimi-backup.timer`). 개인정보처리방침 제6조의 국외 이전 항목이 이 구성을 기준으로 하므로, 리전이나 백업 위치를 바꾸면 방침도 함께 고친다.
@@ -80,7 +80,7 @@ PRE_DEPLOY_BACKUP=true
 ```bash
 cd /opt/mazimi
 chmod +x scripts/*.sh
-./scripts/deploy.sh
+sudo ./scripts/deploy.sh
 docker compose ps
 curl -fsS "https://${DOMAIN}/api/health"
 ```
@@ -100,6 +100,70 @@ DNS를 바꾸기 전에 임시 hosts 레코드나 OCI IP로 다음을 확인한�
 - `docker compose logs --tail=200 worker`: 예약 작업 panic/DB 오류 없음
 - `docker stats`: 지속적인 OOM 또는 디스크 증가 없음
 
+### 같은 서버의 다른 사이트
+
+Caddy는 같은 서버에 있는 다른 프로젝트의 사이트도 내보낸다. 그 설정은 서버의 `infra/caddy/host/*.caddy`에만
+두고 저장소에 커밋하지 않는다(git이 무시한다. 비어 있어도 된다). 파일에는 사이트 블록만 넣는다. 맨 위
+`{ ... }` 전역 설정이 있으면 Caddy가 전체 설정을 거부한다. 저장소의 Caddyfile은 고치지 않는다. 고친
+상태에서는 `deploy.sh`가 멈춘다. 그 프로젝트의 설치 스크립트가 Caddyfile 끝에 덧붙인다면 이 폴더에 쓰도록 바꾼다.
+
+`deploy.sh`는 빌드 전에 이 폴더까지 포함한 전체 설정을 검사하고, 지금 도는 사이트가 하나라도 빠지면 멈춘다.
+다른 프로젝트의 서버가 꺼져 있는 것은 배포를 막지 않는다. api, worker, web, Caddy에 손으로 연결한 외부
+네트워크는 배포와 자동 롤백 뒤에 다시 연결한다. `compose.team.yml`이 web에 주는 네트워크는 Compose가 맡는다.
+
+#### 한 번만: Caddyfile에 덧붙인 사이트 옮기기
+
+이 폴더가 들어온 버전을 처음 배포할 때 배포와 함께 한 번에 한다. 배포가 Caddy 컨테이너를 다시 만들어 **이
+서버의 모든 사이트가 잠깐 끊긴다. 시험에서는 0.4초였다**(열린 연결이 있으면
+최대 10초 기다린 뒤 다시 뜬다). 마지미는 배포 때마다 새 API가 준비될 때까지 502를 답한다(시험에서
+15~20초, 실제 API는 더 걸릴 수 있다). 인증서는
+`caddy_data` 볼륨에 있어 그대로 쓴다. 시작부터 끝까지 Caddy를 다시 시작하지 않고, `docker compose down`이나
+볼륨 삭제를 하지 않는다. `SITES`에는 다른 프로젝트까지 모든 사이트의 주소를 쓴다.
+코드가 200일 필요는 없다. 키가 필요한 사이트의 401처럼 전과 후가 같으면 된다.
+
+```bash
+sudo -i
+cd /opt/mazimi
+C="docker compose --env-file .env.production -f compose.yml"
+SITES="https://<우리 주소>/api/ready https://<앱 주소>/ https://<다른 사이트>/healthz ..."
+check() { for u in $SITES; do echo "$u $(curl -s -o /dev/null -m 10 -w '%{http_code}' "$u")"; done; }
+check | tee /root/sites.before
+
+# 1. 덧붙인 줄만 꺼낸다. 마지막 줄이 "같음"을 출력해야 계속한다.
+cp -p infra/caddy/Caddyfile /root/Caddyfile.before
+git show HEAD:infra/caddy/Caddyfile > /root/Caddyfile.git
+tail -n +$(($(wc -l < /root/Caddyfile.git) + 1)) /root/Caddyfile.before > /root/other-sites.caddy
+cat /root/Caddyfile.git /root/other-sites.caddy | cmp - /root/Caddyfile.before && echo 같음
+
+# 2. 저장소 파일을 되돌리고 새 버전을 받은 뒤, 꺼낸 줄을 새 폴더에 둔다.
+git restore infra/caddy/Caddyfile
+git pull --ff-only origin main
+install -m 644 /root/other-sites.caddy infra/caddy/host/other-sites.caddy
+
+# 3. 전체 설정을 검사한다. "Valid configuration"이 나와야 한다.
+$C run --rm --no-deps caddy caddy validate --config /etc/caddy/Caddyfile
+
+# 4. 배포한다. Caddy를 다시 만들고, 새 설정을 읽힌다.
+./scripts/deploy.sh
+
+# 5. 모든 사이트가 전과 같은 코드를 준다. 다르면 아래의 되돌리기를 한다.
+check | diff /root/sites.before - && echo 모두 같음
+```
+
+되돌리기: 옮기기 전 파일에는 모든 사이트가 있고 `host/`를 읽지 않으므로 그 파일 하나로 돌아간다. 4번 전이면
+첫 줄만 하면 된다. 돌고 있는 Caddy는 아직 아무것도 바뀌지 않았다. 4번의 `deploy.sh`가 도중에 죽었으면(kill -9,
+서버 재부팅) 되돌리기 전에 `./scripts/deploy.sh`를 다시 실행하고 5번을 확인한다. 그것으로 대개 끝난다.
+
+```bash
+cp /root/Caddyfile.before infra/caddy/Caddyfile
+$C up -d --no-deps --no-recreate caddy    # 멈춰 있을 때만 켠다
+$C exec caddy caddy reload --config /etc/caddy/Caddyfile
+check | diff /root/sites.before -
+```
+
+되돌린 동안에는 `deploy.sh`가 멈춘다. 502가 나오면 Caddy가 그 프로젝트의 네트워크에 연결됐는지 본다
+(`docker network connect <네트워크> $($C ps -q caddy)`).
+
 worker 이미지에는 다음 운영용 1회 실행 명령도 포함된다.
 
 ```bash
@@ -108,25 +172,6 @@ docker compose run --rm --no-deps worker revalidate-benefits
 docker compose run --rm --no-deps worker renormalize-snapshots --limit 1000
 docker compose run --rm --no-deps worker enrich-benefit-candidates
 ```
-
-장기 실행 worker를 운영하지 않거나, 플랫폼에서 컨테이너를 주기적으로
-기동하는 방식이 필요하면 systemd timer로 동일한 1회 작업을 등록할 수 있다.
-저장소의 `scripts/systemd/mazimi-revalidate.{service,timer}`를 설치한 뒤
-활성화한다. `Persistent=true`이므로 VM이 예약 시각에 꺼져 있었으면 부팅 후
-한 번 보충 실행한다.
-
-```bash
-sudo install -m 0644 scripts/systemd/mazimi-revalidate.service /etc/systemd/system/
-sudo install -m 0644 scripts/systemd/mazimi-revalidate.timer /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now mazimi-revalidate.timer
-systemctl list-timers mazimi-revalidate.timer
-sudo journalctl -u mazimi-revalidate.service -n 100 --no-pager
-```
-
-기본 Compose 구성에서는 `worker` 서비스가 singleton lease를 획득하고 내부
-스케줄을 실행하므로 timer와 동시에 활성화하지 않는다. 둘을 함께 사용할
-경우 중복 실행은 lease로 차단되지만, 운영에서는 한 가지 방식만 선택한다.
 
 마지막 명령은 `BENEFIT_LLM_ENABLED=true`가 아니면 실행되지 않으며, 실행돼도
 관리자 초안만 만들고 프로그램을 자동 공개하지 않는다.
@@ -140,24 +185,84 @@ sudo journalctl -u mazimi-revalidate.service -n 100 --no-pager
 OPS_ALERT_WEBHOOK_URL=https://hooks.slack.com/...
 OPS_ALERT_WEBHOOK_FORMAT=slack
 OPS_ALERT_MIN_SEVERITY=warning
-OPS_ALERT_DASHBOARD_URL=https://mazimi.kr/admin/operations
+OPS_ALERT_DASHBOARD_URL=https://${DOMAIN}/admin/operations
 ```
 
-VM 내부 백업만으로는 VM 손실을 복구할 수 없다. `USE_S3=true`와 AWS CLI를
-설정해 별도 저장소로 전송한다. OCI Object Storage는 S3 호환 API와 기존 S3
-도구를 지원하므로 customer secret key와 전용 최소권한 정책을 사용한다.
-[OCI Object Storage S3 호환 공식 문서](https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/s3compatibleapi.htm)
+메일은 `OPS_ALERT_EMAIL_TO`, `SMTP_USERNAME`, `SMTP_PASSWORD`(앱 비밀번호)를 넣는다. 아래 표의
+외부 감시 주소까지 **모두 넣은 뒤** worker를 한 번 다시 만들고 시험 메시지를 보낸다. worker는
+시작할 때의 설정만 쓴다.
 
-OCI를 사용할 때 `S3_BUCKET=s3://<bucket>/<prefix>`와 함께
-`S3_ENDPOINT_URL=https://<namespace>.compat.objectstorage.<region>.oci.customer-oci.com`을
-설정하고, AWS CLI에는 OCI customer secret key를 별도 프로필로 넣는다.
-
-```cron
-0 3 * * * /opt/mazimi/scripts/backup.sh >> /var/log/mazimi-backup.log 2>&1
+```bash
+cd /opt/mazimi
+sudo docker compose --env-file .env.production -f compose.yml up -d --no-build --no-deps worker
+sudo ./scripts/ops-notify.sh test
 ```
+
+시험은 채널마다 성공과 실패를 알려 주고, 채널이 하나도 없으면 실패로 끝난다.
+
+### 서버가 멈춘 것을 아는 방법
+
+서버 안의 알림은 서버가 죽으면 나가지 않는다. 정해진 시간 안에 호출이 없으면 알려 주는 외부
+감시 서비스에서 주소 두 개를 만들어 넣는다. 주소는 비밀값이다.
+
+| 설정 | 누가 부르나 | 끊기면 |
+|---|---|---|
+| `OPS_HOST_HEARTBEAT_URL` | 감시 타이머가 5분마다, api·worker·web·caddy가 모두 정상일 때만 | 서버, Docker, 서비스 중 하나가 멈춤 |
+| `OPS_WORKER_HEARTBEAT_URL` | worker가 5분마다, DB를 쓸 수 있을 때만 | worker 또는 DB가 멈춤 |
+
+두 신호 모두 서버에서 나간다. 도메인, 인증서, 외부 접속은 `/api/ready`를 밖에서 여는 감시로 따로 본다.
+
+### 서버 타이머
+
+`deploy.sh`가 `scripts/systemd`의 타이머를 모두 설치한다. root가 아니면 설치하지 못하고 경고하므로
+`sudo bash scripts/install-timers.sh`를 실행한다. 백업, 정리, 감시 타이머는 항상 켠다. 서식 작성과
+신청 감시 타이머는 사람이 끈 상태면 그대로 둔다. 타이머 작업이 실패하면 `mazimi-failure@`가 운영
+이벤트를 열고 알림을 보내며, 다음에 성공하면 닫힌다. 감시 타이머가 서비스를 다시 시작해도 알림이
+간다. `systemctl list-timers 'mazimi-*'`로 확인한다.
+
+### 서버 밖 백업
+
+VM 내부 백업만으로는 VM 손실을 복구할 수 없다. `OFFSITE_BACKUP_TARGET`을 정하면 `backup.sh`가 DB
+백업과 `.env.production`을 age 공개키로 암호화해 서버 밖에 둔다. 체크섬 파일은 암호화하지 않는다.
+복사가 켜져 있는데 실패하면 스크립트가 3으로 끝나고 알림이 간다. 서버 안의 백업은 그대로 남고,
+배포는 경고만 하고 계속한다. 업로드는 모두 합쳐 10분까지 기다린다. 마지막 성공 시각은 매일 요약에 나오고, 30시간 넘게 성공이 없으면
+운영 이벤트가 열린다.
+
+개인정보처리방침은 백업 장소로 오라클 오사카 리전만, 보관 기간으로 최대 8일을 적고 있다. 다른
+회사나 리전을 쓰려면 방침을 먼저 바꾸고 알린다.
+
+1. 운영자 컴퓨터에서 `age-keygen -o mazimi-backup.key`를 실행한다. 비밀키 파일은 비밀번호 관리자와
+   두 번째 사람에게 맡기고 서버에는 두지 않는다. 이 키가 없으면 서버 밖 백업을 열 수 없다.
+2. 서버에 `sudo apt-get install age`를 실행한다.
+3. Oracle Cloud 오사카 리전의 Object Storage에 비공개 버킷을 만든다.
+   - **이름이 `wello_`로 시작하고 7일이 지난 객체를 지우는 수명 주기 규칙을 반드시 만든다.** 서버는
+     이 저장소의 파일을 지울 수 없다. 규칙에는 저장소 서비스에 주는 정책 권한이 필요하다.
+   - `settings/`는 이 규칙에 넣지 않는다. `.env.production`의 암호화 사본이 달마다 한 개씩 있고
+     회원 정보는 없다. 서버가 죽은 지 7일이 지나도 새 서버를 만들려면 이것이 필요하다.
+   - 버킷에 객체 쓰기만 되는 사전 인증된 요청(PAR)을 만든다. 서버는 예전 백업을 읽거나 지울 수
+     없다. PAR의 만료일을 적어 둔다. 그날부터 업로드가 실패한다.
+   - 공식 문서: [수명 주기 규칙](https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/usinglifecyclepolicies.htm),
+     [사전 인증된 요청](https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/usingpreauthenticatedrequests.htm)
+4. PAR 주소를 `OFFSITE_BACKUP_TARGET`에, 공개키(`age1...`)를 `OFFSITE_BACKUP_AGE_RECIPIENT`에 넣고
+   `sudo ./scripts/backup.sh`를 한 번 실행해 0으로 끝나는지 본다.
+5. 저장소와 따로, `.env.production`을 같은 공개키로 암호화한 파일을 비밀번호 관리자에 넣는다. 지금 한 번,
+   그리고 설정을 바꿀 때마다 한다. 아래 명령은 운영자 컴퓨터에서 돌린다.
+   `ssh <서버> 'sudo cat /opt/mazimi/.env.production' | age -r age1... -o mazimi-settings.age`
+
+**서버가 죽으면 7일 안에 마지막 `wello_` 백업을 내려받는다.** 그 뒤에는 규칙이 마지막 백업까지 지운다.
+받은 회원 정보도 복구가 끝나면 지운다. 방침의 8일 약속은 이 사본에도 적용된다.
+
+되살릴 때는 `.age` 파일과 `.sha256` 파일을 받아 비밀키가 있는 곳에서 푼다.
+
+```bash
+age -d -i mazimi-backup.key -o wello_YYYYMMDD_HHMMSS.sql.gz wello_YYYYMMDD_HHMMSS.sql.gz.age
+age -d -i mazimi-backup.key -o .env.production settings_YYYYMM.env.age
+```
+
+### 사고 때 복구
 
 실제 사고로 데이터를 되돌려야 할 때만 다음 명령을 쓴다. **`.env.production`에 적힌 운영 DB를
-백업 내용으로 덮어쓴다.**
+백업 내용으로 덮어쓴다.** 스크립트가 덮어쓸 DB의 주소와 이름을 먼저 보여 준다.
 
 ```bash
 make restore BACKUP=backups/wello_YYYYMMDD_HHMMSS.sql.gz
@@ -173,6 +278,9 @@ account deletion).
 같은 트랜잭션에서 그 계정을 삭제한다. 운영 DB 자체를 잃어 빈 DB에 복원할 때는 이 기록도
 마지막 백업까지만 있으므로, 그 백업 뒤에 탈퇴한 회원은 되살아난다. 이 경우
 회원 문의 기록과 대조해 직접 삭제한다.
+
+복구가 중간에 실패하면 서비스는 멈춘 채로 남고 감시 타이머도 다시 켜지 않는다
+(`backups/.restore-in-progress`).
 
 ### 앱 이용 기록 처리 정지 요구
 

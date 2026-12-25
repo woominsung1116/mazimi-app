@@ -47,10 +47,11 @@ IN_USE="$(docker ps -aq | xargs -r docker inspect --format '{{.Image}}' 2>/dev/n
 removed=0
 for repo in $REPOS; do
     latest_id="$(docker image inspect --format '{{.Id}}' "${repo}:latest" 2>/dev/null || true)"
-    # Tags other than :latest, newest image first.
+    # Tags other than :latest and :last-good, newest image first.
     tags="$(
+        # `last-good` is what a failed deploy goes back to (deploy.sh).
         docker image ls "$repo" --format '{{.CreatedAt}}|{{.Tag}}' 2>/dev/null \
-            | awk -F'|' '$2 != "latest" && $2 != "<none>"' | sort -r | cut -d'|' -f2 || true
+            | awk -F'|' '$2 != "latest" && $2 != "last-good" && $2 != "<none>"' | sort -r | cut -d'|' -f2 || true
     )"
     count=0
     kept_ids=""

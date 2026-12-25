@@ -334,6 +334,7 @@ services:
       - OPS_ALERT_MIN_SEVERITY
       - OPS_ALERT_WEBHOOK_FORMAT
       - OPS_ALERT_WEBHOOK_URL
+      - OPS_WORKER_HEARTBEAT_URL
       - PUBLISHER_OPTOUT_ENABLED
       - RECOMMENDATION_WEIGHTS
       - ROLLING_WINDOW_CONFIRMATION_ENABLED
@@ -418,7 +419,11 @@ services:
           pids: 64
 
   db:
-    image: postgres:16-alpine
+    # The major version of the hosted database: a backup made by 17 does not
+    # restore into 16. local-postgres.sh explains an older volume.
+    image: ${LOCAL_POSTGRES_IMAGE:-postgres:17-alpine}
+    entrypoint: ["sh", "/local-postgres.sh"]
+    command: ["postgres"]
     restart: unless-stopped
     logging: *default-logging
     environment:
@@ -427,6 +432,7 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:-}
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./infra/docker/local-postgres.sh:/local-postgres.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U wello"]
       interval: 5s
@@ -438,8 +444,8 @@ services:
           memory: 512m
 
   # Keep database client tooling independent from the optional local database.
-  # PostgreSQL 17 clients can back up both the current Supabase 17 service and
-  # the local PostgreSQL 16 development database.
+  # PostgreSQL 17 clients can back up the current Supabase 17 service and a
+  # local database of 17 or older.
   db-tools:
     image: ${POSTGRES_CLIENT_IMAGE:-postgres:17-alpine}
     profiles:
@@ -467,7 +473,9 @@ services:
       - DOMAIN=${DOMAIN}
       - APP_DOMAIN=${APP_DOMAIN}
     volumes:
-      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      # The folder, not the file: git replaces a changed file, and a mounted
+      # file would stay the old one until the container is recreated.
+      - ./infra/caddy:/etc/caddy:ro
       - ./releases/mobile:/srv/mobile:ro
       - caddy_data:/data
       - caddy_config:/config

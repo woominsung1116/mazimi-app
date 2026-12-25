@@ -116,7 +116,7 @@ deploy.sh가 `CHANGE_ME` 플레이스홀더를 감지하면 자동으로 secrets
 cd /opt/mazimi
 chmod +x scripts/deploy.sh scripts/backup.sh
 
-./scripts/deploy.sh
+sudo ./scripts/deploy.sh   # root가 아니면 서버 타이머를 설치하지 못한다
 ```
 
 스크립트가 자동으로 수행하는 작업:
@@ -211,15 +211,10 @@ robots 정책, 허용 경로와 내부 승인이 모두 확인된 뒤에만 도�
 
 ---
 
-## 9. 자동 백업 설정 (crontab)
+## 9. 자동 백업
 
-```bash
-# 매일 새벽 3시 자동 백업 + 7일 보관
-crontab -e
-
-# 아래 줄 추가:
-0 3 * * * /opt/mazimi/scripts/backup.sh >> /var/log/mazimi-backup.log 2>&1
-```
+`deploy.sh`가 매일 백업 타이머를 포함한 서버 타이머를 설치한다. 서버 밖 백업, 알림, 복구는
+[oracle-runbook.md](oracle-runbook.md) 5장에 있다. cron에 같은 백업을 또 넣지 않는다.
 
 수동 백업:
 ```bash
@@ -229,9 +224,9 @@ make backup
 ```
 
 백업·복구는 애플리케이션용 로컬 DB 이미지와 분리된 PostgreSQL 17
-클라이언트 컨테이너를 사용한다. 따라서 PostgreSQL 17 기반 Supabase와 기존
-PostgreSQL 16 로컬 볼륨을 모두 다룰 수 있다. Supabase의 메이저 버전이
-바뀌면 `POSTGRES_CLIENT_IMAGE`도 같은 버전 이상으로 올린다.
+클라이언트 컨테이너를 사용한다. 로컬 DB 이미지도 17이다. 17에서 만든 백업은
+16에 복구되지 않는다. Supabase의 메이저 버전이 바뀌면 `POSTGRES_CLIENT_IMAGE`와
+로컬 DB 이미지도 같은 버전 이상으로 올린다.
 
 백업에는 Supabase가 관리하는 내부 스키마·전용 확장을 넣지 않고 `public`
 애플리케이션 데이터만 저장한다. 복구 시 현재 코드의 SQLx 마이그레이션으로
@@ -247,6 +242,30 @@ PostgreSQL 16 로컬 볼륨을 모두 다룰 수 있다. Supabase의 메이저 �
 만든다.
 
 백업 파일 위치: `/opt/mazimi/backups/wello_YYYYMMDD_HHMMSS.sql.gz`
+
+### 로컬 DB를 PostgreSQL 17로 옮기기
+
+PostgreSQL 16이 만든 볼륨은 17이 열지 못한다. `db` 컨테이너는 이유를 로그에 적고 시작하지 않으며
+볼륨은 바꾸지 않는다. 개발용 데이터를 버려도 되면 `docker compose -f compose.dev.yml down -v`로
+볼륨을 지우고 다시 시작한다. 두 compose 파일의 프로젝트 이름이 같아 운영 서비스까지 멈추므로 운영
+서버에서는 이 명령을 쓰지 않는다. 데이터를 지켜야 하면(`DATABASE_MODE=local`) 다음 순서로 옮긴다.
+
+```bash
+C="docker compose --env-file .env.production -f compose.yml"
+mkdir -p backups && touch backups/.restore-in-progress   # 감시 타이머가 다시 켜지 않게 한다. restore.sh가 지운다
+$C stop api worker web
+LOCAL_POSTGRES_IMAGE=postgres:16-alpine $C up -d db
+./scripts/backup.sh                       # 파일 이름을 적어 둔다
+$C rm -sf db
+# 예전 볼륨은 지우지 말고 복사해 둔다
+docker volume create mazimi_pgdata16
+docker run --rm -v mazimi_pgdata:/from:ro -v mazimi_pgdata16:/to alpine cp -a /from/. /to/
+docker volume rm mazimi_pgdata
+$C up -d db                               # 빈 17 볼륨
+SKIP_PRE_RESTORE_BACKUP=true ./scripts/restore.sh backups/<적어 둔 파일>
+```
+
+바로 옮길 수 없으면 `.env.production`에 `LOCAL_POSTGRES_IMAGE=postgres:16-alpine`을 넣어 예전처럼 쓴다.
 
 ---
 
@@ -269,7 +288,7 @@ PostgreSQL 16 로컬 볼륨을 모두 다룰 수 있다. Supabase의 메이저 �
    API와 worker는 장시간 실행되는 SQLx 서비스이므로 prepared statement를
    지원하지 않는 transaction pooler(`6543`)를 사용하지 않는다.
 
-4. `./scripts/deploy.sh` 실행. 스크립트는 로컬 PostgreSQL을 시작하지 않고
+4. `sudo ./scripts/deploy.sh` 실행. 스크립트는 로컬 PostgreSQL을 시작하지 않고
    `api-migrate`로 `infra/migrations`를 순서대로 적용한 뒤 API/worker를 기동한다.
 
 5. Supabase SQL Editor/Table Editor에서 운영 스키마를 직접 수정하지 않는다.
@@ -282,7 +301,7 @@ PostgreSQL 16 로컬 볼륨을 모두 다룰 수 있다. Supabase의 메이저 �
 ```bash
 cd /opt/mazimi
 git pull origin main
-make deploy
+sudo make deploy
 ```
 
 `make deploy`는 `./scripts/deploy.sh`를 호출하여 이미지 재빌드 + 롤링 재시작을 수행한다.
@@ -295,25 +314,42 @@ make deploy
 이전 커밋의 `api-migrate`가 "previously applied but is missing in the resolved migrations"로 멈춘다.
 데이터베이스는 그대로 두고 이전 이미지로 컨테이너만 바꾼다.
 
+`deploy.sh`는 빌드 전에 api, worker, web마다 되돌릴 이미지를 정해 `rollback-<UTC 시각>` 태그를 붙인다.
+정상으로 도는 이미지를 쓰고, 정상이 아니면 마지막으로 배포에 성공한 이미지(`last-good`)를 쓴다.
+api나 web에 되돌릴 이미지가 없으면 빌드 전에 멈춘다. 그래도 배포해야 하면
+`sudo DEPLOY_WITHOUT_ROLLBACK=true ./scripts/deploy.sh`를 쓴다. Caddy 설정이 잘못됐거나 지금 도는 사이트가 새 설정에
+없어도 빌드 전에 멈춘다.
+
+새 이미지는 마이그레이션이 끝날 때까지 `candidate` 태그로만 있다. 그전에 실패하거나 중단하면 돌던 버전은
+그대로다. 그 뒤 새 버전이나 Caddy가 정상이 되지 않거나, Ctrl+C를 누르거나, 접속이 끊기면 이전 이미지를
+스스로 되돌리고 실패로 끝난다. 접속이 끊긴 뒤의 기록은 `backups/deploy-rollback.log`에 남는다. 이미지만
+되돌리고, 체크아웃한 코드, `compose.yml`, Caddyfile, 데이터베이스는 새 버전 그대로다.
+
+**`deploy.sh`가 스스로 되돌리지 못하고 죽었으면(kill -9, 서버 재부팅) 먼저 `sudo ./scripts/deploy.sh`를 다시
+실행한다.** 반쯤 바뀐 컨테이너를 치우고, Caddy와 손으로 연결한 네트워크까지 되살린다. 아래의 직접 되돌리기만으로는
+부족하다. Docker가 죽은 배포의 중지 요청을 뒤늦게 끝내 방금 켠 서비스가 다시 멈출 수 있다.
+
+배포가 성공한 뒤에 되돌려야 하면 직접 한다.
+
 ```bash
 cd /opt/mazimi
 C="docker compose --env-file .env.production -f compose.yml"
 # deploy.sh가 planner/team 파일을 더했다면 여기에도 같은 -f 를 붙인다.
-# 배포 전: 실행 중인 이미지에 태그를 붙여 둔다
-OLD=rollback-$(date +%Y%m%d%H%M)
-for s in api worker web; do
-  docker tag "$(docker inspect -f '{{.Image}}' "$($C ps -q "$s")")" "mazimi-$s:$OLD"
-done
-echo "$OLD"; git rev-parse HEAD
-
-# 롤백: 그 태그를 latest로 되돌리고 빌드 없이 다시 띄운다
-OLD=<위에서 출력한 태그>
+docker image ls mazimi-api                # rollback- 태그를 고른다
+OLD=rollback-<UTC 시각>
 for s in api worker web; do
   docker tag "mazimi-$s:$OLD" "mazimi-$s:latest"
+  docker tag "mazimi-$s:$OLD" "mazimi-$s:last-good"
 done
-git checkout <이전 커밋>
-$C up -d --no-build --no-deps api worker web
+$C up -d --no-build --no-deps --force-recreate api worker web
 ```
+
+체크아웃은 그대로 둔다. 이전 커밋의 `compose.yml`과 Caddyfile은 `infra/caddy/host/`를 읽지 않아, 체크아웃하면
+같은 서버의 다른 사이트가 Caddy를 다시 만들 때 사라진다. 이전 이미지는 새 `compose.yml`에서도 돈다.
+
+`ops-notify`가 없는 worker 이미지(이 프로그램이 처음 들어간 배포보다 앞선 버전)로 되돌리면 서버 알림의
+메일과 운영 이벤트가 나가지 않는다. `OPS_ALERT_WEBHOOK_URL`이 있으면 웹훅만, `OPS_HOST_HEARTBEAT_URL`이
+있으면 외부 감시만 남는다. 다시 새 버전을 배포할 때까지 `/api/ready`와 `docker compose ps`를 직접 본다.
 
 `_sqlx_migrations`의 행을 지우거나 추가된 컬럼을 지우지 않는다. 정규화 버전을 올린 배포를 되돌릴 때는
 이전 worker가 더 높은 버전의 행을 다시 정규화하지 않으므로, 해당 소스의 `source_snapshots.normalizer_version`을

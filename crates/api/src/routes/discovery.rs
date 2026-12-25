@@ -184,6 +184,30 @@ pub struct UpsertSourceDomainInput {
     pub allow_shared_domain: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct ExpiringApprovalsQuery {
+    pub within_days: Option<i32>,
+}
+
+/// GET /api/v1/admin/benefit-source-domains?within_days=30
+///
+/// The approvals behind the worker's expiry notice, expired ones included, so
+/// each can be reviewed before the site stops being read.
+pub async fn list_expiring_source_domains(
+    _admin: AdminUser,
+    State(pool): State<PgPool>,
+    Query(params): Query<ExpiringApprovalsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let within_days = params.within_days.unwrap_or(30);
+    if !(0..=366).contains(&within_days) {
+        return Err(bad_request("within_days must be between 0 and 366"));
+    }
+    let items = source_domains::expiring_approvals(&pool, within_days)
+        .await
+        .map_err(map_source_domain_error)?;
+    Ok(Json(json!({ "items": items })))
+}
+
 /// POST /api/v1/admin/benefit-source-domains
 pub async fn upsert_source_domain(
     _admin: AdminUser,

@@ -6,7 +6,8 @@
 //!
 //! API: https://apis.data.go.kr/1130000/FftcBrandRlsInfo2_Service/getBrandinfo
 //! Env: FTC_BRAND_API_KEY (falls back to GOV_API_KEY)
-//!      FTC_BRAND_BASE_YEAR (defaults to previous calendar year)
+//!      FTC_BRAND_BASE_YEAR (default: the previous calendar year in Korea, or
+//!      the year before it while the provider has not published that one)
 
 use anyhow::{bail, Context, Result};
 use chrono::{Datelike, Utc};
@@ -32,7 +33,10 @@ const MAX_PAGES: usize = 500;
 pub struct FtcBrandCatalogSource {
     client: Client,
     api_key: String,
+    base_url: String,
     base_year: i32,
+    /// The base year was not set by hand: an unpublished one may be replaced.
+    earlier_year_allowed: bool,
 }
 
 impl FtcBrandCatalogSource {
@@ -44,7 +48,9 @@ impl FtcBrandCatalogSource {
                 .build()
                 .unwrap_or_default(),
             api_key,
+            base_url: BASE_URL.to_string(),
             base_year,
+            earlier_year_allowed: false,
         }
     }
 
@@ -63,30 +69,32 @@ impl FtcBrandCatalogSource {
             bail!("FTC_BRAND_API_KEY (or GOV_API_KEY) is empty");
         }
 
-        let default_year = Utc::now().year() - 1;
-        let base_year = std::env::var("FTC_BRAND_BASE_YEAR")
+        let default_year = (Utc::now() + chrono::Duration::hours(9)).year() - 1;
+        let configured = std::env::var("FTC_BRAND_BASE_YEAR")
             .ok()
             .map(|value| value.parse::<i32>())
             .transpose()
-            .context("FTC_BRAND_BASE_YEAR must be a four-digit year")?
-            .unwrap_or(default_year);
+            .context("FTC_BRAND_BASE_YEAR must be a four-digit year")?;
+        let base_year = configured.unwrap_or(default_year);
         if !(2000..=2100).contains(&base_year) {
             bail!("FTC_BRAND_BASE_YEAR must be between 2000 and 2100");
         }
 
-        Ok(Self::new(api_key, base_year))
+        let mut source = Self::new(api_key, base_year);
+        source.earlier_year_allowed = configured.is_none();
+        Ok(source)
     }
 
     pub fn base_year(&self) -> i32 {
         self.base_year
     }
 
-    async fn fetch_page(&self, page: usize) -> Result<(Vec<Value>, Option<usize>)> {
+    async fn fetch_page(&self, year: i32, page: usize) -> Result<(Vec<Value>, Option<usize>)> {
         let page = page.to_string();
         let rows = PAGE_SIZE.to_string();
-        let year = self.base_year.to_string();
+        let year = year.to_string();
         let response = http::send(
-            self.client.get(BASE_URL).query(&[
+            self.client.get(&self.base_url).query(&[
                 ("serviceKey", self.api_key.as_str()),
                 ("pageNo", page.as_str()),
                 ("numOfRows", rows.as_str()),
@@ -100,26 +108,16 @@ impl FtcBrandCatalogSource {
 
         let payload: Value =
             serde_json::from_str(&text).context("ftc_brand_catalog: JSON schema changed")?;
+        if is_no_data(&payload) {
+            return Ok((Vec::new(), Some(0)));
+        }
         ensure_api_success(&payload)?;
         let items = extract_items(&payload)?;
         let total = extract_total_count(&payload);
         Ok((items, total))
     }
-}
 
-fn ftc_use_is_approved(app_env: &str, approval_flag: Option<&str>) -> bool {
-    app_env == "local"
-        || approval_flag.is_some_and(|value| {
-            matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "yes")
-        })
-}
-
-impl DataSource for FtcBrandCatalogSource {
-    fn name(&self) -> &'static str {
-        "ftc_brand_catalog"
-    }
-
-    async fn fetch_all(&self) -> Result<super::SourceFetch> {
+    async fn fetch_year(&self, year: i32) -> Result<Vec<RawRecord>> {
         let mut records = Vec::new();
         let mut seen_source_ids = HashSet::new();
 
@@ -127,10 +125,10 @@ impl DataSource for FtcBrandCatalogSource {
             info!(
                 source = self.name(),
                 page,
-                base_year = self.base_year,
+                base_year = year,
                 "fetching brand page"
             );
-            let (items, total_count) = self.fetch_page(page).await?;
+            let (items, total_count) = self.fetch_page(year, page).await?;
             if items.is_empty() {
                 break;
             }
@@ -161,7 +159,31 @@ impl DataSource for FtcBrandCatalogSource {
                 break;
             }
         }
+        Ok(records)
+    }
+}
 
+fn ftc_use_is_approved(app_env: &str, approval_flag: Option<&str>) -> bool {
+    app_env == "local"
+        || approval_flag.is_some_and(|value| {
+            matches!(value.to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+        })
+}
+
+impl DataSource for FtcBrandCatalogSource {
+    fn name(&self) -> &'static str {
+        "ftc_brand_catalog"
+    }
+
+    async fn fetch_all(&self) -> Result<super::SourceFetch> {
+        let mut records = self.fetch_year(self.base_year).await?;
+        if records.is_empty() && self.earlier_year_allowed {
+            info!(
+                base_year = self.base_year,
+                "no brands published for this year yet; reading the year before"
+            );
+            records = self.fetch_year(self.base_year - 1).await?;
+        }
         if records.is_empty() {
             bail!(
                 "ftc_brand_catalog returned no brands for base year {}; set FTC_BRAND_BASE_YEAR to an available year",
@@ -237,12 +259,21 @@ fn source_id_for_item(payload: &Value, fallback_hash: &str) -> String {
         .unwrap_or_else(|| format!("hash:{fallback_hash}"))
 }
 
-fn ensure_api_success(payload: &Value) -> Result<()> {
-    let code = payload
+fn result_code(payload: &Value) -> Option<&str> {
+    payload
         .pointer("/response/header/resultCode")
         .or_else(|| payload.pointer("/header/resultCode"))
         .or_else(|| payload.get("resultCode"))
-        .and_then(Value::as_str);
+        .and_then(Value::as_str)
+}
+
+/// NODATA_ERROR of the public data portal's common result codes.
+fn is_no_data(payload: &Value) -> bool {
+    result_code(payload) == Some("03")
+}
+
+fn ensure_api_success(payload: &Value) -> Result<()> {
+    let code = result_code(payload);
     if code.is_some_and(|code| !matches!(code, "0" | "00" | "0000")) {
         let message = payload
             .pointer("/response/header/resultMsg")
@@ -388,6 +419,7 @@ pub async fn run_brand_catalog_ingestion(
             .await?;
             error!(source = source.name(), run_id = %run_id, error = %err, "brand catalogue ingestion failed");
             let run_id_text = run_id.to_string();
+            let (class, cause) = http::failure_class(err);
             if let Err(event_error) = operations::record_event(
                 pool,
                 &EventCommand {
@@ -397,8 +429,8 @@ pub async fn run_brand_catalog_ingestion(
                     event_type: "brand_catalog_ingestion_failed",
                     subject_type: Some("ingestion_run"),
                     subject_id: Some(&run_id_text),
-                    message: "Brand catalogue ingestion failed",
-                    details: serde_json::json!({ "base_year": source.base_year() }),
+                    message: &format!("{} 수집 실패: {cause}", source.name()),
+                    details: serde_json::json!({ "base_year": source.base_year(), "error_class": class }),
                 },
             )
             .await
@@ -661,5 +693,42 @@ mod tests {
             "response": {"header": {"resultCode": "30", "resultMsg": "KEY ERROR"}}
         });
         assert!(ensure_api_success(&payload).is_err());
+        assert!(!is_no_data(&payload));
+    }
+
+    /// Before: on 1 January the default moved to a year the provider had not
+    /// published, and the catalogue failed until somebody set the year.
+    #[tokio::test]
+    async fn an_unpublished_default_year_falls_back_by_one() {
+        use axum::{extract::Query, routing::get, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api", listener.local_addr().unwrap());
+        let router = Router::new().route(
+            "/api",
+            get(|Query(query): Query<std::collections::HashMap<String, String>>| async move {
+                Json(match query["jngBizCrtraYr"].as_str() {
+                    "2023" | "2025" => json!({"resultCode": "00", "items": [{"brandNm": "테스트"}], "totalCount": 1}),
+                    "2026" => json!({"resultCode": "03", "resultMsg": "NODATA_ERROR"}),
+                    _ => json!({"resultCode": "00", "items": [], "totalCount": 0}),
+                })
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        for (year, by_default, found) in [
+            (2025, true, true),
+            (2026, true, true),
+            (2026, false, false),
+            (2024, true, true),
+            (2028, true, false),
+        ] {
+            let mut source = FtcBrandCatalogSource::new("key".into(), year);
+            source.base_url = base.clone();
+            source.earlier_year_allowed = by_default;
+            assert_eq!(
+                source.fetch_all().await.is_ok(),
+                found,
+                "{year} {by_default}"
+            );
+        }
     }
 }

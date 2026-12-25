@@ -1212,7 +1212,19 @@ export interface SurveyReport {
   dismissed: SuppressedCount;
   questions: { answered: SuppressedCount; options: SuppressedCount[] }[];
 }
+/** An approval to read a site that has expired or expires soon. */
+export interface ExpiringApproval {
+  id: string;
+  organization_name: string;
+  domain: string;
+  approval_basis: string | null;
+  terms_url: string | null;
+  allowed_path_prefixes: string[];
+  approval_expires_at: string;
+}
+
 export const adminApi = {
+  expiringApprovals: () => authRequest<{ items: ExpiringApproval[] }>("/api/v1/admin/benefit-source-domains?within_days=30"),
   surveys: () => authRequest<{ items: AdminSurvey[]; interest_enabled: boolean }>("/api/v1/admin/surveys", { cache: "no-store" }),
   changeSurvey: (change: SurveyChange) =>
     authRequest<{ id: string; revision: number; figma?: "queued" | "unavailable" | "off" }>("/api/v1/admin/surveys", { method: "POST", body: JSON.stringify(change) }),

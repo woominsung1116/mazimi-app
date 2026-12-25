@@ -281,15 +281,48 @@ async fn write(db: &mut PgConnection, rows: Vec<Value>, now: DateTime<Utc>) -> R
 }
 
 /// [`refresh`] as a scheduled job: a failure keeps the stored timelines and
-/// is tried again five minutes later.
+/// is tried again five minutes later. Members see old dates meanwhile, so an
+/// incident is open until a refresh works.
 pub async fn refresh_scheduled(pool: &PgPool) {
-    match refresh(pool, Utc::now()).await {
-        Ok(0) => {}
-        Ok(written) => tracing::info!(written, "programme intakes refreshed"),
-        Err(error) => tracing::error!(
-            error = %crate::error_safety::persisted_error(&error),
-            "programme intake refresh failed; stored intakes kept"
-        ),
+    use crate::operations::{record_event, resolve_event, EventCommand, Severity};
+    let reported = match refresh(pool, Utc::now()).await {
+        Ok(written) => {
+            if written > 0 {
+                tracing::info!(written, "programme intakes refreshed");
+            }
+            resolve_event(
+                pool,
+                "job:intake_refresh",
+                None,
+                Some("the refresh works again"),
+            )
+            .await
+            .map(|_| ())
+        }
+        Err(error) => {
+            tracing::error!(
+                error = %crate::error_safety::persisted_error(&error),
+                "programme intake refresh failed; stored intakes kept"
+            );
+            record_event(
+                pool,
+                &EventCommand {
+                    fingerprint: "job:intake_refresh",
+                    severity: Severity::Error,
+                    component: "scheduler",
+                    event_type: "intake_refresh_failed",
+                    subject_type: None,
+                    subject_id: None,
+                    message: "접수 기간을 새로 계산하지 못했습니다. 앱에는 이전 기간이 보입니다.",
+                    details: serde_json::json!({}),
+                },
+            )
+            .await
+            .map(|_| ())
+        }
+    };
+    if let Err(error) = reported {
+        tracing::error!(error = %crate::error_safety::persisted_error(&error), "intake refresh incident not stored");
     }
 }
 

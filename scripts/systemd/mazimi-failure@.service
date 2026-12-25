@@ -1,0 +1,8 @@
+[Unit]
+Description=Tell somebody that %i failed
+After=docker.service
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/mazimi
+ExecStart=/bin/bash /opt/mazimi/scripts/ops-notify.sh unit-failed %i
+TimeoutStartSec=180

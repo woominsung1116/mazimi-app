@@ -30,6 +30,10 @@ source "$ENV_FILE"
 set +a
 
 [[ -n "${DATABASE_URL:-}" ]] || die "DATABASE_URL is not configured"
+# shellcheck source=scripts/compose-files.sh
+source "$REPO_ROOT/scripts/compose-files.sh"
+# shellcheck source=scripts/pg-client.sh
+source "$REPO_ROOT/scripts/pg-client.sh"
 command -v gzip >/dev/null 2>&1 || die "gzip is required"
 
 log "Verifying gzip stream"
@@ -52,18 +56,29 @@ else
     die "Checksum file not found: $CHECKSUM_FILE"
 fi
 
+# Host, port and database name; no user, password or options.
+TARGET="${PG_TARGET#*://}"
+TARGET="${TARGET##*@}"
+log "All application data in ${TARGET%%\?*} will be replaced by $(basename "$BACKUP_FILE")"
 if [[ "${RESTORE_CONFIRM:-}" != "RESTORE" ]]; then
-    printf '\nTarget DATABASE_URL host will be replaced using:\n  %s\n\n' "$(basename "$BACKUP_FILE")"
     read -r -p "Type RESTORE to continue: " confirmation
     [[ "$confirmation" == "RESTORE" ]] || die "Restore cancelled"
 fi
+
+# The watchdog leaves the services stopped while this file exists. A failed
+# restore keeps it; the next restore or deploy that succeeds removes it.
+RESTORE_MARK="$REPO_ROOT/backups/.restore-in-progress"
+mkdir -p "$REPO_ROOT/backups"
+touch "$RESTORE_MARK"
+trap '[[ ! -e "$RESTORE_MARK" ]] || log "The restore did not finish. The services stay stopped and the watchdog leaves them alone. To start them on the data as it is: rm $RESTORE_MARK, then docker compose up -d"' EXIT
 
 log "Stopping write-capable application services"
 $COMPOSE stop api worker web >/dev/null 2>&1 || true
 
 if [[ "${SKIP_PRE_RESTORE_BACKUP:-false}" != "true" ]]; then
     log "Creating pre-restore safety backup"
-    "$REPO_ROOT/scripts/backup.sh" "$REPO_ROOT/backups/pre-restore"
+    # Status 3: the backup is good, only its off-host copy is missing.
+    "$REPO_ROOT/scripts/backup.sh" "$REPO_ROOT/backups/pre-restore" || [[ $? -eq 3 ]]
 else
     log "SKIP_PRE_RESTORE_BACKUP=true — no safety backup will be created"
 fi
@@ -79,14 +94,17 @@ if ! {
         printf '\n\\.\n;\nDO $$ BEGIN RAISE EXCEPTION %s; END $$;\n' "'the backup could not be read to its end'"
         false
     }
-} | $COMPOSE run --rm -T --no-deps db-tools psql \
-        --dbname="$DATABASE_URL" \
+} | pg_client psql \
         --set=ON_ERROR_STOP=on \
         --single-transaction; then
     die "Restore failed. Application services remain stopped; inspect PostgreSQL before restarting them."
 fi
 
+rm -f "$RESTORE_MARK"
 log "Starting application services"
-$COMPOSE up -d api worker web caddy
+$COMPOSE up -d api worker web
+# Started if it does not run, never replaced: a new proxy would lose the
+# networks that were connected by hand. deploy.sh takes care of those.
+$COMPOSE up -d --no-deps --no-recreate caddy
 
 log "Restore completed. Verify /api/ready and the admin operation queues before reopening traffic."

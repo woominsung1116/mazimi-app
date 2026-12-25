@@ -549,6 +549,7 @@ pub async fn run_ingestion<S: DataSource>(pool: &PgPool, source: &S) -> Result<I
             error!(source = source_name, run_id = %run_id, error = %e, "ingestion run failed");
             let fingerprint = format!("ingestion_failed:{source_name}");
             let run_id_text = run_id.to_string();
+            let (class, cause) = crate::sources::http::failure_class(e);
             if let Err(event_error) = operations::record_event(
                 pool,
                 &EventCommand {
@@ -558,8 +559,8 @@ pub async fn run_ingestion<S: DataSource>(pool: &PgPool, source: &S) -> Result<I
                     event_type: "ingestion_run_failed",
                     subject_type: Some("ingestion_run"),
                     subject_id: Some(&run_id_text),
-                    message: "A scheduled source ingestion run failed",
-                    details: serde_json::json!({ "source": source_name }),
+                    message: &format!("{source_name} 수집 실패: {cause}"),
+                    details: serde_json::json!({ "source": source_name, "error_class": class }),
                 },
             )
             .await

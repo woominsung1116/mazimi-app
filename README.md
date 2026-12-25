@@ -61,7 +61,7 @@
 | 웹 프론트엔드 | Next.js 16, TypeScript, Tailwind CSS v4, TanStack Query, Zustand |
 | 백엔드 API | Rust, Axum 0.8, SQLx |
 | 워커 | Rust, tokio-cron-scheduler, reqwest |
-| DB | PostgreSQL 16 (Supabase), 버전 관리 SQLx 마이그레이션 |
+| DB | PostgreSQL 17 (Supabase), 버전 관리 SQLx 마이그레이션 |
 | 인증 | 카카오 OAuth (모바일: expo-auth-session, 웹: NextAuth.js) |
 | 보안 | JWT + RLS + Rate Limiting + AES-256 서류 암호화 |
 | 디자인 시스템 | 공유 Figma 원본, Pretendard, 앱 공통 UI 컴포넌트 |
@@ -161,12 +161,12 @@ Windows PowerShell에서는 복사 명령을 `Copy-Item .env.example .env.local`
 ### 주요 명령어
 
 ```bash
-make dev          # 개발 환경 시작 (docker compose up --build)
+make dev          # 개발 환경 시작 (docker compose up --build). .env.production이 있으면 거부
 make dev-down     # 개발 환경 종료
 make dev-logs     # 로그 확인
 make db-shell     # PostgreSQL 접속
 make prod         # 프로덕션 환경 시작
-make clean        # 볼륨 포함 전체 정리
+make clean        # 개발 환경을 볼륨까지 정리 (.env.production이 있으면 거부)
 ```
 
 ### 로컬 Rust 개발 (Docker 없이)

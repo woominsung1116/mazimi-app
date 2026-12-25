@@ -21,7 +21,7 @@ NC='\033[0m'
 log()  { echo -e "${CYAN}[deploy]${NC} $*"; }
 ok()   { echo -e "${GREEN}[ok]${NC} $*"; }
 warn() { echo -e "${YELLOW}[warn]${NC} $*"; }
-die()  { echo -e "${RED}[error]${NC} $*" >&2; exit 1; }
+die()  { FAILED="$*"; echo -e "${RED}[error]${NC} $*" >&2; exit 1; }
 
 # -----------------------------------------------------------------------------
 # 1. Check prerequisites
@@ -31,6 +31,8 @@ log "Checking prerequisites..."
 command -v docker >/dev/null 2>&1 || die "Docker is not installed. See https://docs.docker.com/engine/install/"
 docker compose version >/dev/null 2>&1 || die "Docker Compose v2 plugin not found. Run: apt install docker-compose-plugin"
 command -v openssl >/dev/null 2>&1 || die "openssl is required for secret generation."
+
+command -v curl >/dev/null 2>&1 || die "curl is required to check the proxy."
 
 DOCKER_VERSION=$(docker version --format '{{.Server.Version}}' 2>/dev/null || echo "unknown")
 ok "Docker $DOCKER_VERSION detected"
@@ -48,6 +50,11 @@ if [[ ! -f "$ENV_FILE" ]]; then
 fi
 
 ok ".env.production found"
+
+# Other projects on this host once added their sites to this file by hand. A
+# deploy, or the next pull, must not be what removes them.
+EDITED=$(git -c safe.directory="$REPO_ROOT" -C "$REPO_ROOT" status --porcelain -- infra/caddy/Caddyfile 2>/dev/null) || EDITED=""
+[[ -z "$EDITED" ]] || die "infra/caddy/Caddyfile was edited on this host. Nothing was changed. Move the added sites to infra/caddy/host/ first (docs/oracle-runbook.md, section 4); do not discard the edit"
 
 # Source env file for validation
 set -a
@@ -100,20 +107,8 @@ set -a
 source "$ENV_FILE"
 set +a
 
-# A host using the internal planner must keep its private API network on
-# every rebuild. External planner URLs and hosts without the profile keep
-# their existing Compose configuration.
-if [[ "${ASSISTANT_AGENT_PLANNER_ENABLED:-false}" == true
-      && "${ASSISTANT_AGENT_PLANNER_URL:-}" == "http://planner:11434"
-      && -n "${PLANNER_OLLAMA_IMAGE:-}" ]]; then
-    COMPOSE="$COMPOSE -f $REPO_ROOT/infra/docker/compose.planner.yml"
-    log "Keeping the API on the internal planner network"
-fi
-
-if [[ "${MAZIMI_TEAM_SITE:-}" == "https://mazimi-qa.tail874359.ts.net" ]]; then
-    COMPOSE="$COMPOSE -f $REPO_ROOT/infra/docker/compose.team.yml"
-    log "Keeping the web service connected to the team test board"
-fi
+# shellcheck source=scripts/compose-files.sh
+source "$REPO_ROOT/scripts/compose-files.sh"
 
 DATABASE_MODE="${DATABASE_MODE:-auto}"
 case "$DATABASE_MODE" in
@@ -159,6 +154,9 @@ done
 
 ok "All required secrets validated"
 
+# shellcheck source=scripts/pg-client.sh
+source "$REPO_ROOT/scripts/pg-client.sh"
+
 if [[ ! "$DOMAIN" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
     die "DOMAIN must be a bare hostname without a scheme, path, port, or trailing slash"
 fi
@@ -170,24 +168,14 @@ if [[ "$DATABASE_URL" == *".pooler.supabase.com:6543/"* ]]; then
 fi
 
 # -----------------------------------------------------------------------------
-# 3b. Host disk: install the daily cleanup timer, clean, refuse a low-disk build
+# 3b. Host timers; host disk: clean, refuse a low-disk build
 # -----------------------------------------------------------------------------
+log "Installing the host timers (backup, watchdog, cleanup, forms, application watch)..."
+bash "$REPO_ROOT/scripts/install-timers.sh" || warn "Host timers were NOT installed: without them there is no daily backup and no watchdog"
+
 # A host build adds roughly 3 GB; a full disk took the API down once. The
 # cleanup only removes old rollback tags and stale build cache (never volumes
 # or images in use). DEPLOY_MIN_FREE_GB (default 20) is the floor.
-if [[ $EUID -eq 0 ]] && command -v systemctl >/dev/null 2>&1 && [[ -d /etc/systemd/system ]]; then
-    for unit in mazimi-host-cleanup.service mazimi-host-cleanup.timer; do
-        # Units name the default checkout /opt/mazimi; point them at this one.
-        sed "s#/opt/mazimi#$REPO_ROOT#g" "$REPO_ROOT/scripts/systemd/$unit" > "/etc/systemd/system/$unit"
-        chmod 0644 "/etc/systemd/system/$unit"
-    done
-    systemctl daemon-reload
-    systemctl enable --now mazimi-host-cleanup.timer >/dev/null
-    ok "Host cleanup timer installed and enabled"
-else
-    warn "Not root or no systemd: host cleanup timer not installed"
-fi
-
 log "Cleaning old rollback image tags and stale build cache..."
 bash "$REPO_ROOT/scripts/host-cleanup.sh" --apply || warn "Host cleanup reported an error; continuing to the disk check"
 MIN_FREE_GB="${DEPLOY_MIN_FREE_GB:-20}"
@@ -201,8 +189,188 @@ ok "$((FREE_KB / 1048576)) GB free (minimum ${MIN_FREE_GB} GB)"
 # -----------------------------------------------------------------------------
 # 4. Pull/build Docker images
 # -----------------------------------------------------------------------------
+APP_SERVICES=(api worker web)
+CANDIDATE="$COMPOSE -f $REPO_ROOT/infra/docker/compose.candidate.yml"
+ROLLBACK_TAG="rollback-$(date -u +%Y%m%d%H%M%S)"
+PREVIOUS=" "          # the services with an image to go back to
+SWITCHED=false        # true while the new version is started but not proven
+PROXY_KEEP=--no-recreate # until the deploy itself replaces the proxy
+FAILED=""
+
+# The containers of a service, stopped ones too, without one-off containers
+# (docker compose run), which carry the service's name.
+containers() {
+    docker ps -aq --filter label=com.docker.compose.project=mazimi \
+        --filter label=com.docker.compose.oneoff=False --filter "label=com.docker.compose.service=$1"
+}
+
+# Compose replaces a container by a twin named <id>_mazimi-<service>-1, which
+# gets the right name once the old one is gone. An `up` that was interrupted
+# leaves both, and the next one fails on the name. The twin never ran.
+remove_twins() {
+    local service id ids
+    for service in "$@"; do
+        ids=$(containers "$service") || continue
+        [[ "$ids" == *$'\n'* ]] || continue
+        for id in $ids; do
+            [[ "$(docker inspect --format '{{.Name}}' "$id" 2>/dev/null)" != *_mazimi-"$service"-1 ]] || docker rm -f "$id" >/dev/null
+        done
+    done
+}
+
+# `up` in the background: an interrupted compose (5.3) can hang for good, and
+# bash runs its traps only once a command in the foreground has ended.
+UP_PID=""
+start() {
+    local status=0
+    $COMPOSE up -d "$@" </dev/null &
+    UP_PID=$!
+    wait "$UP_PID" || status=$?
+    UP_PID=""
+    return "$status"
+}
+# Killed, not asked: what it leaves half done, put_back clears up.
+stop_start() {
+    [[ -n "$UP_PID" ]] || return 0
+    # Compose is a child of the docker command.
+    kill -KILL $(pgrep -P "$UP_PID") "$UP_PID" 2>/dev/null
+    wait "$UP_PID" 2>/dev/null
+    sleep 1 # Docker may still answer its last request
+}
+
+# The image to go back to: the one that runs and is healthy; else the last one
+# that was (`last-good`); else, before the first `last-good`, that of a stopped
+# container. Never `latest`, and never one that runs but is not healthy: their
+# migrations or the images themselves may not work.
+previous_image() {
+    local service="$1" ids id state good stopped=""
+    ids=$(containers "$service") || return 2
+    for id in $ids; do
+        state=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id") || continue
+        case "$state" in
+            "running healthy") docker inspect --format '{{.Image}}' "$id"; return ;;
+            exited*) stopped="$id" ;;
+        esac
+    done
+    good=$(docker image inspect --format '{{.Id}}' "mazimi-$service:last-good" 2>/dev/null) && { echo "$good"; return; }
+    [[ -z "$stopped" ]] || { docker inspect --format '{{.Image}}' "$stopped"; return; }
+    [[ -z "$ids" ]] || return 1
+}
+
+for service in "${APP_SERVICES[@]}"; do
+    status=0
+    image=$(previous_image "$service") || status=$?
+    [[ $status -ne 2 ]] || die "The containers of ${service} could not be listed"
+    if [[ -n "$image" ]]; then
+        docker tag "$image" "mazimi-$service:$ROLLBACK_TAG" && docker tag "$image" "mazimi-$service:last-good" \
+            || die "The present ${service} image could not be tagged"
+        PREVIOUS+="$service "
+    elif [[ $status -eq 0 ]]; then
+        log "${service} has no container yet: a first deploy"
+    elif [[ "$service" == worker || "${DEPLOY_WITHOUT_ROLLBACK:-false}" == true ]]; then
+        warn "${service} has no version that is known to work; a failed deploy cannot go back for it"
+    else
+        die "${service} runs but is not healthy, and no earlier version is known to work, so a failed deploy could not go back. To deploy anyway: DEPLOY_WITHOUT_ROLLBACK=true ./scripts/deploy.sh"
+    fi
+done
+
+DEPLOY_MARK="$REPO_ROOT/backups/.deploy-running" # the watchdog waits meanwhile
+mkdir -p "$REPO_ROOT/backups"
+
+# Every way out leads here. Until the switch nothing that runs has changed.
+# After it, a deploy that did not succeed puts the previous version back,
+# whether a check failed, a command failed, or somebody pressed Ctrl+C or lost
+# the connection.
+on_exit() {
+    local status=$?
+    trap '' INT TERM HUP PIPE
+    trap - EXIT
+    set +e
+    # The terminal may be gone.
+    { echo; } 2>/dev/null || exec >>"$REPO_ROOT/backups/deploy-rollback.log" 2>&1
+    [[ "$SWITCHED" != true ]] || status=1
+    stop_start
+    # Docker obeys Ctrl+C even where this script ignores it. A second Ctrl+C
+    # would stop the rollback halfway, with no service running. So the rest runs
+    # as a background job, in a process group the terminal does not signal.
+    trap '' TTIN TTOU
+    set -m
+    {
+        [[ "$SWITCHED" != true ]] || put_back "${FAILED:-The deploy was interrupted}"
+        for service in "${APP_SERVICES[@]}"; do
+            docker image rm "mazimi-$service:candidate" >/dev/null 2>&1
+        done
+        [[ "${NETWORKS_KEPT:-false}" != true ]] || rm -f "$NETWORKS_FILE"
+        rm -f "$DEPLOY_MARK"
+    } </dev/null &
+    wait $!
+    exit "$status"
+}
+trap on_exit EXIT
+trap 'exit 130' INT TERM HUP PIPE
+
+# Before the build: the proxy would refuse this file only at its next start.
+log "Checking the proxy configuration..."
+$COMPOSE run --rm -T --no-deps caddy caddy validate --config /etc/caddy/Caddyfile \
+    || die "infra/caddy/Caddyfile or a file in infra/caddy/host/ is not valid. Nothing was changed"
+
+# Every site the proxy serves now must be in the new configuration too, those
+# of other projects included.
+site_names() { { grep -o '"host":\[[^]]*\]' || true; } | cut -d: -f2- | tr -d '[]"' | tr ',' '\n' | sort -u; }
+if SERVED=$($COMPOSE exec -T caddy wget -qO- http://127.0.0.1:2019/config/ 2>/dev/null); then
+    CONFIGURED=$($COMPOSE run --rm -T --no-deps caddy caddy adapt --config /etc/caddy/Caddyfile) \
+        || die "The proxy configuration could not be read. Nothing was changed"
+    LOST=$(comm -23 <(site_names <<<"$SERVED") <(site_names <<<"$CONFIGURED") | tr '\n' ' ')
+    if [[ -n "$LOST" && "${DEPLOY_DROP_SITES:-false}" != true ]]; then
+        die "The proxy serves sites that the new configuration does not have: ${LOST}. Nothing was changed. Put them in infra/caddy/host/ (docs/oracle-runbook.md, section 4). If they are meant to go: DEPLOY_DROP_SITES=true ./scripts/deploy.sh"
+    fi
+else
+    warn "The proxy does not run, so its present sites could not be compared with the new configuration"
+fi
+
+# A new container joins only the networks its compose files name. The proxy also
+# has one that was connected by hand (tools/team-qa/deploy.md). Web gets the same
+# one from compose.team.yml, so after `up` it is there and nothing is done.
+# Prints "<service> <network>" lines.
+service_networks() {
+    local service ids id
+    for service in "${APP_SERVICES[@]}" caddy; do
+        ids=$(containers "$service") || return 1
+        for id in $ids; do
+            docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$id" \
+                | sed -n "s/^\(..*\)/$service \1/p" || return 1
+        done
+    done
+}
+NETWORKS=$(service_networks) || die "The networks of the running services could not be read"
+# On disk from the switch until every network is back: a deploy that is killed
+# or cut off by a reboot leaves the list to the next one.
+NETWORKS_FILE="$REPO_ROOT/backups/.service-networks"
+[[ ! -f "$NETWORKS_FILE" ]] || NETWORKS=$(printf '%s\n' "$NETWORKS" | sort -u - "$NETWORKS_FILE")
+NETWORKS_KEPT=false
+keep_networks() {
+    local service network id present
+    NETWORKS_KEPT=false
+    present=$(service_networks) || { warn "The networks of the services could not be checked"; return 0; }
+    NETWORKS_KEPT=true
+    while read -r service network; do
+        [[ -n "$network" ]] && ! grep -qxF "$service $network" <<<"$present" || continue
+        # The project's own networks are the compose files' business: one that is
+        # missing now was switched off.
+        [[ "$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$network" 2>/dev/null)" != mazimi ]] || continue
+        for id in $(containers "$service"); do
+            if docker network connect "$network" "$id"; then
+                log "${service} joined the network ${network} again. If it is meant to go: docker network disconnect ${network} ${id}"
+            else
+                NETWORKS_KEPT=false
+                warn "${service} could not join the network ${network}; what is reached over it may not answer. The next deploy tries again. If it is meant to go, delete its line in ${NETWORKS_FILE}"
+            fi
+        done
+    done <<<"$NETWORKS"
+}
+
 log "Building Docker images (this may take a few minutes on first run)..."
-$COMPOSE build --parallel
+$CANDIDATE build --parallel
 
 ok "Images built"
 
@@ -219,6 +387,7 @@ if [[ "$DATABASE_MODE" == "local" ]]; then
     until $COMPOSE exec -T db pg_isready -U wello -q; do
         WAIT=$((WAIT + 2))
         if [[ $WAIT -ge $MAX_WAIT ]]; then
+            $COMPOSE logs --tail=20 db || true
             die "Database did not become healthy within ${MAX_WAIT}s. Check logs: $COMPOSE logs db"
         fi
         sleep 2
@@ -231,15 +400,11 @@ fi
 # Counts migration files the database has not applied. Prints nothing and
 # fails when the ledger cannot be read (a fresh database, or no connection) or
 # no migration file is found, so the caller backs up rather than guessing.
-# DATABASE_URL goes in through the environment, not the command line, so the
-# password does not show in the host's process list.
 pending_migration_count() {
     local applied file version count=0
     local files=("$REPO_ROOT"/infra/migrations/*.sql)
     [[ -f "${files[0]}" ]] || return 1
-    applied=$($COMPOSE run --rm -T --no-deps -e DATABASE_URL db-tools sh -c \
-        'exec psql --dbname="$DATABASE_URL" -X -A -t -c "SELECT version FROM _sqlx_migrations WHERE success"') \
-        || return 1
+    applied=$(pg_client psql -X -A -t -c "SELECT version FROM _sqlx_migrations WHERE success") || return 1
     for file in "${files[@]}"; do
         version=$(basename "$file")
         version=${version%%_*}
@@ -272,15 +437,20 @@ if [[ "${PRE_DEPLOY_BACKUP:-true}" == "true" ]]; then
         log "No pending migrations and a backup from the last ${MAX_AGE_HOURS}h exists; skipping the pre-deploy backup"
     else
         log "Creating a pre-deploy database backup (pending migrations: ${PENDING_MIGRATIONS:-unknown})..."
-        "$REPO_ROOT/scripts/backup.sh"
-        ok "Pre-migration backup complete"
+        BACKUP_STATUS=0
+        "$REPO_ROOT/scripts/backup.sh" || BACKUP_STATUS=$?
+        case "$BACKUP_STATUS" in
+            0) ok "Pre-migration backup complete" ;;
+            3) warn "Pre-migration backup complete on this host; its off-host copy FAILED (see above)" ;;
+            *) die "The pre-migration backup failed" ;;
+        esac
     fi
 else
     warn "PRE_DEPLOY_BACKUP=false — skipping the pre-migration backup"
 fi
 
 log "Running SQLx migrations..."
-$COMPOSE run --rm --no-deps api api-migrate
+$CANDIDATE run --rm --no-deps api api-migrate
 ok "Migrations applied"
 
 # Copies of scripts/agent-usage-export.sh once kept in home directories read
@@ -299,19 +469,13 @@ done
 # 6. Start all services
 # -----------------------------------------------------------------------------
 log "Starting all services..."
-SERVICES=(api worker web caddy)
+SERVICES=(api worker web)
 if [[ "$DATABASE_MODE" == "local" ]]; then
     SERVICES=(db "${SERVICES[@]}")
 fi
-$COMPOSE up -d "${SERVICES[@]}"
+rm -f "$REPO_ROOT/backups/.restore-in-progress"
 
-ok "All services started"
-
-# -----------------------------------------------------------------------------
-# 7. Health check
-# -----------------------------------------------------------------------------
-log "Running health checks (up to 90s)..."
-
+# Healthy: the container's own check says so.
 _wait_healthy() {
     local service="$1"
     local max="${2:-90}"
@@ -339,18 +503,98 @@ _wait_healthy() {
     ok "${service} is healthy"
 }
 
-for service in api worker web; do
+# The proxy answers on this host (a redirect to https is an answer).
+_wait_proxy() {
+    local waited=0
+    until curl -sf --max-time 5 -o /dev/null --resolve "${DOMAIN}:80:127.0.0.1" "http://${DOMAIN}/"; do
+        waited=$((waited + 3))
+        if [[ $waited -ge 60 ]]; then
+            warn "The proxy (caddy) does not answer. Run: $COMPOSE logs caddy"
+            return 1
+        fi
+        sleep 3
+    done
+    ok "The proxy answers"
+}
+
+# put_back <reason>: the previous images run again. A service without one
+# keeps the new version, which fits the migrated database. The previous images
+# fit it too: /ready asks only for the migrations an image knows.
+put_back() {
+    local service back="" sick=""
+    if [[ "$PREVIOUS" != *" api "* || "$PREVIOUS" != *" web "* ]]; then
+        echo -e "${RED}[error]${NC} $1. There is no previous version to put back" >&2
+        keep_networks
+        return
+    fi
+    warn "$1. Putting the previous version back (${ROLLBACK_TAG})"
+    for service in "${APP_SERVICES[@]}"; do
+        if [[ "$PREVIOUS" != *" $service "* ]]; then
+            warn "${service} has no previous version and stays on the new one"
+        elif docker tag "mazimi-$service:$ROLLBACK_TAG" "mazimi-$service:latest"; then
+            back+=" $service"
+        else
+            sick+=" $service"
+        fi
+    done
+    remove_twins "${APP_SERVICES[@]}" caddy
+    # Recreated in any case: an interrupted `up` may have told Docker to stop a
+    # container that still runs and has the right image, and it stops later.
+    # shellcheck disable=SC2086 # a list of service names
+    $COMPOSE up -d --no-build --no-deps --force-recreate $back || sick+=" (docker compose up failed)"
+    # The proxy serves other projects too, so it is left alone if it was so far.
+    $COMPOSE up -d --no-deps "$PROXY_KEEP" caddy || sick+=" caddy"
+    keep_networks
+    for service in $back; do
+        _wait_healthy "$service" 120 || sick+=" $service"
+    done
+    _wait_proxy || sick+=" caddy"
+    if [[ -n "$sick" ]]; then
+        echo -e "${RED}[error]${NC} $1. The previous version was put back but is not healthy either:$sick" >&2
+    else
+        echo -e "${RED}[error]${NC} $1. The previous version runs again. The database keeps the new migrations, so do not deploy an older commit: fix and deploy forward" >&2
+    fi
+}
+
+printf '%s\n' "$NETWORKS" >"$NETWORKS_FILE"
+touch "$DEPLOY_MARK"
+SWITCHED=true
+for service in "${APP_SERVICES[@]}"; do
+    docker tag "mazimi-$service:candidate" "mazimi-$service:latest" || die "The new ${service} image could not be tagged"
+done
+STARTED=true
+remove_twins "${APP_SERVICES[@]}" caddy
+start "${SERVICES[@]}" || STARTED=false
+keep_networks
+
+log "Running health checks (up to 120s for each service)..."
+for service in "${APP_SERVICES[@]}"; do
     if ! _wait_healthy "$service" 120; then
         $COMPOSE logs --tail=100 "$service" || true
         die "Deployment aborted because ${service} is not healthy"
     fi
 done
+[[ "$STARTED" == true ]] || die "Deployment aborted because docker compose could not start every service"
+# The proxy comes last and alone. In one `up` with the others, compose removes
+# it first and starts it only when api and web are healthy, and every site on
+# this host, those of other projects too, is away meanwhile.
+PROXY_KEEP=--force-recreate
+start --no-deps caddy || die "Deployment aborted because the proxy did not start"
+keep_networks
+_wait_proxy || die "Deployment aborted because the proxy does not answer"
+# A changed Caddyfile does not recreate the container.
+$COMPOSE exec -T caddy caddy reload --config /etc/caddy/Caddyfile || die "Deployment aborted because the proxy refused its configuration"
+_wait_proxy || die "Deployment aborted because the proxy does not answer with its new configuration"
+SWITCHED=false
+for service in "${APP_SERVICES[@]}"; do
+    docker tag "mazimi-$service:latest" "mazimi-$service:last-good" || warn "${service} could not be tagged as the last good version"
+done
+ok "All services started"
 
-# Caddy exposes 80/443; check HTTP redirect
-if curl -sf --max-time 5 "http://${DOMAIN}/" -o /dev/null -w "%{http_code}" 2>/dev/null | grep -qE "^(200|301|302)$"; then
-    ok "Caddy is routing traffic"
+if curl -sf --max-time 10 "https://${DOMAIN}/api/ready" -o /dev/null; then
+    ok "https://${DOMAIN} answers"
 else
-    warn "Could not reach http://${DOMAIN}/ — DNS may not have propagated yet"
+    warn "Could not reach https://${DOMAIN}/api/ready: the DNS entry or the certificate may not be ready yet"
 fi
 
 # -----------------------------------------------------------------------------

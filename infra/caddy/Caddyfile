@@ -108,3 +108,7 @@ www.{$DOMAIN:localhost} {
         -Server
     }
 }
+
+# Sites of other projects on the same host. Kept on the host and ignored by
+# git; no file there is fine. docs/oracle-runbook.md, section 4.
+import host/*.caddy

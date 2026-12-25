@@ -12,6 +12,10 @@ name = "worker"
 path = "src/main.rs"
 
 [[bin]]
+name = "ops-notify"
+path = "src/bin/ops_notify.rs"
+
+[[bin]]
 name = "form-auto"
 path = "src/bin/form_auto.rs"
 

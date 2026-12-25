@@ -10,6 +10,8 @@
 
 운영 서버는 임시 도메인 `mazimi.168.138.36.235.sslip.io`, `app.168.138.36.235.sslip.io`를 씁니다. sslip.io는 이름 안의 IP를 돌려주는 공용 DNS라서 TXT 레코드를 추가할 수 없고, 메일 발송에 필요한 SPF와 DKIM을 설정할 수 없습니다. 메일을 보내는 기능은 자체 도메인이 있어야 정식 발신 주소를 쓸 수 있습니다.
 
+**서버의 IP 주소를 바꾸거나 예약하지 않습니다.** 지금 앱에는 IP가 들어간 임시 주소가 박혀 있습니다. Oracle은 임시 IP를 예약 IP로 바꿔 주지 않으므로 예약하면 새 IP가 되고, 설치된 앱이 모두 서버를 잃습니다. 도메인을 연결하고, 도메인을 쓰는 앱을 내보내고, 대부분의 기기가 새 앱을 받은 뒤에만 바꿉니다.
+
 ## 전달받은 팀원이 할 일
 
 가비아에서 아래 DNS 레코드 **3개**를 설정한 뒤, 설정 완료 사실을 개발 담당자에게 알려주세요. 임시 주소에서 운영 중인 서버를 정식 주소로 전환하는 작업은 개발 담당자가 진행합니다.
@@ -107,14 +109,55 @@ nslookup app.mazimi.kr
 - 세 도메인의 A 레코드가 `$MAZIMI_HOST`인지 확인합니다.
 - Oracle 네트워크와 서버 방화벽의 TCP 80·443 연결을 확인합니다.
 - 마지미 서비스와 Caddy가 정상 실행 중인지 확인합니다.
+- **예전 임시 주소를 계속 열어 둡니다.** 설치된 앱은 새 주소가 든 업데이트를 받을 때까지 예전 주소의 API를 부릅니다. 아래 `DOMAIN`을 바꾸기 전에 [예전 주소 유지](#예전-주소-유지)의 파일을 서버에 둡니다.
 - 서버 `DOMAIN=mazimi.kr`, `APP_DOMAIN=app.mazimi.kr`로 전환합니다. Caddy의 `www` 대표 주소 이동 설정을 확인합니다.
-- 앱의 API 주소·CORS·카카오 리다이렉트를 새 주소로 맞춥니다. 카카오에는 `https://mazimi.kr/api/v1/auth/kakao/callback`만 등록합니다(웹·앱 모두 API 로그인을 씁니다).
+- 앱의 API 주소·CORS·카카오 리다이렉트를 새 주소로 맞춥니다. 카카오에는 `https://mazimi.kr/api/v1/auth/kakao/callback`을 추가합니다(웹·앱 모두 API 로그인을 씁니다).
 - 웹·앱을 새 API 주소로 재빌드한 뒤 HTTPS 인증서와 실제 로그인 복귀를 확인합니다.
 - `https://mazimi.kr` 접속과 `https://www.mazimi.kr` → 대표 도메인 이동을 확인합니다.
 - `https://app.mazimi.kr`에서 앱이 열리는지 확인합니다.
 - 서버의 공인 IP가 변경되면 세 A 레코드를 함께 갱신합니다.
 
 현재 문서는 **설정 안내**입니다. DNS 연결과 HTTPS 동작이 완료됐음을 의미하지 않습니다.
+
+## 예전 주소 유지
+
+서버의 `infra/caddy/host/old-address.caddy`에 넣습니다(git이 무시하는 폴더, [런북](oracle-runbook.md) 4장). `<예전 주소>`와 `<예전 앱 주소>`는 바꾸기 전의 `DOMAIN`과 `APP_DOMAIN` 값입니다.
+
+```caddyfile
+<예전 주소> {
+	# 설치된 앱이 부른다. 주소를 옮기면 POST와 로그인 헤더가 빠질 수 있어 그대로 받는다.
+	handle /api/v1/* {
+		reverse_proxy api:8080 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+	handle /api/* {
+		uri strip_prefix /api
+		reverse_proxy api:8080 {
+			header_up X-Real-IP {remote_host}
+			header_up X-Forwarded-For {remote_host}
+			header_up X-Forwarded-Proto {scheme}
+		}
+	}
+	handle {
+		redir https://mazimi.kr{uri}
+	}
+}
+
+<예전 앱 주소> {
+	redir https://app.mazimi.kr{uri}
+}
+
+www.<예전 주소> {
+	redir https://mazimi.kr{uri}
+}
+```
+
+- 이 파일 없이 `DOMAIN`만 바꾸면 `deploy.sh`가 예전 주소가 빠진다며 빌드 전에 멈춥니다. `DEPLOY_DROP_SITES=true`로 넘기지 않습니다.
+- 카카오와 Google에는 예전 콜백 주소도 남겨 둡니다.
+- 새 주소가 든 앱을 받지 않은 기기가 거의 없을 때만 지웁니다. 서버의 IP를 바꾸면 예전 주소는 그 순간 끝납니다.
 
 ## Google 로그인도 함께 전환
 

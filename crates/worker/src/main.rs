@@ -114,8 +114,20 @@ async fn main() -> anyhow::Result<()> {
             move |_uuid, _l| {
                 let pool = pool.clone();
                 Box::pin(async move {
-                    if let Err(error) = mazimi_worker::daily::run_ai_extraction_queue(&pool).await {
-                        tracing::error!(error = %mazimi_worker::error_safety::persisted_error(&error), "ai extraction queue drain failed");
+                    match mazimi_worker::daily::run_ai_extraction_queue(&pool).await {
+                        Ok(()) => resolve_job_incident(&pool, "job:ai_extraction_queue").await,
+                        Err(error) => {
+                            tracing::error!(error = %mazimi_worker::error_safety::persisted_error(&error), "ai extraction queue drain failed");
+                            open_job_incident(
+                                &pool,
+                                "job:ai_extraction_queue",
+                                operations::Severity::Warning,
+                                "ai_extraction_queue_failed",
+                                "내용이 바뀐 공고를 AI가 다시 읽지 못했습니다.",
+                                serde_json::json!({}),
+                            )
+                            .await;
+                        }
                     }
                 })
             }
@@ -784,11 +796,16 @@ async fn main() -> anyhow::Result<()> {
     // Expo push receipt check every 15 minutes
     sched
         .add(Job::new_async("0 */15 * * * *", {
+            let pool = pool.clone();
             let notifier = notifier.clone();
             move |_uuid, _l| {
+                let pool = pool.clone();
                 let notifier = notifier.clone();
                 Box::pin(async move {
                     let _ = notifier.check_pending_receipts().await;
+                    if let Err(error) = mazimi_worker::push_credentials::check(&pool).await {
+                        tracing::warn!(error = %mazimi_worker::error_safety::persisted_error(&error), "push credential check failed");
+                    }
                 })
             }
         })?)
@@ -855,8 +872,22 @@ async fn main() -> anyhow::Result<()> {
                     )
                     .await
                     {
-                        Ok(messages) => send_agent_messages(&notifier, messages).await,
-                        Err(error) => tracing::error!(error = %error, "agent outbox drain failed"),
+                        Ok(messages) => {
+                            send_agent_messages(&notifier, messages).await;
+                            resolve_job_incident(&pool, "job:agent_outbox").await;
+                        }
+                        Err(error) => {
+                            tracing::error!(error = %error, "agent outbox drain failed");
+                            open_job_incident(
+                                &pool,
+                                "job:agent_outbox",
+                                operations::Severity::Warning,
+                                "agent_outbox_failed",
+                                "AI 도우미의 완료 알림을 보내지 못했습니다.",
+                                serde_json::json!({}),
+                            )
+                            .await;
+                        }
                     }
                 })
             }
@@ -872,9 +903,21 @@ async fn main() -> anyhow::Result<()> {
                 Box::pin(async move {
                     use mazimi_worker::assistant_agent as agent;
                     match agent::purge(&pool).await {
-                        Ok(summary) => tracing::info!(?summary, "agent retention purge complete"),
+                        Ok(summary) => {
+                            tracing::info!(?summary, "agent retention purge complete");
+                            resolve_job_incident(&pool, "job:agent_purge").await;
+                        }
                         Err(error) => {
-                            tracing::error!(error = %error, "agent retention purge failed")
+                            tracing::error!(error = %error, "agent retention purge failed");
+                            open_job_incident(
+                                &pool,
+                                "job:agent_purge",
+                                operations::Severity::Error,
+                                "agent_purge_failed",
+                                "보관 기간이 지난 AI 대화를 지우지 못했습니다.",
+                                serde_json::json!({}),
+                            )
+                            .await;
                         }
                     }
                     if !agent::proactive_enabled() {
@@ -1135,6 +1178,9 @@ async fn main() -> anyhow::Result<()> {
     // Every minute, on the scheduler lock's own connection.
     let watch = scheduler_lease.watch(&pool, std::time::Duration::from_secs(60), || {
         tracing::debug!("worker health check passed");
+        if chrono::Utc::now().timestamp() / 60 % 5 == 0 {
+            tokio::spawn(runtime::ping_outside_heartbeat());
+        }
         // Keep the heartbeat independent of an admin's long fetch.
         let pool = pool.clone();
         tokio::spawn(async move {
