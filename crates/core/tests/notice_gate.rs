@@ -252,13 +252,14 @@ fn a_line_of_one_group_is_not_shown_without_it() {
         "필수 조건\n· 노인\n  - 65세 이상",
     ];
     assert_eq!(gate(source, &kept), None);
-    // The last label claims nothing about who may apply.
+    // The last label claims nothing about who may apply, so there it is a
+    // lost group only.
     let source = "○ 인공와우 수술자\n○ 노인\n - 인공와우: 청각을 제공하는 전자장치";
     let explained = [
         "지원 대상\n· 인공와우 수술자\n· 노인",
         "공고의 추가 조건: 인공와우: 청각을 제공하는 전자장치",
     ];
-    assert_eq!(gate(source, &explained), None);
+    assert_eq!(gate(source, &explained), Some(Reason::LostParent));
     // With one group there is nothing to mix up.
     let source = "○ 노인\n - 65세 이상";
     assert_eq!(
@@ -338,11 +339,19 @@ fn money_already_received_is_not_asked_for() {
         "연령 제한 없음",
         "지원 대상(외국인 제외)",
     ] {
-        assert_eq!(shown(title, asked, "필수 조건"), None, "{title}");
+        assert_ne!(
+            shown(title, asked, "필수 조건"),
+            Some(Reason::Received),
+            "{title}"
+        );
     }
     // Under limits, what must not have been received is asked for.
     for line in ["유사한 지원을 받은 적이 없는 자", "고용보험 가입 필수"] {
-        assert_eq!(shown("신청제한", line, "필수 조건"), None, "{line}");
+        assert_ne!(
+            shown("신청제한", line, "필수 조건"),
+            Some(Reason::Received),
+            "{line}"
+        );
     }
     // A field may be the heading.
     let body = "다른 장학금을 받고 있는 학생";
@@ -368,4 +377,131 @@ fn a_line_does_not_stand_twice_in_one_block() {
         "제외 대상\n· 장애인\n  - 시설 입소자 제외",
     ];
     assert_eq!(gate(source, &two), None);
+}
+
+#[test]
+fn a_line_keeps_what_it_is_under() {
+    // "경제요건 미평가" holds for one of the two groups.
+    let source = "○ 치과 환자\n - 의료급여 수급자\n○ 기타 환자\n - 경제요건 미평가";
+    let target = "지원 대상\n· 치과 환자\n  - 의료급여 수급자\n· 기타 환자";
+    let lost = [target, "공고의 추가 조건: 경제요건 미평가"];
+    assert_eq!(gate(source, &lost), Some(Reason::LostParent));
+    let kept = [target, "공고의 추가 조건\n· 기타 환자\n  - 경제요건 미평가"];
+    assert_eq!(gate(source, &kept), None);
+
+    // With one group there is nothing to mix up, and a section title says no
+    // more than the label.
+    let source = "○ 관내 청년\n - 저소득층 우선 선발\n○ 신청제외\n - 공무원";
+    let one = [
+        "지원 대상: 관내 청년",
+        "제외 대상: 공무원",
+        "우선 선발·가산점: 저소득층 우선 선발",
+    ];
+    assert_eq!(gate(source, &one), None);
+    // But not under another label than its own.
+    let other = [
+        "지원 대상: 관내 청년",
+        "우선 선발·가산점: 저소득층 우선 선발",
+        "공고의 추가 조건: 공무원",
+    ];
+    assert_eq!(gate(source, &other), Some(Reason::LostParent));
+
+    // The list of a limit, and the explanation of a word in one.
+    let list = "○ 관내 상점\n○ 신청제외\n - 체납자\n - 군이 정한 제외업종*\n  · 어업, 발전업";
+    let shown = [
+        "지원 대상: 관내 상점",
+        "제외 대상\n· 체납자\n· 군이 정한 제외업종*",
+        "공고의 추가 조건: 어업, 발전업",
+    ];
+    assert_eq!(gate(list, &shown), Some(Reason::LostParent));
+    // A limit is lost even where it stands alone.
+    let alone = "○ 신청제외\n - 군이 정한 제외업종*\n  · 어업, 발전업";
+    let shown = [
+        "제외 대상: 군이 정한 제외업종*",
+        "공고의 추가 조건: 어업, 발전업",
+    ];
+    assert_eq!(gate(alone, &shown), Some(Reason::LostParent));
+    let word = "○ 난청 환자\n○ 신청제외\n - 체납자\n - 인공와우* 재료 중복 신청 불가\n  · 소리를 듣게 하는 장치";
+    let shown = [
+        "지원 대상: 난청 환자",
+        "제외 대상\n· 체납자\n· 인공와우* 재료 중복 신청 불가",
+        "공고의 추가 조건: 소리를 듣게 하는 장치",
+    ];
+    assert_eq!(gate(word, &shown), None);
+}
+
+#[test]
+fn an_exclusion_of_one_entry_is_not_one_of_all() {
+    let source = "○ 반값 할인\n - 저공해차 : 스티커 부착 차량\n - 경유 차량 제외\n - 전기차 : 충전 중인 차량";
+    let target =
+        "지원 대상\n· 반값 할인\n  - 저공해차 : 스티커 부착 차량\n  - 전기차 : 충전 중인 차량";
+    let out = "제외 대상\n· 반값 할인\n  - 경유 차량 제외";
+    assert_eq!(gate(source, &[target, out]), Some(Reason::Between));
+    // After the last entry it is for the whole list, as is a named one.
+    let source = "○ 반값 할인\n - 저공해차 : 스티커 부착 차량\n - 전기차 : 충전 중인 차량\n - 경유 차량 제외";
+    assert_eq!(gate(source, &[target, out]), None);
+    let source = "○ 반값 할인\n - 저공해차 : 스티커 부착 차량\n - 제외 차량 : 경유 차량\n - 전기차 : 충전 중인 차량";
+    let out = "제외 대상\n· 반값 할인\n  - 제외 차량 : 경유 차량";
+    assert_eq!(gate(source, &[target, out]), None);
+    // Conditions of one person have no names of their own.
+    let source = "○ 관내 95세 이상 어르신\n○ 사망, 전출 제외\n○ 6개월 이상 거주자";
+    let person = [
+        "지원 대상\n· 관내 95세 이상 어르신\n· 6개월 이상 거주자",
+        "제외 대상: 사망, 전출 제외",
+    ];
+    assert_eq!(gate(source, &person), None);
+}
+
+#[test]
+fn a_list_of_the_eligible_is_shown_whole() {
+    let source = "○ 등록장애인\n○ 병역 의무를 마친 경우(2026. 1. 1. 이후)\n○ 한부모가족";
+    let divided = [
+        "지원 대상\n· 등록장애인\n· 한부모가족",
+        "공고의 추가 조건: 병역 의무를 마친 경우(2026. 1. 1. 이후)",
+    ];
+    assert_eq!(gate(source, &divided), Some(Reason::Divided));
+    let whole = "지원 대상\n· 등록장애인\n· 병역 의무를 마친 경우(2026. 1. 1. 이후)\n· 한부모가족";
+    assert_eq!(gate(source, &[whole]), None);
+
+    // Another section, with lines of its own.
+    let source = "○ 등록장애인\n○ 지원내용\n - 수술비 지원";
+    let section = [
+        "지원 대상: 등록장애인",
+        "공고의 추가 조건\n· 지원내용\n  - 수술비 지원",
+    ];
+    assert_eq!(gate(source, &section), None);
+
+    // A sentence over the groups after it, each with lines of its own.
+    let source =
+        "○ 다음의 자격을 갖춘 자에게 공급합니다.\n○ 대학생\n - 무주택자\n○ 청년\n - 미혼인 사람";
+    let over = [
+        "지원 대상\n· 대학생\n  - 무주택자\n· 청년\n  - 미혼인 사람",
+        "공고의 추가 조건: 다음의 자격을 갖춘 자에게 공급합니다.",
+    ];
+    assert_eq!(gate(source, &over), None);
+    // Over plain entries it belongs to them.
+    let source = "○ 다음에 해당하는 경우 지급\n○ 등록장애인\n○ 한부모가족";
+    let plain = [
+        "지원 대상\n· 등록장애인\n· 한부모가족",
+        "공고의 추가 조건: 다음에 해당하는 경우 지급",
+    ];
+    assert_eq!(gate(source, &plain), Some(Reason::Divided));
+
+    // One title over all of its cases is no list of groups.
+    let source =
+        "○ 다음에 해당하고 변호인이 없는 때\n○ 선정 기준표\n - 미성년자\n - 70세 이상인 사람";
+    let cases = [
+        "지원 대상\n· 선정 기준표\n  - 미성년자\n  - 70세 이상인 사람",
+        "공고의 추가 조건: 다음에 해당하고 변호인이 없는 때",
+    ];
+    assert_eq!(gate(source, &cases), Some(Reason::Divided));
+    // The terms of an offer are one running line, not a list.
+    let lines = [
+        "지원 대상: 대학생".to_owned(),
+        "공고의 추가 조건: 연간 결제".to_owned(),
+    ];
+    let terms = keeps_old(&[("이용 조건", "대학생 · 연간 결제")], &lines);
+    assert_eq!(terms.map(|(reason, _)| reason), None);
+    let list = keeps_old(&[("지원 대상", "○ 대학생\n○ 연간 결제")], &lines);
+    assert_eq!(list.map(|(reason, _)| reason), Some(Reason::Divided));
 }

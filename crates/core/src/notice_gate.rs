@@ -92,6 +92,25 @@ re!(
 );
 re!(NEVER, r"않|없|아니|아닌|못");
 
+// A title of a section, which says no more than a label does.
+re!(
+    SECTION,
+    r"^(지원|신청|참여|선정|선발|지급|이용|가입|모집|자격|대상|자|요건|조건|기준|제한|제외|불가|사유|필수|기본|세부|추가|사항|내용|우선|순위|가점|우대|및|관련|안내|공통|주요|[\s·/,])+$"
+);
+re!(
+    TO_COME,
+    r"\s*(은|는)?\s*(다음|아래)(과|와)? ?(같(습니다|음|다)|각 ?호.*)?[. ]*$"
+);
+re!(NUMBERED, r"^[\W\d]*[.)]?\s*");
+re!(
+    OUT_SECTION,
+    r"제외|불가|(참여|지원|신청|자격) ?제한|제한 ?(사유|대상)"
+);
+re!(FIRST_SECTION, r"우선|우대|가점");
+// "인공와우* 치료재료": a word explained below. "제외업종*" is the list below.
+re!(MARKED_WORD, r"[가-힣]\*.*\S");
+re!(ANNOUNCES, r"다음|아래");
+
 // What a limit on income is a limit of.
 re!(
     INCOME,
@@ -102,9 +121,12 @@ const TARGET: &str = "지원 대상";
 const REQUIRED: &str = "필수 조건";
 const EXCLUDED: &str = "제외 대상";
 const ALSO: &str = "공고의 추가 조건";
-const LABELS: [&str; 5] = [TARGET, REQUIRED, EXCLUDED, "우선 선발·가산점", ALSO];
+const FIRST: &str = "우선 선발·가산점";
+const LABELS: [&str; 5] = [TARGET, REQUIRED, EXCLUDED, FIRST, ALSO];
 /// The source field whose name says what its amounts are.
 const INCOME_FIELD: &str = "소득 기준";
+/// Written as one running line and cut at its dots, so never a list.
+const TERMS_FIELD: &str = "이용 조건";
 /// Source fields that hold nothing but exclusions.
 const EXCLUDING_FIELDS: [&str; 2] = ["참여 제한", "자격제한"];
 
@@ -137,10 +159,16 @@ pub enum Reason {
     Received,
     /// One line stands twice in a block: what told the two apart is gone.
     Repeated,
+    /// A line is shown without the group, part or limit it is under.
+    LostParent,
+    /// An exclusion from one named entry of a list reads as one from all.
+    Between,
+    /// Entries of one list stand partly as eligible, partly as neither.
+    Divided,
 }
 
 impl Reason {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::OnlyExcluded,
         Self::NobodyEligible,
         Self::BothSides,
@@ -154,6 +182,9 @@ impl Reason {
         Self::NoMeasure,
         Self::Received,
         Self::Repeated,
+        Self::LostParent,
+        Self::Between,
+        Self::Divided,
     ];
 }
 
@@ -283,6 +314,21 @@ fn halves(text: &str) -> bool {
     ends(&LETS_IN) && ends(&ENDS_OUT)
 }
 
+/// The label a section title stands for, if it is no more than a title:
+/// `Some(None)` for "신청자격" or "지원내용", which limit nothing.
+fn section(text: &str) -> Option<Option<&'static str>> {
+    let text = NUMBERED.replace(text, "");
+    let text = bare(&TO_COME.replace(&text, ""));
+    let text = text.trim_matches([' ', ':', '<', '>', '[', ']', '(', ')', '.']);
+    if text.chars().count() > 20 || !(text.is_empty() || SECTION.is_match(text)) {
+        None
+    } else if OUT_SECTION.is_match(text) {
+        Some(Some(EXCLUDED))
+    } else {
+        Some(FIRST_SECTION.is_match(text).then_some(FIRST))
+    }
+}
+
 /// The lists of the source, and where each of their lines is shown.
 struct Lists {
     pieces: Vec<Piece>,
@@ -337,6 +383,76 @@ impl Lists {
                 && self.pieces[*k].depth == self.pieces[at].depth
                 && self.parent[*k] == self.parent[at]
         })
+    }
+
+    /// The label a piece is shown under, as a line or as a note. A text that
+    /// stands under two labels is missing from neither.
+    fn stands(&self, rows: &[Row], at: usize) -> Option<&'static str> {
+        Some(rows[*self.shown[at].first()?].label)
+    }
+
+    fn is_leaf(&self, at: usize) -> bool {
+        !self.parent.contains(&Some(at))
+    }
+
+    /// Whether a piece is shown away from something above it that says for
+    /// whom, or of what, it is.
+    fn lost_parent(&self, rows: &[Row], at: usize) -> bool {
+        let Some(label) = self.stands(rows, at) else {
+            return false;
+        };
+        let mut up = self.parent[at];
+        while let Some(over) = up {
+            let text = &self.pieces[over].text;
+            let key = letters(text);
+            let under_it = self.shown[at].iter().any(|row| {
+                parents(rows, *row).iter().any(|k| {
+                    let shown = letters(rows[*k].text);
+                    !shown.is_empty() && key.starts_with(&shown)
+                })
+            });
+            let explains = self.parent[at] == Some(over) && MARKED_WORD.is_match(text);
+            if under_it || explains {
+                return false;
+            }
+            let title = section(text);
+            let carried = title.is_some_and(|says| says.is_none_or(|says| says == label));
+            // With one group there is nothing to mix up.
+            let limits = matches!(self.stands(rows, over), Some(EXCLUDED | FIRST))
+                || matches!(title, Some(Some(_)));
+            let beside = self.siblings(over).any(|k| {
+                !matches!(self.stands(rows, k), Some(EXCLUDED | FIRST))
+                    && section(&self.pieces[k].text).is_none()
+            });
+            if !carried && (limits || beside) {
+                return true;
+            }
+            up = self.parent[over];
+        }
+        false
+    }
+
+    /// Whether an entry of a list of the eligible is shown as neither
+    /// eligible nor required.
+    fn divided(&self, rows: &[Row], at: usize) -> bool {
+        let piece = &self.pieces[at];
+        if self.stands(rows, at) != Some(ALSO) || piece.field == TERMS_FIELD {
+            return false;
+        }
+        // "지원내용" over lines of its own opens another section.
+        if !self.is_leaf(at) && section(&piece.text).is_some() {
+            return false;
+        }
+        let eligible: Vec<usize> = self
+            .siblings(at)
+            .filter(|k| self.stands(rows, *k) == Some(TARGET))
+            .collect();
+        // "다음의 입주자 자격을 만족하는 자에게 공급": over the groups after it.
+        let announces = self.is_leaf(at)
+            && ANNOUNCES.is_match(&piece.text)
+            && eligible.len() > 1
+            && eligible.iter().all(|k| *k > at && !self.is_leaf(*k));
+        !eligible.is_empty() && !announces
     }
 
     fn ups(&self, at: usize) -> impl Iterator<Item = &str> {
@@ -420,6 +536,21 @@ impl Lists {
                         && self.siblings(up).any(|k| is(k, group))
                         && !self.shown[at].iter().all(under_it)
                 }
+                Reason::LostParent => self.lost_parent(rows, at),
+                Reason::Between => {
+                    let entry = |k: usize| {
+                        self.stands(rows, k) == Some(TARGET)
+                            && NAME.is_match(&self.pieces[k].text)
+                            && self.siblings(at).any(|other| other == k)
+                    };
+                    self.stands(rows, at) == Some(EXCLUDED)
+                        && !NAME.is_match(&self.pieces[at].text)
+                        && at > 0
+                        && at + 1 < self.pieces.len()
+                        && entry(at - 1)
+                        && entry(at + 1)
+                }
+                Reason::Divided => self.divided(rows, at),
                 Reason::NoMeasure => {
                     let piece = &self.pieces[at];
                     is(at, REQUIRED)
@@ -561,7 +692,10 @@ fn breaks(reason: Reason, source: &[(&str, &str)], rows: &[Row], lists: &Lists) 
         | Reason::Orphan
         | Reason::UnclearTitle
         | Reason::NoMeasure
-        | Reason::Received => {
+        | Reason::Received
+        | Reason::LostParent
+        | Reason::Between
+        | Reason::Divided => {
             return lists
                 .find(reason, rows)
                 .map(|at| lists.pieces[at].text.clone());
