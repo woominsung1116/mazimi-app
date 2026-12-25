@@ -724,3 +724,112 @@ async fn a_programme_for_nearly_everybody_is_mixed_in_near_the_top() {
         .await
         .unwrap();
 }
+
+/// The source's word that a business or an institution applies puts a row
+/// among the certain failures only with a text that names nobody the member
+/// could be: 1fd812f3, a3a0b5b5, 0c438fa1, 3b07e832.
+#[tokio::test]
+async fn a_row_of_businesses_that_takes_founders_is_no_certain_failure() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("firm{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    // The last one fails by its age, a certain failure to compare with. Dates
+    // put every other row after it unless its place does not.
+    for (title, target, max_age, closes_in) in [
+        ("예비창업패키지", "예비창업자", None, 30),
+        (
+            "기업 지원센터",
+            "○ 1인 또는 5인 미만의 공동사업자",
+            None,
+            31,
+        ),
+        (
+            "스포츠 액셀러레이팅",
+            "창업 7년 미만 기업\n* 예비창업자 지원 불가",
+            None,
+            32,
+        ),
+        ("아동센터 냉난방비", "목포시 지역아동센터", None, 33),
+        ("입학 축하금", "신입생", Some(20), 2),
+    ] {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO programs(program_type,source_type,source_id,title,program_status,is_active,regions,max_age,deadline_at,raw_payload) \
+             VALUES('policy','gov_benefits',$1,$2,'active',true,'{}',$3,now() + $4 * interval '1 day', \
+                 jsonb_build_object('사용자구분',$5::text,'지원대상',$6::text)) RETURNING id",
+        )
+        .bind(format!("{tag}-{title}"))
+        .bind(format!("{title} {tag}"))
+        .bind(max_age)
+        .bind(closes_in)
+        .bind(if max_age.is_some() { "개인" } else { "법인/시설/단체" })
+        .bind(target)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO program_brands(program_id,brand_id,relationship_type,is_primary) VALUES($1,$2,'redeemable_at',true)")
+            .bind(id)
+            .bind(brand)
+            .execute(&pool)
+            .await
+            .unwrap();
+        rows.push(id);
+    }
+    let [founders, sole, firms, centre, failing] = rows[..] else {
+        unreachable!()
+    };
+    let (user, token, _) = create_test_user(&base).await;
+    let mut seen = Vec::new();
+    for employment in [Some("unemployed"), None, Some("self_employed")] {
+        sqlx::query("UPDATE user_profiles SET birth_year = $2, birth_date = NULL, employment_status = $3 WHERE user_id = $1")
+            .bind(user)
+            .bind(chrono::Datelike::year(&Utc::now()) - 27)
+            .bind(employment)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let body: Value = Client::new()
+            .get(format!(
+                "{base}/api/v1/programs?brand_id={brand}&sort=deadline"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let listed: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        seen.push((employment, listed));
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for ((employment, listed), want) in seen.into_iter().zip([
+        vec![founders, failing, sole, firms, centre],
+        vec![founders, sole, firms, failing, centre],
+        vec![founders, sole, firms, failing, centre],
+    ]) {
+        assert_eq!(listed, want, "{employment:?}");
+    }
+}

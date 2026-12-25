@@ -393,7 +393,7 @@ const KEEP_SOURCES: &[&str] = &[
 /// youth programmes ("28청춘창업소").
 const EXTRA_YOUTH_TERMS: &[&str] = &["학교밖청소년", "청춘"];
 /// Pre-founders are individuals (K3).
-const PRE_FOUNDER_WORDS: &[&str] = &["예비창업", "창업팀"];
+pub(crate) const PRE_FOUNDER_WORDS: &[&str] = &["예비창업", "창업팀"];
 
 /// The target text names the general public (K2).
 const GENERAL_PUBLIC: &[&str] = &[
@@ -1429,8 +1429,9 @@ impl Childless {
                  |교복|출생|취학|부모|돌봄|드림스타트|1[0-9]세|(?:^|[^0-9])[0-9]세|개월",
                 // Who looks after the children for pay, or any resident.
                 "(?:아이돌보미|보육교사)들?(?:에게|의?처우|에대한|의식비|의?수당)\
+                 |결혼이[주민](?:여성|자)(?:일자리|취업)\
                  |(?:[^탈]주민|[시도군구국]민)(?:에게|또는|을위한)",
-                "임신부|임산부|산모|임부|태아|예비부모|난임|출산(?:가정|예정)|(?:친족|친인척)(?:포함|이|도|등)",
+                "조부모|손주|임신부|임산부|산모|임부|태아|예비부모|난임|출산(?:가정|예정)|(?:친족|친인척)(?:포함|이|도|등)",
                 "출산|출생|임신|임산부|산모|난임|신생아|입양(?:가정)?(?:축하|장려|촉진)",
             ]
             .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
@@ -2203,6 +2204,19 @@ mod tests {
                 "차량사업소 견학",
                 "신청한 국민에게 차량사업소 견학 프로그램 제공",
                 "○ 어린이 및 중·고생, 성인",
+            ),
+            // 2b850eb6: a grandparent; 66cf9ec1: work for immigrant women
+            (
+                Expecting,
+                "울부심 생활+ 조부모 손주 돌봄 수당",
+                "영아와 유아 사이의 양육 공백을 해소하여",
+                "",
+            ),
+            (
+                Anyone,
+                "다문화가족 안정적 정착 지원",
+                "결혼이주여성 일자리 창출 및 지역아동센터 아동의 기초영어지도",
+                "",
             ),
             // fd0aaf45, 0064744a, 71dbbc02, 404fcaa4, 23: a school, a nursery
             (

@@ -224,9 +224,153 @@ impl States {
     }
 }
 
+/// Whom a row names, where its source says that a business or an institution
+/// applies. The source says so of rows for would-be founders, patients or
+/// artists too, so it closes a row only with a text that agrees.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Named {
+    /// Somebody who applies for themselves or before they have a business, or
+    /// no text to read it from.
+    #[default]
+    Person,
+    /// Businesses, which somebody self-employed may run.
+    Owner,
+    /// Institutions, facilities and public bodies alone.
+    Institution,
+}
+
+impl Named {
+    pub fn read(title: &str, summary: &str, target: &str) -> Self {
+        static PATTERNS: LazyLock<[Regex; 7]> = LazyLock::new(|| {
+            [
+                // Who is left out is not who is named.
+                "[^\n.○※,]*(?:제외|불가|아닌)[^\n.○※,]*",
+                "창업(?:을)?(?:희망|준비|예정|하려는|하고자)|예비[^가-힣]{0,2}(?:창업|1인)|등록할예정",
+                // Whom a business hires, and the count of its staff.
+                "고용|채용|사업주|종업원|상시",
+                "(?:청년|청소년|학생|[초중고]교생|근로자|노동자|종사자|예술인|농업인|농민|농가\
+                 |어업인|임업인|주민|시민|도민|군민|구민|국민|일반인|소비자|노인|어르신|장애인\
+                 |아동|어린이|유아|여성|임산부|환자|유족|유공자|수급자|구직자|실업자|취업자|퇴직자\
+                 |졸업자|졸업생|교사|교원|군인|장병|가구|가정|가족|이민자|피해자|채무자|완료자\
+                 |확정자|종결자|미변제자|신청자|희망자|참여자|수료자|취약계층|차상위계층|개인)\
+                 (?:등)?(?:$|[^가-힣]|및|과|와|또는|으로|중|이거나|이면|을대상|를대상|에게|대상)\
+                 |누구나",
+                "[는은한된인할](?:자|사람|분)(?:$|[^가-힣]|로서|으로서)",
+                "기업|사업자|사업장|업소|업체|법인|단체|기관|시설|소상공인|센터|학교|대학|조합\
+                 |협회|병원|지자체|자치단체|어린이집|유치원|위원회|대표|영업|경영|운영|설치|부동산\
+                 |공사|시공|제조|생산자",
+                "소상공인|자영업|1인|개인사업|개인기업|기업|사업자|사업주|업소|업체|대표|창업자\
+                 |경영자|상인",
+            ]
+            .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+        });
+        let [left_out, founder, staff, person, someone, institution, owner] = &*PATTERNS;
+        let [title, summary, target] = [title, summary, target].map(|text| {
+            let text: String = text
+                .chars()
+                .filter(|c| *c == '\n' || !c.is_whitespace())
+                .collect();
+            left_out.replace_all(&text, "").into_owned()
+        });
+        let founder = |text: &String| {
+            founder.is_match(text)
+                || crate::youth_fit::PRE_FOUNDER_WORDS
+                    .iter()
+                    .any(|word| text.contains(word))
+        };
+        let read = target.chars().any(char::is_alphanumeric);
+        let names_person = target
+            .split(['\n', '○', '※', '•', '▸'])
+            .filter(|line| !staff.is_match(line))
+            .any(|line| {
+                person.is_match(line) || someone.is_match(line) && !institution.is_match(line)
+            });
+        if !read || names_person || [&title, &summary, &target].into_iter().any(founder) {
+            Self::Person
+        } else if owner.is_match(&target) || owner.is_match(&title) {
+            Self::Owner
+        } else {
+            Self::Institution
+        }
+    }
+
+    /// Whether the answer about work leaves nobody the row names whom the
+    /// user could be.
+    pub fn excludes(self, employment: Option<&str>) -> bool {
+        match self {
+            Self::Person => false,
+            Self::Owner => employment.is_some_and(|work| work != "self_employed"),
+            Self::Institution => true,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Rows whose source says that a business or an institution applies.
+    #[test]
+    fn a_row_of_businesses_excludes_only_whom_its_text_leaves_out() {
+        let read = |title, target| Named::read(title, "", target);
+        for (title, target) in [
+            // 1fd812f3, 27e5d135, a3a0b5b5, 53c37439, 84bdac04, a8de6ad8
+            ("예비창업패키지", "예비창업자"),
+            ("창업존 운영", "예비창업자 및 창업 7년 이내 기업"),
+            (
+                "1인 창조기업 지원센터",
+                "○ 상시근로자 없이 사업을 영위하는 자\n - (예비) 1인 창조기업",
+            ),
+            (
+                "채무조정완료자 보증",
+                "○ 채무조정완료자\n - 파산·면책확정자",
+            ),
+            ("소비자 집단분쟁조정", "○ 소비자\n○ 사업자\n○ 한국소비자원"),
+            (
+                "재창업 재기지원 보증",
+                "○ 채무조정 신청자로서 사업자등록을 하였거나 등록할 예정인 자",
+            ),
+            // d3bafdbf, e2edd86f, 4d38ed41
+            (
+                "치매검진비 지원",
+                "○ 치매 의심증상이 뚜렷한 자\n○ 연령기준을 충족한 자",
+            ),
+            ("인천예술인 상담창구", "- 피해가 발생한 예술인 및 단체"),
+            ("수능이후 고3학생 프로그램 지원", "고성군 관내 고3학생"),
+            // Nothing to read.
+            ("상권 지원", ""),
+        ] {
+            assert_eq!(read(title, target), Named::Person, "{title}");
+        }
+        for (title, target) in [
+            // 0c438fa1, 07660569, cced103e, 71980f63
+            (
+                "스포츠 액셀러레이팅 프로그램 지원(창업투자지원)",
+                "창업 7년 미만 기업 중 역량 강화를 희망하는 기업\n* 예비창업자 지원 불가",
+            ),
+            (
+                "중장년 채용장려금 지원",
+                "○ 신중년 구직자를 고용하여 5개월 간 고용유지한 도내 중소, 중견 기업",
+            ),
+            ("창업도약패키지", "창업 3년 초과 7년 이내 기업"),
+            ("장애인기업 MAS 컨설팅 및 등록 지원", "○ 장애인기업"),
+        ] {
+            assert_eq!(read(title, target), Named::Owner, "{title}");
+        }
+        // 3b07e832, 7415605c
+        for (title, target) in [
+            ("지역아동센터 냉난방비 지원", "목포시 지역아동센터"),
+            (
+                "노인복지시설 지방세 감면",
+                "○ 노인복지법에 따른 노인복지시설",
+            ),
+        ] {
+            assert_eq!(read(title, target), Named::Institution, "{title}");
+        }
+        assert!(Named::Owner.excludes(Some("unemployed")));
+        assert!(!Named::Owner.excludes(Some("self_employed")));
+        assert!(!Named::Owner.excludes(None));
+    }
 
     /// 8c988e07; 43b0b534 names earners and asks for no earnings.
     #[test]

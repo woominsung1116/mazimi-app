@@ -126,6 +126,8 @@ pub struct Audience {
     /// The title names people by a circumstance no profile field asks about
     /// ([`CIRCUMSTANCES`]).
     pub circumstance: bool,
+    /// Whom the text names, read where [`Self::applicant`] is no individual.
+    pub named: crate::applicant_state::Named,
     /// What the row says its applicant is doing now.
     pub states: crate::applicant_state::States,
     /// The lowest age the source states, which an age group is read by.
@@ -1437,6 +1439,16 @@ pub fn classify(t: &AudienceText) -> Audience {
         others_apply,
         family: family_uses(&title, [&summary, &lines]),
         circumstance: contains_any(&title, CIRCUMSTANCES),
+        named: {
+            use crate::applicant_state::Named;
+            let read = || Named::read(t.title, t.summary.unwrap_or(""), whole_target);
+            match applicant {
+                Applicant::Individual => Named::Person,
+                // The source names a business owner, whatever the text adds.
+                Applicant::Business if read() == Named::Institution => Named::Owner,
+                _ => read(),
+            }
+        },
         states: crate::applicant_state::States::read(t.title, whole_target),
         childless: crate::youth_fit::Childless::read(
             t.title,

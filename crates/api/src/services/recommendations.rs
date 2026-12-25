@@ -690,11 +690,14 @@ fn evaluate_snapshot(
                 == Some(RuleVerdict::Fail)
                 || audience::too_old_for_youth(&cached.audience, &audience_profile)
                 || match &decision {
-                    // No answer about work leaves a business row to check.
+                    // The source's word for the applicant alone leaves a row to
+                    // check; so does a business without an answer about work.
                     Err(ExclusionReason::NotIndividual) => {
                         applicant == Some(ReviewEffect::Hide)
-                            || cached.audience.applicant == audience::Applicant::Organisation
-                            || input.employment_status.is_some()
+                            || cached
+                                .audience
+                                .named
+                                .excludes(input.employment_status.as_deref())
                     }
                     _ => false,
                 },
