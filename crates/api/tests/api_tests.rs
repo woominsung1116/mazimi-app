@@ -7612,7 +7612,7 @@ async fn unfinished_bodies_keep_nobody_out() {
     let base = serve_test_app(app).await;
     let host = base.strip_prefix("http://").unwrap();
     let mut open = Vec::new();
-    // Several accounts behind one address do not get all places for large ones.
+    // Several accounts behind one address do not get all the memory.
     for _ in 0..6 {
         let (_, _, token) = create_test_user(&base).await;
         for _ in 0..4 {
@@ -7643,7 +7643,36 @@ async fn unfinished_bodies_keep_nobody_out() {
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     open.clear();
 
-    // Small ones, and ones past what is read without a place of its own.
+    // More than one address may have on their way: the rest is refused at
+    // once, and a body that comes with its request passes, also from there.
+    for _ in 0..100 {
+        let mut connection = tokio::net::TcpStream::connect(host).await.unwrap();
+        let head = "POST /api/v1/recommend/preview HTTP/1.1\r\nhost: a\r\ncontent-type: application/json\r\n\
+             x-forwarded-for: 198.51.100.7\r\ntransfer-encoding: chunked\r\n\r\n1\r\n \r\n";
+        connection.write_all(head.as_bytes()).await.unwrap();
+        open.push(connection);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let mut refused = 0;
+    for connection in &mut open {
+        let mut answer = [0; 12];
+        let wait = std::time::Duration::from_millis(5);
+        if let Ok(Ok(_)) = tokio::time::timeout(wait, connection.read_exact(&mut answer)).await {
+            assert_eq!(&answer, b"HTTP/1.1 503");
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 36);
+    assert_eq!(post(profile.into()).await.unwrap().status(), 200);
+    open.clear();
+    let announced = client
+        .post(format!("{base}/api/v1/recommend/preview"))
+        .header("x-forwarded-for", "198.51.100.7")
+        .body(" ".repeat(1_100_000));
+    let announced = announced.send().await;
+    assert!(announced.is_err() || announced.unwrap().status() == 413);
+
+    // Small ones and larger ones.
     for i in 0..128 {
         let sent = if i % 2 == 0 { 1 } else { 100_000 };
         let mut connection = tokio::net::TcpStream::connect(host).await.unwrap();

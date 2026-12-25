@@ -23,8 +23,9 @@ Compose에서 호스트 포트로 게시하지 않으며 NSG에도 열지 않는
 
 ## 2. VM 준비
 
-1. Ubuntu 24.04 LTS 플랫폼 이미지를 사용한다. Ubuntu 이미지의 기본 SSH
-   사용자는 `ubuntu`다.
+1. 현재 운영 서버는 Oracle Linux 9.7(aarch64)이다. 새 VM은 Ubuntu 24.04 LTS
+   플랫폼 이미지로 만든다. 4번의 부트스트랩 스크립트는 Ubuntu에서만 실행된다.
+   Ubuntu 이미지의 기본 SSH 사용자는 `ubuntu`다.
    [OCI 플랫폼 이미지 공식 문서](https://docs.oracle.com/en-us/iaas/Content/Compute/References/images.htm)
 2. 운영용 SSH 키만 등록하고 비밀번호 로그인을 사용하지 않는다.
 3. 저장공간은 Docker 이미지, 로그, 백업 증가분을 포함해 잡는다. DB를 VM에

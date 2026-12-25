@@ -196,7 +196,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 768m
+          # More than twice what it holds when a sync changes every catalogue row and
+          # the old rows are still in use beside the new ones.
+          memory: 1536m
           pids: 256
 
   worker:

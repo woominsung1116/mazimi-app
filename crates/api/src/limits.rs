@@ -13,14 +13,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::{
-    body::Body,
+    body::{Body, HttpBody},
     extract::{Request, State},
     http::{header, Extensions, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
 };
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
@@ -236,14 +236,20 @@ pub(crate) async fn admit(
     // read here; its route reads it, after the sign-in is checked.
     let path = request.uri().path();
     let pdf = path.starts_with("/api/v1/admin/") && path.ends_with("/form-pdf");
-    let (request, _large) = if request.method().is_safe() || pdf {
+    let (request, _held) = if request.method().is_safe() || pdf {
         (request, None)
     } else {
         let (parts, body) = request.into_parts();
         // By address, whoever is signed in: several accounts are one sender.
         let origin = parts.extensions.get().map_or(client, |Origin(o)| *o);
-        match tokio::time::timeout(BODY_DEADLINE, read_body(&limits, origin, body)).await {
-            Ok(Ok((body, large))) => (Request::from_parts(parts, body.into()), large),
+        let receipt = Receipt {
+            receiving: limits.receiving.clone(),
+            origin,
+            bytes: 0,
+            open: false,
+        };
+        match tokio::time::timeout(BODY_DEADLINE, read_body(receipt, body)).await {
+            Ok(Ok((body, held))) => (Request::from_parts(parts, body.into()), Some(held)),
             Ok(Err(refused)) => return refused,
             Err(_) => return refusal(StatusCode::REQUEST_TIMEOUT, "Request body too slow"),
         }
@@ -262,44 +268,126 @@ const BODY_STANDSTILL: Duration = Duration::from_secs(20);
 const BODY_DEADLINE: Duration =
     Duration::from_secs(crate::DEFAULT_BODY_LIMIT_BYTES as u64 / (8 * 1024));
 
-/// A body past this needs one of the few places for large ones. The app's own
-/// bodies are far smaller.
-const SMALL_BODY: usize = 64 * 1024;
+/// The part of a body that counts against no budget. The app's own bodies are
+/// smaller, and pass while somebody floods the API with others.
+const FREE_BODY: usize = 4 * 1024;
 
-fn refusal(status: StatusCode, error: &str) -> Response {
-    (status, Json(json!({ "error": error }))).into_response()
+/// Memory for the rest of all bodies, and for those of one address: at least
+/// two of the largest.
+const BODY_BYTES: usize = 32 << 20;
+const BODY_BYTES_PER_ADDRESS: usize = 4 << 20;
+
+/// Bodies that are not there yet, of all and of one address. Each keeps a
+/// connection open. One that came with its request is not counted.
+const OPEN_BODIES: usize = 2048;
+const OPEN_BODIES_PER_ADDRESS: usize = 64;
+
+/// What the bodies of all requests hold now.
+#[derive(Default)]
+struct Receiving(Mutex<HashMap<Option<Client>, Held>>);
+
+/// Of one address, or of all (`None`).
+#[derive(Default, Clone, Copy, PartialEq)]
+struct Held {
+    bytes: usize,
+    open: usize,
 }
 
-/// The whole body, and its place if it is a large one. The route checks its
-/// own, smaller limit again.
-async fn read_body(
-    limits: &Limits,
+/// The share of one request's body in [`Receiving`], given back with it.
+struct Receipt {
+    receiving: Arc<Receiving>,
     origin: Client,
-    body: Body,
-) -> Result<(Vec<u8>, Option<Place>), Response> {
-    let (mut read, mut large) = (Vec::new(), None);
+    bytes: usize,
+    open: bool,
+}
+
+impl Receipt {
+    /// Hold `bytes` and, if `open`, a connection: `false` when that is more
+    /// than all or this address may have. Giving back always works.
+    fn hold(&mut self, bytes: usize, open: bool) -> bool {
+        let mut held = self.receiving.0.lock().expect("bodies lock");
+        let after = |now: Held| Held {
+            bytes: now.bytes - self.bytes + bytes,
+            open: now.open - usize::from(self.open) + usize::from(open),
+        };
+        let all = after(held.get(&None).copied().unwrap_or_default());
+        let own = after(held.get(&Some(self.origin)).copied().unwrap_or_default());
+        let more_bytes =
+            bytes > self.bytes && (all.bytes > BODY_BYTES || own.bytes > BODY_BYTES_PER_ADDRESS);
+        let more_open =
+            open && !self.open && (all.open > OPEN_BODIES || own.open > OPEN_BODIES_PER_ADDRESS);
+        if more_bytes || more_open {
+            return false;
+        }
+        for (who, now) in [(None, all), (Some(self.origin), own)] {
+            if now == Held::default() {
+                held.remove(&who);
+            } else {
+                held.insert(who, now);
+            }
+        }
+        (self.bytes, self.open) = (bytes, open);
+        true
+    }
+}
+
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        self.hold(0, false);
+    }
+}
+
+/// An answer before the body is read. The connection ends with it, and what
+/// the client still sends is not kept.
+fn refusal(status: StatusCode, error: &str) -> Response {
+    let close = [(header::CONNECTION, "close")];
+    (status, close, Json(json!({ "error": error }))).into_response()
+}
+
+fn no_room() -> Response {
+    let close = [(header::CONNECTION, "close")];
+    (close, crate::errors::busy("too many bodies on their way")).into_response()
+}
+
+/// The whole body and what it holds. The route checks its own, smaller limit
+/// again.
+async fn read_body(mut receipt: Receipt, body: Body) -> Result<(Vec<u8>, Receipt), Response> {
+    let too_large = || refusal(StatusCode::PAYLOAD_TOO_LARGE, "Request body too large");
+    if body.size_hint().lower() > crate::DEFAULT_BODY_LIMIT_BYTES as u64 {
+        return Err(too_large());
+    }
+    let mut read = Vec::new();
     let mut chunks = body.into_data_stream();
     loop {
-        let Ok(next) = tokio::time::timeout(BODY_STANDSTILL, chunks.next()).await else {
-            return Err(refusal(
-                StatusCode::REQUEST_TIMEOUT,
-                "Request body stood still",
-            ));
+        let next = match chunks.next().now_or_never() {
+            Some(next) => next,
+            None => {
+                if !receipt.hold(receipt.bytes, true) {
+                    return Err(no_room());
+                }
+                tokio::time::timeout(BODY_STANDSTILL, chunks.next())
+                    .await
+                    .map_err(|_| refusal(StatusCode::REQUEST_TIMEOUT, "Request body stood still"))?
+            }
         };
         let Some(chunk) = next else {
-            return Ok((read, large));
+            receipt.hold(receipt.bytes, false);
+            return Ok((read, receipt));
         };
         let chunk = chunk.map_err(|_| refusal(StatusCode::BAD_REQUEST, "Invalid request body"))?;
         let size = read.len() + chunk.len();
         if size > crate::DEFAULT_BODY_LIMIT_BYTES {
-            let status = StatusCode::PAYLOAD_TOO_LARGE;
-            return Err(refusal(status, "Request body too large"));
+            return Err(too_large());
         }
-        if size > SMALL_BODY && large.is_none() {
-            large = limits.large.enter(origin, TURN_WAIT).await;
-            if large.is_none() {
-                return Err(crate::errors::busy("too many large bodies").into_response());
+        if size > read.capacity() {
+            // Counted by the memory it takes, not by what is in it.
+            let room = size
+                .max(2 * read.capacity())
+                .min(crate::DEFAULT_BODY_LIMIT_BYTES);
+            if !receipt.hold(room.saturating_sub(FREE_BODY), receipt.open) {
+                return Err(no_room());
             }
+            read.reserve_exact(room - read.len());
         }
         read.extend_from_slice(&chunk);
     }
@@ -372,9 +460,7 @@ pub(crate) struct Limits {
     pub session: Bucket,
     /// All requests in work: one client gets a part of it.
     work: Arc<Share>,
-    /// Requests whose body is past [`SMALL_BODY`]: these are held in memory.
-    /// Counted by address, of which each gets half.
-    large: Arc<Share>,
+    receiving: Arc<Receiving>,
     searches: SearchShare,
 }
 
@@ -396,7 +482,7 @@ impl Limits {
             }),
             session: Bucket::new(5, Duration::from_secs(12)),
             work: Share::new(work, work / 4, work / 2),
-            large: Share::new(16, 8, 8),
+            receiving: Arc::default(),
             searches: SearchShare(FairQueue::new(searches)),
         })
     }
@@ -438,6 +524,45 @@ pub(crate) async fn identify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever comes, what the bodies hold stays within its bounds, one
+    /// address leaves room for the others, and everything is given back.
+    #[test]
+    fn bodies_on_their_way_are_bounded_in_all_and_by_address() {
+        let receiving = Arc::<Receiving>::default();
+        let receipt = |n: u8| Receipt {
+            receiving: receiving.clone(),
+            origin: Client::Address(IpAddr::V4(Ipv4Addr::new(10, 0, 0, n))),
+            bytes: 0,
+            open: false,
+        };
+        let mib = 1 << 20;
+        let mut held: Vec<Receipt> = Vec::new();
+        for n in 0..10 {
+            for k in 0..5 {
+                let mut one = receipt(n);
+                let fits = k < 4 && n < 8;
+                assert_eq!(one.hold(mib, false), fits, "{n} {k}");
+                held.push(one);
+            }
+        }
+        assert!(!receipt(9).hold(1, false), "all is used");
+        assert!(receipt(9).hold(0, true), "a small one still comes");
+        held.clear();
+        assert!(receiving.0.lock().unwrap().is_empty());
+        for n in 0..33 {
+            for k in 0..65 {
+                let mut one = receipt(n);
+                assert_eq!(one.hold(0, true), k < 64 && n < 32, "{n} {k}");
+                held.push(one);
+            }
+        }
+        // One that is complete leaves its place and keeps its memory.
+        assert!(held[0].hold(mib, true) && held[0].hold(mib, false));
+        assert!(receipt(0).hold(0, true));
+        held.clear();
+        assert!(receiving.0.lock().unwrap().is_empty());
+    }
 
     #[test]
     fn a_bucket_holds_its_burst_and_refills_one_per_period() {

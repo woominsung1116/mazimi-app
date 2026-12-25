@@ -112,6 +112,9 @@ impl SnapshotRow {
     fn of(mut row: CatalogueRow, hash: String) -> Self {
         let audience = audience::classify(&row.facts(None).audience);
         row.gate.drop_text();
+        // The hash leaves the sync clock out, so a kept row must not show it.
+        row.program.last_synced_at = None;
+        row.program.updated_at = row.program.created_at;
         let schedule = mazimi_core::intake::Schedule::of(&row.program);
         Self {
             row,
@@ -873,6 +876,97 @@ mod tests {
         let mut found = std::collections::BTreeSet::new();
         relations(&plan, &mut found);
         assert_eq!(found.iter().map(String::as_str).collect::<Vec<_>>(), INPUTS);
+    }
+
+    /// Rows are read once and then only when their hash changes: a column
+    /// read here that the hash does not cover would stay old. The statements
+    /// are the ones [`rebuild`] really sends.
+    #[tokio::test]
+    async fn the_hash_covers_every_column_a_rebuild_reads() {
+        #[derive(Clone, Default)]
+        struct Log(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(text);
+                Ok(text.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        // `cat` without the clock, which `SnapshotRow::of` takes out, and
+        // these tables whole.
+        assert!(ROW_HASH_SQL.contains("(to_jsonb(cat) - 'last_synced_at' - 'updated_at')::text"));
+        let whole = [
+            "eligibility_rules",
+            "program_applicant_reviews",
+            "program_condition_reviews",
+        ];
+        for (table, row) in whole.into_iter().zip(["e", "a", "r"]) {
+            let read = format!("(SELECT {row}::text FROM {table} {row} ");
+            assert!(ROW_HASH_SQL.contains(&read), "{table}");
+        }
+
+        let url = std::env::var("TEST_DATABASE_URL")
+            .expect("isolated test database required (TEST_DATABASE_URL)");
+        let mut connection = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
+            .await
+            .unwrap();
+        let log = Log::default();
+        let writer = log.clone();
+        let capture = tracing_subscriber::fmt()
+            .json()
+            .with_env_filter("sqlx::query=debug")
+            .with_writer(move || writer.clone())
+            .finish();
+        {
+            let _capture = tracing::subscriber::set_default(capture);
+            let changes = vec![(Uuid::new_v4(), Some(String::new()))];
+            rebuild(&mut connection, None, changes).await.unwrap();
+        }
+        let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        let mut read = std::collections::BTreeSet::new();
+        for line in log.lines() {
+            let line: serde_json::Value = serde_json::from_str(line).unwrap();
+            let text = |field: &str| line["fields"][field].as_str().unwrap_or("").to_owned();
+            let mut sql = text("db.statement");
+            if sql.trim().is_empty() {
+                sql = text("summary");
+            }
+            // What is in the hash as it stands.
+            sql = sql.replace(super::super::recommendations::catalogue_columns(), "1");
+            for alias in ["", "p."] {
+                let hashed = mazimi_core::condition_review::hashed_projection_sql(alias);
+                sql = sql.replace(&hashed, "NULL::jsonb");
+            }
+            let sql = sql.replace("$1", "(NULL::uuid[])");
+            // A view knows the columns it depends on.
+            sqlx::raw_sql(&format!(
+                "CREATE OR REPLACE TEMP VIEW reads AS SELECT 1 AS one FROM ({sql}) AS q"
+            ))
+            .execute(&mut connection)
+            .await
+            .unwrap_or_else(|error| panic!("{error}: {sql}"));
+            let columns: Vec<(String, String)> = sqlx::query_as(
+                "SELECT DISTINCT c.relname::text, a.attname::text FROM pg_rewrite r \
+                   JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid \
+                    AND d.refclassid = 'pg_class'::regclass \
+                   JOIN pg_class c ON c.oid = d.refobjid AND c.oid <> r.ev_class \
+                   JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.refobjsubid \
+                  WHERE r.ev_class = 'reads'::regclass AND d.refobjsubid > 0",
+            )
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+            read.extend(columns);
+        }
+        read.retain(|(table, _)| !whole.contains(&table.as_str()));
+        let key = |view: &str, column: &str| (view.to_owned(), column.to_owned());
+        let expected = ["catalogue_programs", "current_programs"]
+            .into_iter()
+            .flat_map(|view| ["id", "source_id", "source_type"].map(|column| key(view, column)))
+            .collect();
+        assert_eq!(read, expected, "read by a rebuild, but not in ROW_HASH_SQL");
     }
 
     struct Sized(usize);
