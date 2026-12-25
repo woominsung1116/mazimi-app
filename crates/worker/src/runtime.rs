@@ -228,14 +228,26 @@ pub async fn write_worker_heartbeat() -> Result<()> {
 /// Tells an outside service that the worker runs and has its database
 /// (`OPS_WORKER_HEARTBEAT_URL`, off when unset). The service raises the alarm
 /// when the calls stop: a dead worker cannot report itself. The address is a
-/// secret and never logged.
-pub async fn ping_outside_heartbeat() {
+/// secret and never logged. To be called after every heartbeat: the first call
+/// and then every fifth goes out, beside the caller, who never waits for it.
+pub fn outside_heartbeat() -> impl Fn() {
     let url = std::env::var("OPS_WORKER_HEARTBEAT_URL").unwrap_or_default();
-    if url.trim().is_empty() {
-        return;
-    }
-    if let Err(error) = ping(url.trim(), "https").await {
-        tracing::warn!(error = %error, "outside worker heartbeat failed");
+    ping_every_fifth(url.trim().to_string(), "https")
+}
+
+fn ping_every_fifth(url: String, scheme: &'static str) -> impl Fn() {
+    let calls = std::sync::atomic::AtomicU32::new(0);
+    move || {
+        let call = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if url.is_empty() || !call.is_multiple_of(5) {
+            return;
+        }
+        let url = url.clone();
+        tokio::spawn(async move {
+            if let Err(error) = ping(&url, scheme).await {
+                tracing::warn!(error = %error, "outside worker heartbeat failed");
+            }
+        });
     }
 }
 
@@ -434,8 +446,13 @@ mod tests {
         let period = Duration::from_millis(50);
         let answers = std::sync::atomic::AtomicUsize::new(0);
         let count = || answers.load(std::sync::atomic::Ordering::SeqCst);
+        // An outside heartbeat address that takes every call and never answers.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let outside =
+            super::ping_every_fifth(format!("http://{}", silent.local_addr().unwrap()), "http");
         let healthy = || {
             answers.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            outside();
         };
         let until = |more: usize| async move {
             let goal = count() + more;
@@ -451,6 +468,17 @@ mod tests {
             let first = pid(pool.acquire().await.unwrap()).await.unwrap();
             end(first).await;
             until(3).await;
+            // Two more calls go out after the loss, although none was answered:
+            // the watch would stand still for 10 s if it waited for one.
+            let before = count().div_ceil(5);
+            let mut calls = Vec::new();
+            let more = async {
+                while calls.len() < before + 2 {
+                    calls.push(silent.accept().await.unwrap());
+                }
+            };
+            let in_time = tokio::time::timeout(Duration::from_secs(5), more).await;
+            in_time.expect("the outside heartbeat goes on");
             let second = pid(pool.acquire().await.unwrap()).await.unwrap();
             assert_ne!(first, second);
             second

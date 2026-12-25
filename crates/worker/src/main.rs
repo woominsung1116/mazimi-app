@@ -1176,11 +1176,10 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(startup_catch_up(pool.clone()));
 
     // Every minute, on the scheduler lock's own connection.
+    let outside_heartbeat = runtime::outside_heartbeat();
     let watch = scheduler_lease.watch(&pool, std::time::Duration::from_secs(60), || {
         tracing::debug!("worker health check passed");
-        if chrono::Utc::now().timestamp() / 60 % 5 == 0 {
-            tokio::spawn(runtime::ping_outside_heartbeat());
-        }
+        outside_heartbeat();
         // Keep the heartbeat independent of an admin's long fetch.
         let pool = pool.clone();
         tokio::spawn(async move {
