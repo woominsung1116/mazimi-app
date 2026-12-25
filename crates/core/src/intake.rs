@@ -47,7 +47,7 @@ use serde::Deserialize;
 use std::sync::LazyLock;
 
 /// Bump when the reading changes: every stored timeline is computed again.
-pub const RULES_VERSION: &str = "intake-13";
+pub const RULES_VERSION: &str = "intake-14";
 
 /// The `raw_payload` keys [`Evidence::of`] reads, for a query that does not
 /// fetch whole payloads. `detail` is reduced to its `신청방법`.
@@ -1322,6 +1322,12 @@ fn said(raw: &serde_json::Value, written: Option<NaiveDate>) -> Said {
 /// speaks of several rounds or of an intake that is always on, where which of
 /// them the label means is a guess. The second is every one found, the third
 /// every period of the programme itself.
+///
+/// Where claims are counted from an accident ("사고일로부터 3년"), a cover's
+/// period ("보험기간", "가입기간") says which accidents count, not until when
+/// one claims. It is in no list, and the programme's own periods then doubt
+/// nothing. Only an accident: "이사일로부터 3개월" beside "신청기간 : 2026" is an
+/// intake of that year.
 fn labelled_periods(p: &Program, year: Option<i32>) -> [Vec<StatedWindow>; 3] {
     static LABEL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
@@ -1352,6 +1358,13 @@ fn labelled_periods(p: &Program, year: Option<i32>) -> [Vec<StatedWindow>; 3] {
         Regex::new(r"[0-9]\s*차|추가\s*(?:모집|신청|접수)|상시|수시|연중|상반기|하반기|재공고|매년|매월|분기")
             .expect("static pattern")
     });
+    // "사고발생일로부터 3년", "사고에 대해 발생일로부터 3년", "사고 발생 후 3년".
+    static FROM_ACCIDENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:사고|상해)[^.\n]{0,10}(?:부터|후|기준)\s*[0-9]+\s*년")
+            .expect("static pattern")
+    });
+    static COVER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:보험|보장|가입|해당)\s*기\s*간").expect("static pattern"));
     let raw = p.raw_payload.as_ref();
     let field = |key: &str| raw.and_then(|raw| raw.get(key)?.as_str());
     let texts: Vec<&str> = [
@@ -1368,9 +1381,20 @@ fn labelled_periods(p: &Program, year: Option<i32>) -> [Vec<StatedWindow>; 3] {
     .flatten()
     .collect();
     let several = texts.iter().any(|text| SEVERAL.is_match(text));
+    let from_accident = texts
+        .iter()
+        .copied()
+        .chain(stated_period(p))
+        .any(|text| FROM_ACCIDENT.is_match(text));
+    let is_cover = |label: &str| from_accident && COVER.is_match(label);
+    let mut covered = false;
     let [mut closing, mut mentioned, mut own] = [const { Vec::new() }; 3];
     for text in texts {
         for captures in LABEL.captures_iter(text) {
+            if is_cover(&captures[0]) {
+                covered = true;
+                continue;
+            }
             let when = &captures["when"];
             // "~ 11. 24.(월) / 3주간", "~ 12. 4. 수시 접수": up to the last date.
             let dates = when.trim_end_matches(|c| !matches!(c, '.' | ')' | '월' | '일'));
@@ -1392,6 +1416,10 @@ fn labelled_periods(p: &Program, year: Option<i32>) -> [Vec<StatedWindow>; 3] {
             {
                 continue;
             }
+            if is_cover(label) {
+                covered = true;
+                continue;
+            }
             let after = captures.get(0).map_or("", |all| &text[all.end()..]);
             let period = own_period(&captures["when"], after);
             if INTAKE.is_match(label) {
@@ -1403,6 +1431,9 @@ fn labelled_periods(p: &Program, year: Option<i32>) -> [Vec<StatedWindow>; 3] {
         for captures in LAST_DAY.captures_iter(text) {
             mentioned.extend(over(&format!("~ {}", &captures["day"]), year));
         }
+    }
+    if covered {
+        own.clear();
     }
     [closing, mentioned, own]
 }
@@ -2245,7 +2276,7 @@ mod tests {
                 Evidence::of(&row).at(at("2027-01-05T03:00:00Z"))
             ));
         }
-        assert_eq!((RULES_VERSION, print), ("intake-13", 11446686362292930838));
+        assert_eq!((RULES_VERSION, print), ("intake-14", 12706962038156187504));
     }
 
     #[test]
@@ -2401,6 +2432,63 @@ mod tests {
                 "raw_payload": {"신청기한": period, "지원내용": "보험기간 : 2025. 2. 1. ~ 2026. 1. 31."},
             }));
             assert_eq!(phase(&p, TODAY), Phase::Open, "{period}");
+        }
+    }
+
+    /// 하남, 천안, 도봉 시민안전보험: the finished period is the cover's, and
+    /// who was hurt in it claims for three years more.
+    #[test]
+    fn a_finished_cover_does_not_end_claims_counted_from_the_accident() {
+        let gov = |period: &str, text: &str, how: &str| {
+            row(json!({
+                "source_type": "gov_benefits",
+                "raw_payload": {"신청기한": period, "지원내용": text, "detail": {"신청방법": how}},
+            }))
+        };
+        for p in [
+            gov(
+                "상시신청",
+                "",
+                "○ 해당기간 : 2026.01.23.~ 2026.12.22.\r\n○ 접수기간 : 사고일로부터 3년",
+            ),
+            gov(
+                "상시신청",
+                "ο 보험기간 : 2026. 1. 1. ~ 2026. 12. 31.\r\n (사고일로부터 3년 이내 청구 가능)",
+                "",
+            ),
+            gov(
+                "상시신청",
+                "-보장기간: 2025. 5. 20. ~ 2026. 5. 19. (사고발생일로부터 3년내 청구가능)",
+                "",
+            ),
+            gov(
+                "보험기간 중 발생한 사고발생일로부터 3년 이내(한도액 소진 시 조기마감)",
+                " 3. (가입기간) 2025. 2. 11. ~ 2026. 2. 10.(1년) ※ 청구기간 : 사고일로부터 3년",
+                "",
+            ),
+            // The project's year beside the cover's.
+            gov(
+                "상시신청",
+                "사업기간 : 2026년\n보장기간 : 2026년\n상해일로부터 3년 이내 청구",
+                "",
+            ),
+        ] {
+            let text = p.raw_payload.as_ref().unwrap();
+            assert_eq!(phase(&p, NEW_YEAR), Phase::Open, "{text}");
+        }
+        for p in [
+            // 장흥 이사비, 웨딩포토비: the intake of the year, not a cover.
+            gov("상시신청", "4. 신청기간: 2026. 1. ~ 12.(연중)\r\n5. 지원대상: 최초1회, 이사일로부터 3개월 이내", ""),
+            gov("상시신청", "4. 신청기간: 2026. 1. ~ 12.(연중)\r\n5. 지원대상: 최초1회, 혼인신고일로부터 6개월이내", ""),
+            // An intake or a project beside claims from the accident.
+            gov("상시신청", "신청기간: 2026. 1. ~ 12.\n사고일로부터 3년 이내", ""),
+            gov("상시신청", "사업기간: 2026. 1. ~ 12.\n사고일로부터 3년 이내", ""),
+            // A cover nobody counts claims for from the accident.
+            gov("상시신청", "보험기간 : 2026. 1. 1. ~ 2026. 12. 31.", ""),
+            gov("상시신청", "가입기간 : 2026. 1. 1. ~ 2026. 12. 31.\n이사일로부터 3년 이내", ""),
+        ] {
+            let text = p.raw_payload.as_ref().unwrap();
+            assert_eq!(phase(&p, NEW_YEAR), Phase::Unknown, "{text}");
         }
     }
 

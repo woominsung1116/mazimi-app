@@ -1248,6 +1248,9 @@ mod tests {
                 "{text}"
             );
         }
+        // A quoted 방법 is no law (법): its place counts.
+        let way = row("'울산에 거주하는 청년 신청방법' 참고");
+        assert_eq!(way.regions, vec![UNKNOWN]);
     }
 
     /// The note the collector writes is the one the structural check reads.
