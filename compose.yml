@@ -495,7 +495,9 @@ services:
     deploy:
       resources:
         limits:
-          memory: 128m
+          # Every open connection costs memory: 6,000 with unfinished headers
+          # ended it at 128 MiB, and every site it serves with it.
+          memory: 1536m
 
 networks:
   default:

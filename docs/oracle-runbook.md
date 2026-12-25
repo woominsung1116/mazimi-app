@@ -191,6 +191,35 @@ docker compose run --rm --no-deps worker enrich-benefit-candidates
 마지막 명령은 `BENEFIT_LLM_ENABLED=true`가 아니면 실행되지 않으며, 실행돼도
 관리자 초안만 만들고 프로그램을 자동 공개하지 않는다.
 
+### Caddy 메모리 한도 변경
+
+이 Caddy는 다른 사이트도 함께 제공하므로, 다시 만들면 모든 사이트가 잠시
+끊긴다. 한도는 실행 중인 컨테이너에 재시작 없이 적용한다. 메모리와 스왑
+한도는 한 명령에 함께 적는다. 메모리만 적으면 Docker가 거절한다.
+
+```bash
+CADDY=$(docker compose ps -q caddy)
+docker update --memory 1536m --memory-swap 3g "$CADDY"
+docker inspect -f '{{.HostConfig.Memory}} {{.State.StartedAt}}' "$CADDY"
+```
+
+첫 값은 1610612736이고 시작 시각은 그대로여야 한다. 이 값은 컨테이너를
+재시작해도 남는다.
+
+`docker update` 뒤에도 Compose는 `compose.yml`의 설정이 바뀐 것으로 보아,
+다음 `docker compose up -d`와 `scripts/deploy.sh`가 Caddy를 한 번 다시
+만든다. 그 전에 다음 명령으로 확인한다(실제로 바꾸지 않는다).
+
+```bash
+docker compose --dry-run up -d api worker web caddy 2>&1 | grep -i caddy
+```
+
+`Recreate`가 나오면 사용자가 적은 시간에 배포하거나, 그 배포에서는 Caddy를
+빼고 나머지만 올린다: `docker compose up -d --no-deps api worker web`.
+`scripts/deploy.sh`와 같은 `--env-file`과 `-f` 옵션을 쓰고, 그 스크립트가 먼저
+하는 빌드와 DB 마이그레이션은 직접 실행해야 한다. Caddy를 한 번
+다시 만든 뒤에는 이 한도 때문에 또 만들지 않는다.
+
 ## 5. 알림과 백업
 
 운영 이벤트는 웹훅과 무관하게 PostgreSQL에 남는다. Slack을 예로 들면 다음만
