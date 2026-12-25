@@ -7,6 +7,9 @@
 //! check whose precision was not confirmed on every row it would change only
 //! records its finding ([`Finding::review_only`]).
 //!
+//! One check narrows instead: an age the text leaves out by name is not the
+//! highest one admitted ([`AGE_LEFT_OUT`]).
+//!
 //! Nothing here is a list that must grow with new notices: the checks compare
 //! official codes with each other, or a code with the shape of the text.
 use crate::eligibility_codes::GovConditions;
@@ -62,6 +65,7 @@ pub const NATIONWIDE_WITH_GAPS: &str = "nationwide_with_gaps";
 pub const DISTRICT_FROM_DEPARTMENT: &str = "district_from_department";
 pub const CHILDS_AGE: &str = "childs_age";
 pub const AGE_OF_ONE_GROUP: &str = "age_of_one_group";
+pub const AGE_LEFT_OUT: &str = "age_left_out";
 pub const AGE_WITHOUT_TEXT: &str = "age_without_text";
 pub const GENDER_AGAINST_TEXT: &str = "gender_against_text";
 
@@ -407,6 +411,8 @@ pub fn ages(
 ///   several, the benefit starts below the target or a first child is served.
 /// - "women only" on a notice that names a father or either parent claims
 ///   nothing, unless they are named to be left out.
+/// - "만 75세 이상자" among those left out, beside a code of up to 75: the
+///   highest age admitted is 74.
 pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Finding> {
     let target = texts(payload, GOV_TARGET_FIELDS).join("\n");
     let benefit = payload["지원내용"].as_str().unwrap_or("");
@@ -433,6 +439,11 @@ pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Findin
         found.push(childs_age(min, max, "the age of a child"));
         (conditions.min_age, conditions.max_age) = (None, None);
         conditions.for_parents_of_children = true;
+    } else if let Some(max) = max.filter(|max| min.is_none_or(|min| min < *max)) {
+        if let Some(quote) = crate::eligibility_text::left_out_from(&target, max) {
+            conditions.max_age = Some(max - 1);
+            found.push(Finding::applied(AGE_LEFT_OUT, band(min, Some(max)), quote));
+        }
     }
     if conditions.target_gender.as_deref() == Some("female") {
         let summary = payload["서비스목적요약"].as_str().unwrap_or("");
@@ -460,6 +471,47 @@ mod tests {
     use super::*;
     use crate::regions::youth_scope;
     use serde_json::json;
+
+    /// 국민내일배움카드: "만 75세 이상자" under "지원 제외 대상", stored up to 75.
+    #[test]
+    fn the_age_the_text_leaves_out_is_not_the_highest_admitted() {
+        let max = |text: &str, code: i32| {
+            let payload = json!({
+                "지원대상": text, "supportConditions": {"JA0110": 15, "JA0111": code},
+            });
+            let mut conditions = crate::eligibility_codes::gov_conditions(&payload);
+            let found = gov_groups(&payload, &mut conditions);
+            assert_eq!(conditions.min_age, Some(15), "{text}");
+            assert_eq!(
+                found.len(),
+                usize::from(conditions.max_age != Some(code)),
+                "{text}"
+            );
+            conditions.max_age
+        };
+        for text in [
+            "○ 국민 누구나\r\n\r\n○ 지원 제외 대상\r\n ① 공무원\r\n ⑥ 만 75세 이상자 등",
+            "○ 구직자\n※ 제외대상\n- 75세 이상인 사람",
+            "○ 구직자\n - 만 75세 이상인 자는 지원 대상에서 제외",
+        ] {
+            assert_eq!(max(text, 75), Some(74), "{text}");
+            // The code already leaves them out, or is another age.
+            assert_eq!(max(text, 74), Some(74), "{text}");
+            assert_eq!(max(text, 80), Some(80), "{text}");
+        }
+        for text in [
+            "○ 지원대상\n ① 구직자\n ② 만 75세 이상자",
+            // Not everybody of that age.
+            "○ 지원 제외 대상\n - 만 75세 이상 공무원",
+            "○ 지원 제외 대상\n - 만 75세 이상자(재직자는 가능)",
+            "○ 지원 제외 대상\n - 만 75세 이상자\n  * 단, 재직자는 가능",
+            // The text admits the age elsewhere.
+            "○ 만 15세 ~ 75세\n○ 지원 제외 대상\n - 만 75세 이상자",
+            "○ 지원 제외 대상 아님\n - 만 75세 이상자",
+        ] {
+            assert_eq!(max(text, 75), Some(75), "{text}");
+        }
+    }
 
     fn place(payload: Value) -> (Scope, Vec<Finding>) {
         let mut scope = youth_scope(&payload);
@@ -726,6 +778,7 @@ mod tests {
             "65세 이상 노인 (65세 미만은 제외)",
             "65세 이상 노인. 65세 미만은 신청할 수 없습니다",
             "65세 이상 (65세 미만은 대상 아님)",
+            "65세 이상 (65세 미만은 신청 불가능)",
             "65세 이상 어르신 ※ 65세 미만자는 타 사업 이용",
             "65세 이상 노인 또는 장애인 (65세 미만 장애인은 활동지원 이용)",
             "65세 이상 노인\n지원제외: 65세 미만인 자",

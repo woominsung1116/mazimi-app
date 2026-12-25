@@ -616,6 +616,35 @@ pub fn younger_admitted(texts: &[&str], min: i32) -> Option<String> {
     })
 }
 
+// "지원 제외 대상", "※ 제외대상", "신청대상 제외자", and nothing else.
+re!(
+    LEFT_OUT_HEADING,
+    r"^[^가-힣0-9]*(?:[가-힣]+\s?){0,2}제외\s?(?:대상)?자?[^가-힣0-9]*$"
+);
+// "만 75세 이상자 등", "75세 이상인 사람은 지원 대상에서 제외", and nothing else.
+re!(
+    WHOLE_AGE,
+    r"^(?:만\s?)?(\d{2,3})\s?세\s?이상(?:인)?\s?(?:자|사람|분)?(?:\s?등)?(?P<out>(?:은|는)?\s?(?:지원\s?)?(?:대상에서\s?)?제외)?[\s.]*$"
+);
+
+/// The words that leave out everybody from `age` on: an item of its own under
+/// a heading of those left out, or a line that says so. Not where anything
+/// follows it (an exception), or the text names the age once more.
+pub fn left_out_from(text: &str, age: i32) -> Option<String> {
+    let named = Regex::new(&format!(r"(?:^|\D){age}\s?세")).expect("a number");
+    if named.find_iter(text).count() != 1 {
+        return None;
+    }
+    let items = items(text);
+    items.iter().enumerate().find_map(|(at, item)| {
+        let whole = WHOLE_AGE.captures(item.text)?;
+        let heading = item.parent.map_or("", |parent| items[parent].text);
+        let out = whole.name("out").is_some() || LEFT_OUT_HEADING.is_match(heading);
+        let alone = !items.iter().any(|below| below.parent == Some(at));
+        (whole[1].parse() == Ok(age) && out && alone).then(|| quote(item.text))
+    })
+}
+
 re!(
     NO_AGE_LIMIT,
     r"(?:연령|나이)\s?(?:제한\s?(?:이\s?)?없|(?:에\s?)?(?:무관|관계\s?없|상관\s?없)|\s?:\s?(?:무관|제한\s?없))"
