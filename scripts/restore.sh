@@ -102,6 +102,9 @@ fi
 
 rm -f "$RESTORE_MARK"
 log "Starting application services"
-$COMPOSE up -d api worker web caddy
+$COMPOSE up -d api worker web
+# Started if it does not run, never replaced: a new proxy would lose the
+# networks that were connected by hand. deploy.sh takes care of those.
+$COMPOSE up -d --no-deps --no-recreate caddy
 
 log "Restore completed. Verify /api/ready and the admin operation queues before reopening traffic."

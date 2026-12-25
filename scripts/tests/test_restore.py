@@ -33,13 +33,15 @@ class Restore(HostScripts):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertFalse(self.mark.exists())
         self.assertNotIn('did not finish', done.stdout)
-        self.assertTrue(self.called(' up -d api worker web caddy'))
+        self.assertTrue(self.called(' up -d api worker web'))
+        proxy, = [line for line in self.called(' up -d ') if line.endswith('caddy')]
+        self.assertIn('--no-recreate', proxy, 'it serves other projects too, some over networks joined by hand')
 
     def test_the_services_start_with_the_files_a_deploy_uses(self):
         self.settings('MAZIMI_TEAM_SITE=https://mazimi-qa.tail874359.ts.net')
         done = self.restore(psql=0)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        started, = self.called(' up -d api worker web caddy')
+        started, = self.called(' up -d api worker web')
         self.assertIn('infra/docker/compose.team.yml', started)
 
     def test_it_says_which_database_is_replaced_and_hides_the_password(self):
