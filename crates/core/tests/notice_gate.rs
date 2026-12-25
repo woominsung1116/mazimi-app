@@ -350,3 +350,22 @@ fn money_already_received_is_not_asked_for() {
     let reason = keeps_old(&[("참여 제한", body)], &line).map(|(reason, _)| reason);
     assert_eq!(reason, Some(Reason::Received));
 }
+
+#[test]
+fn a_line_does_not_stand_twice_in_one_block() {
+    let source = "○ 장애인\n - 감면내역: 50% 감면\n○ 다자녀 가정\n - 감면내역: 50% 감면";
+    let target = "지원 대상\n· 장애인\n· 다자녀 가정";
+    let lost = "공고의 추가 조건\n· 감면내역: 50% 감면\n· 감면내역: 50% 감면";
+    assert_eq!(gate(source, &[target, lost]), Some(Reason::Repeated));
+    // Under its group each of them says for whom.
+    let kept =
+        "공고의 추가 조건\n· 장애인\n  - 감면내역: 50% 감면\n· 다자녀 가정\n  - 감면내역: 50% 감면";
+    assert_eq!(gate(source, &[target, kept]), None);
+    // A group may stand in two blocks, with what each says of it.
+    let source = "○ 장애인\n - 등록증 소지자\n - 시설 입소자 제외";
+    let two = [
+        "지원 대상\n· 장애인\n  - 등록증 소지자",
+        "제외 대상\n· 장애인\n  - 시설 입소자 제외",
+    ];
+    assert_eq!(gate(source, &two), None);
+}

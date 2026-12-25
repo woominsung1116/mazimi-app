@@ -135,10 +135,12 @@ pub enum Reason {
     NoMeasure,
     /// Money already received, under limits on applying, stands as asked for.
     Received,
+    /// One line stands twice in a block: what told the two apart is gone.
+    Repeated,
 }
 
 impl Reason {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::OnlyExcluded,
         Self::NobodyEligible,
         Self::BothSides,
@@ -151,6 +153,7 @@ impl Reason {
         Self::UnclearTitle,
         Self::NoMeasure,
         Self::Received,
+        Self::Repeated,
     ];
 }
 
@@ -548,6 +551,10 @@ fn breaks(reason: Reason, source: &[(&str, &str)], rows: &[Row], lists: &Lists) 
                 })
             });
             title.is_some_and(|title| OUT_TITLE.is_match(&title))
+        }),
+        Reason::Repeated => (0..rows.len()).find(|at| {
+            let top = |k: usize| rows[k].depth == 0 && !rows[k].note;
+            top(*at) && under(rows[*at].label).any(|k| k < *at && top(k) && row(k) == row(*at))
         }),
         Reason::Split
         | Reason::Cases
