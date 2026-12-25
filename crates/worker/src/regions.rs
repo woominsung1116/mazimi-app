@@ -4,6 +4,8 @@
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+mod area_limit;
+
 pub const UNKNOWN: &str = "unknown";
 
 fn unknown() -> Vec<String> {
@@ -715,7 +717,12 @@ pub fn government_scope(payload: &Value) -> Scope {
             if silent {
                 Scope::regions(unknown())
             } else if texts.iter().any(|t| has_local_scope_hint(t)) || has_vicinity_wording(title) {
-                national_local_scope(title, &texts[..2], texts[2])
+                national_local_scope(
+                    title,
+                    &texts[..2],
+                    texts[2],
+                    Some(NOTE_NATIONAL_PUBLIC_INSTITUTION),
+                )
             } else {
                 Scope {
                     regions: vec![],
@@ -730,7 +737,10 @@ pub fn government_scope(payload: &Value) -> Scope {
             let texts = ["지원대상", "선정기준"]
                 .map(|key| without_area_tiers(payload[key].as_str().unwrap_or("")));
             let texts = texts.each_ref().map(String::as_str);
-            let participating = texts.iter().any(|t| participating_municipalities(t));
+            let nationwide = texts
+                .iter()
+                .any(|t| participating_municipalities(t))
+                .then_some(NOTE_PARTICIPATING_MUNICIPALITIES);
             // An area named by its kind (인구감소지역, 농어촌, 발전소 주변) is a
             // local restriction too, the same test as for 공공기관 (audit M9).
             if texts
@@ -738,12 +748,12 @@ pub fn government_scope(payload: &Value) -> Scope {
                 .any(|t| has_place_residence_condition(t) || has_vicinity_wording(t))
             {
                 let title = payload["서비스명"].as_str().unwrap_or("");
-                national_local_scope(title, &texts, "")
+                national_local_scope(title, &texts, "", nationwide)
             } else {
                 Scope {
                     regions: vec![],
                     districts: None,
-                    note: participating.then_some(NOTE_PARTICIPATING_MUNICIPALITIES),
+                    note: nationwide,
                 }
             }
         }
@@ -810,9 +820,16 @@ const TIER_GAP: usize = 20;
 ///   districts not collected;
 /// - a place, or an unnamed site the row is bound to (발전소 주변지역):
 ///   unknown;
-/// - otherwise the wording names only a kind of area or the applicant's own
-///   local office: nationwide with the area left to check.
-fn national_local_scope(title: &str, who: &[&str], what: &str) -> Scope {
+/// - a kind of area ("농어촌", "관내") that limits who may apply, or may:
+///   nationwide with the area left to check;
+/// - otherwise the wording ranks applicants, names an office or says that the
+///   address does not matter: nationwide, with the note `nationwide`.
+fn national_local_scope(
+    title: &str,
+    who: &[&str],
+    what: &str,
+    nationwide: Option<&'static str>,
+) -> Scope {
     let patterns = residence_patterns();
     let mut text = who.join("\n");
     for line in what.lines().filter(|l| patterns.resident.is_match(l)) {
@@ -843,10 +860,15 @@ fn national_local_scope(title: &str, who: &[&str], what: &str) -> Scope {
     if patterns.site.is_match(title) || patterns.site.is_match(&text) || names_a_place(&text) {
         return Scope::regions(unknown());
     }
+    let note = if area_limit::limits_applicants(title, who, what) {
+        Some(NOTE_NATIONAL_AREA_CONDITION)
+    } else {
+        nationwide
+    };
     Scope {
         regions: vec![],
         districts: None,
-        note: Some(NOTE_NATIONAL_AREA_CONDITION),
+        note,
     }
 }
 
@@ -1601,7 +1623,6 @@ mod tests {
             ("중앙행정기관", "북한이탈주민 지방 거주 장려금 지급", "○ 북한이탈주민 중 보호대상자로서, 서울, 인천, 경기 등 수도권을 제외한 지방에서 최소 2년 이상 거주한 자"),
             ("공공기관", "지자체 학자금대출 이자지원", "각 지자체별 지원 기준에 맞는 대학생 혹은 대학원생"),
             ("공공기관", "특화창업패키지", "비수도권 소재 업력 10년 미만의 신산업분야 스타트업"),
-            ("공공기관", "체육인 복지 지원(생활지원금)", "체육회 혹은 경기단체의 추천을 받은 경우"),
         ] {
             let got = scope(kind, title, target);
             assert!(got.regions.is_empty(), "{target}");

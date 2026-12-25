@@ -47,15 +47,15 @@ re!(
 );
 
 /// One line of a notice, with its place in the outline its bullets draw.
-struct Item<'a> {
-    text: &'a str,
-    note: bool,
-    parent: Option<usize>,
+pub(crate) struct Item<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) note: bool,
+    pub(crate) parent: Option<usize>,
 }
 
 /// The lines of `text` as an outline: a bullet not used by an open level
 /// starts a level under the line before it, a bullet in use returns to it.
-fn items(text: &str) -> Vec<Item<'_>> {
+pub(crate) fn items(text: &str) -> Vec<Item<'_>> {
     let mut out: Vec<Item> = Vec::new();
     let mut open: Vec<(String, usize)> = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -151,7 +151,7 @@ re!(
 
 /// Whether the phrase names people: its head, brackets aside, is a noun for
 /// them.
-fn names_people(phrase: &str) -> bool {
+pub(crate) fn names_people(phrase: &str) -> bool {
     let bare = BRACKETS.replace_all(phrase, "");
     let bare = bare.trim();
     let head = bare.strip_suffix("본인").map(str::trim_end);
