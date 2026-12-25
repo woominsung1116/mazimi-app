@@ -103,6 +103,7 @@ pub async fn statuses(
 ) -> Result<(HeaderMap, Json<serde_json::Value>), Error> {
     let ids = parse_ids(&query.ids)?;
     let input = saved_input(&pool, auth_user).await?;
+    crate::services::recommendation_cache::await_first(&pool).await;
     let mut connection = pool
         .acquire()
         .await

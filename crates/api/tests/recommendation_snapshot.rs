@@ -21,6 +21,10 @@ struct Api {
 
 impl Api {
     async fn list(&self) -> (u16, Vec<Uuid>, Option<String>) {
+        self.list_within(AT_ONCE).await
+    }
+
+    async fn list_within(&self, limit: Duration) -> (u16, Vec<Uuid>, Option<String>) {
         let started = Instant::now();
         let response = reqwest::Client::new()
             .get(format!(
@@ -32,11 +36,7 @@ impl Api {
             .send()
             .await
             .expect("an answer, not a hang");
-        assert!(
-            started.elapsed() < AT_ONCE,
-            "waited {:?}",
-            started.elapsed()
-        );
+        assert!(started.elapsed() < limit, "waited {:?}", started.elapsed());
         let status = response.status().as_u16();
         let retry = response
             .headers()
@@ -50,6 +50,24 @@ impl Api {
                 .collect()
         });
         (status, ids, retry)
+    }
+
+    async fn evidence_of(&self, id: Uuid) -> String {
+        let list: Value = reqwest::Client::new()
+            .get(format!(
+                "{}/api/v1/recommendations?scope=all&limit=500",
+                self.base
+            ))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let item = list["items"].as_array().unwrap().iter();
+        let item = item.into_iter().find(|i| i["program_id"] == id.to_string());
+        item.map_or_else(String::new, |i| i["evidence"].to_string())
     }
 
     async fn shows(&self, id: Uuid) -> bool {
@@ -89,6 +107,7 @@ async fn insert(pool: &PgPool, tag: &str, name: &str, closes_in_secs: i32) -> Uu
 #[tokio::test]
 async fn a_request_never_waits_for_the_catalogue_check_and_never_shows_a_closed_row() {
     std::env::set_var("RECOMMENDATION_CACHE_CHECK_SECS", "1");
+    std::env::set_var("RECOMMENDATION_CACHE_MAX_AGE_SECS", "3");
     let url = std::env::var("DATABASE_URL").expect("isolated test database required");
     let pool = PgPool::connect(&url).await.unwrap();
     api::MIGRATOR.run(&pool).await.unwrap();
@@ -110,6 +129,16 @@ async fn a_request_never_waits_for_the_catalogue_check_and_never_shows_a_closed_
     .await
     .unwrap();
     let stays = insert(&pool, &tag, "유지", 40 * 86_400).await;
+    // Its age limit is evidence with the time of the last sync.
+    sqlx::query(
+        "UPDATE programs SET source_type = 'youth_center', min_age = 19, max_age = 34,
+             raw_payload = '{\"sprtTrgtMinAge\": \"19\", \"sprtTrgtMaxAge\": \"34\"}'
+         WHERE id = $1",
+    )
+    .bind(stays)
+    .execute(&pool)
+    .await
+    .unwrap();
     let withdrawn = insert(&pool, &tag, "철회", 40 * 86_400).await;
 
     // The check cannot run: nothing else a request reads is locked.
@@ -141,10 +170,18 @@ async fn a_request_never_waits_for_the_catalogue_check_and_never_shows_a_closed_
         .unwrap();
     });
 
-    // At start, before the first snapshot: refused at once, not kept waiting.
-    let (status, _, retry) = api.list().await;
+    // At start, before the first snapshot: a list waits a few seconds for it
+    // and is then refused.
+    let few = Duration::from_secs(8);
+    let (status, _, retry) = api.list_within(few).await;
     assert_eq!((status, retry.as_deref()), (503, Some("2")));
-    blocked.rollback().await.unwrap();
+    let come = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        blocked.rollback().await.unwrap();
+    };
+    let ((status, ids, _), ()) = tokio::join!(api.list_within(few), come);
+    assert_eq!(status, 200, "it came while the request waited");
+    assert!(ids.contains(&stays));
     api.eventually_shows(stays).await;
     assert!(api.shows(withdrawn).await);
     let closing = insert(&pool, &tag, "마감", 12).await;
@@ -202,6 +239,21 @@ async fn a_request_never_waits_for_the_catalogue_check_and_never_shows_a_closed_
     assert!(ended, "a check was running");
     blocked.rollback().await.unwrap();
     api.eventually_shows(fresh).await;
+
+    // What the check does not compare is read again when it is old, though
+    // the row itself is not.
+    let synced = "2026-01-02T03:04:05Z";
+    sqlx::query("UPDATE programs SET last_synced_at = $2::timestamptz WHERE id = $1")
+        .bind(stays)
+        .bind(synced)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let started = Instant::now();
+    while !api.evidence_of(stays).await.contains(synced) {
+        assert!(started.elapsed() < Duration::from_secs(8), "old evidence");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 
     sqlx::query("DELETE FROM programs WHERE source_id LIKE $1 || '%'")
         .bind(&tag)

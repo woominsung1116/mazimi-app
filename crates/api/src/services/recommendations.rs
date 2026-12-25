@@ -35,6 +35,7 @@ pub async fn preview(
     limit: Option<usize>,
     member: Option<Uuid>,
 ) -> Result<RecommendationResult, (StatusCode, Json<Value>)> {
+    super::recommendation_cache::await_first(pool).await;
     let mut connection = pool
         .acquire()
         .await
@@ -950,30 +951,20 @@ async fn hydrate(
     snapshot: &super::recommendation_cache::Snapshot,
     items: &mut [RecommendationItem],
 ) -> Result<(), sqlx::Error> {
-    use super::recommendation_cache::Hydration;
+    use super::recommendation_cache::{CacheConfig, Hydration};
+    let max_age = CacheConfig::current().max_age;
     let missing: Vec<Uuid> = {
         let cached = snapshot.hydration.lock().expect("hydration lock");
         items
             .iter()
             .map(|item| item.program_id)
-            .filter(|id| !cached.contains_key(id))
+            .filter(|id| cached.get(id).is_none_or(|h| h.read.elapsed() >= max_age))
             .collect()
     };
     if !missing.is_empty() {
-        let listed: Vec<(&Program, Option<&Value>)> = missing
-            .iter()
-            .filter_map(|id| {
-                let row = snapshot.row(*id)?;
-                let rule = snapshot.rules.get(id);
-                Some((
-                    &row.row.program,
-                    rule.and_then(|r| r.hard_filter_json.as_ref()),
-                ))
-            })
-            .collect();
-        let mut evidence = super::evidence::load(&mut *connection, &listed).await?;
         let guides: Vec<GuideText> = sqlx::query_as(
-            "SELECT id, application_method, submission_documents, screening_method, summary
+            "SELECT id, application_method, submission_documents, screening_method, summary,
+                    last_synced_at
              FROM programs WHERE id = ANY($1)",
         )
         .bind(&missing)
@@ -981,10 +972,31 @@ async fn hydrate(
         .await?;
         let mut guides: HashMap<Uuid, GuideText> =
             guides.into_iter().map(|guide| (guide.0, guide)).collect();
+        // Evidence names the last sync, which is no reason to read a row
+        // of the snapshot again.
+        let programs: Vec<Program> = missing
+            .iter()
+            .filter_map(|id| {
+                let mut program = snapshot.row(*id)?.row.program.clone();
+                program.last_synced_at = guides.get(id).and_then(|guide| guide.5);
+                Some(program)
+            })
+            .collect();
+        let listed: Vec<(&Program, Option<&Value>)> = programs
+            .iter()
+            .map(|program| {
+                let rule = snapshot.rules.get(&program.id);
+                (program, rule.and_then(|r| r.hard_filter_json.as_ref()))
+            })
+            .collect();
+        let mut evidence = super::evidence::load(&mut *connection, &listed).await?;
+        let read = std::time::Instant::now();
         let mut cached = snapshot.hydration.lock().expect("hydration lock");
         for id in missing {
-            let (_, application_method, submission_documents, screening_method, summary) =
-                guides.remove(&id).unwrap_or((id, None, None, None, None));
+            let (_, application_method, submission_documents, screening_method, summary, _) =
+                guides
+                    .remove(&id)
+                    .unwrap_or((id, None, None, None, None, None));
             let row = snapshot.row(id).map(|r| &r.row.program);
             let application_method = row
                 .and_then(mazimi_core::scholarship::for_program)
@@ -995,6 +1007,7 @@ async fn hydrate(
             cached.insert(
                 id,
                 std::sync::Arc::new(Hydration {
+                    read,
                     application_method,
                     submission_documents,
                     screening_method,
@@ -1652,13 +1665,14 @@ pub(crate) fn decision_columns() -> &'static str {
 }
 
 /// `(id, application_method, submission_documents, screening_method,
-/// summary)` of a listed row.
+/// summary, last_synced_at)` of a listed row.
 type GuideText = (
     Uuid,
     Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<DateTime<Utc>>,
 );
 
 /// One catalogue row as the list reads it ([`catalogue_columns`]).

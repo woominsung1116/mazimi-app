@@ -13,7 +13,9 @@
 //! differ. It looks when a request finds the snapshot unchecked for
 //! [`CacheConfig::check_interval`], at the next opening or closing, after an
 //! admin correction ([`corrected`]) and at least every [`HEARTBEAT`]. Before
-//! the first snapshot a request is answered 503 at once.
+//! the first snapshot a request waits a few seconds ([`await_first`]) and is
+//! then answered 503. The rows are never read whole a second time: a second
+//! copy beside the first is the most memory this process ever needs.
 //!
 //! How old may a list be? What depends on the clock (opening, closing, ages)
 //! or on the member (profile, saved rows) is decided per request, and a row
@@ -32,7 +34,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -54,9 +56,9 @@ pub(crate) struct CacheConfig {
     /// served before a request asks for a check. 0 (tests) checks in every
     /// request, which then waits for it; nothing runs in the background.
     pub check_interval: Duration,
-    /// `RECOMMENDATION_CACHE_MAX_AGE_SECS` (default 1800): a snapshot in use
-    /// is read whole after this long, which bounds what the hashes do not
-    /// cover (evidence).
+    /// `RECOMMENDATION_CACHE_MAX_AGE_SECS` (default 1800): a listed row's
+    /// display text and evidence are read again after this long, which bounds
+    /// what the hashes do not cover ([`Hydration`]).
     pub max_age: Duration,
     /// `RECOMMENDATION_RESULT_CACHE_ENTRIES` (default 500; 0 turns the result
     /// cache off): cached lists kept at once.
@@ -121,8 +123,9 @@ impl SnapshotRow {
 }
 
 /// Display text and citations of a listed row, read on first listing.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct Hydration {
+    pub read: Instant,
     pub application_method: Option<String>,
     pub submission_documents: Option<String>,
     pub screening_method: Option<String>,
@@ -146,7 +149,6 @@ pub(crate) struct Snapshot {
     pub overrides: HashMap<Uuid, Arc<Vec<CodeOverride>>>,
     pub applicant: HashMap<Uuid, ReviewEffect>,
     pub hydration: Mutex<HashMap<Uuid, Arc<Hydration>>>,
-    built: Instant,
 }
 
 impl Snapshot {
@@ -191,8 +193,6 @@ struct State {
     /// Counts [`corrected`] calls: a check that began before one is no answer
     /// to it.
     corrections: AtomicU64,
-    /// Whether a request read the snapshot since the last check.
-    used: AtomicBool,
 }
 
 static STATE: LazyLock<State> = LazyLock::new(|| State {
@@ -201,7 +201,6 @@ static STATE: LazyLock<State> = LazyLock::new(|| State {
     generation: AtomicU64::new(0),
     wanted: tokio::sync::Notify::new(),
     corrections: AtomicU64::new(0),
-    used: AtomicBool::new(false),
 });
 
 fn current() -> Option<(Arc<Snapshot>, Instant)> {
@@ -240,11 +239,11 @@ const WRITES_SQL: &str = "SELECT COALESCE(sum(n_tup_ins + n_tup_upd + n_tup_del)
 /// Every input of one catalogue row, hashed by the database (no row text
 /// leaves it): the list's columns ([`super::recommendations::catalogue_columns`])
 /// without the sync clock (`last_synced_at`, `updated_at`), the reviewed
-/// text fields, the latest rule version and the row's condition and
-/// applicant reviews. `cat` is the catalogue read with `review_text`.
+/// text fields, the latest rule and the row's condition and applicant
+/// reviews: everything a list decides by. `cat` is the catalogue read with `review_text`.
 const ROW_HASH_SQL: &str = "md5(concat_ws('|', \
      (to_jsonb(cat) - 'last_synced_at' - 'updated_at')::text, \
-     (SELECT concat_ws(':', e.id, e.version, e.updated_at) FROM eligibility_rules e \
+     (SELECT e::text FROM eligibility_rules e \
        WHERE e.program_id = cat.id ORDER BY e.version DESC LIMIT 1), \
      (SELECT r::text FROM program_condition_reviews r \
        WHERE r.source_type = cat.source_type AND r.source_id = cat.source_id), \
@@ -279,10 +278,9 @@ pub(crate) async fn snapshot(
     connection: &mut sqlx::PgConnection,
 ) -> Result<Arc<Snapshot>, (axum::http::StatusCode, axum::Json<serde_json::Value>)> {
     let config = CacheConfig::current();
-    STATE.used.store(true, Relaxed);
     if config.check_interval.is_zero() {
         let _checking = STATE.checking.lock().await;
-        return check(connection, config)
+        return check(connection)
             .await
             .map_err(crate::errors::internal_error);
     }
@@ -293,6 +291,17 @@ pub(crate) async fn snapshot(
     };
     want_check(checked);
     Ok(snapshot)
+}
+
+/// How long a list waits for the first snapshot of the process.
+pub(crate) const FIRST_SNAPSHOT_WAIT: Duration = Duration::from_secs(5);
+
+/// Wait for the first snapshot of the process, which takes seconds after a
+/// restart. Call it before a connection is taken: the check needs one.
+pub(crate) async fn await_first(pool: &sqlx::PgPool) {
+    if keeps_answers() {
+        at_hand(pool, FIRST_SNAPSHOT_WAIT).await;
+    }
 }
 
 /// Tell the background task when the snapshot is due a check.
@@ -314,7 +323,6 @@ pub(crate) async fn at_hand(pool: &sqlx::PgPool, wait: Duration) -> Option<Arc<S
     let started = Instant::now();
     loop {
         if let Some((snapshot, checked)) = current() {
-            STATE.used.store(true, Relaxed);
             want_check(checked);
             return Some(snapshot);
         }
@@ -369,7 +377,7 @@ pub(crate) fn spawn(pool: sqlx::PgPool) {
         let mut last: Option<Checked> = None;
         let mut failures = 0u32;
         loop {
-            if let Err(error) = refresh(&pool, config, &mut last).await {
+            if let Err(error) = refresh(&pool, &mut last).await {
                 if matches!(error, sqlx::Error::PoolClosed) {
                     return;
                 }
@@ -411,11 +419,7 @@ pub(crate) fn spawn(pool: sqlx::PgPool) {
 
 /// One round of the background task: nothing to do while no input was
 /// written, no row opened or closed and nobody corrected anything.
-async fn refresh(
-    pool: &sqlx::PgPool,
-    config: &CacheConfig,
-    last: &mut Option<Checked>,
-) -> Result<(), sqlx::Error> {
+async fn refresh(pool: &sqlx::PgPool, last: &mut Option<Checked>) -> Result<(), sqlx::Error> {
     let _checking = STATE.checking.lock().await;
     // Read before the check: what happens during it is seen by the next one.
     let (at, since) = (Utc::now(), Instant::now());
@@ -427,14 +431,11 @@ async fn refresh(
         .fetch_one(&mut *connection)
         .await?;
     if let (Some(last), Some((snapshot, _))) = (last.as_ref(), current()) {
-        let expired = snapshot.built.elapsed() >= config.max_age && STATE.used.load(Relaxed);
         if last.writes == writes
             && last.corrections == corrections
             && last.since.elapsed() < HEARTBEAT
             && snapshot.next_boundary(last.at).is_none_or(|b| b > at)
-            && !expired
         {
-            STATE.used.store(false, Relaxed);
             *STATE.current.write().expect("snapshot lock") = Some((snapshot, since));
             tracing::debug!(
                 waited_ms = waited.as_millis() as u64,
@@ -445,11 +446,19 @@ async fn refresh(
         }
     }
     let before = current().map(|(snapshot, _)| snapshot);
-    let snapshot = check(&mut connection, config).await?;
+    let snapshot = check(&mut connection).await?;
+    let rebuilt = before.is_none_or(|before| !Arc::ptr_eq(&before, &snapshot));
+    if rebuilt {
+        tokio::spawn(async {
+            // The requests that still read the replaced rows end first.
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            tokio::task::spawn_blocking(trim).await
+        });
+    }
     tracing::info!(
         waited_ms = waited.as_millis() as u64,
         took_ms = since.elapsed().as_millis() as u64,
-        rebuilt = before.is_none_or(|before| !Arc::ptr_eq(&before, &snapshot)),
+        rebuilt,
         rows = snapshot.rows.len(),
         "catalogue snapshot checked"
     );
@@ -462,19 +471,27 @@ async fn refresh(
     Ok(())
 }
 
+/// Give the memory of replaced rows back to the system. The allocator keeps
+/// it otherwise: what the caches hold lies between the holes, and a sync that
+/// changes most rows added up to 100 MB each time.
+fn trim() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc allows it from any thread at any time; it touches
+        // only memory that is free.
+        unsafe { malloc_trim(0) };
+    }
+}
+
 /// Compare the catalogue with the last snapshot and read what differs. A row
 /// written between the two reads is stored under its old hash, so the next
 /// check reads it again.
-async fn check(
-    connection: &mut sqlx::PgConnection,
-    config: &CacheConfig,
-) -> Result<Arc<Snapshot>, sqlx::Error> {
+async fn check(connection: &mut sqlx::PgConnection) -> Result<Arc<Snapshot>, sqlx::Error> {
     let started = Instant::now();
-    // An unused snapshot is not read whole again: that is 30 MB of egress.
-    let used = STATE.used.swap(false, Relaxed);
-    let previous = current()
-        .map(|(snapshot, _)| snapshot)
-        .filter(|s| !used || s.built.elapsed() < config.max_age);
+    let previous = current().map(|(snapshot, _)| snapshot);
     let (ids, hashes): (Vec<Uuid>, Vec<&str>) = previous
         .iter()
         .flat_map(|p| &p.rows)
@@ -589,7 +606,6 @@ async fn rebuild(
         overrides: HashMap::new(),
         applicant: HashMap::new(),
         hydration: Mutex::new(HashMap::new()),
-        built: previous.map_or_else(Instant::now, |p| p.built),
     };
     if let Some(previous) = previous {
         let touched: HashSet<Uuid> = changes.iter().map(|(id, _)| *id).collect();
