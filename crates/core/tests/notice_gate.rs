@@ -2,7 +2,7 @@
 //! people would read it, so nothing depends on how notices are sorted.
 use mazimi_core::notice_gate::{keeps_old, Reason};
 
-fn gate(source: &str, lines: &[&str]) -> Option<Reason> {
+fn gate(source: &'static str, lines: &[&str]) -> Option<Reason> {
     let lines: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
     keeps_old(&[("지원 대상", source)], &lines).map(|(reason, _)| reason)
 }
@@ -96,4 +96,109 @@ fn what_gets_nothing_is_not_eligible() {
         "제외 대상\n· 전부미지급\n  - 거짓으로 직불금을 신청한 경우",
     ];
     assert_eq!(gate(source, &right), None);
+}
+
+#[test]
+fn members_of_one_list_are_not_split_between_eligible_and_required() {
+    let source = "○ 성실납세자\n○ 장애인\n○ 다둥이 행복카드 소지차량 중 2자녀이상";
+    let split = [
+        "지원 대상\n· 성실납세자\n· 장애인",
+        "필수 조건: 다둥이 행복카드 소지차량 중 2자녀이상",
+    ];
+    assert_eq!(gate(source, &split), Some(Reason::Split));
+    let whole = "지원 대상\n· 성실납세자\n· 장애인\n· 다둥이 행복카드 소지차량 중 2자녀이상";
+    assert_eq!(gate(source, &[whole]), None);
+
+    // A named part of the benefit, beside one other line.
+    let source = "○ 면접준비비용: 18세~45세 미취업 청년\n○ 취업성공수당: 18세~45세 취업성공 청년";
+    let parts = [
+        "지원 대상: 면접준비비용: 18세~45세 미취업 청년",
+        "필수 조건: 취업성공수당: 18세~45세 취업성공 청년",
+    ];
+    assert_eq!(gate(source, &parts), Some(Reason::Split));
+
+    // Two titles in quotation marks.
+    let source = "○ 「ICCA 기준」 50명 이상 참가\n○ 「UIA 기준」 250명 이상 참가하는 회의";
+    let quoted = [
+        "지원 대상: 「ICCA 기준」 50명 이상 참가",
+        "필수 조건: 「UIA 기준」 250명 이상 참가하는 회의",
+    ];
+    assert_eq!(gate(source, &quoted), Some(Reason::Split));
+
+    // A line that names a condition holds for the whole list.
+    let source = "○ 성실납세자\n○ 장애인\n○ 소득기준 : 중위소득 100% 이하";
+    let named = [
+        "지원 대상\n· 성실납세자\n· 장애인",
+        "필수 조건: 소득기준 : 중위소득 100% 이하",
+    ];
+    assert_eq!(gate(source, &named), None);
+    // Not where one line of the list is enough.
+    let source = "○ 선정기준(1가지 이상 해당하는 자)\n - 의료급여 수급권자\n - 다문화가정\n - 보습제 지원대상: 중위소득 100% 이하 가정";
+    let one = [
+        "지원 대상\n· 선정기준(1가지 이상 해당하는 자)\n  - 의료급여 수급권자\n  - 다문화가정",
+        "필수 조건\n· 선정기준(1가지 이상 해당하는 자)\n  - 보습제 지원대상: 중위소득 100% 이하 가정",
+    ];
+    assert_eq!(gate(source, &one), Some(Reason::Split));
+    // A list that asks for all of its lines may be split.
+    let source = "○ 다음을 모두 충족하는 자\n - 관내 청년\n - 무주택자\n - 중위소득 100% 이하";
+    let all = [
+        "지원 대상\n· 다음을 모두 충족하는 자\n  - 관내 청년\n  - 무주택자",
+        "필수 조건\n· 다음을 모두 충족하는 자\n  - 중위소득 100% 이하",
+    ];
+    assert_eq!(gate(source, &all), None);
+}
+
+#[test]
+fn several_cases_are_not_joint_requirements() {
+    let source = "○ 세부 요건\n - 3일 이상 입원한 경우\n - 감염병으로 격리 중인 경우";
+    let joint = "필수 조건\n· 3일 이상 입원한 경우\n· 감염병으로 격리 중인 경우";
+    assert_eq!(gate(source, &[joint]), Some(Reason::Cases));
+    // Brackets of one measure, wherever the other one is shown.
+    let source = "○ 관내 출생 첫째, 둘째아\n○ 관내 출생 셋째아 이상";
+    let brackets = [
+        "지원 대상: 관내 출생 첫째, 둘째아",
+        "필수 조건: 관내 출생 셋째아 이상",
+    ];
+    assert_eq!(gate(source, &brackets), Some(Reason::Cases));
+    let source = "○ 모두 충족\n - 3일 이상 입원한 경우\n - 관내에 거주하는 경우";
+    let all = "필수 조건\n· 모두 충족\n  - 3일 이상 입원한 경우\n  - 관내에 거주하는 경우";
+    assert_eq!(gate(source, &[all]), None);
+}
+
+#[test]
+fn a_line_of_one_group_is_not_shown_without_it() {
+    let source = "○ 등록장애인\n○ 노인\n - 65세 이상";
+    let lost = ["지원 대상\n· 등록장애인\n· 노인", "필수 조건: 65세 이상"];
+    assert_eq!(gate(source, &lost), Some(Reason::Orphan));
+    let kept = [
+        "지원 대상\n· 등록장애인\n· 노인",
+        "필수 조건\n· 노인\n  - 65세 이상",
+    ];
+    assert_eq!(gate(source, &kept), None);
+    // The last label claims nothing about who may apply.
+    let source = "○ 인공와우 수술자\n○ 노인\n - 인공와우: 청각을 제공하는 전자장치";
+    let explained = [
+        "지원 대상\n· 인공와우 수술자\n· 노인",
+        "공고의 추가 조건: 인공와우: 청각을 제공하는 전자장치",
+    ];
+    assert_eq!(gate(source, &explained), None);
+    // With one group there is nothing to mix up.
+    let source = "○ 노인\n - 65세 이상";
+    assert_eq!(
+        gate(source, &["지원 대상: 노인", "필수 조건: 65세 이상"]),
+        None
+    );
+}
+
+#[test]
+fn an_unclear_title_excludes_nobody() {
+    let source = "○ 관내 청년\n○ 참여 제한요건 : 34세 이하인 자";
+    let out = [
+        "지원 대상: 관내 청년",
+        "제외 대상: 참여 제한요건 : 34세 이하인 자",
+    ];
+    assert_eq!(gate(source, &out), Some(Reason::UnclearTitle));
+    let source = "○ 관내 청년\n○ 참여 제한 : 34세 초과자";
+    let clear = ["지원 대상: 관내 청년", "제외 대상: 참여 제한 : 34세 초과자"];
+    assert_eq!(gate(source, &clear), None);
 }

@@ -1,8 +1,10 @@
 //! The last look at a sorted notice before people see it. It knows the
 //! notice's own text and the finished lines, and nothing of how they were
 //! sorted: it shares no rule with [`crate::notice_rules`], so a mistake there
-//! is not repeated here. If the lines could mislead where the notice does not,
+//! is not repeated here. What is a list and what is under what it reads
+//! from the source as [`crate::notice_pieces`] cuts it. If the lines could mislead where the notice does not,
 //! the whole notice keeps the form it had.
+use crate::notice_pieces::{split_fields, Piece};
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -27,7 +29,7 @@ re!(
     r"^[\s○●◦ㅇ□■▢◇◆▶▷►※*\-–·•∙ㆍ⋅☞☐★☆￭▪①-⑳<\[(]*(\d+[.)]|[가-하][.)])?\s*"
 );
 re!(ALL, r"모두|동시|각 ?호의 요건");
-re!(ONE_OF, r"어느 ?하나|중 ?하나|택 ?1|택일");
+re!(ONE_OF, r"어느 ?하나|중 ?하나|택 ?1|택일|(1|한) ?가지 ?이상");
 // "…중소기업으로 …은 제외"
 re!(
     THEN,
@@ -50,16 +52,25 @@ re!(
 // The sentence has another half, which may well let somebody in.
 re!(TWO_HALVES, r"단,|다만|며|되|고 |지만|대상이|경우 |[*:]");
 
+// What a condition is called, as opposed to a group or a part of the benefit.
+re!(
+    CONDITION,
+    r"(대상|조건|자격|요건|기준|소득|재산|자산|연령|나이|거주|거주지|주소|주소지|기간|기한|학력|취업|성적|주택|병역|경력|매출|업력|신분|근로|재직|사항|시점|지역|국적|상태|면적|보증금|규모|신고|형태)$"
+);
+re!(LEADING_NAME, r"^[(\[<]([^()\[\]<>]{1,24})[)\]>]\s*\S");
+re!(
+    NUMBERS,
+    r"\d+|첫째|둘째|셋째|넷째|다섯째|이상|이하|미만|초과|만 |[~∼～,]"
+);
+re!(CASE, r"(경우|때)$");
+// "참여 제한요건 : 34세 이하인 자" says who may take part, or who may not.
+re!(LIMIT_TITLE, r"제한 ?(요건|조건|기준|자격)$");
+
 const TARGET: &str = "지원 대상";
 const REQUIRED: &str = "필수 조건";
 const EXCLUDED: &str = "제외 대상";
-const LABELS: [&str; 5] = [
-    TARGET,
-    REQUIRED,
-    EXCLUDED,
-    "우선 선발·가산점",
-    "공고의 추가 조건",
-];
+const ALSO: &str = "공고의 추가 조건";
+const LABELS: [&str; 5] = [TARGET, REQUIRED, EXCLUDED, "우선 선발·가산점", ALSO];
 /// Source fields that hold nothing but exclusions.
 const EXCLUDING_FIELDS: [&str; 2] = ["참여 제한", "자격제한"];
 
@@ -78,16 +89,28 @@ pub enum Reason {
     Admission,
     /// What gets nothing stands among those who may apply.
     Unpaid,
+    /// Members of one list stand partly as eligible, partly as required.
+    Split,
+    /// Cases or brackets of which each is enough stand among the requirements.
+    Cases,
+    /// A line under one of several groups is shown without its group.
+    Orphan,
+    /// A title that may announce requirements or exclusions.
+    UnclearTitle,
 }
 
 impl Reason {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 10] = [
         Self::OnlyExcluded,
         Self::NobodyEligible,
         Self::BothSides,
         Self::Alternatives,
         Self::Admission,
         Self::Unpaid,
+        Self::Split,
+        Self::Cases,
+        Self::Orphan,
+        Self::UnclearTitle,
     ];
 }
 
@@ -206,17 +229,160 @@ fn both_sides(text: &str) -> bool {
     both
 }
 
+/// The lists of the source, and where each of their lines is shown.
+struct Lists {
+    pieces: Vec<Piece>,
+    parent: Vec<Option<usize>>,
+    /// The rows of each piece, if they are all under one label.
+    shown: Vec<Vec<usize>>,
+}
+
+impl Lists {
+    fn new(source: &[(&'static str, &str)], rows: &[Row]) -> Self {
+        let pieces = split_fields(source.iter().copied());
+        let parent = (0..pieces.len())
+            .map(|at| {
+                (0..at)
+                    .rev()
+                    .take_while(|up| pieces[*up].field == pieces[at].field)
+                    .find(|up| pieces[*up].depth < pieces[at].depth)
+            })
+            .collect();
+        let keys: Vec<String> = rows.iter().map(|row| letters(row.text)).collect();
+        let shown = pieces
+            .iter()
+            .map(|piece| {
+                let key = letters(&piece.text);
+                let at: Vec<usize> = (0..rows.len()).filter(|at| keys[*at] == key).collect();
+                let one = at.iter().all(|k| rows[*k].label == rows[at[0]].label);
+                if one {
+                    at
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        Self {
+            pieces,
+            parent,
+            shown,
+        }
+    }
+
+    /// The label a piece is shown under, unless it is a note.
+    fn label(&self, rows: &[Row], at: usize) -> Option<&'static str> {
+        let row = &rows[*self.shown[at].first()?];
+        (!row.note).then_some(row.label)
+    }
+
+    /// The other members of the list `at` is in.
+    fn siblings(&self, at: usize) -> impl Iterator<Item = usize> + '_ {
+        (0..self.pieces.len()).filter(move |k| {
+            *k != at
+                && self.pieces[*k].field == self.pieces[at].field
+                && self.pieces[*k].depth == self.pieces[at].depth
+                && self.parent[*k] == self.parent[at]
+        })
+    }
+
+    fn ups(&self, at: usize) -> impl Iterator<Item = &str> {
+        std::iter::successors(self.parent[at], |up| self.parent[*up])
+            .map(|up| self.pieces[up].text.as_str())
+    }
+
+    /// "취업성공수당: …" or "(철분제) …"; empty without a name.
+    fn name(&self, at: usize) -> String {
+        let text = &self.pieces[at].text;
+        let named = match NAME.find(text) {
+            Some(colon) if text[..colon.start()].chars().count() <= 24 => &text[..colon.start()],
+            _ => LEADING_NAME
+                .captures(text)
+                .map_or("", |name| name.get(1).unwrap().as_str()),
+        };
+        bare(named)
+    }
+
+    fn find(&self, reason: Reason, rows: &[Row]) -> Option<usize> {
+        let is = |at: usize, label| self.label(rows, at) == Some(label);
+        let one_is_enough = |at: usize| !self.ups(at).any(|up| ALL.is_match(up));
+        (0..self.pieces.len()).find(|at| {
+            let at = *at;
+            match reason {
+                Reason::Split => {
+                    let name = self.name(at);
+                    // "소득기준: …" holds for the whole list, unless one line is enough.
+                    let for_all =
+                        CONDITION.is_match(&name) && !self.ups(at).any(|up| ONE_OF.is_match(up));
+                    if !is(at, REQUIRED) || for_all || !one_is_enough(at) {
+                        return false;
+                    }
+                    let quoted = |k: usize| self.pieces[k].text.starts_with(['「', '｢']);
+                    let mut eligible = self.siblings(at).filter(|k| is(*k, TARGET));
+                    eligible.next().is_some_and(|first| {
+                        !name.is_empty()
+                            || (quoted(at) && quoted(first))
+                            || eligible.next().is_some()
+                    })
+                }
+                Reason::Cases => {
+                    let text = |k: usize| self.pieces[k].text.as_str();
+                    let case = |k: usize| is(k, REQUIRED) && CASE.is_match(&bare(text(k)));
+                    // "만 6~12세" beside "만 13~18세".
+                    let measure = |k: usize| letters(&NUMBERS.replace_all(text(k), ""));
+                    let bracket = |k: usize| {
+                        (is(k, REQUIRED) || is(k, TARGET))
+                            && NUMBERS.is_match(text(at))
+                            && NUMBERS.is_match(text(k))
+                            && measure(k) == measure(at)
+                    };
+                    is(at, REQUIRED)
+                        && one_is_enough(at)
+                        && self
+                            .siblings(at)
+                            .any(|k| (case(at) && case(k)) || bracket(k))
+                }
+                Reason::Orphan => {
+                    let Some(up) = self.parent[at] else {
+                        return false;
+                    };
+                    let (Some(own), Some(group)) = (self.label(rows, at), self.label(rows, up))
+                    else {
+                        return false;
+                    };
+                    let key = letters(&self.pieces[up].text);
+                    let under_it = |row: &usize| {
+                        parents(rows, *row).iter().any(|k| {
+                            let shown = letters(rows[*k].text);
+                            !shown.is_empty() && key.starts_with(&shown)
+                        })
+                    };
+                    // What stands under the last label claims nothing.
+                    own != group
+                        && own != ALSO
+                        && self.siblings(up).any(|k| is(k, group))
+                        && !self.shown[at].iter().all(under_it)
+                }
+                _ => {
+                    let title = |text: &str| LIMIT_TITLE.is_match(&bare(name(text)));
+                    is(at, EXCLUDED) && (title(&self.pieces[at].text) || self.ups(at).any(title))
+                }
+            }
+        })
+    }
+}
+
 /// The first reason to keep the old form of a notice, if any: `source` is its
 /// condition texts with the names of their fields, `lines` the new form.
-pub fn keeps_old(source: &[(&str, &str)], lines: &[String]) -> Option<(Reason, String)> {
+pub fn keeps_old(source: &[(&'static str, &str)], lines: &[String]) -> Option<(Reason, String)> {
     let rows = rows(lines);
+    let lists = Lists::new(source, &rows);
     Reason::ALL
         .into_iter()
-        .find_map(|reason| breaks(reason, source, &rows).map(|text| (reason, text)))
+        .find_map(|reason| breaks(reason, source, &rows, &lists).map(|text| (reason, text)))
 }
 
 /// The line that breaks one rule.
-fn breaks(reason: Reason, source: &[(&str, &str)], rows: &[Row]) -> Option<String> {
+fn breaks(reason: Reason, source: &[(&str, &str)], rows: &[Row], lists: &Lists) -> Option<String> {
     let under = |label: &'static str| (0..rows.len()).filter(move |at| rows[*at].label == label);
     let row = |at: usize| rows[at].text;
     let at = match reason {
@@ -302,6 +468,11 @@ fn breaks(reason: Reason, source: &[(&str, &str)], rows: &[Row]) -> Option<Strin
             });
             title.is_some_and(|title| OUT_TITLE.is_match(&title))
         }),
+        Reason::Split | Reason::Cases | Reason::Orphan | Reason::UnclearTitle => {
+            return lists
+                .find(reason, rows)
+                .map(|at| lists.pieces[at].text.clone());
+        }
     };
     at.map(|at| row(at).to_owned())
 }
