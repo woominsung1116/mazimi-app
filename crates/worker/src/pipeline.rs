@@ -118,9 +118,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // beyond its year (mazimi_core::intake).
         // v14: the consistency gate: a senior code on several groups, a
         // child's age and a women's flag refuse nobody the text names, and
-        // 다자녀 asks for the number of children the text gives. A national
-        // body's area word asks for the area only where it may limit who
-        // applies (regions::area_limit).
+        // 다자녀 asks for the fewest children the text lets in, else for
+        // three. A national body's area word asks for the area only where it
+        // may limit who applies (regions::area_limit).
         "gov_benefits" => 14,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
