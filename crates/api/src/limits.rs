@@ -13,12 +13,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::{
+    body::Body,
     extract::{Request, State},
     http::{header, Extensions, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
 };
+use futures_util::StreamExt;
 use serde_json::json;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
@@ -229,10 +231,78 @@ pub(crate) async fn admit(
     next: Next,
 ) -> Response {
     let client = client_of(request.extensions());
+    // A write waits for its body before it takes a place, or whoever sends
+    // none would keep everybody out. An admin's PDF is larger than what is
+    // read here; its route reads it, after the sign-in is checked.
+    let path = request.uri().path();
+    let pdf = path.starts_with("/api/v1/admin/") && path.ends_with("/form-pdf");
+    let (request, _large) = if request.method().is_safe() || pdf {
+        (request, None)
+    } else {
+        let (parts, body) = request.into_parts();
+        // By address, whoever is signed in: several accounts are one sender.
+        let origin = parts.extensions.get().map_or(client, |Origin(o)| *o);
+        match tokio::time::timeout(BODY_DEADLINE, read_body(&limits, origin, body)).await {
+            Ok(Ok((body, large))) => (Request::from_parts(parts, body.into()), large),
+            Ok(Err(refused)) => return refused,
+            Err(_) => return refusal(StatusCode::REQUEST_TIMEOUT, "Request body too slow"),
+        }
+    };
     let Some(_place) = limits.work.enter(client, TURN_WAIT).await else {
         return crate::errors::busy("too many requests in work").into_response();
     };
     next.run(request).await
+}
+
+/// How long a body may stand still. A phone that changes networks is back
+/// sooner, or its connection is lost.
+const BODY_STANDSTILL: Duration = Duration::from_secs(20);
+
+/// How long a whole body may take: the largest one at 8 KiB/s (64 kbit/s).
+const BODY_DEADLINE: Duration =
+    Duration::from_secs(crate::DEFAULT_BODY_LIMIT_BYTES as u64 / (8 * 1024));
+
+/// A body past this needs one of the few places for large ones. The app's own
+/// bodies are far smaller.
+const SMALL_BODY: usize = 64 * 1024;
+
+fn refusal(status: StatusCode, error: &str) -> Response {
+    (status, Json(json!({ "error": error }))).into_response()
+}
+
+/// The whole body, and its place if it is a large one. The route checks its
+/// own, smaller limit again.
+async fn read_body(
+    limits: &Limits,
+    origin: Client,
+    body: Body,
+) -> Result<(Vec<u8>, Option<Place>), Response> {
+    let (mut read, mut large) = (Vec::new(), None);
+    let mut chunks = body.into_data_stream();
+    loop {
+        let Ok(next) = tokio::time::timeout(BODY_STANDSTILL, chunks.next()).await else {
+            return Err(refusal(
+                StatusCode::REQUEST_TIMEOUT,
+                "Request body stood still",
+            ));
+        };
+        let Some(chunk) = next else {
+            return Ok((read, large));
+        };
+        let chunk = chunk.map_err(|_| refusal(StatusCode::BAD_REQUEST, "Invalid request body"))?;
+        let size = read.len() + chunk.len();
+        if size > crate::DEFAULT_BODY_LIMIT_BYTES {
+            let status = StatusCode::PAYLOAD_TOO_LARGE;
+            return Err(refusal(status, "Request body too large"));
+        }
+        if size > SMALL_BODY && large.is_none() {
+            large = limits.large.enter(origin, TURN_WAIT).await;
+            if large.is_none() {
+                return Err(crate::errors::busy("too many large bodies").into_response());
+            }
+        }
+        read.extend_from_slice(&chunk);
+    }
 }
 
 /// End a read that takes too long.
@@ -302,6 +372,9 @@ pub(crate) struct Limits {
     pub session: Bucket,
     /// All requests in work: one client gets a part of it.
     work: Arc<Share>,
+    /// Requests whose body is past [`SMALL_BODY`]: these are held in memory.
+    /// Counted by address, of which each gets half.
+    large: Arc<Share>,
     searches: SearchShare,
 }
 
@@ -323,6 +396,7 @@ impl Limits {
             }),
             session: Bucket::new(5, Duration::from_secs(12)),
             work: Share::new(work, work / 4, work / 2),
+            large: Share::new(16, 8, 8),
             searches: SearchShare(FairQueue::new(searches)),
         })
     }

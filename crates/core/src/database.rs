@@ -133,7 +133,7 @@ impl DatabaseConfig {
     }
 }
 
-/// How often [`keep_all_open`] looks for a missing connection.
+/// How often [`keep_all_open`] looks for a missing or a dead connection.
 const REFILL: Duration = Duration::from_secs(5);
 
 /// A connection idle for longer is tested before use.
@@ -220,7 +220,8 @@ pub async fn connect_database(config: &DatabaseConfig) -> Result<PgPool> {
 }
 
 /// Open connections until the pool has its maximum, and again whenever one was
-/// lost, until the pool closes. Not a condition of the start: beside the old
+/// lost, until the pool closes. The idle ones are tested here, so that no
+/// request waits for a test. Not a condition of the start: beside the old
 /// process of a deploy the sessions may all be taken, and one is enough to
 /// serve. sqlx's own minimum would fail the start then, and does not try
 /// again after a refusal.
@@ -228,6 +229,16 @@ async fn keep_all_open(pool: PgPool) {
     let most = pool.options().get_max_connections();
     let mut refused = false;
     while !pool.is_closed() {
+        // One after the other, so that requests find the rest. A connection
+        // the database has ended stays in the pool until somebody uses it.
+        for _ in 0..pool.num_idle() {
+            let Some(mut idle) = pool.try_acquire() else {
+                break;
+            };
+            if !matches!(tokio::time::timeout(REFILL, idle.ping()).await, Ok(Ok(()))) {
+                drop(idle.detach());
+            }
+        }
         while pool.size() < most {
             // A new one is opened only while no other is idle, which `acquire`
             // decides when it is first polled. Requests get the idle ones
@@ -270,11 +281,15 @@ async fn keep_all_open(pool: PgPool) {
 pub fn is_unavailable(error: &sqlx::Error) -> bool {
     match error {
         sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed | sqlx::Error::Io(_) => true,
-        // too_many_connections, and the hosted pooler's own refusal: XX000
-        // like any internal error, so known by its text ("max clients reached
-        // in session mode").
+        // too_many_connections; admin_shutdown, crash_shutdown and
+        // cannot_connect_now while the database restarts; and the hosted
+        // pooler's own refusal: XX000 like any internal error, so known by its
+        // text ("max clients reached in session mode").
         sqlx::Error::Database(e) => {
-            e.code().as_deref() == Some("53300") || e.message().contains("max clients")
+            matches!(
+                e.code().as_deref(),
+                Some("53300" | "57P01" | "57P02" | "57P03")
+            ) || e.message().contains("max clients")
         }
         _ => false,
     }

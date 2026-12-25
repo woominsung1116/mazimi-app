@@ -63,13 +63,27 @@ async fn the_api_starts_with_what_is_free_and_then_takes_and_keeps_its_share() {
     assert!(PgConnection::connect(limited.as_str()).await.is_err());
     last.close().await.unwrap();
 
-    // Lost connections come back without a request asking for them.
-    sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1")
-        .bind(&role)
-        .execute(&mut admin)
-        .await
-        .unwrap();
-    assert!(sqlx::query("SELECT 1").execute(&pool).await.is_err());
+    // Lost connections come back without a request asking for them. One that
+    // was in use a moment ago costs a request, which is a 503.
+    let end_all = || {
+        sqlx::query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = $1")
+            .bind(&role)
+            .execute(&watch)
+    };
+    drop(futures_util::future::join_all((0..4).map(|_| pool.acquire())).await);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    end_all().await.unwrap();
+    let lost = sqlx::query("SELECT 1").execute(&pool).await.unwrap_err();
+    assert!(mazimi_core::is_unavailable(&lost), "{lost:?}");
+    full().await;
+    // Nobody asks: they are found and replaced within a few seconds, and the
+    // next requests notice nothing.
+    end_all().await.unwrap();
+    full().await;
+    let asked = (0..4).map(|_| sqlx::query("SELECT 1").execute(&pool));
+    for answer in futures_util::future::join_all(asked).await {
+        answer.unwrap();
+    }
     full().await;
 
     pool.close().await;

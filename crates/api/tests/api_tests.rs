@@ -7598,6 +7598,104 @@ async fn people_behind_one_address_do_not_use_up_each_others_allowance() {
     );
 }
 
+/// A body that does not arrive holds none of the places for requests in work.
+#[tokio::test]
+async fn unfinished_bodies_keep_nobody_out() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    migrate_once().await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    let app = api::build_app_with_env(pool, JWT_SECRET.into(), "local".into());
+    let base = serve_test_app(app).await;
+    let host = base.strip_prefix("http://").unwrap();
+    let mut open = Vec::new();
+    // Several accounts behind one address do not get all places for large ones.
+    for _ in 0..6 {
+        let (_, _, token) = create_test_user(&base).await;
+        for _ in 0..4 {
+            let mut connection = tokio::net::TcpStream::connect(host).await.unwrap();
+            let head = format!(
+                "POST /api/v1/recommend/preview HTTP/1.1\r\nhost: a\r\ncontent-type: application/json\r\n\
+                 authorization: Bearer {token}\r\nx-forwarded-for: 192.0.2.1\r\ncontent-length: 200000\r\n\r\n{}",
+                " ".repeat(100_000)
+            );
+            connection.write_all(head.as_bytes()).await.unwrap();
+            open.push(connection);
+        }
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let profile = r#"{"birth_year": 2001, "region_code": "busan"}"#;
+    let large = format!("{}{profile}", " ".repeat(900_000));
+    let client = Client::new();
+    let post = |body: String| {
+        client
+            .post(format!("{base}/api/v1/recommend/preview"))
+            .header("x-forwarded-for", "198.51.100.7")
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+    };
+    let started = std::time::Instant::now();
+    assert_eq!(post(large.clone()).await.unwrap().status(), 200);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    open.clear();
+
+    // Small ones, and ones past what is read without a place of its own.
+    for i in 0..128 {
+        let sent = if i % 2 == 0 { 1 } else { 100_000 };
+        let mut connection = tokio::net::TcpStream::connect(host).await.unwrap();
+        let head = format!(
+            "POST /api/v1/recommend/preview HTTP/1.1\r\nhost: a\r\ncontent-type: application/json\r\n\
+             x-forwarded-for: 203.0.113.{}\r\ncontent-length: 200000\r\n\r\n{}",
+            i % 4,
+            " ".repeat(sent)
+        );
+        connection.write_all(head.as_bytes()).await.unwrap();
+        open.push(connection);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let started = std::time::Instant::now();
+    let read = client.get(format!("{base}/api/v1/auth/providers")).send();
+    assert_eq!(read.await.unwrap().status(), 200);
+    assert_eq!(post(profile.into()).await.unwrap().status(), 200);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+
+    // The ones that stand still are given up. One that keeps coming is not,
+    // however long it takes.
+    let slow = async {
+        let mut connection = tokio::net::TcpStream::connect(host).await.unwrap();
+        let head = format!(
+            "POST /api/v1/recommend/preview HTTP/1.1\r\nhost: a\r\ncontent-type: application/json\r\n\
+             x-forwarded-for: 198.51.100.8\r\ncontent-length: {}\r\n\r\n",
+            26 + profile.len()
+        );
+        connection.write_all(head.as_bytes()).await.unwrap();
+        for _ in 0..26 {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            connection.write_all(b" ").await.unwrap();
+        }
+        connection.write_all(profile.as_bytes()).await.unwrap();
+        let mut answer = [0; 12];
+        connection.read_exact(&mut answer).await.unwrap();
+        answer
+    };
+    let mut answer = [0; 12];
+    let ended = open[0].read_exact(&mut answer);
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(25), ended);
+    let (ended, slow) = tokio::join!(ended, slow);
+    ended.expect("an unfinished body is given up").unwrap();
+    assert_eq!(&answer, b"HTTP/1.1 408");
+    assert_eq!(&slow, b"HTTP/1.1 200");
+    // Large bodies are still read, up to the limit.
+    drop(open);
+    assert_eq!(post(large).await.unwrap().status(), 200);
+    let answer = post(" ".repeat(1_100_000)).await;
+    assert!(answer.is_err() || answer.unwrap().status() == 413);
+}
+
 /// All connections in use: a bounded wait and a 503 the app may retry, never a
 /// request that hangs, and an API that is only busy stays ready.
 #[tokio::test]
