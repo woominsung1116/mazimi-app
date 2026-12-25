@@ -103,7 +103,7 @@ pub struct GovConditions {
     /// parent, a named check on `children_count`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub for_parents_of_children: bool,
-    /// The child's band, where the oldest in it may apply for themselves
+    /// The child's band, where the text lets the young person apply
     /// ([`child_or_parent_condition`]).
     #[serde(skip)]
     pub childs_band: Option<(Option<i32>, i32)>,

@@ -118,7 +118,7 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // beyond its year (mazimi_core::intake).
         // v14: the consistency gate: a senior code on several groups, a
         // child's age and a women's flag refuse nobody the text names, and
-        // 다자녀 asks for the fewest children the text lets in, else for
+        // 다자녀 asks for the highest number of children the text states, else for
         // three. A national body's area word asks for the area only where it
         // may limit who applies (regions::area_limit).
         "gov_benefits" => 14,
@@ -8201,13 +8201,20 @@ fn normalize_youth_center(
         &mut norm,
     );
     if childs_band {
+        let childs_text = [
+            norm.title.as_str(),
+            &texts_of(p, &["addAplyQlfcCndCn", "ptcpPrpTrgtCn"]).join("\n"),
+        ]
+        .join("\n");
         norm.source_rule_conditions
             .push(match parse_youth_age(p["sprtTrgtMaxAge"].as_str()) {
-                Some(max) => crate::eligibility_codes::child_or_parent_condition(
-                    parse_youth_age(p["sprtTrgtMinAge"].as_str()),
-                    max,
-                ),
-                None => crate::eligibility_codes::parent_condition(),
+                Some(max) if crate::gate::the_young_apply(&childs_text) => {
+                    crate::eligibility_codes::child_or_parent_condition(
+                        parse_youth_age(p["sprtTrgtMinAge"].as_str()),
+                        max,
+                    )
+                }
+                _ => crate::eligibility_codes::parent_condition(),
             });
     }
     let texts = texts_of(p, YOUTH_TEXT_FIELDS);
