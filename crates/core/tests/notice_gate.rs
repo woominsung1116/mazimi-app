@@ -23,6 +23,20 @@ fn an_eligible_group_does_not_stand_among_the_excluded_alone() {
     ];
     assert_eq!(gate(source, &named), Some(Reason::OnlyExcluded));
 
+    // Whom the notice also lets in, over a line that leaves somebody out.
+    let source = "○ 혼인신고 1년이 지난 부부\n - (연령제한 없음, 사실혼 부부 지원 가능)\n - 임신 기록이 있을 시 지원 대상 제외";
+    let married = "지원 대상: 혼인신고 1년이 지난 부부";
+    let over =
+        "제외 대상\n· 연령제한 없음, 사실혼 부부 지원 가능\n  - 임신 기록이 있을 시 지원 대상 제외";
+    assert_eq!(gate(source, &[married, over]), Some(Reason::OnlyExcluded));
+    // Under an exclusion the same words are its exception.
+    let source = "○ 관내 청년\n○ 재직자 제외\n - 휴직 중이면 지원 가능";
+    let exception = [
+        "지원 대상: 관내 청년",
+        "제외 대상\n· 재직자 제외\n  - 휴직 중이면 지원 가능",
+    ];
+    assert_eq!(gate(source, &exception), None);
+
     // Under the notice's own title, which the form does not repeat.
     let source = "○ 관내 청년\n○ 지원제외\n - 공무원\n - 타 사업 수혜자";
     let titled = [
@@ -55,6 +69,23 @@ fn a_sentence_with_both_sides_is_not_an_exclusion() {
     assert_eq!(gate(source, &[&whole]), Some(Reason::BothSides));
     let whole = format!("지원 대상: {source}");
     assert_eq!(gate(source, &[&whole]), None);
+
+    // The halves stand side by side, also in brackets.
+    for source in [
+        "다두 사육농가 우선 지원, 암소 매입농가 제외(번식우 농가에 한함)",
+        "(초혼자에 한함, 외국인은 참여 불가)",
+    ] {
+        let line = format!("제외 대상: {source}");
+        assert_eq!(gate(source, &[&line]), Some(Reason::BothSides), "{source}");
+    }
+    let source = "공무원 제외, 재직자 제외(휴직자에 한함)";
+    assert_eq!(
+        gate(
+            source,
+            &["제외 대상: 공무원 제외, 재직자 제외(휴직자에 한함)"]
+        ),
+        None
+    );
 }
 
 #[test]
@@ -141,6 +172,32 @@ fn members_of_one_list_are_not_split_between_eligible_and_required() {
     let reason = keeps_old(&fields, &lines).map(|(reason, _)| reason);
     assert_eq!(reason, Some(Reason::Split));
 
+    // "…대상" names a group, not what is asked of everybody.
+    let source = "○ 성인병 검진 대상: 만40세 이상\n○ 전립선암 검진 대상: 50세 이상 남성";
+    let exams = [
+        "지원 대상: 전립선암 검진 대상: 50세 이상 남성",
+        "필수 조건: 성인병 검진 대상: 만40세 이상",
+    ];
+    assert_eq!(gate(source, &exams), Some(Reason::Split));
+
+    // Names in brackets under one heading may all be kinds of it.
+    let source = "○ 건강취약계층\n - (연령기준) 65세 이상 노인\n - (사회적특성) 독거노인";
+    let kinds = [
+        "지원 대상\n· 건강취약계층\n  - 사회적특성: 독거노인",
+        "필수 조건: 연령기준: 65세 이상 노인",
+    ];
+    assert_eq!(gate(source, &kinds), Some(Reason::Split));
+    let together =
+        "지원 대상\n· 건강취약계층\n  - 연령기준: 65세 이상 노인\n  - 사회적특성: 독거노인";
+    assert_eq!(gate(source, &[together]), None);
+    // Without a heading they are conditions beside a group.
+    let source = "○ (대상 질환) 인공관절 치환술 환자\n○ (연령) 만 60세 이상";
+    let beside = [
+        "지원 대상: 대상 질환: 인공관절 치환술 환자",
+        "필수 조건: 연령: 만 60세 이상",
+    ];
+    assert_eq!(gate(source, &beside), None);
+
     // A line that names a condition holds for the whole list.
     let source = "○ 성실납세자\n○ 장애인\n○ 소득기준 : 중위소득 100% 이하";
     let named = [
@@ -149,10 +206,10 @@ fn members_of_one_list_are_not_split_between_eligible_and_required() {
     ];
     assert_eq!(gate(source, &named), None);
     // Not where one line of the list is enough.
-    let source = "○ 선정기준(1가지 이상 해당하는 자)\n - 의료급여 수급권자\n - 다문화가정\n - 보습제 지원대상: 중위소득 100% 이하 가정";
+    let source = "○ 선정기준(1가지 이상 해당하는 자)\n - 의료급여 수급권자\n - 다문화가정\n - 보습제 소득기준: 중위소득 100% 이하 가정";
     let one = [
         "지원 대상\n· 선정기준(1가지 이상 해당하는 자)\n  - 의료급여 수급권자\n  - 다문화가정",
-        "필수 조건\n· 선정기준(1가지 이상 해당하는 자)\n  - 보습제 지원대상: 중위소득 100% 이하 가정",
+        "필수 조건\n· 선정기준(1가지 이상 해당하는 자)\n  - 보습제 소득기준: 중위소득 100% 이하 가정",
     ];
     assert_eq!(gate(source, &one), Some(Reason::Split));
     // One group with its conditions, one of them named.
@@ -227,4 +284,19 @@ fn an_unclear_title_excludes_nobody() {
     let source = "○ 관내 청년\n○ 참여 제한 : 34세 초과자";
     let clear = ["지원 대상: 관내 청년", "제외 대상: 참여 제한 : 34세 초과자"];
     assert_eq!(gate(source, &clear), None);
+}
+
+#[test]
+fn a_limit_on_income_says_that_it_is_one() {
+    let income = |body: &'static str| {
+        let line = format!("필수 조건: {body}");
+        keeps_old(&[("소득 기준", body)], &[line]).map(|(reason, _)| reason)
+    };
+    let amounts = "청년 5천만원, 신혼부부 7.5천만원 이하";
+    assert_eq!(income(amounts), Some(Reason::NoMeasure));
+    assert_eq!(income("연소득 5천만원 이하"), None);
+    assert_eq!(income("기초생활수급자, 차상위계층"), None);
+    // The other fields do not hide a name that was there.
+    let line = format!("필수 조건: {amounts}");
+    assert_eq!(gate(amounts, &[&line]), None);
 }

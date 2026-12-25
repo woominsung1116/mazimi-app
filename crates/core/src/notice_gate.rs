@@ -52,10 +52,19 @@ re!(
 // The sentence has another half, which may well let somebody in.
 re!(TWO_HALVES, r"단,|다만|며|되|고 |지만|대상이|경우 |[*:]");
 
+// Halves of a line that let in: "…농가 우선 지원, …농가 제외".
+re!(
+    LETS_IN,
+    r"(우선 ?(지원|선정|선발)|한함)(함|됨|합니다|됩니다)?$"
+);
+// "사실혼 부부 지원 가능", not "참여 제한 가능".
+re!(OPEN_TO, r"(지원|신청|참여|이용|사용) ?가능(함|합니다)?$");
+
 // What a condition is called, as opposed to a group or a part of the benefit.
+// "…대상" is a group: "성인병 검진 대상: 40세 이상".
 re!(
     CONDITION,
-    r"(대상|조건|자격|요건|기준|소득|재산|자산|연령|나이|거주|거주지|주소|주소지|기간|기한|학력|취업|성적|주택|병역|경력|매출|업력|신분|근로|재직|사항|시점|지역|국적|상태|면적|보증금|규모|신고|형태)$"
+    r"(조건|자격|요건|기준|소득|재산|자산|연령|나이|거주|거주지|주소|주소지|기간|기한|학력|취업|성적|주택|병역|경력|매출|업력|신분|근로|재직|사항|시점|지역|국적|상태|면적|보증금|규모|신고|형태)$"
 );
 re!(LEADING_NAME, r"^[(\[<]([^()\[\]<>]{1,24})[)\]>]\s*\S");
 re!(
@@ -71,11 +80,19 @@ re!(
     r"((이하|이상|미만|이내)(인|의|에 해당하는)? ?(자|사람)|거주자|거주하는 ?(자|사람)|해당자|해당하는 ?(자|사람))$"
 );
 
+// What a limit on income is a limit of.
+re!(
+    INCOME,
+    r"소득|수입|연봉|급여|임금|분위|보험료|수급|차상위|재산|자산|매출"
+);
+
 const TARGET: &str = "지원 대상";
 const REQUIRED: &str = "필수 조건";
 const EXCLUDED: &str = "제외 대상";
 const ALSO: &str = "공고의 추가 조건";
 const LABELS: [&str; 5] = [TARGET, REQUIRED, EXCLUDED, "우선 선발·가산점", ALSO];
+/// The source field whose name says what its amounts are.
+const INCOME_FIELD: &str = "소득 기준";
 /// Source fields that hold nothing but exclusions.
 const EXCLUDING_FIELDS: [&str; 2] = ["참여 제한", "자격제한"];
 
@@ -102,10 +119,12 @@ pub enum Reason {
     Orphan,
     /// What may be meant as a requirement stands among the excluded.
     UnclearTitle,
+    /// Amounts from the income field stand as a requirement of no name.
+    NoMeasure,
 }
 
 impl Reason {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::OnlyExcluded,
         Self::NobodyEligible,
         Self::BothSides,
@@ -116,6 +135,7 @@ impl Reason {
         Self::Cases,
         Self::Orphan,
         Self::UnclearTitle,
+        Self::NoMeasure,
     ];
 }
 
@@ -234,6 +254,17 @@ fn both_sides(text: &str) -> bool {
     both
 }
 
+/// "…농가 우선 지원, …농가 제외": the two halves side by side.
+fn halves(text: &str) -> bool {
+    let inner = text.strip_prefix('(').and_then(|t| t.strip_suffix(')'));
+    let text = BRACKETS.replace_all(inner.unwrap_or(text), "");
+    let ends = |end: &Regex| {
+        text.split([',', ';', '/'])
+            .any(|half| end.is_match(&bare(half)))
+    };
+    ends(&LETS_IN) && ends(&ENDS_OUT)
+}
+
 /// The lists of the source, and where each of their lines is shown.
 struct Lists {
     pieces: Vec<Piece>,
@@ -329,7 +360,12 @@ impl Lists {
                     let twice = !part.is_empty()
                         && !named(at)
                         && (0..self.pieces.len()).any(|k| is(k, TARGET) && self.name(k) == part);
-                    twice || (groups > 0 && !for_all && !joint)
+                    // "(연령기준) …" beside "(사회적특성) …" under one heading.
+                    let bracketed = |k: usize| LEADING_NAME.is_match(&self.pieces[k].text);
+                    let kinds = self.parent[at].is_some()
+                        && bracketed(at)
+                        && self.siblings(at).any(|k| is(k, TARGET) && bracketed(k));
+                    twice || kinds || (groups > 0 && !for_all && !joint)
                 }
                 Reason::Cases => {
                     let text = |k: usize| self.pieces[k].text.as_str();
@@ -366,6 +402,13 @@ impl Lists {
                         && self.siblings(up).any(|k| is(k, group))
                         && !self.shown[at].iter().all(under_it)
                 }
+                Reason::NoMeasure => {
+                    let piece = &self.pieces[at];
+                    is(at, REQUIRED)
+                        && piece.field == INCOME_FIELD
+                        && piece.text.contains(|c: char| c.is_ascii_digit())
+                        && !INCOME.is_match(&piece.text)
+                }
                 _ => {
                     let text = self.pieces[at].text.as_str();
                     let mut titles = self.ups(at).chain([text]).map(|up| bare(name(up)));
@@ -396,6 +439,12 @@ fn breaks(reason: Reason, source: &[(&str, &str)], rows: &[Row], lists: &Lists) 
     let at = match reason {
         Reason::OnlyExcluded => under(EXCLUDED).find(|at| {
             let text = row(*at);
+            let over = rows
+                .get(at + 1)
+                .is_some_and(|next| next.label == EXCLUDED && next.depth > rows[*at].depth);
+            if over && rows[*at].depth == 0 && OPEN_TO.is_match(&bare(text)) {
+                return true;
+            }
             if rows[*at].note
                 || TAKES_OUT.is_match(text)
                 || parents(rows, *at)
@@ -409,9 +458,6 @@ fn breaks(reason: Reason, source: &[(&str, &str)], rows: &[Row], lists: &Lists) 
                 return false;
             }
             // "차상위계층" over an exclusion, when "차상위계층: …" may apply.
-            let over = rows
-                .get(at + 1)
-                .is_some_and(|next| next.label == EXCLUDED && next.depth > rows[*at].depth);
             let name_of_other =
                 over && of_people(text) && elsewhere().any(|other| name(other.text) == text);
             name_of_other || before_any_exclusion(source, text)
@@ -425,7 +471,7 @@ fn breaks(reason: Reason, source: &[(&str, &str)], rows: &[Row], lists: &Lists) 
                 && !under(REQUIRED).any(|at| eligible(&at));
             (0..rows.len()).find(|at| hidden && rows[*at].label != EXCLUDED && eligible(at))
         }
-        Reason::BothSides => under(EXCLUDED).find(|at| both_sides(row(*at))),
+        Reason::BothSides => under(EXCLUDED).find(|at| both_sides(row(*at)) || halves(row(*at))),
         Reason::Alternatives => {
             let dropped = source
                 .iter()
@@ -476,7 +522,11 @@ fn breaks(reason: Reason, source: &[(&str, &str)], rows: &[Row], lists: &Lists) 
             });
             title.is_some_and(|title| OUT_TITLE.is_match(&title))
         }),
-        Reason::Split | Reason::Cases | Reason::Orphan | Reason::UnclearTitle => {
+        Reason::Split
+        | Reason::Cases
+        | Reason::Orphan
+        | Reason::UnclearTitle
+        | Reason::NoMeasure => {
             return lists
                 .find(reason, rows)
                 .map(|at| lists.pieces[at].text.clone());
