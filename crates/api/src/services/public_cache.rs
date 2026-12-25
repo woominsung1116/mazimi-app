@@ -52,8 +52,9 @@ pub(crate) struct Kept<T> {
     max_bytes: usize,
 }
 
-/// Takes the entry out of [`Kept::running`] with its last user, however that one
-/// ends (a client that hangs up drops the request).
+/// Takes the entry out of [`Kept::running`]: with its first user once the
+/// answer is there, which is then kept or not to be reused, else with its last
+/// one, however that one ends (a client that hangs up drops the request).
 struct Turn<'a, T> {
     running: &'a Mutex<Running<T>>,
     key: (u64, String),
@@ -63,10 +64,16 @@ struct Turn<'a, T> {
 impl<T> Drop for Turn<'_, T> {
     fn drop(&mut self) {
         let mut running = self.running.lock().expect("running answers lock");
-        // The map's reference and this one.
-        if Arc::strong_count(&self.cell) <= 2 {
+        // Given back while the lock is held: two that end together would
+        // otherwise each count the other.
+        let own = std::mem::take(&mut self.cell);
+        let done = own.initialized();
+        let same = |cell: &mut Arc<_>| Arc::ptr_eq(cell, &own);
+        if running.get_mut(&self.key).is_some_and(same) && (done || Arc::strong_count(&own) == 2) {
             running.remove(&self.key);
         }
+        drop(own);
+        drop(running);
     }
 }
 
@@ -77,6 +84,16 @@ impl<T: Weight> Kept<T> {
             running: Mutex::default(),
             max_entries,
             max_bytes,
+        }
+    }
+
+    fn turn(&self, key: (u64, String)) -> Turn<'_, T> {
+        let mut running = self.running.lock().expect("running answers lock");
+        let cell = running.entry(key.clone()).or_default().clone();
+        Turn {
+            running: &self.running,
+            key,
+            cell,
         }
     }
 
@@ -95,16 +112,7 @@ impl<T: Weight> Kept<T> {
         if let Some(hit) = self.answers.get(&key, &request, now) {
             return Ok(hit);
         }
-        let turn = {
-            let key = (generation, request.clone());
-            let mut running = self.running.lock().expect("running answers lock");
-            let cell = running.entry(key.clone()).or_default().clone();
-            Turn {
-                running: &self.running,
-                key,
-                cell,
-            }
-        };
+        let turn = self.turn((generation, request.clone()));
         let answer = turn
             .cell
             .get_or_try_init(|| async {
@@ -138,6 +146,48 @@ impl<T: Weight> Kept<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A finished answer left here would be served without an end.
+    #[test]
+    fn a_finished_answer_is_out_of_the_running_ones_with_its_first_user() {
+        let kept: Kept<Bytes> = Kept::new(1, 1);
+        let turn = || kept.turn((0, "list".into()));
+        let running = || kept.running.lock().unwrap().len();
+        let (first, second) = (turn(), turn());
+        first.cell.set(Arc::default()).unwrap();
+        drop(first);
+        assert_eq!(running(), 0);
+        // The next one computes anew, and the late user leaves it alone.
+        let next = turn();
+        assert!(next.cell.get().is_none());
+        drop(second);
+        assert_eq!(running(), 1);
+        // Nobody computed it: the others go on, the last one clears up.
+        let other = turn();
+        drop(next);
+        assert_eq!(running(), 1);
+        drop(other);
+        assert_eq!(running(), 0);
+    }
+
+    #[test]
+    fn users_who_give_up_together_leave_nothing_behind() {
+        let kept: Kept<Bytes> = Kept::new(1, 1);
+        for round in 0..20_000 {
+            let start = std::sync::Barrier::new(2);
+            let turns = [0, 1].map(|_| kept.turn((round, String::new())));
+            std::thread::scope(|scope| {
+                for turn in turns {
+                    let start = &start;
+                    scope.spawn(move || {
+                        start.wait();
+                        drop(turn);
+                    });
+                }
+            });
+        }
+        assert_eq!(kept.running.lock().unwrap().len(), 0);
+    }
 
     #[test]
     fn midnight_is_korean() {
