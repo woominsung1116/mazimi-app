@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::eligibility_text::AgeWays;
 use crate::rule_engine::RuleVerdict;
 use crate::structural::{CheckKind, StructuralCheck};
 
@@ -39,6 +40,8 @@ pub struct AudienceText<'a> {
     pub life_stages: Option<&'a str>,
     pub min_age: Option<i32>,
     pub max_age: Option<i32>,
+    /// The ages the text states beside other ways in.
+    pub age_ways: AgeWays,
     /// A curator marked the row youth-relevant (`normalized_payload.
     /// youth_relevant`): an adult programme with no youth band or wording
     /// that young people are its main users, such as a city transit pass.
@@ -134,6 +137,9 @@ pub struct Audience {
     pub states: crate::applicant_state::States,
     /// The lowest age the source states, which an age group is read by.
     pub min_age: Option<i32>,
+    /// The ages the text states beside other ways in: being inside meets the
+    /// row, being outside leaves it to check.
+    pub age_ways: AgeWays,
     /// The title names the group the row is for ("노인 목욕비"), and not as one
     /// of several ("노인 등"). Without it, and without a stated age, the word
     /// "노인" in the text may be about somebody's parents or an insurance
@@ -165,6 +171,11 @@ pub enum YouthOnly {
 /// [`YOUTH_LIMIT`].
 const YOUNG: i32 = 39;
 const YOUTH_LIMIT: i32 = 50;
+
+/// [`AudienceText::age_ways`] of a loaded programme.
+pub fn age_ways(program: &crate::models::Program) -> AgeWays {
+    AgeWays::of(program, YOUNG + 1)
+}
 
 impl Audience {
     /// Whether the user's service answer is outside every stage of military
@@ -1463,6 +1474,7 @@ pub fn classify(t: &AudienceText) -> Audience {
         holder_unreadable: false,
         service,
         min_age: t.min_age.filter(|min| *min > 0),
+        age_ways: t.age_ways,
         titled,
         title_only,
         stated_ages: t
@@ -1607,7 +1619,8 @@ pub fn hard_exclusion(audience: &Audience, profile: &AudienceProfile) -> Option<
 fn group_membership(group: Group, audience: &Audience, profile: &AudienceProfile) -> RuleVerdict {
     // A lower age the row states beats the one its word stands for ("중장년
     // 1인가구" from 34); one below the middle age is another group's.
-    let says_so = audience.min_age.is_some() || audience.titled;
+    // Nor does an age beside other ways in leave anybody out.
+    let says_so = !audience.age_ways.others && (audience.min_age.is_some() || audience.titled);
     let by_age = |word: i32| {
         let from = audience.min_age.map_or(word, |min| min.min(word));
         let member = if from < MIDDLE_AGE { word } else { from };
@@ -1826,9 +1839,15 @@ fn reserved_checks(
     }
     if let Some(group) = tier.and_then(tier_group) {
         // The age a row for older people states decides it, as the age check;
-        // without one the user's age says only that they may be meant.
+        // without one the user's age says only that they may be meant. An age
+        // beside other ways in decides it for those inside.
+        let inside = audience.age_ways.older.is_some_and(|band| {
+            profile
+                .age
+                .is_some_and(|oldest| band.holds(profile.youngest_age.unwrap_or(oldest), oldest))
+        });
         let by_age = tier.is_some_and(|t| t.target == Some(crate::youth_fit::Target::Elder))
-            && audience.min_age.is_some_and(|min| min > YOUNG);
+            && (inside || audience.min_age.is_some_and(|min| min > YOUNG));
         if !by_age {
             // The tier has one group per row. A "no" to it rules nobody out who is,
             // or may be, in another group the same list of the text names, as far

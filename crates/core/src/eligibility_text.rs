@@ -47,6 +47,13 @@ pub struct AgeText {
     pub quote: String,
 }
 
+impl AgeBand {
+    /// Whether every age from `youngest` to `oldest` is inside.
+    pub fn holds(&self, youngest: i32, oldest: i32) -> bool {
+        self.min.is_none_or(|min| youngest >= min) && self.max.is_none_or(|max| oldest <= max)
+    }
+}
+
 impl AgeText {
     /// The highest age any band admits; `None` when one has no ceiling.
     pub fn upper(&self) -> Option<i32> {
@@ -71,6 +78,36 @@ impl AgeText {
             })
             .collect::<Vec<_>>()
             .join(", ")
+    }
+}
+
+/// How the ages of a text that also admits people by something else
+/// ([`AgeText::other_routes`]) bear on who the row is for: they refuse nobody.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AgeWays {
+    /// Such a text: an age outside its bands leaves another way in.
+    pub others: bool,
+    /// The band of older people it states, the widest if several.
+    pub older: Option<AgeBand>,
+}
+
+impl AgeWays {
+    /// `older_from`: the first age that is no longer a young one.
+    pub fn of(program: &Program, older_from: i32) -> Self {
+        let Some(age) = EligibilityText::of(program)
+            .and_then(|text| text.age)
+            .filter(|age| age.other_routes)
+        else {
+            return Self::default();
+        };
+        Self {
+            others: true,
+            older: age
+                .stated
+                .into_iter()
+                .filter(|band| band.min.is_some_and(|min| min >= older_from))
+                .min_by_key(|band| band.min),
+        }
     }
 }
 
@@ -183,6 +220,28 @@ pub fn coded_ages(program: &Program) -> (Option<i32>, Option<i32>) {
         .map_or((program.min_age, program.max_age), |band| {
             (band.min, band.max)
         })
+}
+
+/// The band that says for which ages the row is, to a user between `youngest`
+/// and `oldest`: the served columns, else, where they are empty because the
+/// text gives each group its own, the narrowest stated one the user is inside.
+/// One without a lower end is left out: "22세 미만" is mostly a child of the
+/// household that applies.
+pub fn band_for(program: &Program, youngest: i32, oldest: i32) -> AgeBand {
+    let served = AgeBand {
+        min: program.min_age,
+        max: program.max_age,
+    };
+    if served != AgeBand::default() {
+        return served;
+    }
+    EligibilityText::of(program)
+        .and_then(|text| text.age)
+        .into_iter()
+        .flat_map(|age| age.stated)
+        .filter(|band| band.min.is_some() && band.holds(youngest, oldest))
+        .min_by_key(|band| band.max.unwrap_or(i32::MAX) - band.min.unwrap_or(0))
+        .unwrap_or_default()
 }
 
 impl EligibilityText {

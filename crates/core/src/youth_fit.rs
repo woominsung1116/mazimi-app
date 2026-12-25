@@ -722,6 +722,7 @@ fn recommender_audience(p: &ProgramFacts, f: &Fields) -> audience::Audience {
         life_stages: f.life.as_deref(),
         min_age: p.min_age,
         max_age: p.max_age,
+        age_ways: Default::default(),
         curated_youth: p.curated_youth,
     })
 }
@@ -747,6 +748,7 @@ pub fn program_audience(program: &crate::models::Program) -> audience::Audience 
     };
     let fields = Fields::read(facts.source_type, facts.raw);
     let mut audience = recommender_audience(&facts, &fields);
+    audience.age_ways = audience::age_ways(program);
     audience.holder = program
         .holder_requirement
         .as_deref()

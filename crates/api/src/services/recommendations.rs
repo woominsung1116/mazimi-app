@@ -1722,6 +1722,7 @@ impl GateColumns {
                 life_stages: self.life_stages.as_deref(),
                 min_age,
                 max_age,
+                age_ways: audience::age_ways(prog),
                 curated_youth: self.curated_youth,
             },
             youth_fit: self.youth_fit.as_deref(),
@@ -2177,7 +2178,8 @@ pub(crate) fn evaluate_assumed(
     for (_, verdict) in &stated {
         counts.add(*verdict);
     }
-    let place = place_among(&stated, prog);
+    let (youngest, oldest) = rule_engine::ages(input.birth_year, input.birth_date, &basis);
+    let place = place_among(&stated, eligibility_text::band_for(prog, youngest, oldest));
     let facts = review.facts;
     let mut assessment = condition_review::assess(
         input,
@@ -2350,7 +2352,7 @@ fn complete_counts(
 /// whoever left it blank, or is within the bound and may hold the status the
 /// notice names, may well get the benefit, so the row keeps the place its
 /// other conditions give it.
-fn place_among(stated: &[(ConditionKey, RuleVerdict)], prog: &Program) -> Place {
+fn place_among(stated: &[(ConditionKey, RuleVerdict)], ages: eligibility_text::AgeBand) -> Place {
     const MEANS: [&str; 4] = [
         "income",
         "income_bracket",
@@ -2375,7 +2377,7 @@ fn place_among(stated: &[(ConditionKey, RuleVerdict)], prog: &Program) -> Place 
     };
     let age = met(|field| field == "age") > 0;
     let age_group =
-        prog.max_age.unwrap_or(OLDEST).min(OLDEST) - prog.min_age.unwrap_or(0) <= AGE_GROUP_YEARS;
+        ages.max.unwrap_or(OLDEST).min(OLDEST) - ages.min.unwrap_or(0) <= AGE_GROUP_YEARS;
     let others = met(|field| !matches!(field, "age" | "region"));
     match others + usize::from(age && age_group) {
         // An income code is read by the caller, which knows its bounds.
@@ -2506,7 +2508,7 @@ fn verdict_for(
         youth_fit::Verdict::ChildOnly
     } else if target == Some(youth_fit::Target::Elder)
         && gate.age.is_some()
-        && (audience.others_apply || audience.family)
+        && (audience.others_apply || audience.family || audience.age_ways.others)
     {
         youth_fit::Verdict::Fit
     } else {
@@ -3917,6 +3919,116 @@ mod tests {
         };
         assert_eq!(listed(22).as_deref(), Ok("unknown"));
         assert_eq!(listed(40), Err(ExclusionReason::Age));
+    }
+
+    /// 4d3c2048, 716e967a, 8f937a68, f58dc896: the ages of one group beside
+    /// other ways in. Who is inside meets the age, and the row is for their
+    /// age group; whoever is outside, or under a child's limit, still has to
+    /// check, and nobody is refused.
+    #[test]
+    fn an_age_beside_other_ways_in_is_met_inside_and_open_outside() {
+        use chrono::Datelike;
+        let year = mazimi_core::seoul_date(Utc::now()).year();
+        let old = [(Some(65), None)];
+        let young = [(Some(18), Some(39))];
+        let care = "만 65세 이상 노인 또는 만 65세 미만자 중 노인성 질병이 있는 자";
+        let rent = "(청년) 18세~39세 (신혼부부) 혼인신고일 7년 이내";
+        let homes = "만 65세 이상 노인세대, 22세 미만의 아동이 있는 세대";
+        for (title, target, elder, bands, age, want) in [
+            (
+                "노인장기요양보험",
+                care,
+                true,
+                &old[..],
+                75,
+                Place::MeetsSeveral,
+            ),
+            (
+                "노인장기요양보험",
+                care,
+                true,
+                &old,
+                65,
+                Place::MeetsSeveral,
+            ),
+            ("노인장기요양보험", care, true, &old, 62, Place::Open),
+            ("노인장기요양보험", care, true, &old, 45, Place::Open),
+            ("노인장기요양보험", care, true, &old, 25, Place::Open),
+            ("전세보증료 지원", rent, false, &young, 25, Place::Meets),
+            ("전세보증료 지원", rent, false, &young, 45, Place::Open),
+            // Wide enough for nearly everybody, it names no age group.
+            (
+                "강습료 감면",
+                "여성(수영) 등",
+                false,
+                &[(Some(12), Some(55))],
+                30,
+                Place::ForMost,
+            ),
+            (
+                "건강보험료 지원",
+                homes,
+                false,
+                &[(Some(65), None), (None, Some(21))],
+                20,
+                Place::Open,
+            ),
+            (
+                "건강보험료 지원",
+                homes,
+                false,
+                &[(Some(65), None), (None, Some(21))],
+                70,
+                Place::MeetsSeveral,
+            ),
+        ] {
+            let mut p = program(title, None, (None, None));
+            p.normalized_payload = Some(json!({"eligibility_text": {"age": {
+                "coded": null, "other_routes": true, "quote": target,
+                "stated": bands.iter().map(|(min, max)| json!({"min": min, "max": max}))
+                    .collect::<Vec<_>>()}}}));
+            let gate = GateColumns {
+                audience_target: Some(target.into()),
+                applicant_kinds: Some("개인".into()),
+                youth_fit: elder.then(|| "off_target".into()),
+                youth_fit_target: elder.then(|| "elder".into()),
+                ..Default::default()
+            };
+            let mut i = input("seoul", None);
+            i.birth_year = year - age - 1;
+            i.birth_date = chrono::NaiveDate::from_ymd_opt(year - age - 1, 12, 31);
+            let context = ReviewContext {
+                facts: None,
+                now: Utc::now(),
+                section_enabled: true,
+            };
+            let place = decide(&p, None, &i, None, None, &gate.facts(&p, None), context)
+                .map(|decided| decided.item.place);
+            assert_eq!(place, Ok(want), "{title}, {age}");
+            // Inside, the row stands where one with that age as its limit does.
+            if let Some((min, max)) = bands.iter().find(|(min, max)| {
+                min.is_some_and(|min| age >= min) && max.is_none_or(|max| age <= max)
+            }) {
+                let mut coded = p.clone();
+                coded.normalized_payload = None;
+                (coded.min_age, coded.max_age) = (*min, *max);
+                let facts = gate.facts(&coded, None);
+                let place = decide(&coded, None, &i, None, None, &facts, context)
+                    .map(|decided| decided.item.place);
+                assert_eq!(place, Ok(want), "{title}, {age}, coded");
+            }
+            // The assistant card reads the row whole.
+            p.raw_payload = Some(json!({"지원대상": target, "사용자구분": "개인"}));
+            let tier = gate.facts(&p, None).tier();
+            let profile = audience_profile(&i, mazimi_core::seoul_date(Utc::now()));
+            let open = program_membership(&p, tier, &profile)
+                .checks()
+                .iter()
+                .any(|check| check.status == RuleVerdict::Unknown);
+            if elder {
+                assert_eq!(open, age < 65, "{title}, {age}");
+            }
+        }
     }
 
     /// A 경남 user and a housing notice whose homes are in 경남, or a pass

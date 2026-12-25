@@ -558,6 +558,93 @@ async fn rows_for_the_old_and_for_children_follow_the_persons_age() {
         .unwrap();
 }
 
+/// 4d3c2048: 65 is one way in and an illness of old age below it another. The
+/// list shows the row to everybody, to who is 65 among the rows that fit
+/// their age, to others after the rows that leave nothing to ask.
+#[tokio::test]
+async fn an_age_beside_another_way_in_hides_the_row_from_nobody() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("ways{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let care = Row {
+        title: "노인장기요양보험(장기요양인정)",
+        target:
+            "만 65세 이상 노인 또는 만 65세 미만자 중 치매ㆍ뇌혈관성 질환 등 노인성 질병이 있는 자",
+        ages: (None, None),
+        verdict: "off_target",
+    };
+    let care = insert(&pool, &tag, brand, care).await;
+    sqlx::query("UPDATE programs SET normalized_payload = $2 WHERE id = $1")
+        .bind(care)
+        .bind(
+            json!({"eligibility_text": {"age": {"coded": null, "other_routes": true,
+            "stated": [{"min": 65, "max": null}], "quote": "만 65세 이상 노인"}}}),
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    let fares = Row {
+        title: "교통비 지원",
+        target: "",
+        ages: (Some(19), None),
+        verdict: "fit",
+    };
+    let fares = insert(&pool, &tag, brand, fares).await;
+    let (user, token, _) = create_test_user(&base).await;
+    for (age, want) in [
+        (30, vec![fares, care]),
+        (45, vec![fares, care]),
+        (62, vec![fares, care]),
+        (75, vec![care, fares]),
+    ] {
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - age)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let get = |path: String| {
+            let request = Client::new()
+                .get(format!("{base}/api/v1/{path}"))
+                .bearer_auth(&token);
+            async move { request.send().await.unwrap().json::<Value>().await.unwrap() }
+        };
+        let body = get(format!("programs?brand_id={brand}&sort=deadline")).await;
+        let listed: Vec<Uuid> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().parse().unwrap())
+            .collect();
+        assert_eq!(listed, want, "age {age}: {body}");
+        let status = get(format!("recommendations/status?ids={care}")).await;
+        assert_eq!(
+            status["items"][0]["condition_status"]["status"], "partial",
+            "age {age}: {status}"
+        );
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
 /// A nationwide programme whose own source names everybody (K-패스,
 /// 내일배움카드) stands among the first rows of a member who meets it, though
 /// it never closes; one whose source says no more than "해당사항없음"
