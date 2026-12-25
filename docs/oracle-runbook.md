@@ -151,10 +151,12 @@ check | diff /root/sites.before - && echo 모두 같음
 ```
 
 되돌리기: 옮기기 전 파일에는 모든 사이트가 있고 `host/`를 읽지 않으므로 그 파일 하나로 돌아간다. 4번 전이면
-첫 줄만 하면 된다. 돌고 있는 Caddy는 아직 아무것도 바뀌지 않았다.
+첫 줄만 하면 된다. 돌고 있는 Caddy는 아직 아무것도 바뀌지 않았다. 4번의 `deploy.sh`가 도중에 죽었으면(kill -9,
+서버 재부팅) 되돌리기 전에 `./scripts/deploy.sh`를 다시 실행하고 5번을 확인한다. 그것으로 대개 끝난다.
 
 ```bash
 cp /root/Caddyfile.before infra/caddy/Caddyfile
+$C up -d --no-deps --no-recreate caddy    # 멈춰 있을 때만 켠다
 $C exec caddy caddy reload --config /etc/caddy/Caddyfile
 check | diff /root/sites.before -
 ```

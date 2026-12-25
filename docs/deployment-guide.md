@@ -325,6 +325,10 @@ api나 web에 되돌릴 이미지가 없으면 빌드 전에 멈춘다. 그래�
 스스로 되돌리고 실패로 끝난다. 접속이 끊긴 뒤의 기록은 `backups/deploy-rollback.log`에 남는다. 이미지만
 되돌리고, 체크아웃한 코드, `compose.yml`, Caddyfile, 데이터베이스는 새 버전 그대로다.
 
+**`deploy.sh`가 스스로 되돌리지 못하고 죽었으면(kill -9, 서버 재부팅) 먼저 `sudo ./scripts/deploy.sh`를 다시
+실행한다.** 반쯤 바뀐 컨테이너를 치우고, Caddy와 손으로 연결한 네트워크까지 되살린다. 아래의 직접 되돌리기만으로는
+부족하다. Docker가 죽은 배포의 중지 요청을 뒤늦게 끝내 방금 켠 서비스가 다시 멈출 수 있다.
+
 배포가 성공한 뒤에 되돌려야 하면 직접 한다.
 
 ```bash
@@ -337,7 +341,7 @@ for s in api worker web; do
   docker tag "mazimi-$s:$OLD" "mazimi-$s:latest"
   docker tag "mazimi-$s:$OLD" "mazimi-$s:last-good"
 done
-$C up -d --no-build --no-deps api worker web
+$C up -d --no-build --no-deps --force-recreate api worker web
 ```
 
 체크아웃은 그대로 둔다. 이전 커밋의 `compose.yml`과 Caddyfile은 `infra/caddy/host/`를 읽지 않아, 체크아웃하면

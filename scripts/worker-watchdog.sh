@@ -34,6 +34,13 @@ for service in api worker web caddy; do
     notify open "restart-$service" error "$service 서비스의 컨테이너가 없습니다. 서버에서 sudo ./scripts/deploy.sh 를 실행하세요."
   fi
   for id in $ids; do
+    # A deploy that was killed can leave a half-made container of the new version
+    # beside the present one. Started, both would run. The next deploy removes it.
+    if [ "$ids" != "$id" ]; then
+      case "$(docker inspect --format '{{.Name}}' "$id")" in
+        *_mazimi-"$service"-1) echo "$service has a container left by an unfinished deploy"; continue ;;
+      esac
+    fi
     state=$(docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id")
     told=
     case "$state" in

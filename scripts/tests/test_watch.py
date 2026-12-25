@@ -7,8 +7,11 @@ from ops_stubs import REPO, HostScripts
 
 INSPECT = '''
 case "$1" in
-  ps) for a; do case "$a" in *service="${GONE:-}") ;; *service=*) echo "id-${a##*service=}" ;; esac; done ;;
-  inspect) for id; do :; done; cat "%s/state-$id" 2>/dev/null || echo "running healthy" ;;
+  ps) for a; do case "$a" in *service="${GONE:-}") ;; *service=*) echo "id-${a##*service=}"
+       case "$a" in *service="${TWIN:-}") echo "id-$TWIN-twin" ;; esac ;; esac; done ;;
+  inspect) for id; do :; done
+     case "$*" in *"{{.Name}}"*) case "$id" in *-twin) echo "/0123_mazimi-$TWIN-1" ;; *) echo "/mazimi-${id#id-}-1" ;; esac; exit ;; esac
+     cat "%s/state-$id" 2>/dev/null || echo "running healthy" ;;
   restart) exit ${RESTART_FAILS:-0} ;;
   compose) case "$*" in *ops-notify*) exit ${TOOL_FAILS:-0} ;; esac ;;
 esac'''
@@ -73,6 +76,13 @@ class Watch(HostScripts):
         self.state('worker', 'exited ')
         self.watch(RESTART_FAILS='1')
         self.assertEqual(len(self.told()), 2)
+
+    def test_the_half_made_container_of_a_killed_deploy_is_not_started(self):
+        """Two versions of the worker would run side by side."""
+        self.state('worker', 'exited ')
+        self.state('worker-twin', 'created ')
+        self.watch(TWIN='worker')
+        self.assertEqual(self.called('docker restart'), ['docker restart id-worker'])
 
     def test_a_container_that_keeps_dying_is_told(self):
         self.state('worker', 'restarting ')
