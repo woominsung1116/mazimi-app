@@ -7,6 +7,8 @@
 #   0 3 * * * /opt/mazimi/scripts/backup.sh >> /var/log/mazimi-backup.log 2>&1
 #
 # Optional S3 upload: set USE_S3=true and configure S3_BUCKET + AWS credentials.
+# Optional upload without credentials: set BACKUP_UPLOAD_URL to a write-only
+# Object Storage pre-authenticated request URL (ends in /o/).
 # Backups older than RETENTION_DAYS are automatically pruned.
 # =============================================================================
 set -euo pipefail
@@ -125,6 +127,21 @@ if [[ "$USE_S3" == "true" ]]; then
             --storage-class STANDARD_IA
         ok "Uploaded to $S3_BUCKET"
     fi
+fi
+
+# -----------------------------------------------------------------------------
+# Optional: upload through a pre-authenticated request
+# -----------------------------------------------------------------------------
+if [[ -n "${BACKUP_UPLOAD_URL:-}" ]]; then
+    log "Uploading to Object Storage"
+    for file in "$BACKUP_FILE" "$CHECKSUM_FILE"; do
+        # The URL is a credential, so it goes through stdin instead of argv.
+        printf 'url = "%s/%s"\n' "${BACKUP_UPLOAD_URL%/}" "$(basename "$file")" \
+            | curl --config - --fail --silent --show-error --retry 3 --max-time 600 \
+                --upload-file "$file" >/dev/null \
+            || die "Object Storage upload failed: $(basename "$file")"
+    done
+    ok "Uploaded to Object Storage"
 fi
 
 # -----------------------------------------------------------------------------

@@ -148,6 +148,15 @@ VM 내부 백업만으로는 VM 손실을 복구할 수 없다. `USE_S3=true`와
 도구를 지원하므로 customer secret key와 전용 최소권한 정책을 사용한다.
 [OCI Object Storage S3 호환 공식 문서](https://docs.oracle.com/en-us/iaas/Content/Object/Tasks/s3compatibleapi.htm)
 
+AWS CLI 없이 OCI Object Storage에 올리려면 쓰기 전용 사전 인증 요청(PAR)을 만들어 `BACKUP_UPLOAD_URL`에
+넣는다. 이 주소로는 백업을 읽거나 지울 수 없고, 업로드가 실패하면 백업 작업이 실패로 끝난다. PAR에는
+만료일이 있으므로 만료 전에 새 주소로 바꾼다.
+
+2026-12-28에 `ap-osaka-1`에 비공개 버킷 `mazimi-db-backup`을 만들고 PAR `mazimi-server-write-only`를
+운영 서버에 넣었다. PAR는 2028-01-05에 만료된다. 올린 백업은 수명 주기 규칙 `delete-after-7-days`가 7일 뒤에
+지우며, 이 규칙에 필요한 권한은 IAM 정책 `mazimi-backup-lifecycle`이 이 버킷에만 준다. 개인정보처리방침
+제3조가 백업을 최대 8일 보관한다고 알리므로 기간을 늘리려면 방침도 고친다.
+
 OCI를 사용할 때 `S3_BUCKET=s3://<bucket>/<prefix>`와 함께
 `S3_ENDPOINT_URL=https://<namespace>.compat.objectstorage.<region>.oci.customer-oci.com`을
 설정하고, AWS CLI에는 OCI customer secret key를 별도 프로필로 넣는다.
