@@ -431,7 +431,7 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 2g
 
   # Keep database client tooling independent from the optional local database.
   # PostgreSQL 17 clients can back up the Supabase 17 service, the local
