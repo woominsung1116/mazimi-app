@@ -20,12 +20,17 @@ API / Worker ── compose 내부망 ── PostgreSQL 17 (외부 포트 없음
 10월에는 2,976 OCPU 시간과 17,856GB 시간 썼는데 모두 0으로 계산됐다. 계정 공지에도 조치 요청이 없다. 비용을 쓰지 않는 것이
 원칙이므로 A1 VM은 이 한 대만 두고 사양을 늘리지 않는다.
 
-Oracle의 Always Free 문서는 A1 한도를 2 OCPU와 12GB(월 1,500 OCPU 시간, 9,000GB 시간)로 적고 있어 실제 청구와 다르다. 실제로는
-월 3,000 OCPU 시간과 18,000GB 시간까지 무료로 계산되는 것으로 보인다. Oracle이 이 계정에도 문서의 한도를 적용하면 요금이 나오므로
-Cost Analysis에서 비용이 0인지 확인하고, 0이 아니면 VM을 2 OCPU와 12GB로 줄인다. 2026-12-28에 줄여 보았으나 fault domain
-1, 2, 3에서 모두 `Out of host capacity`로 거부됐다. VM을 손으로 중지하면 자리가 없어 다시 켜지지 않을 수 있다. VM 전체가 실제로 쓰는
-메모리는 약 6.4GB이고 플래너는 0, 1번 CPU만 쓰므로 2 OCPU에서도 켜진다. 그 밖의 무료 한도는 블록 스토리지 200GB(부트 볼륨 80GB 사용),
-Object Storage 20GB와 월 요청 50,000건, 외부 전송 월 10TB다.
+Oracle 공식 단가표(2026-12-10 갱신)에서 Pay As You Go의 A1은 월 3,000 OCPU 시간과 18,000GB 시간까지 0달러이고, 넘은 만큼 OCPU 시간당
+0.01달러와 GB 시간당 0.0015달러다. 운영 VM은 31일 내내 켜도 2,976 OCPU 시간과 17,856GB 시간이라 무료 구간 안에 있다. Always Free
+문서의 2 OCPU와 12GB는 이 단가표와 다르며, 운영 계정은 단가표대로 0으로 계산되고 있다. 따라서 VM을 줄일 필요는 없다. 2026-12-28에
+줄여 보았을 때 fault domain 1, 2, 3에서 모두 `Out of host capacity`로 거부됐으므로, VM을 손으로 중지하면 다시 켜지지 않을 수 있다.
+
+Oracle에는 청구 금액을 막는 기능이 없고 예산은 알림만 보낸다. 대신 2026-12-28에 quota policy로 유료 자원을 만들지 못하게 했다.
+`no-extra-cost`는 A1을 4 OCPU와 24GB, 블록 스토리지를 200GB로 제한하고 다른 종류의 VM을 막는다. `no-extra-cost-other`는 DB,
+로드밸런서, File Storage를 막고 Object Storage를 무료 구간인 10GB로 제한한다. 제한을 건 뒤 DB 백업 업로드가 성공하는 것을 확인했다.
+quota로 막지 못하는 것은 외부 전송(월 10TB까지 무료, 최근 한 달 최대 약 10GB)과 Oracle의 단가 변경이다. 이 경우를 위해 비용이
+SGD 0.01을 넘으면 계정 메일로 알리는 예산 `zero-cost-alert`를 두었다. 새 자원이 필요하면 단가표의 무료 구간을 먼저 확인하고 quota를 고친다.
+단가표: https://apexapps.oracle.com/pls/apex/cetools/api/v1/products/?partNumber=B93297&currencyCode=USD
 https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm
 
 OCI는 서브넷 전체보다 VNIC 단위로 적용하기 쉬운 Network Security Group을
