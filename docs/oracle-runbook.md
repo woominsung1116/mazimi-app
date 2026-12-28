@@ -15,16 +15,17 @@ API / Worker ── compose 내부망 ── PostgreSQL 17 (외부 포트 없음
 
 2026-12-28에 확인한 운영 구성은 VM과 DB, 백업 저장소가 모두 `ap-osaka-1`(일본)에 있다. DB 백업은 매일 VM의 `/opt/mazimi/backups`와 OCI Object Storage에 만들고 7일이 지나면 지운다(`mazimi-backup.timer`). 개인정보처리방침 제6조의 국외 이전 항목이 이 구성을 기준으로 하므로, 리전이나 백업 위치를 바꾸면 방침도 함께 고친다.
 
-2026-12-28에 확인한 Always Free 한도는 A1 CPU 2 OCPU와 메모리 12GB, 블록 스토리지 200GB, Object Storage 20GB와
-월 요청 50,000건, 외부 전송 월 10TB다. 운영 VM은 4 OCPU와 24GB, 부트 볼륨 80GB라서 CPU와 메모리가 한도를 넘는다.
-콘솔에는 유료 구독이 없고 12월 비용은 0이며 최근 1년 청구서도 없다. A1 한도는 2026년 6월 중순에 4 OCPU와 24GB에서 절반으로 줄었다고
-여러 블로그가 전하며, 운영 VM은 그 뒤인 2026-07-13에 만들어 처음부터 한도를 넘었다. Oracle이 8월 초 메일로 8월 18일까지 줄이라고 알렸고
-넘으면 종료(terminate)한다고 했다는 글도 있으나 Oracle 공식 문서로는 확인하지 못했다. 2026년 8월 이후 한도를 넘은 무료 계정의 VM이 강제로 중지됐다는 이용자
-보고가 있으므로, 출시 전에 VM을 2 OCPU와 12GB로 줄여야 한다. 비용을 쓰지 않기로 했으므로 유료 계정(Pay As You Go)으로 전환하지 않는다. 같은 날 VM 전체가 실제로 쓴 메모리는
-약 6.4GB다. 같은 날 2 OCPU와 12GB로
-줄이려 했으나 fault domain 1, 2, 3에서 모두 `Out of host capacity`로 거부되어 VM은 4 OCPU와 24GB로 돌고 있다. 줄이기
-전에 VM을 손으로 중지하지 않는다. 자리가 없으면 다시 켜지지 않을 수 있다. 플래너는 0, 1번 CPU만 쓰므로 2 OCPU에서도
-켜진다.
+운영 계정은 카드가 등록된 Pay As You Go 요금제다(시작일 2026-07-01, 2026-12-28 콘솔에서 확인). 운영 VM은 2026-07-13에 4 OCPU와
+24GB로 만들었고, 2026년 7월부터 12월 28일까지 매달 비용이 SGD 0.00이며 청구서도 없다. 11월에는 A1을 2,880 OCPU 시간과 17,280GB 시간,
+10월에는 2,976 OCPU 시간과 17,856GB 시간 썼는데 모두 0으로 계산됐다. 계정 공지에도 조치 요청이 없다. 비용을 쓰지 않는 것이
+원칙이므로 A1 VM은 이 한 대만 두고 사양을 늘리지 않는다.
+
+Oracle의 Always Free 문서는 A1 한도를 2 OCPU와 12GB(월 1,500 OCPU 시간, 9,000GB 시간)로 적고 있어 실제 청구와 다르다. 실제로는
+월 3,000 OCPU 시간과 18,000GB 시간까지 무료로 계산되는 것으로 보인다. Oracle이 이 계정에도 문서의 한도를 적용하면 요금이 나오므로
+Cost Analysis에서 비용이 0인지 확인하고, 0이 아니면 VM을 2 OCPU와 12GB로 줄인다. 2026-12-28에 줄여 보았으나 fault domain
+1, 2, 3에서 모두 `Out of host capacity`로 거부됐다. VM을 손으로 중지하면 자리가 없어 다시 켜지지 않을 수 있다. VM 전체가 실제로 쓰는
+메모리는 약 6.4GB이고 플래너는 0, 1번 CPU만 쓰므로 2 OCPU에서도 켜진다. 그 밖의 무료 한도는 블록 스토리지 200GB(부트 볼륨 80GB 사용),
+Object Storage 20GB와 월 요청 50,000건, 외부 전송 월 10TB다.
 https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm
 
 OCI는 서브넷 전체보다 VNIC 단위로 적용하기 쉬운 Network Security Group을
