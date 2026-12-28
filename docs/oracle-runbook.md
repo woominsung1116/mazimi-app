@@ -25,11 +25,25 @@ Oracle 공식 단가표(2026-12-10 갱신)에서 Pay As You Go의 A1은 월 3,00
 문서의 2 OCPU와 12GB는 이 단가표와 다르며, 운영 계정은 단가표대로 0으로 계산되고 있다. 따라서 VM을 줄일 필요는 없다. 2026-12-28에
 줄여 보았을 때 fault domain 1, 2, 3에서 모두 `Out of host capacity`로 거부됐으므로, VM을 손으로 중지하면 다시 켜지지 않을 수 있다.
 
-Oracle에는 청구 금액을 막는 기능이 없고 예산은 알림만 보낸다. 대신 2026-12-28에 quota policy로 유료 자원을 만들지 못하게 했다.
+Oracle에는 청구 금액을 막는 기능이 없고 예산은 알림만 보낸다. 그래서 유료 자원 생성은 quota로 막고, 나머지는 VM의 자동 차단이 막는다.
+2026-12-28에 quota policy로 유료 자원을 만들지 못하게 했다.
 `no-extra-cost`는 A1을 4 OCPU와 24GB, 블록 스토리지를 200GB로 제한하고 다른 종류의 VM을 막는다. `no-extra-cost-other`는 DB,
 로드밸런서, File Storage를 막고 Object Storage를 무료 구간인 10GB로 제한한다. 제한을 건 뒤 DB 백업 업로드가 성공하는 것을 확인했다.
-quota로 막지 못하는 것은 외부 전송(월 10TB까지 무료, 최근 한 달 최대 약 10GB)과 Oracle의 단가 변경이다. 이 경우를 위해 비용이
-SGD 0.01을 넘으면 계정 메일로 알리는 예산 `zero-cost-alert`를 두었다. 새 자원이 필요하면 단가표의 무료 구간을 먼저 확인하고 quota를 고친다.
+비용이 SGD 0.01을 넘으면 예산 `zero-cost-alert`가 계정 메일로 알린다. 새 자원이 필요하면 단가표의 무료 구간을 먼저 확인하고 quota를 고친다.
+
+quota로 막지 못하는 외부 전송과 단가 변경은 `mazimi-cost-guard.timer`가 막는다. 10분마다 이번 달 외부 전송량을 세고, 8TB를 넘으면
+SSH를 뺀 외부 연결을 다음 달까지 끊는다(무료 한도 10TB). 한 시간마다 공식 단가표와 이번 달 비용을 읽어, 줄어든 무료 시간이 곧
+끝나거나 비용이 0보다 큰 상태가 두 번 이어지면 VM을 중지한다. 단가표나 비용을 읽지 못하면 중지하지 않고 서비스가 실패로 남는다.
+비용 집계가 늦으면 그 사이의 요금은 나올 수 있다. VM이 중지되면 마지미와 같은 VM의 다른 서비스가 모두 멈추고, Osaka에 자리가 없으면
+다시 켜지지 않을 수 있다. 디스크의 데이터는 남는다.
+
+- 코드는 `scripts/cost-guard.py`이고 서버에는 `/usr/local/sbin/mazimi-cost-guard`로 설치했다. 고치면 다시 설치해야 한다.
+- 권한은 IAM policy `mazimi-cost-guard`가 준다. 이 VM만 비용을 조회하고 자기 자신을 중지할 수 있다. VM 안의 컨테이너도 같은 권한을 쓸 수 있다.
+- 점검은 `sudo mazimi-cost-guard --check`로 한다. 권한과 규칙만 확인하고 아무것도 끊거나 중지하지 않는다.
+- VM이 갑자기 중지됐다면 콘솔의 Cost Analysis를 먼저 본다. 켠 뒤에도 비용이 있으면 약 한 시간 뒤 다시 중지되므로, 계속 켜 두려면
+  `sudo systemctl disable --now mazimi-cost-guard.timer`로 끈다.
+- 외부 연결을 되돌리려면 타이머를 끈 뒤 `sudo nft delete table inet mazimi_cost_guard`를 실행한다.
+
 단가표: https://apexapps.oracle.com/pls/apex/cetools/api/v1/products/?partNumber=B93297&currencyCode=USD
 https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm
 
