@@ -19,7 +19,10 @@ API / Worker ── compose 내부망 ── PostgreSQL 17 (외부 포트 없음
 월 요청 50,000건, 외부 전송 월 10TB다. 운영 VM은 4 OCPU와 24GB, 부트 볼륨 80GB라서 CPU와 메모리가 한도를 넘는다.
 콘솔에는 유료 구독이 없고 12월 비용은 0이다. 2026년 8월 이후 한도를 넘은 무료 계정의 VM이 강제로 중지됐다는 이용자
 보고가 있으므로, VM을 2 OCPU와 12GB로 줄이거나 계정을 유료로 전환해야 한다. 같은 날 VM 전체가 실제로 쓴 메모리는
-약 6.4GB다. 유료로 전환하면 한도를 넘는 사용량은 요금이 나온다.
+약 6.4GB다. 유료로 전환하면 한도를 넘는 사용량은 요금이 나온다. 같은 날 2 OCPU와 12GB로
+줄이려 했으나 fault domain 1, 2, 3에서 모두 `Out of host capacity`로 거부되어 VM은 4 OCPU와 24GB로 돌고 있다. 줄이기
+전에 VM을 손으로 중지하지 않는다. 자리가 없으면 다시 켜지지 않을 수 있다. 플래너는 0, 1번 CPU만 쓰므로 2 OCPU에서도
+켜진다.
 https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm
 
 OCI는 서브넷 전체보다 VNIC 단위로 적용하기 쉬운 Network Security Group을
