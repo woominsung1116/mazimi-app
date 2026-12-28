@@ -30,7 +30,8 @@ Pay As You Go 계정의 4 OCPU와 24GB가 2026년 7월에 0원이었다는 실�
 
 Oracle에는 청구 금액을 막는 기능이 없고 예산은 알림만 보낸다. 그래서 유료 자원 생성은 quota로 막고, 나머지는 VM의 자동 차단이 막는다.
 2026-12-28에 quota policy로 유료 자원을 만들지 못하게 했다.
-`no-extra-cost`는 A1을 4 OCPU와 24GB, 블록 스토리지를 200GB로 제한하고 다른 종류의 VM을 막는다. `no-extra-cost-other`는 DB,
+`no-extra-cost`는 A1을 4 OCPU와 24GB, 블록 스토리지를 200GB로 제한하고 다른 종류의 VM을 막는다. A1은 `-count`와 `-regional-count`를 둘 다 적어야 하며,
+하나만 적으면 운영 VM의 크기 변경이나 재시작도 막힐 수 있다. `no-extra-cost-other`는 DB,
 로드밸런서, File Storage를 막고 Object Storage를 무료 구간인 10GB로 제한한다. 제한을 건 뒤 DB 백업 업로드가 성공하는 것을 확인했다.
 비용이 SGD 0.01을 넘으면 예산 `zero-cost-alert`가 계정 메일로 알린다. 새 자원이 필요하면 단가표의 무료 구간을 먼저 확인하고 quota를 고친다.
 
