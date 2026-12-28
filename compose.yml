@@ -414,7 +414,7 @@ services:
           pids: 64
 
   db:
-    image: postgres:16-alpine
+    image: postgres:17-alpine
     restart: unless-stopped
     logging: *default-logging
     environment:
@@ -434,8 +434,8 @@ services:
           memory: 512m
 
   # Keep database client tooling independent from the optional local database.
-  # PostgreSQL 17 clients can back up both the current Supabase 17 service and
-  # the local PostgreSQL 16 development database.
+  # PostgreSQL 17 clients can back up the Supabase 17 service, the local
+  # PostgreSQL 17 database above, and the PostgreSQL 16 development database.
   db-tools:
     image: ${POSTGRES_CLIENT_IMAGE:-postgres:17-alpine}
     profiles:
