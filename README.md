@@ -49,7 +49,7 @@
 │  Mobile  │──────────┘               │
 │  App     │  ┌───────▼───────┐       │
 └──────────┘  │  PostgreSQL   │◀──────┘
-              │  (Supabase)   │
+              │  (Oracle VM)  │
               └───────────────┘
 ```
 
@@ -61,7 +61,7 @@
 | 웹 프론트엔드 | Next.js 16, TypeScript, Tailwind CSS v4, TanStack Query, Zustand |
 | 백엔드 API | Rust, Axum 0.8, SQLx |
 | 워커 | Rust, tokio-cron-scheduler, reqwest |
-| DB | PostgreSQL 16 (Supabase), 버전 관리 SQLx 마이그레이션 |
+| DB | PostgreSQL 17 (Oracle VM의 compose `db`), 버전 관리 SQLx 마이그레이션 |
 | 인증 | 카카오 OAuth (모바일: expo-auth-session, 웹: NextAuth.js) |
 | 보안 | JWT + RLS + Rate Limiting + AES-256 서류 암호화 |
 | 디자인 시스템 | 공유 Figma 원본, Pretendard, 앱 공통 UI 컴포넌트 |

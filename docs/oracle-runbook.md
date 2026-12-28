@@ -1,20 +1,19 @@
 # Mazimi Oracle Cloud 운영 런북
 
-이 문서는 Oracle Cloud VM으로 API·웹·worker를 옮길 때의 실행 순서와
-롤백 기준을 고정한다. 현재 권장 1단계는 **컴퓨팅만 Oracle로 옮기고
-PostgreSQL은 Supabase에 유지**하는 것이다. DB까지 VM으로 옮기는 작업은
-백업·복구 훈련을 통과한 뒤 별도 컷오버로 수행한다.
+이 문서는 Oracle Cloud VM에서 API, 웹, worker, PostgreSQL을 운영하는 구성과
+실행 순서, 롤백 기준을 정한다. 운영 DB는 2026-12-28부터 VM의 compose `db`
+서비스(PostgreSQL 17)다.
 
 ## 1. 목표 구성
 
 ```text
 Internet → OCI NSG (22/80/443만) → Caddy → Web / API
                                       └── Worker (외부 포트 없음)
-API / Worker ── TLS ── Supabase PostgreSQL
-백업 ──────────────── OCI Object Storage 또는 별도 S3 저장소
+API / Worker ── compose 내부망 ── PostgreSQL 17 (외부 포트 없음)
+백업 ──────────────── VM 디스크와 OCI Object Storage
 ```
 
-2026-12-08에 확인한 운영 구성은 VM이 `ap-osaka-1`(일본), Supabase DB가 `ap-northeast-2`(서울)이고, DB 백업은 VM의 `/opt/mazimi/backups`에 매일 만들어 7일이 지나면 지운다(`mazimi-backup.timer`). 개인정보처리방침 제6조의 국외 이전 항목이 이 구성을 기준으로 하므로, 리전이나 백업 위치를 바꾸면 방침도 함께 고친다.
+2026-12-28에 확인한 운영 구성은 VM과 DB, 백업 저장소가 모두 `ap-osaka-1`(일본)에 있다. DB 백업은 매일 VM의 `/opt/mazimi/backups`와 OCI Object Storage에 만들고 7일이 지나면 지운다(`mazimi-backup.timer`). 개인정보처리방침 제6조의 국외 이전 항목이 이 구성을 기준으로 하므로, 리전이나 백업 위치를 바꾸면 방침도 함께 고친다.
 
 OCI는 서브넷 전체보다 VNIC 단위로 적용하기 쉬운 Network Security Group을
 권장한다. VM에는 22번을 관리자 IP에만, 80/443만 전체에 공개한다. 5432는
@@ -40,7 +39,10 @@ sudo bash scripts/oracle-bootstrap.sh
 Ubuntu 24.04와 ARM64/x86_64는 Docker Engine의 공식 지원 대상이다.
 [Docker Ubuntu 설치 공식 문서](https://docs.docker.com/engine/install/ubuntu/)
 
-## 3. 1단계: Supabase DB 유지
+## 3. 운영 설정
+
+운영 서버는 `DATABASE_MODE=local`이고 `DATABASE_URL`은 `db:5432`를 가리킨다. 아래 DB 주소는 외부 DB를 쓸 때만
+해당한다.
 
 `/opt/mazimi/.env.production`에서 다음을 설정한다.
 
@@ -201,33 +203,30 @@ API와 트리거는 그 회원의 가명 번호도 기록도 만들지 않는다
 
 롤백 조건은 API health 연속 실패, 로그인 불가, 쓰기 실패, 예상하지 못한 대량
 비공개다. 이 경우 DNS를 이전 주소로 되돌리고 Oracle의 API/worker를 중지해
-두 환경이 동시에 쓰지 않게 한다. 같은 외부 Supabase DB를 유지하면 데이터
-역복사 없이 컴퓨팅만 롤백할 수 있다.
+두 환경이 동시에 쓰지 않게 한다. DB가 VM에 있으므로 다른 서버로 되돌릴 때는
+최신 백업을 그 서버에 먼저 복구한다.
 
-## 7. 2단계: DB까지 Oracle로 이동
+## 7. 운영 DB
 
-2026-12-28 기준 Supabase는 무료 요금제이고 DB 크기는 405MB다. 백업 한 번이 압축 전 약 245MB를
-읽으므로 매일 백업만으로 한 달 전송량이 약 7.3GB가 되어 무료 한도 5GB를 넘는다. 같은 날 VM 디스크는
-63GB 중 15GB가 남아 있다. DB를 옮기기 전에 백업을 VM 밖에도 보관해야 한다.
+2026-12-28 11:22-11:24(KST)에 Supabase(서울, 무료 요금제)의 DB를 VM으로 옮겼다. API가 멈춘 시간은 약 2분이다.
+132개 테이블 301,226행의 건수가 원본과 같았고, 3,000행 이하인 113개 테이블은 내용의 해시까지 같았다. 백업에서
+제외하는 `ingestion_items`는 비어 있다. 매일 백업이 한 달에 약 7.3GB를 읽어 Supabase 무료 전송량 5GB를 넘는
+것이 옮긴 이유 가운데 하나다.
 
-같은 날 2026-12-27 백업을 VM의 분리된 PostgreSQL 17 컨테이너에 복구했다. 스키마 적용 3초, 데이터 복구 21초,
-통계 갱신 5초가 걸렸고 132개 테이블 300,874행의 건수가 백업과 같았다. 외래 키 183개에 끊어진 참조가 없었고
-운영 API 이미지가 이 DB로 `/ready`를 통과했다. `ingestion_items`는 백업에서 제외하므로 복구하면 비어 있다.
+- DB 데이터는 `mazimi_pgdata` 볼륨에 PostgreSQL 17 형식으로 있다. `compose.yml`의 `db` 이미지를 16으로 되돌리면
+  DB가 켜지지 않는다. 배포하는 버전의 `compose.yml`이 `postgres:17-alpine`인지 먼저 확인한다.
+- 5432는 외부에 공개하지 않는다. 직접 조회할 때는 VM에서 `docker exec -it mazimi-db-1 psql -U wello -d wello`를 쓴다.
+- 옮기기 전 접속 값은 VM의 `/opt/mazimi/.env.supabase-rollback`에 있다. Supabase 프로젝트를 지우면 이 파일도 지운다.
+- `docker compose down -v`는 DB 볼륨을 지우므로 운영 서버에서 쓰지 않는다.
 
-아래는 복구 훈련 성공 후에만 진행한다.
+복구 순서는 다음과 같다.
 
-1. 기존 환경에서 `scripts/backup.sh`로 checksum 포함 최종 이전 후보를 만든다.
-2. 쓰기 가능한 API와 worker를 중지한다.
-3. 한 번 더 최종 백업을 만들고 파일과 `.sha256`을 Oracle VM으로 전송한다.
-4. Oracle `.env.production`을 `DATABASE_MODE=local`로 바꾸고 `deploy.sh`로 빈
-   PostgreSQL과 현재 이미지를 준비한다.
-5. `scripts/restore.sh <backup>`으로 복원한다. 스크립트는 대상의 안전 백업,
-   checksum 확인, 현재 SQLx 스키마 적용, `public` 애플리케이션 데이터의
-   단일 트랜잭션 교체를 수행한다.
-6. 프로그램/브랜드/탐색대상/사용자 수와 `_sqlx_migrations`를 원본과 비교한다.
-7. 최소 24시간 안정화 전까지 원본 Supabase 프로젝트와 최종 백업을 삭제하지
-   않는다.
+1. `mazimi-watchdog.timer`와 API, worker를 멈춘다.
+2. VM의 `backups/`나 OCI 버킷에서 백업과 `.sha256`을 준비한다. 서버에 넣은 PAR는 쓰기 전용이라 버킷의 파일은
+   OCI 콘솔에서 받는다.
+3. `scripts/restore.sh <backup>`으로 복구한다. 대상의 안전 백업, checksum 확인, SQLx 스키마 적용, `public`
+   데이터의 단일 트랜잭션 교체를 차례로 한다.
+4. API와 worker, `mazimi-watchdog.timer`를 켜고 `/ready`와 주요 테이블 건수를 확인한다.
 
-DB를 VM에 둘 때는 `pgdata` 볼륨을 별도 Block Volume에 두고, 5432를 외부에
-공개하지 않는다. RPO는 마지막 외부 백업 시각, RTO는 새 VM 준비 + restore
-실측 시간으로 정의하고 복구 훈련 결과를 기록한다.
+최대 데이터 손실은 마지막 백업 이후 하루다. 데이터 복구는 2026-12-28 훈련에서 스키마 3초, 데이터 21초, 통계
+갱신 5초가 걸렸다.

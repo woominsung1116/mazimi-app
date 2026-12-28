@@ -14,7 +14,7 @@
 권장 운영 구성은 다음과 같다.
 
 - Oracle VM: Caddy, Web, API, worker
-- Supabase: PostgreSQL
+- PostgreSQL 17: VM의 compose `db` 서비스(운영 구성은 `docs/oracle-runbook.md` 7장)
 - VM 아키텍처: Ampere A1이면 ARM64, 일반 Compute면 x86_64
 - 메모리: 외부 Supabase 사용 기준 최소 2 GB, 여유 있게 4 GB 이상 권장
 
