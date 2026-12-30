@@ -157,9 +157,6 @@ pub(crate) struct Snapshot {
     /// The rows another source also publishes, by programme
     /// ([`mazimi_core::copies::find`]).
     pub copies: HashMap<Uuid, usize>,
-    /// The marks of the rows for children whose copy is for younger ones
-    /// ([`younger_children`]).
-    pub younger: HashMap<Uuid, mazimi_core::special_group::Marks>,
     pub rules: HashMap<Uuid, Arc<EligibilityRule>>,
     pub reviews: HashMap<Uuid, Arc<ReviewFacts>>,
     pub overrides: HashMap<Uuid, Arc<Vec<CodeOverride>>>,
@@ -617,7 +614,6 @@ async fn rebuild(
         rows: Vec::new(),
         index: HashMap::new(),
         copies: HashMap::new(),
-        younger: HashMap::new(),
         rules: HashMap::new(),
         reviews: HashMap::new(),
         overrides: HashMap::new(),
@@ -698,32 +694,7 @@ async fn rebuild(
             .map(|r| mazimi_core::copies::Row::of(&r.row.program, r.row.university_id.as_deref()))
             .collect::<Vec<_>>(),
     );
-    snapshot.younger = younger_children(&snapshot.rows, &snapshot.copies);
     Ok(snapshot)
-}
-
-/// Two sources of one programme code its children apart: one the age of every
-/// child it may reach (a hearing aid to 12), the other those it is for
-/// (영유아). The younger age holds for both.
-pub(crate) fn younger_children(
-    rows: &[Arc<SnapshotRow>],
-    copies: &HashMap<Uuid, usize>,
-) -> HashMap<Uuid, mazimi_core::special_group::Marks> {
-    let coded = || {
-        rows.iter().filter_map(|row| {
-            let id = row.row.program.id;
-            Some((id, row, *copies.get(&id)?, row.marks.child_until()?))
-        })
-    };
-    let mut youngest: HashMap<usize, i32> = HashMap::new();
-    for (_, _, programme, until) in coded() {
-        let age = youngest.entry(programme).or_insert(until);
-        *age = until.min(*age);
-    }
-    coded()
-        .filter(|(_, _, programme, until)| youngest[programme] < *until)
-        .map(|(id, row, programme, _)| (id, row.marks.for_children_until(youngest[&programme])))
-        .collect()
 }
 
 /// The longest a cached list is served.

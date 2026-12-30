@@ -94,19 +94,6 @@ impl Marks {
         }
     }
 
-    /// The age the row's children are at most.
-    pub fn child_until(&self) -> Option<i32> {
-        self.child_until
-    }
-
-    /// The same marks for children up to `until` only.
-    pub fn for_children_until(&self, until: i32) -> Self {
-        Self {
-            child_until: Some(until),
-            ..self.clone()
-        }
-    }
-
     /// The special people the row names.
     pub fn people(&self) -> &[String] {
         &self.people

@@ -663,11 +663,7 @@ fn evaluate_snapshot(
         let row = &cached.row;
         let id = row.program.id;
         let applicant = snapshot.applicant.get(&id).copied();
-        let marks = snapshot
-            .younger
-            .get(&cached.row.program.id)
-            .unwrap_or(&cached.marks);
-        let one_of_them = marks.met_by(&cached.audience, &said);
+        let one_of_them = cached.marks.met_by(&cached.audience, &said);
         let intake = cached.schedule.at(now);
         let open = super::program_content::can_recommend_in(&row.program, &intake, now);
         let decide = || {
@@ -705,7 +701,7 @@ fn evaluate_snapshot(
                 listed: cached
                     .audience
                     .lists(&audience_profile, input.children_count),
-                child_outgrown: marks.child_outgrown(&said),
+                child_outgrown: cached.marks.child_outgrown(&said),
                 income_alone: !one_of_them,
                 age_aside: cached.audience.names_age_aside(),
                 named: [
@@ -1886,9 +1882,14 @@ fn marked_sql(key: &str) -> String {
 }
 
 /// The upper age 보조금24 codes, where it ends in childhood.
+/// A copy that 복지로 files under 영유아 alone says that the older ones are a
+/// margin: a hearing test at birth is coded to 12 for its hearing aid.
 const CHILD_UNTIL_SQL: &str = "CASE WHEN source_type = 'gov_benefits' \
     AND raw_payload->'supportConditions'->>'JA0111' ~ '^(\\d|1[0-8])$' \
-    THEN (raw_payload->'supportConditions'->>'JA0111')::int END";
+    THEN LEAST((raw_payload->'supportConditions'->>'JA0111')::int, \
+    CASE WHEN id::text IN (SELECT copy.normalized_payload->>'duplicate_of' FROM programs copy \
+    WHERE copy.retirement_reason = 'duplicate' AND copy.source_type = 'national_welfare' \
+    AND copy.raw_payload->>'lifeArray' = '영유아') THEN 6 END) END";
 
 /// The columns of a [`CatalogueRow`], read from `current_programs`: the
 /// decision columns, the youth_center age and window fields the evidence
@@ -3568,32 +3569,12 @@ mod tests {
                 .collect(),
             rows,
             copies: HashMap::new(),
-            younger: HashMap::new(),
             rules,
             reviews: HashMap::new(),
             overrides: HashMap::new(),
             applicant: HashMap::new(),
             hydration: Default::default(),
         }
-    }
-
-    /// Of two sources of one programme the one for the younger children counts.
-    #[test]
-    fn the_younger_children_of_two_copies_count() {
-        use super::super::recommendation_cache::{younger_children, SnapshotRow};
-        let row = |child| {
-            let row = CatalogueRow {
-                child_until: child,
-                ..marked_row()
-            };
-            std::sync::Arc::new(SnapshotRow::of(row, String::new()))
-        };
-        let rows = [row(Some(12)), row(Some(6)), row(None), row(Some(12))];
-        let id = |i: usize| rows[i].row.program.id;
-        let copies = HashMap::from([(id(0), 0), (id(1), 0), (id(2), 0)]);
-        let younger = younger_children(&rows, &copies);
-        assert_eq!(younger.len(), 1);
-        assert_eq!(younger[&id(0)].child_until(), Some(6));
     }
 
     /// Nobody is asked which school they go to: a row for university students

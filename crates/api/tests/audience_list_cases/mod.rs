@@ -1605,6 +1605,7 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         ("national_welfare", "유아학비 지원", staged("영유아"), None, 100, "fit", false),
         ("national_welfare", "자활성공지원금", low("청년,중장년,노년"), None, 100, "fit", false),
         ("national_welfare", "청소년특별지원", staged("아동,청소년,청년"), None, 100, "fit", false),
+        ("gov_benefits", "난청검사", json!({"지원대상": "", "사용자구분": "개인", "supportConditions": {"JA0110": 0, "JA0111": 12}}), None, 100, "fit", false),
     ] {
         let aid = Aid {
             source,
@@ -1618,10 +1619,19 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         };
         rows.push(insert_aid(&pool, &tag, brand, aid).await);
     }
-    let [adults, crisis, little, voucher, birth, child, rent, care, nursery, low, youth] = rows[..]
+    let [adults, crisis, little, voucher, birth, child, rent, care, nursery, low, youth, hearing] =
+        rows[..]
     else {
         unreachable!()
     };
+    // Its copy in the other source is for the smallest alone.
+    sqlx::query("INSERT INTO programs (title,source_type,program_type,program_status,is_active,retirement_reason,raw_payload,normalized_payload) VALUES ($1,'national_welfare','policy','active',false,'duplicate',$2,jsonb_build_object('duplicate_of',$3::text))")
+        .bind(format!("난청검사 {tag}"))
+        .bind(staged("영유아"))
+        .bind(hearing)
+        .execute(&pool)
+        .await
+        .unwrap();
     let (user, token, _) = create_test_user(&base).await;
     // age, children, income, the row, before the row for every adult?
     let single = Some("unmarried");
@@ -1653,6 +1663,8 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         (38, Some(1), None, None, care, true),
         (38, None, None, Some("le100"), care, false),
         (49, Some(1), None, None, birth, false),
+        (38, Some(1), None, None, hearing, true),
+        (49, Some(1), None, None, hearing, false),
         (38, Some(1), None, Some("le100"), care, true),
         (38, Some(1), None, None, birth, true),
         // Whoever is unmarried and named no child has likely none.
