@@ -30,7 +30,9 @@
 //! on a ceiling the notice text states ("중위소득 150% 이하") inside the coded
 //! run ([`decision_bound`]); otherwise the coded bound is a named check,
 //! never a hide and never a Pass (audit M1).
+use regex::Regex;
 use serde_json::Value;
+use std::sync::LazyLock;
 
 use crate::models::Program;
 use crate::rule_engine::RuleVerdict;
@@ -529,6 +531,108 @@ fn names_recipients(program: &Program) -> bool {
         && (any(&whole, RECIPIENT_TEXT) || any(&[title, summary], LOW_INCOME_TEXT))
 }
 
+/// 지원대상 without its whitespace, when it is one entry: a median ceiling,
+/// with nothing but whom of those below it the row is for ("기준 중위소득 50%
+/// 이하 차상위계층 중 고령자, 장애인 등"). Read alike by Postgres and here.
+const ONE_CEILING: &str = "^[^가-힣0-9]*(?:소득인정액이)?(?:기준)?중위소득의?[0-9]+%(?:이하|이내)\
+     (?:에?해당하는|인)?(?:차상위계층|가구|세대|가정|자)?(?:\\([^()]*\\))?(?:인)?\
+     (?:중[^○◦ㅇ□※*]*|만?[0-9]+세이상[가-힣]{0,6})?$";
+/// 지원대상 in the same form, when it is the recipients of 기초생활보장 (with
+/// 차상위) and nobody else.
+const ONLY_RECIPIENTS: &str = "^[^가-힣0-9]*(?:국민)?기초생활(?:보장)?수급권?자?(?:가구|세대)?\
+     (?:[,·및]*(?:법정)?차상위(?:계층)?(?:가구|세대)?)?$";
+/// Another way in beside either.
+const OR_ELSE: &str = "또는|거나|혹은";
+/// 선정기준 in the same form, when it adds nothing.
+const NOTHING_MORE: &str = "^[^가-힣0-9]*(?:지원대상과동일)?[^가-힣0-9]*$";
+/// Recipients are within 50 % by their recognised income, which leaves out a
+/// part of what they earn. An answer from here on is past any such part.
+const NO_RECIPIENT_FROM: f64 = 100.0;
+
+/// What a 지원대상 of one entry limits everybody to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whole {
+    /// [`ONE_CEILING`]: a status it names is among those below the ceiling.
+    Ceiling,
+    /// [`ONLY_RECIPIENTS`].
+    Recipients,
+}
+
+/// SQL: [`whole_target`] of a row with coded bands as `ceiling`,
+/// `recipients` or null; the decision query stores it as
+/// `income_whole_target`. Binds nothing.
+pub fn whole_target_sql() -> String {
+    let field = |key: &str| {
+        format!("regexp_replace(COALESCE(raw_payload->>'{key}', ''), '[\\s\\u00a0]+', '', 'g')")
+    };
+    let (target, selection) = (field("지원대상"), field("선정기준"));
+    format!(
+        "(CASE WHEN NOT {CODED_BANDS_SQL} OR {target} ~ '{OR_ELSE}' \
+         OR {selection} !~ '{NOTHING_MORE}' THEN NULL \
+         WHEN {target} ~ '{ONE_CEILING}' THEN 'ceiling' \
+         WHEN {target} ~ '{ONLY_RECIPIENTS}' THEN 'recipients' END)"
+    )
+}
+
+/// The decision query's reading when present, else the loaded text's.
+fn whole_target(program: &Program) -> Option<Whole> {
+    static PATTERNS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+        [OR_ELSE, NOTHING_MORE, ONE_CEILING, ONLY_RECIPIENTS]
+            .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+    });
+    if let Some(stored) = program
+        .normalized_payload
+        .as_ref()
+        .and_then(|p| p.get("income_whole_target"))
+    {
+        return match stored.as_str() {
+            Some("ceiling") => Some(Whole::Ceiling),
+            Some("recipients") => Some(Whole::Recipients),
+            _ => None,
+        };
+    }
+    let [_, target, selection, _] = bound_fields(program).map(|text| {
+        text.unwrap_or_default()
+            .split_whitespace()
+            .collect::<String>()
+    });
+    let [or_else, nothing_more, one_ceiling, only_recipients] = &*PATTERNS;
+    if or_else.is_match(&target) || !nothing_more.is_match(&selection) {
+        None
+    } else if one_ceiling.is_match(&target) {
+        Some(Whole::Ceiling)
+    } else {
+        only_recipients
+            .is_match(&target)
+            .then_some(Whole::Recipients)
+    }
+}
+
+/// [`leaves_recipients`] of a 온통청년 row, whose income condition is only
+/// described: its title names recipients and the answer is not inside the
+/// lowest band, or the description states a ceiling the answer is above and no
+/// way in without one ("Ⅱ유형 소득 무관").
+fn described_leaves(program: &Program, band: Option<&str>) -> bool {
+    let recipients = RECIPIENT_TEXT
+        .split('|')
+        .any(|word| program.title.contains(word));
+    let described = program.normalized_payload.as_ref().and_then(|p| {
+        p.get("youth_conditions")?
+            .get("income_condition_text")?
+            .as_str()
+    });
+    let described = described.unwrap_or_default();
+    let open = described.contains("무관") || OR_ELSE.split('|').any(|w| described.contains(w));
+    let ceilings: Vec<RuleVerdict> = stated_bounds(described)
+        .into_iter()
+        .filter(|(_, kind)| *kind == BoundKind::Ceiling)
+        .map(|(bound, _)| band_verdict(f64::from(bound), band))
+        .collect();
+    !ceilings.contains(&RuleVerdict::Pass)
+        && (!open && ceilings.contains(&RuleVerdict::Fail)
+            || recipients && band_verdict(MEDIAN_RUN[0].1, band) != RuleVerdict::Pass)
+}
+
 /// Whether the row is coded for the lowest band alone, the answer is not
 /// inside it nor inside a ceiling the notice states, and the text agrees: it
 /// names recipients or low incomes ([`names_recipients`]) or states a ceiling
@@ -536,8 +640,10 @@ fn names_recipients(program: &Program) -> bool {
 /// nobody asked: the loose code refuses nobody ([`check`]), and nobody meets
 /// the row by the rest of it either.
 pub fn leaves_recipients(program: &Program, band: Option<&str>) -> bool {
-    let Some(IncomeCondition::MedianBands(bands)) = condition(program) else {
-        return false;
+    let bands = match condition(program) {
+        Some(IncomeCondition::MedianBands(bands)) => bands,
+        Some(IncomeCondition::Described) => return described_leaves(program, band),
+        _ => return false,
     };
     let lowest = MEDIAN_RUN[0].1;
     if median_bound(&bands) != Some(lowest) || band_verdict(lowest, band) == RuleVerdict::Pass {
@@ -570,6 +676,10 @@ pub struct Check {
 ///   route of several ("… 이하 또는 다문화가족"), a priority or a rate tier,
 ///   and a status word may be another route: both are Unknown.
 ///
+/// Where 지원대상 is one entry ([`Whole`]), a status is no other route: a
+/// ceiling hides as if none were named, and a row for recipients alone hides
+/// from [`NO_RECIPIENT_FROM`] on without a stated ceiling.
+///
 /// [`STATUS_WORDS`] only pick the label. `None` when the programme has no
 /// coded income condition.
 pub fn check(program: &Program, band: Option<&str>) -> Option<Check> {
@@ -579,6 +689,16 @@ pub fn check(program: &Program, band: Option<&str>) -> Option<Check> {
         IncomeCondition::MedianBands(bands) => median_bound(bands),
         _ => None,
     };
+    let whole = whole_target(program);
+    if whole == Some(Whole::Recipients)
+        && coded_bound == Some(MEDIAN_RUN[0].1)
+        && band_verdict(NO_RECIPIENT_FROM, band) == RuleVerdict::Fail
+    {
+        return Some(Check {
+            verdict: RuleVerdict::Fail,
+            status_unconfirmed: false,
+        });
+    }
     let Some(bound) = decision_bound(program) else {
         // Undecided: the status label only where the code alone would
         // have decided (a band on a contiguous run).
@@ -588,7 +708,8 @@ pub fn check(program: &Program, band: Option<&str>) -> Option<Check> {
         });
     };
     let verdict = band_verdict(bound, band);
-    let hides_on_the_code = !status && coded_bound == Some(bound);
+    let hides_on_the_code =
+        (!status || whole == Some(Whole::Ceiling)) && coded_bound == Some(bound);
     Some(if verdict == RuleVerdict::Pass && status {
         Check {
             verdict: RuleVerdict::Unknown,
@@ -664,6 +785,80 @@ mod tests {
             assert_eq!(condition(&with(payload.clone())), None, "{payload}");
         }
         assert_eq!(condition(&crate::structural::test_program("policy")), None);
+    }
+
+    /// ac145842 주거급여, 45489def and their class: 지원대상 is one entry, so
+    /// the status in it is no way round the income limit.
+    #[test]
+    fn one_entry_limits_everybody_it_names() {
+        let verdict = |target: &str, selection: &str, band: &str| {
+            let mut p = with(json!({"income_median_bands": ["0-50"]}));
+            p.raw_payload = Some(json!({"지원대상": target, "선정기준": selection}));
+            check(&p, Some(band)).unwrap().verdict
+        };
+        use RuleVerdict::{Fail, Unknown};
+        for target in [
+            "○ 기준 중위소득 50%이하 차상위계층 중 고령자, 장애인, 한부모가족 등",
+            "기준 중위소득 50% 이하 가구(기초생활수급자, 차상위계층 등)",
+            "○ 소득인정액이 기준중위소득 50% 이하(수급자, 차상위 등)인 만 65세 이상 고령자",
+        ] {
+            assert_eq!(verdict(target, "", "le60"), Fail, "{target}");
+            assert_eq!(verdict(target, "", "le50"), Unknown, "{target}");
+            // Selection criteria of their own may open another way.
+            assert_eq!(verdict(target, "한부모가족", "gt180"), Unknown, "{target}");
+        }
+        for target in ["기초생활수급자", "○ 기초생활보장수급자 및 차상위계층"]
+        {
+            assert_eq!(verdict(target, "", "le120"), Fail, "{target}");
+            // Recognised income leaves out a part of what they earn.
+            assert_eq!(verdict(target, "", "le100"), Unknown, "{target}");
+            assert_eq!(verdict(target, "", "unknown"), Unknown, "{target}");
+        }
+        for target in [
+            "기준 중위소득 50% 이하 가구 또는 한부모가족",
+            "○ 기준 중위소득 50% 이하 가구\n○ 장애인",
+            "기준 중위소득 50% 이하 가구, 국가유공자",
+            "기초생활수급자, 한부모가족",
+            "기초생활수급자 및 의료급여수급자",
+            "기초생활수급 중지(제외)자",
+            "기초생활수급자 우선",
+        ] {
+            assert_eq!(verdict(target, "", "gt180"), Unknown, "{target}");
+        }
+    }
+
+    /// fb166950 and the described ceilings: nobody above them meets the row
+    /// by the rest of it, and nobody is refused.
+    #[test]
+    fn a_described_income_condition_caps_whom_it_leaves_out() {
+        let row = |title: &str, text: &str| {
+            let mut p = with(json!({"youth_conditions": {"income_condition_text": text}}));
+            p.title = title.into();
+            p
+        };
+        let recipients = row("근로능력 있는 수급자의 탈수급 지원", "가구소득 요건");
+        assert!(!leaves_recipients(&recipients, Some("le50")));
+        for band in [None, Some("le60"), Some("gt180")] {
+            assert!(leaves_recipients(&recipients, band), "{band:?}");
+        }
+        let rent = row("청년 월세 지원", "기준 중위소득 150% 이하");
+        for (band, leaves) in [(None, false), (Some("le150"), false), (Some("le180"), true)] {
+            assert_eq!(leaves_recipients(&rent, band), leaves, "{band:?}");
+        }
+        for text in [
+            "본문 참고",
+            "Ⅰ유형 중위소득 60% 이하 / Ⅱ유형 소득 무관",
+            "중위소득 50% 이내 또는 복지사각지대 대상자",
+        ] {
+            assert!(
+                !leaves_recipients(&row("월세 지원", text), Some("gt180")),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            check(&rent, Some("gt180")).unwrap().verdict,
+            RuleVerdict::Unknown
+        );
     }
 
     #[test]

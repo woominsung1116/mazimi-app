@@ -1677,7 +1677,7 @@ fn regional(prog: &Program) -> bool {
 /// `display` (an auto-published corporate offer, [`auto_published_offer`])
 /// and the income codes ([`mazimi_core::income::PAYLOAD_KEYS_SQL`]) with the
 /// three text reductions the income check reads (`income_status_text`,
-/// `income_bound_text`, `income_recipient_text`).
+/// `income_bound_text`, `income_recipient_text`, `income_whole_target`).
 pub(crate) fn decision_columns() -> &'static str {
     static COLUMNS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COLUMNS.get_or_init(|| {
@@ -1696,7 +1696,8 @@ pub(crate) fn decision_columns() -> &'static str {
                                 {income_keys}, \
                                 'income_status_text', {status_text}, \
                                 'income_bound_text', {bound_text}, \
-                                'income_recipient_text', {recipient_text}) \
+                                'income_recipient_text', {recipient_text}, \
+                                'income_whole_target', {whole_target}) \
              AS normalized_payload, min_age, \
              max_age, regions, deadline_at, benefit_valid_until, is_active, last_synced_at, \
              created_at, updated_at, company_name, company_logo_url, benefit_category, \
@@ -1708,6 +1709,7 @@ pub(crate) fn decision_columns() -> &'static str {
             status_text = mazimi_core::income::status_text_sql(),
             bound_text = mazimi_core::income::bound_text_sql(),
             recipient_text = mazimi_core::income::recipient_text_sql(),
+            whole_target = mazimi_core::income::whole_target_sql(),
         )
     })
 }
@@ -3416,6 +3418,12 @@ mod tests {
             "기준중위소득 30%~50%이하인 아동",
             "중위소득 50% 이하는 우선 선발",
             "기준 중위소득 40% 이하 가구",
+            // 지원대상 of one entry, and near misses.
+            "○ 기준 중위소득 50%이하 차상위계층 중 고령자, 장애인 등",
+            "기준 중위소득\u{a0}50% 이하 가구(기초생활수급자 등)",
+            "○ 기준 중위소득 50% 이하 가구\r\n○ 장애인",
+            "○ 기초생활보장수급자 및 차상위계층",
+            "기초생활수급자 또는 한부모가족",
         ];
         let tag = format!("incomeagree{}", Uuid::new_v4().simple());
         for (n, text) in texts.iter().enumerate() {
@@ -3488,7 +3496,14 @@ mod tests {
                 .unwrap();
         assert_eq!(reduced.len(), texts.len() * 4 + 4);
         for (r, f) in reduced.iter().zip(&full) {
-            for band in ["le50", "le60", "le100", "unknown"] {
+            for band in ["le50", "le60", "le100", "gt180", "unknown"] {
+                assert_eq!(
+                    mazimi_core::income::leaves_recipients(r, Some(band)),
+                    mazimi_core::income::leaves_recipients(f, Some(band)),
+                    "{:?} / {:?} / {band}",
+                    f.summary,
+                    f.raw_payload
+                );
                 assert_eq!(
                     mazimi_core::income::check(r, Some(band)),
                     mazimi_core::income::check(f, Some(band)),
