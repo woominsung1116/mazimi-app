@@ -637,6 +637,7 @@ pub fn assess_with_overrides(
                         weight: 1.0,
                         severity: Default::default(),
                         cohort_year: None,
+                        exclusion: false,
                     },
                     None,
                 ))
@@ -853,8 +854,13 @@ pub fn assess_with_overrides(
         income_in_rule = income_leaves(&optional, &node, &basis, true);
         // One row per required part. A failed leaf of an OR group is not a
         // failed condition: the group is one row with its own verdict.
+        let mut nothing_met = true;
         for part in required_parts(&node) {
             let result = rule_engine::evaluate(&optional, part, &basis);
+            if result.met_nothing() {
+                continue;
+            }
+            nothing_met = false;
             let label = wording::label(part);
             let kind = match label {
                 "지원 대상" => Kind::Audience,
@@ -898,7 +904,10 @@ pub fn assess_with_overrides(
                 }
             }
         }
-        if program_content::states_conditions(program) {
+        // A rule that only leaves others out compared nothing of the notice.
+        if nothing_met {
+            add(&mut checks, stated_row(Kind::HardRule, program));
+        } else if program_content::states_conditions(program) {
             add(&mut checks, stated_row(Kind::Stated, program));
         }
     } else {
@@ -907,7 +916,11 @@ pub fn assess_with_overrides(
     // A coded income condition is named and never decided, as on the
     // recommendation card ([`mazimi_core::income`]).
     let band = profile.and_then(|p| p.income_median_band.as_deref());
-    if let Some(income) = mazimi_core::income::check(program, band) {
+    if let Some(income) = mazimi_core::income::check(
+        program,
+        band,
+        profile.and_then(|p| p.is_low_income_household),
+    ) {
         let status = income.verdict;
         let bound = mazimi_core::income::decision_bound(program);
         let mut words = match (bound, mazimi_core::income::condition(program)) {
@@ -1614,6 +1627,66 @@ mod tests {
         let mut undecided = card();
         undecided.apply_list_decision(None);
         assert_eq!(undecided.status, RuleVerdict::Unknown);
+    }
+
+    /// 9f24ddb3 leaves students out and codes no other job: being employed is
+    /// no condition met, so card and list say what they say without the rule.
+    #[test]
+    fn being_none_of_those_left_out_ticks_nothing_and_passes_nothing() {
+        use crate::services::recommendations::Listing;
+        let p = program("policy", None, None, (None, None));
+        let left_out = json!({"op": "ne", "field": "employment_status", "value": "student",
+            "origin": "source_codes", "weight": 0, "severity": "label", "exclusion": true});
+        let region = json!({"field": "region_code", "op": "eq", "value": "busan"});
+        let alone = rule(Some(json!({"all": [left_out.clone()]})));
+        let beside = rule(Some(json!({"all": [region, left_out]})));
+        for (job, asked) in [
+            (Some("employed"), false),
+            (Some("student"), true),
+            (None, true),
+        ] {
+            let mut i = input(2000, "busan", None, None);
+            i.employment_status = job.map(str::to_owned);
+            let mut profile = saved(&i);
+            profile.employment_status = job.map(str::to_owned);
+            let assessed = |rule: Option<&EligibilityRule>| {
+                let mut card = assess(&p, None, Some(&profile), None, rule);
+                let item = evaluate(&p, None, &i, None, rule).expect("listed").1;
+                let pass = item.eligibility_status == "pass";
+                if pass {
+                    card.apply_list_decision(Some(Listing::Pass { verified: false }));
+                }
+                let reasons = item.reasons.join(" ");
+                assert!(
+                    !reasons.contains("취업 상태 조건 맞음"),
+                    "{job:?}: {reasons}"
+                );
+                let job_rows: Vec<RuleVerdict> = card
+                    .checks
+                    .iter()
+                    .filter(|c| c.fields.iter().any(|field| field == "employment_status"))
+                    .map(|c| c.status)
+                    .collect();
+                let rows = if asked && rule.is_some() {
+                    vec![RuleVerdict::Unknown]
+                } else {
+                    vec![]
+                };
+                assert_eq!(job_rows, rows, "{job:?}");
+                (card.status, card.checks.len(), pass)
+            };
+            let (status, rows, pass) = assessed(alone.as_ref());
+            assert_eq!((status, pass), (RuleVerdict::Unknown, false), "{job:?}");
+            if !asked {
+                assert_eq!((status, rows, pass), assessed(None), "{job:?}");
+            }
+            let pass = if asked {
+                RuleVerdict::Unknown
+            } else {
+                RuleVerdict::Pass
+            };
+            assert_eq!(assessed(beside.as_ref()).0, pass, "{job:?}, beside another");
+        }
     }
 
     /// The user's sido fits, whose districts the notice covers is not known

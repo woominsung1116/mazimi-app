@@ -645,6 +645,103 @@ async fn an_age_beside_another_way_in_hides_the_row_from_nobody() {
         .unwrap();
 }
 
+/// 6fef8ae2: 만 19~39세 beside newlyweds of any age. Whoever misses the age and
+/// is no newlywed finds it after what is only open; the first of its place by
+/// its deadline, it stands there by nothing else.
+#[tokio::test]
+async fn a_row_of_several_ways_stands_low_for_who_misses_its_ages() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("ways{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    for (title, target) in [
+        (
+            "신혼부부 및 청년 전세자금 대출이자 지원",
+            "신혼부부 및 청년으로 아래 조건에 부합하는 자\n - 청년\n  · 만19세 이상 만39세 이하\n - 신혼부부\n  · 혼인신고일 기준 7년 이내",
+        ),
+        ("장애인 이용료 할인", "등록장애인"),
+    ] {
+        let row = Row {
+            title,
+            target,
+            ages: (None, None),
+            verdict: "fit",
+        };
+        rows.push(insert(&pool, &tag, brand, row).await);
+    }
+    let (rent, disabled) = (rows[0], rows[1]);
+    sqlx::query(
+        "UPDATE programs SET application_end_at = now() + interval '9 days', deadline_at = now() + interval '9 days', normalized_payload = $2 WHERE id = $1",
+    )
+    .bind(rent)
+    .bind(json!({"eligibility_text": {"age": {"coded": null, "other_routes": true,
+        "stated": [{"min": 19, "max": 39}], "quote": "만19세 이상 만39세 이하"}}}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (user, token, _) = create_test_user(&base).await;
+    for (age, marital, newlywed, first) in [
+        (30, Some("unmarried"), None, true),
+        (45, Some("married"), Some(true), true),
+        (45, Some("married"), None, true),
+        (45, Some("married"), Some(false), false),
+        (66, Some("unmarried"), None, false),
+        (66, None, None, false),
+    ] {
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, marital_status = $3, newlywed = $4 WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - age)
+        .bind(marital)
+        .bind(newlywed)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let body: Value = Client::new()
+            .get(format!(
+                "{base}/api/v1/programs?brand_id={brand}&sort=deadline"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let at = |id: Uuid| {
+            let items = body["items"].as_array().unwrap();
+            items
+                .iter()
+                .position(|item| item["id"] == *id.to_string())
+                .unwrap_or_else(|| panic!("{age} {marital:?} hides {id}: {body}"))
+        };
+        assert_eq!(
+            at(rent) < at(disabled),
+            first,
+            "{age} {marital:?} {newlywed:?}"
+        );
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
 /// What the text names and the member answered decides the place, coded or
 /// not: 국가장학금 for a student, 신혼부부 and 한부모 rows by the family answers,
 /// a row for recipients by the income, 아동수당 for a parent. Before or after

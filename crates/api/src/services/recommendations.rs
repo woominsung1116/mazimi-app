@@ -798,6 +798,7 @@ fn evaluate_snapshot(
                 if place < Place::AnotherWay
                     && (state.is_some()
                         || family == Some(RuleVerdict::Fail)
+                        || misses_every_age(cached, input, &audience_profile)
                         || cached
                             .audience
                             .through_family(row.facts(None).tier(), &audience_profile)) =>
@@ -2171,7 +2172,11 @@ pub(crate) fn evaluate_assumed(
     // ([`mazimi_core::income`]): a band wholly above the bound hides the row.
     // A band within the bound on a notice that names a status (수급자,
     // 차상위, …) stays Unknown with its own named check.
-    let income_check = mazimi_core::income::check(prog, input.income_median_band.as_deref());
+    let income_check = mazimi_core::income::check(
+        prog,
+        input.income_median_band.as_deref(),
+        input.is_low_income_household,
+    );
     let income = income_check.map(|c| c.verdict);
     if income == Some(RuleVerdict::Fail) {
         return Err(ExclusionReason::Income);
@@ -2196,6 +2201,13 @@ pub(crate) fn evaluate_assumed(
             }
         });
     let income_missing: Option<String> = income_open.as_ref().map(|(label, _)| label.clone());
+    // An age no answer settles: the text gives another way in, or another age.
+    let age_open = checks.iter().any(|c| {
+        c.kind == CheckKind::Age
+            && c.status == RuleVerdict::Unknown
+            && c.missing_field.is_none()
+            && !c.exception
+    });
     // The predicate reads the same income check (audit M2): an open one
     // withholds "조건 확인됨" and is a remaining check.
     let list_checks: Vec<condition_review::ListCheck> = income_open
@@ -2207,6 +2219,12 @@ pub(crate) fn evaluate_assumed(
             question_id: *question,
         })
         .into_iter()
+        .chain(age_open.then_some(condition_review::ListCheck {
+            verdict: RuleVerdict::Unknown,
+            kind: "age",
+            label: overrides::exception_label("S-age"),
+            question_id: None,
+        }))
         .collect();
     let structural_missing: Vec<String> = checks
         .iter()
@@ -2433,7 +2451,7 @@ pub(crate) fn evaluate_assumed(
     }
     let status = if hard_eval
         .as_ref()
-        .is_some_and(|e| e.verdict == RuleVerdict::Pass)
+        .is_some_and(|e| e.verdict == RuleVerdict::Pass && !e.met_nothing())
         && eval_result.verdict == RuleVerdict::Pass
         && structural_pass
         && income.is_none_or(|v| v == RuleVerdict::Pass)
@@ -2638,6 +2656,28 @@ fn closed_to_applicant(
         || audience.named.excludes(input.employment_status.as_deref())
 }
 
+/// Whether the user is outside every age the text states and no answer of
+/// theirs puts them among those it lets in by something else.
+fn misses_every_age(
+    cached: &super::recommendation_cache::SnapshotRow,
+    input: &ProfileInput,
+    profile: &AudienceProfile,
+) -> bool {
+    let program = &cached.row.program;
+    cached.audience.age_ways.others
+        && profile.age.is_some_and(|oldest| {
+            let youngest = profile.youngest_age.unwrap_or(oldest);
+            eligibility_text::outside_every_band(program, youngest, oldest)
+        })
+        && !mazimi_core::applicant_state::Family::among(&program.title).is_some_and(|family| {
+            input.marital_status.is_some() && family_verdict(family, input) != RuleVerdict::Fail
+        })
+        && !audience::membership(&cached.audience, cached.row.facts(None).tier(), profile)
+            .checks()
+            .iter()
+            .any(|check| check.status == RuleVerdict::Pass)
+}
+
 /// Whether the user is known to be outside the group a row is reserved for
 /// ([`audience::outside_group`], which the card and the recommendations read
 /// too).
@@ -2761,12 +2801,11 @@ fn stated_conditions(
         let Ok(node) = rule_engine::parse_rule_json(condition) else {
             continue;
         };
-        let verdict = assume_eval(rule_engine::evaluate(input, &node, basis), assumed).verdict;
-        // Not being among those left out is no condition met.
-        if verdict == RuleVerdict::Pass && condition["exclusion"] == true {
+        let evaluation = assume_eval(rule_engine::evaluate(input, &node, basis), assumed);
+        if evaluation.met_nothing() {
             continue;
         }
-        add(ConditionKey::of_rule(condition), verdict);
+        add(ConditionKey::of_rule(condition), evaluation.verdict);
     }
     for replacement in replacements {
         add(ConditionKey::Distinct, replacement.verdict);
@@ -3513,8 +3552,8 @@ mod tests {
                     f.raw_payload
                 );
                 assert_eq!(
-                    mazimi_core::income::check(r, Some(band)),
-                    mazimi_core::income::check(f, Some(band)),
+                    mazimi_core::income::check(r, Some(band), None),
+                    mazimi_core::income::check(f, Some(band), None),
                     "{:?} / {:?} / {band}",
                     f.summary,
                     f.raw_payload
@@ -4292,9 +4331,19 @@ mod tests {
                 now: Utc::now(),
                 section_enabled: true,
             };
-            let place = decide(&p, None, &i, None, None, &gate.facts(&p, None), context)
-                .map(|decided| decided.item.place);
-            assert_eq!(place, Ok(want), "{title}, {age}");
+            let item = decide(&p, None, &i, None, None, &gate.facts(&p, None), context)
+                .map(|decided| decided.item)
+                .expect("listed");
+            assert_eq!(item.place, want, "{title}, {age}");
+            // An age outside them all is named among what is left to check.
+            let within = |(min, max): &(Option<i32>, Option<i32>)| {
+                min.is_none_or(|min| age >= min) && max.is_none_or(|max| age <= max)
+            };
+            let named = item
+                .remaining_checks
+                .iter()
+                .any(|check| check.label == overrides::exception_label("S-age"));
+            assert_eq!(named, !bands.iter().any(within), "{title}, {age}");
             // Inside, the row stands where one with that age as its limit does.
             if let Some((min, max)) = bands.iter().find(|(min, max)| {
                 min.is_some_and(|min| age >= min) && max.is_none_or(|max| age <= max)
