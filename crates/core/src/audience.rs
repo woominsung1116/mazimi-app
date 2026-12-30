@@ -142,9 +142,6 @@ pub struct Audience {
     /// The ages the text states beside other ways in: being inside meets the
     /// row, being outside leaves it to check.
     pub age_ways: AgeWays,
-    /// The groups an answer settles that the target of such a text names: a
-    /// way in beside the ages.
-    pub ways: Vec<Group>,
     /// The title names the group the row is for ("노인 목욕비"), and not as one
     /// of several ("노인 등"). Without it, and without a stated age, the word
     /// "노인" in the text may be about somebody's parents or an insurance
@@ -331,19 +328,6 @@ impl Audience {
                         .age
                         .is_none_or(|age| age <= crate::special_group::SMALL_CHILD_PARENT)
             }
-        })
-    }
-
-    /// Whether the user declared a group the text lets in beside its ages.
-    pub fn another_way_is_theirs(&self, profile: &AudienceProfile) -> bool {
-        self.ways.iter().any(|group| {
-            let answer = match group {
-                Group::Disability => profile.has_disability,
-                Group::Veteran => profile.veteran_family,
-                Group::Multicultural => profile.multicultural_family,
-                _ => None,
-            };
-            answer == Some(true)
         })
     }
 
@@ -1617,20 +1601,6 @@ pub fn classify(t: &AudienceText) -> Audience {
         service,
         min_age: t.min_age.filter(|min| *min > 0),
         age_ways: t.age_ways,
-        ways: GROUP_TERMS
-            .iter()
-            .filter(|(group, terms)| {
-                t.age_ways.others
-                    && matches!(
-                        group,
-                        Group::Disability | Group::Veteran | Group::Multicultural
-                    )
-                    && terms
-                        .iter()
-                        .any(|term| names_group(&squash(whole_target), term))
-            })
-            .map(|(group, _)| *group)
-            .collect(),
         titled,
         title_only,
         stated_ages: t

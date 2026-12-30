@@ -622,6 +622,7 @@ pub fn ages(
                 coded: None,
                 stated: one.stated,
                 other_routes: true,
+                ways: Vec::new(),
                 quote: one.quote.clone(),
             })
         })
@@ -1272,6 +1273,70 @@ mod tests {
             assert!(age.other_routes && age.coded.is_none());
             age.stated.iter().map(|b| (b.min, b.max)).collect()
         })
+    }
+
+    /// The people let in whatever their age are named only where each entry of
+    /// each list is told: texts of the rows of 2026-12-30.
+    #[test]
+    fn the_other_ways_in_are_named_where_all_are_told() {
+        use mazimi_core::eligibility_text::OtherWay::*;
+        let ways = |target: &str, band| {
+            let title = match band {
+                (65, _) => "체육시설 이용요금 감면",
+                _ => "신혼부부 및 청년 지원",
+            };
+            let norm = coded(title, target, band);
+            let age = norm.eligibility_text.and_then(|text| text.age);
+            let age = age.unwrap_or_else(|| panic!("no age: {target}"));
+            assert!(age.other_routes, "{target}");
+            age.ways
+        };
+        let young = (19, 39);
+        for (target, band, told) in [
+            // e9d8ecb8, 86654a27: each with a label.
+            (
+                "(신혼부부) 혼인일 기준 7년 이내 85㎡이하의 주택에서 임차하여 살고 있는 중위소득 180% 이내 가구\n(청년) 만19~만39세 이하 청년 중 60㎡이하의 주택에서 임차하여 살고 있는 중위소득 150% 이내 가구",
+                young,
+                vec![Newlywed],
+            ),
+            (
+                "○ 청년 : 남해군에 주민등록을 두고 있는 19세 이상 ~ 49세 청년\n\n○ 신혼부부 : 부부 모두 남해군에 주소를 두고 있는 혼인신고일 기준 5년 이내의 신혼부부",
+                (19, 49),
+                vec![Newlywed],
+            ),
+            // 6fef8ae2: beside headings about the homes and the loan.
+            (
+                "○ 지원대상 : 익산시에 거주 중이거나 거주할 예정인 신혼부부 및 청년으로서, 세대주를 포함한 세대원 전원이 무주택자이며 아래의 모든 조건을 충족하는 자\n - 청년\n  ㆍ만19세 ~ 39세 이하\n  ㆍ본인 연소득 5천만원 이하\n - 신혼부부\n  ㆍ신청일 기준 3개월 이내 혼인 예정 또는 혼인신고일 기준 7년 이내의 부부\n  ㆍ부부합산 연소득 8천만원 이하\n\n○ 대상주택\n - 전·월세보증금 3억원 이하 및 주거 전용면적 85㎡ 이하의 주택\n\n○ 융자지원조건 : 신규 임대차 계약 체결 시 익산시 협약 전세대출 상품 이용(대환 대출 불가)\n - 대출한도 : 최대 신혼부부 2억원, 청년 1억원(전세보증금의 90% 범위 이내)",
+                young,
+                vec![Newlywed],
+            ),
+            // 56a7cd95: the line above names both too.
+            (
+                "○ 관내 거주하는 무주택 신혼부부 및 청년으로 아래 조건에 부합하는 자 \n - 신혼부부\n  · 혼인신고일 기준 7년 이내\n  · 부부합산 연소득 9,500만원 이하\n - 청년\n  · 만19세 이상 만39세 이하의 혼인중이 아닌 자\n  · 연소득 5,000만원 이하",
+                young,
+                vec![Newlywed],
+            ),
+            // 407777f3
+            (
+                "기초생활수급자, 국가유공자, 장애인, 다자녀가정, 만65세 이상 노인",
+                (65, 120),
+                vec![LowIncome, Veteran, Disabled, ManyChildren],
+            ),
+            // 61f29370: no age is asked.
+            (
+                "ㅇ (사업 대상) 청년, 신혼부부 등\n - 청년 : 18세이상 39세 이하, 무주택자\n - 신혼부부 : 연령 제한 없음, 혼인기간 7년 이내",
+                (18, 39),
+                vec![],
+            ),
+            // Somebody nobody asks about.
+            (
+                "- 청년 : 만 19세~39세\n- 신혼부부 : 혼인 7년 이내\n- 산업단지 근로자",
+                young,
+                vec![],
+            ),
+        ] {
+            assert_eq!(ways(target, band), told, "{target}");
+        }
     }
 
     /// The code gives one way in's age to all. It refuses nobody, and stays

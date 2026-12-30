@@ -749,9 +749,9 @@ fn evaluate_snapshot(
             .map(|family| family_verdict(family, input));
         // The answers settle a group its code cannot ask about.
         let own_family = family == Some(RuleVerdict::Pass);
-        let misses_every_age = misses_every_age(cached, input, &audience_profile);
+        let misses_every_way = misses_every_way(cached, input, &audience_profile);
         if let Ok((_, item)) = &mut decision {
-            if misses_every_age {
+            if misses_every_way {
                 for check in &mut item.remaining_checks {
                     if check.label == overrides::exception_label("S-age") {
                         check.kind = overrides::EXCEPTION_KIND.to_owned();
@@ -837,7 +837,7 @@ fn evaluate_snapshot(
             _ if for_their_child => Place::General,
             // The source gives no age, its title and tag do.
             Place::General | Place::MeetsBroadly
-                if !misses_every_age
+                if !misses_every_way
                     && cached.audience.for_the_young(&audience_profile)
                         == Some(audience::YouthOnly::Stated) =>
             {
@@ -847,7 +847,7 @@ fn evaluate_snapshot(
                 if place < Place::AnotherWay
                     && (state.is_some()
                         || family == Some(RuleVerdict::Fail)
-                        || misses_every_age
+                        || misses_every_way
                         || cached
                             .audience
                             .through_family(row.facts(None).tier(), &audience_profile)) =>
@@ -2837,27 +2837,18 @@ fn closed_to_applicant(
         || audience.named.excludes(input.employment_status.as_deref())
 }
 
-/// Whether the user is outside every age the text states and no answer of
-/// theirs puts them among those it lets in by something else.
-fn misses_every_age(
+/// Whether the user's own answers close every way in the text names, and each
+/// was read: what is not answered or could not be told leaves the row alone.
+fn misses_every_way(
     cached: &super::recommendation_cache::SnapshotRow,
     input: &ProfileInput,
     profile: &AudienceProfile,
 ) -> bool {
-    let program = &cached.row.program;
     cached.audience.age_ways.others
         && profile.age.is_some_and(|oldest| {
             let youngest = profile.youngest_age.unwrap_or(oldest);
-            eligibility_text::outside_every_band(program, youngest, oldest)
+            eligibility_text::every_way_is_closed(&cached.row.program, input, youngest, oldest)
         })
-        && !mazimi_core::applicant_state::Family::among(&program.title).is_some_and(|family| {
-            input.marital_status.is_some() && family_verdict(family, input) != RuleVerdict::Fail
-        })
-        && !cached.audience.another_way_is_theirs(profile)
-        && !audience::membership(&cached.audience, cached.row.facts(None).tier(), profile)
-            .checks()
-            .iter()
-            .any(|check| check.status == RuleVerdict::Pass)
 }
 
 /// Whether the user is known to be outside the group a row is reserved for

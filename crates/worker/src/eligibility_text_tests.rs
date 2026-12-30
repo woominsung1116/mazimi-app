@@ -407,3 +407,23 @@ fn residents_listed_beside_students_lift_the_school_code() {
     assert!(!states_education(&["ㅇ (대상) SW중심대학 재학생 및 도민"]));
     assert!(states_education(&["ㅇ (대상) 도내 주민인 대학 재학생"]));
 }
+
+/// A text that lets in everybody else, wherever it says so, names no list of
+/// people an answer can close.
+#[test]
+fn a_text_that_admits_everybody_else_tells_no_ways() {
+    let young = [band(18, 39)];
+    let list = "- 청년 : 만 18세~39세\n- 신혼부부 : 혼인신고일 7년 이내";
+    assert_eq!(other_ways(&[list], &young), vec![OtherWay::Newlywed]);
+    for more in [
+        // cf70e979
+        "◉ 소득기준\n - (청년) 연소득 5천만원 이하\n - (청년 외) 연소득 6천만원 이하\n - (신혼부부) 연소득 7천5백만원 이하",
+        // b5c4db1d
+        "- 청년* 임차인 : 납부한 보증료\n- 청년* 외 임차인 : 납부한 보증료의 90%",
+        // 716e967a
+        "- 신혼부부: 혼인신고일 7년 이내, 보증료 할인 받은 경우 등 연령 무관",
+        "- 장애인\n- 그 밖에 시장이 필요하다고 인정하는 사람",
+    ] {
+        assert_eq!(other_ways(&[list, more], &young), vec![], "{more}");
+    }
+}

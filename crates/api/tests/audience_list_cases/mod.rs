@@ -678,25 +678,30 @@ async fn a_row_of_several_ways_stands_low_for_who_misses_its_ages() {
         rows.push(insert(&pool, &tag, brand, row).await);
     }
     let (rent, disabled) = (rows[0], rows[1]);
-    sqlx::query(
-        "UPDATE programs SET application_end_at = now() + interval '9 days', deadline_at = now() + interval '9 days', normalized_payload = $2 WHERE id = $1",
-    )
-    .bind(rent)
-    .bind(json!({"eligibility_text": {"age": {"coded": null, "other_routes": true,
-        "stated": [{"min": 19, "max": 39}], "quote": "만19세 이상 만39세 이하"}}}))
-    .execute(&pool)
-    .await
-    .unwrap();
     let (user, token, _) = create_test_user(&base).await;
-    for (age, marital, newlywed, veteran, first) in [
-        (30, Some("unmarried"), None, None, true),
-        (45, Some("married"), Some(true), None, true),
-        (45, Some("married"), None, None, true),
-        (45, Some("married"), Some(false), None, false),
-        (66, Some("unmarried"), None, None, false),
-        (66, None, None, None, false),
-        (66, Some("unmarried"), None, Some(true), true),
+    let told: &[&str] = &["newlywed", "veteran"];
+    for (ways, age, marital, newlywed, veteran, first) in [
+        (told, 30, Some("unmarried"), None, Some(false), true),
+        (told, 45, Some("married"), Some(true), Some(false), true),
+        (told, 45, Some("married"), None, Some(false), true),
+        (told, 45, Some("married"), Some(false), Some(false), false),
+        (told, 66, Some("unmarried"), None, Some(false), false),
+        // Not answered: either way may be theirs.
+        (told, 66, None, None, Some(false), true),
+        (told, 66, Some("unmarried"), None, None, true),
+        (told, 66, Some("unmarried"), None, Some(true), true),
+        // The text lets in somebody who could not be told.
+        (&[], 66, Some("unmarried"), None, Some(false), true),
     ] {
+        sqlx::query(
+            "UPDATE programs SET application_end_at = now() + interval '9 days', deadline_at = now() + interval '9 days', normalized_payload = $2 WHERE id = $1",
+        )
+        .bind(rent)
+        .bind(json!({"eligibility_text": {"age": {"coded": null, "other_routes": true, "ways": ways,
+            "stated": [{"min": 19, "max": 39}], "quote": "만19세 이상 만39세 이하"}}}))
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query(
             "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, marital_status = $3, newlywed = $4, veteran_family = COALESCE($5, false), veteran_family_answer = $5 WHERE user_id = $1",
         )
@@ -729,7 +734,7 @@ async fn a_row_of_several_ways_stands_low_for_who_misses_its_ages() {
         assert_eq!(
             at(rent) < at(disabled),
             first,
-            "{age} {marital:?} {newlywed:?}"
+            "{ways:?} {age} {marital:?} {newlywed:?} {veteran:?}"
         );
         // Home puts what is only let in by another way after everything else.
         let home: Value = Client::new()
