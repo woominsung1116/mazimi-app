@@ -644,7 +644,7 @@ fn evaluate_snapshot(
     let profile = structural_profile(input, school);
     let audience_profile = audience_profile(input, mazimi_core::seoul_date(now));
     let persona = persona(input);
-    let at_university = persona.student && input.school_type.as_deref() != Some("high_school");
+    let at_university = persona.student && !maybe_pupil(input, school, audience_profile.age);
     let said = mazimi_core::special_group::Said {
         input,
         profile: &audience_profile,
@@ -709,7 +709,11 @@ fn evaluate_snapshot(
                         .audience
                         .states
                         .confirmed(at_university, input.employment_status.as_deref())
-                        .map(|field| (field, RuleVerdict::Pass)),
+                        .map(|field| (field, RuleVerdict::Pass))
+                        .or((persona.student
+                            && !at_university
+                            && cached.audience.states.for_students())
+                        .then_some(("enrollment_status", RuleVerdict::Unknown))),
                     cached
                         .audience
                         .family_named
@@ -2705,6 +2709,24 @@ fn place_among(stated: &[(ConditionKey, RuleVerdict)], ages: eligibility_text::A
 /// The age of majority.
 const ADULT_AGE: i32 = 19;
 
+/// Whether a student may still be at school: under age, unless at 18 a
+/// university is stored. Nobody is asked which kind of school theirs is.
+fn maybe_pupil(input: &ProfileInput, school: Option<&School>, age: Option<i32>) -> bool {
+    match input.school_type.as_deref() {
+        Some("high_school") => true,
+        Some("college" | "university" | "graduate") => false,
+        _ => {
+            // The catalogue of schools holds part of the country.
+            let university = school.is_some()
+                || input
+                    .school_name
+                    .as_deref()
+                    .is_some_and(|name| name.contains("대학") && !name.contains("고등학교"));
+            age.is_some_and(|age| age < ADULT_AGE - 1 || age < ADULT_AGE && !university)
+        }
+    }
+}
+
 /// Where an age band without an upper limit is taken to end, and the widest
 /// bands that still name an age group: with both ends stated 19 to 39 or 15
 /// to 49, but not 18 to 55, which is whoever may work or have a child; with
@@ -3491,6 +3513,49 @@ mod tests {
             overrides: HashMap::new(),
             applicant: HashMap::new(),
             hydration: Default::default(),
+        }
+    }
+
+    /// Nobody is asked which school they go to: a row for university students
+    /// is met from 19 on, at 18 only with a university named, and else left to
+    /// check, never refused.
+    #[test]
+    fn a_pupil_is_no_university_student() {
+        let mut snapshot = marked_snapshot();
+        let mut program = program("대학생 근로장학금 지원", None, (None, None));
+        program.source_type = "national_welfare".into();
+        let row = CatalogueRow {
+            program,
+            gate: GateColumns {
+                audience_target: Some(
+                    "국내 대학의 재학생을 대상으로 합니다. (입학예정자 포함)".into(),
+                ),
+                ..Default::default()
+            },
+            ..marked_row()
+        };
+        let row = super::super::recommendation_cache::SnapshotRow::of(row, String::new());
+        snapshot.rows = vec![std::sync::Arc::new(row)];
+        let year = mazimi_core::seoul_year(Utc::now());
+        for (age, school, place) in [
+            (17, None, Place::Open),
+            (17, Some("부산대학교"), Place::Open),
+            (18, None, Place::Open),
+            (18, Some("부산고등학교"), Place::Open),
+            (18, Some("부산대학교"), Place::Meets),
+            (19, None, Place::Meets),
+            (24, None, Place::Meets),
+        ] {
+            let input: ProfileInput = serde_json::from_value(json!({
+                "birth_year": year - age, "birth_date": format!("{}-01-01", year - age),
+                "region_code": "seoul", "enrollment_status": "enrolled", "school_name": school,
+            }))
+            .unwrap();
+            let scope = RecommendScope::All;
+            let list =
+                evaluate_snapshot(&snapshot, &input, None, scope, &[], &[], Utc::now(), false);
+            assert_eq!(list.places, [place], "{age}, {school:?}");
+            assert_eq!(list.items.len(), 1);
         }
     }
 

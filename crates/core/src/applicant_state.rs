@@ -215,6 +215,14 @@ impl States {
             }
     }
 
+    /// Whether whoever studies at a university now meets the row and nobody
+    /// else does.
+    pub fn for_students(&self) -> bool {
+        matches!(self.student, Need::Only | Need::AndEntrants)
+            && self.worker == Need::No
+            && self.jobless == Need::No
+    }
+
     /// The profile field whose answer confirms the only state the text names:
     /// what fails the row for whoever is not in it is met by whoever is. A
     /// job never is: each row that asks for one says where or as what
