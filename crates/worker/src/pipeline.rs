@@ -7243,10 +7243,10 @@ pub struct NormalizedProgram {
     /// beside what contradicts it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gate: Vec<crate::gate::Finding>,
-    /// The source's ages where the gate found them to be one group's and took
-    /// them off the row ([`crate::gate::ages`]).
+    /// The source's own ages, before anything read in the text changes
+    /// `min_age` and `max_age`.
     #[serde(skip)]
-    pub age_of_one_group: Option<mazimi_core::eligibility_text::AgeBand>,
+    pub source_ages: mazimi_core::eligibility_text::AgeBand,
     /// Hard-filter conditions compiled from source codes; written to
     /// `eligibility_rules` by [`sync_source_rule`], not stored here.
     #[serde(skip)]
@@ -7256,15 +7256,17 @@ pub struct NormalizedProgram {
     pub housing: Option<crate::sources::myhome_notice::HousingNotice>,
 }
 
-/// `programs.normalized_payload`. Its ages are the source's own also where the
-/// row holds none because they are one group's: an operator's correction is
-/// held against what the source says (`programs_keep_operator_corrections`),
-/// and would end as agreed when only this reading comes to agree with it.
+/// `programs.normalized_payload`. An age the source gives stays in it also
+/// where the text took it off the row: an operator's correction is held
+/// against what the source says (`programs_keep_operator_corrections`), and
+/// would end as agreed when only this reading comes to agree with it.
 fn stored_payload(norm: &NormalizedProgram) -> Option<serde_json::Value> {
     let mut payload = serde_json::to_value(norm).ok()?;
-    if let Some(coded) = norm.age_of_one_group {
-        payload["min_age"] = serde_json::json!(coded.min);
-        payload["max_age"] = serde_json::json!(coded.max);
+    for (end, served, source) in [
+        ("min_age", norm.min_age, norm.source_ages.min),
+        ("max_age", norm.max_age, norm.source_ages.max),
+    ] {
+        payload[end] = serde_json::json!(served.or(source));
     }
     Some(payload)
 }
@@ -8284,8 +8286,21 @@ fn normalize_youth_center(
         min: norm.min_age,
         max: norm.max_age,
     };
-    apply_eligibility_text(&texts, !age_entry_error && !childs_band, &mut norm);
-    crate::gate::ages(&texts, coded, &mut norm);
+    let applicants = texts_of(
+        p,
+        &YOUTH_TEXT_FIELDS
+            .iter()
+            .copied()
+            .filter(|field| *field != YOUTH_LEFT_OUT_FIELD)
+            .collect::<Vec<_>>(),
+    );
+    apply_eligibility_text(
+        &texts,
+        &applicants,
+        !age_entry_error && !childs_band,
+        &mut norm,
+    );
+    crate::gate::ages(&applicants, coded, &mut norm);
     norm
 }
 
@@ -8304,6 +8319,8 @@ pub(crate) const YOUTH_TEXT_FIELDS: &[&str] = &[
     "plcyExplnCn",
     "plcySprtCn",
 ];
+/// Of [`YOUTH_TEXT_FIELDS`] the one that says who may not take part.
+const YOUTH_LEFT_OUT_FIELD: &str = "ptcpPrpTrgtCn";
 
 /// 온통청년 `aplyPrdSeCd` (신청기간 구분). The meanings come from the
 /// official detail page's own script (`ythPlcyDetail`): `0057001 // 특정기간`,
@@ -8597,7 +8614,7 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
         min: norm.min_age,
         max: norm.max_age,
     };
-    apply_eligibility_text(&texts, true, &mut norm);
+    apply_eligibility_text(&texts, &texts, true, &mut norm);
     crate::gate::ages(&texts, coded, &mut norm);
     norm
 }
@@ -8664,7 +8681,7 @@ fn normalize_scholarship(p: &serde_json::Value) -> NormalizedProgram {
     };
     let texts = texts_of(p, &["특정자격 상세내용", "자격제한 상세내용"]);
     apply_age_statements(&texts, &mut norm);
-    apply_eligibility_text(&texts, true, &mut norm);
+    apply_eligibility_text(&texts, &texts, true, &mut norm);
     norm
 }
 
@@ -9027,6 +9044,10 @@ fn infer_gov_program_type(p: &serde_json::Value) -> String {
 /// years replaces the age band, which cannot express it on any one day.
 fn apply_age_statements(texts: &[&str], norm: &mut NormalizedProgram) {
     use chrono::Datelike;
+    norm.source_ages = mazimi_core::eligibility_text::AgeBand {
+        min: norm.min_age,
+        max: norm.max_age,
+    };
     norm.age_basis = age_basis::stated_age_basis(texts).map(|b| b.as_stored());
     // The notice's own years; today's when it states none.
     let mut years: Vec<i32> = [norm.application_start_at, norm.application_end_at]
@@ -9062,9 +9083,15 @@ fn apply_age_statements(texts: &[&str], norm: &mut NormalizedProgram) {
 /// What the notice texts state about who may apply that the codes do not
 /// hold or contradict ([`crate::eligibility_text`]), with the age band to
 /// serve. After [`apply_age_statements`]: a band that a birth range replaced
-/// is gone by then. `code_states_age` is false when the source's band is no
+/// is gone by then. `applicants` are those of `texts` that say who may apply,
+/// not who may not. `code_states_age` is false when the source's band is no
 /// statement about age.
-fn apply_eligibility_text(texts: &[&str], code_states_age: bool, norm: &mut NormalizedProgram) {
+fn apply_eligibility_text(
+    texts: &[&str],
+    applicants: &[&str],
+    code_states_age: bool,
+    norm: &mut NormalizedProgram,
+) {
     use mazimi_core::eligibility_text::AgeBand;
     let own: Vec<&str> = [Some(norm.title.as_str()), norm.provider_name.as_deref()]
         .into_iter()
@@ -9074,7 +9101,8 @@ fn apply_eligibility_text(texts: &[&str], code_states_age: bool, norm: &mut Norm
         min: norm.min_age,
         max: norm.max_age,
     });
-    let (facts, served) = crate::eligibility_text::read(texts, &own, coded, &norm.regions);
+    let (facts, served) =
+        crate::eligibility_text::read(texts, applicants, &own, coded, &norm.regions);
     (norm.min_age, norm.max_age) = (served.min, served.max);
     norm.eligibility_text = facts;
 }

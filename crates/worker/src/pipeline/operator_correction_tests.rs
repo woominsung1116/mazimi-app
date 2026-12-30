@@ -191,6 +191,125 @@ async fn an_emptied_age_of_one_group_stays_the_operators() {
     .unwrap();
 }
 
+/// The eight rows an operator corrects before the replay, with the ages the
+/// release before stored: `null` stays theirs over the replay, a collection
+/// of the same text and of another, and a reading by that release.
+#[tokio::test]
+async fn corrected_ages_stay_the_operators_whoever_reads_the_row() {
+    let pool = test_pool().await;
+    let rows: Vec<Value> =
+        serde_json::from_str(include_str!("../../tests/fixtures/corrected_ages.json")).unwrap();
+    assert_eq!(rows.len(), 8);
+    for row in rows {
+        let name = row["id"].as_str().unwrap();
+        let source_id = format!("corrected-{name}-{}", Uuid::new_v4().simple());
+        let payload = |more: &str| {
+            json!({
+                "서비스ID": source_id, "서비스명": row["title"], "소관기관명": "서울특별시",
+                "소관기관유형": "광역시도", "선정기준": row["criteria"],
+                "지원대상": format!("{}{more}", row["target"].as_str().unwrap()),
+                "supportConditions": {"JA0110": row["coded"][0], "JA0111": row["coded"][1]},
+            })
+        };
+        let as_before = || async {
+            sqlx::query(
+                "UPDATE programs SET min_age = ($2->>0)::int, max_age = ($2->>1)::int,
+                        normalized_payload = normalized_payload
+                            || jsonb_build_object('min_age', $2->0, 'max_age', $2->1)
+                  WHERE source_type = 'gov_benefits' AND source_id = $1",
+            )
+            .bind(&source_id)
+            .bind(&row["stored"])
+            .execute(&pool)
+            .await
+            .unwrap();
+        };
+        let kept = |when: &'static str| {
+            let (pool, source_id, stored) = (&pool, &source_id, &row["stored"]);
+            async move {
+                let served: (Option<i32>, Option<i32>) = sqlx::query_as(
+                    "SELECT min_age, max_age FROM programs
+                      WHERE source_type = 'gov_benefits' AND source_id = $1",
+                )
+                .bind(source_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert_eq!(served, (None, None), "{name} {when}");
+                let corrections: Vec<(String, String, Option<Value>)> = sqlx::query_as(
+                    "SELECT o.field, o.origin, o.source_now
+                       FROM program_ai_field_overrides o JOIN programs p ON p.id = o.program_id
+                      WHERE p.source_type = 'gov_benefits' AND p.source_id = $1 ORDER BY 1 DESC",
+                )
+                .bind(source_id)
+                .fetch_all(pool)
+                .await
+                .unwrap();
+                let expected: Vec<(String, String, Option<Value>)> = ["min_age", "max_age"]
+                    .iter()
+                    .enumerate()
+                    .filter(|(end, _)| !stored[*end].is_null())
+                    .map(|(_, field)| (field.to_string(), "operator".to_string(), None))
+                    .collect();
+                assert_eq!(corrections, expected, "{name} {when}");
+            }
+        };
+        fetch(&pool, &source_id, &payload("")).await;
+        as_before().await;
+        sqlx::query(
+            "INSERT INTO program_ai_field_overrides
+                 (program_id, field, origin, operator_value, source_value)
+             SELECT id, e.field, 'operator', 'null', e.value
+               FROM programs, jsonb_each(jsonb_build_object('min_age', $2->0, 'max_age', $2->1))
+                    AS e(field, value)
+              WHERE source_type = 'gov_benefits' AND source_id = $1 AND e.value <> 'null'",
+        )
+        .bind(&source_id)
+        .bind(&row["stored"])
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE programs SET min_age = NULL, max_age = NULL
+              WHERE source_type = 'gov_benefits' AND source_id = $1",
+        )
+        .bind(&source_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        kept("corrected").await;
+        // The replay: the same record, stored by an older reading.
+        sqlx::query(
+            "UPDATE source_snapshots SET normalizer_version = 0
+              WHERE source_name = 'gov_benefits' AND source_id = $1",
+        )
+        .bind(&source_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        fetch(&pool, &source_id, &payload("")).await;
+        kept("replayed").await;
+        fetch(&pool, &source_id, &payload("")).await;
+        kept("collected again").await;
+        fetch(&pool, &source_id, &payload("\n○ 문의: 담당 부서")).await;
+        kept("with another text").await;
+        as_before().await;
+        kept("read by the release before").await;
+        fetch(&pool, &source_id, &payload("")).await;
+        kept("and by this one").await;
+        for query in [
+            "DELETE FROM programs WHERE source_type = 'gov_benefits' AND source_id = $1",
+            "DELETE FROM source_snapshots WHERE source_name = 'gov_benefits' AND source_id = $1",
+        ] {
+            sqlx::query(query)
+                .bind(&source_id)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    }
+}
+
 /// The next round over an end that is past by now: the row takes the new
 /// window and its status, not the status of the corrected one.
 #[tokio::test]

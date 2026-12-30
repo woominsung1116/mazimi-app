@@ -631,7 +631,6 @@ pub fn ages(
         });
     norm.eligibility_text = (!facts.is_empty()).then_some(facts);
     (norm.min_age, norm.max_age) = (None, None);
-    norm.age_of_one_group = Some(coded);
     norm.gate.push(Finding::applied(
         AGE_OF_ONE_GROUP,
         band(coded.min, coded.max),
@@ -1301,6 +1300,13 @@ mod tests {
                 (19, 39),
                 vec![(Some(19), Some(39))],
             ),
+            // A line that lists the groups, for each of which all must hold.
+            (
+                "신혼부부 및 청년 전세자금 대출이자 지원",
+                "○ 지원대상 : 신혼부부 및 청년으로서, 신청일 현재 아래의 모든 조건을 충족하는 자\n - 청년\n  ㆍ만19세 ~ 39세 이하 무주택 세대주\n - 신혼부부\n  ㆍ혼인신고일 기준 7년 이내의 부부",
+                (19, 39),
+                vec![(Some(19), Some(39))],
+            ),
             // Lists under headings that differ in a figure.
             (
                 "체육시설 이용요금 감면",
@@ -1375,6 +1381,21 @@ mod tests {
         }
     }
 
+    /// 35a4e0a0: the source's field of who may not take part lists no way in.
+    #[test]
+    fn an_age_of_those_left_out_is_no_way_in() {
+        let norm = crate::pipeline::normalize_for_test(
+            "youth_center",
+            &json!({
+                "plcyNo": "1", "plcyNm": "스마트팜 확산사업",
+                "sprtTrgtMinAge": "18", "sprtTrgtMaxAge": "65",
+                "ptcpPrpTrgtCn": "○ 66세 이상 농업인\n○ 시설을 갖추지 않으려는 농업인",
+            }),
+        );
+        assert_eq!((norm.min_age, norm.max_age), (Some(18), Some(65)));
+        assert_eq!(norm.eligibility_text, None);
+    }
+
     #[test]
     fn an_age_said_of_the_whole_list_is_kept() {
         for (title, target, band) in [
@@ -1406,6 +1427,16 @@ mod tests {
                 (18, 35),
             ),
             (
+                "주거안정장학금",
+                "□ 학생 지원자격\n○ 대한민국 국적을 소지하고 재학 중인 대학생(대학원생 제외)\n○ 당해연도 1월 1일 기준 만 39세 이하(‘85.1.1.이후 출생)로 미혼인 자\n○ 당해 학기 학자금 지원구간 산정 시, 기초생활수급자 또는 차상위계층으로 확인된 자 (자격 기준은 학자금 지원구간 산정지침에 따름)\n○ 부모의 주민등록정보 확인을 위한 가구원 동의를 완료한 자\n○ 신청 대학생 부모 모두의 주민등록상 주소지가 신청 대학생 소속 대학을 기준으로 통학이 어려운 원거리 지역에 해당하는 자",
+                (0, 39),
+            ),
+            (
+                "체육인 기회소득",
+                "○ 1), 2), 3), 4) 요건을 모두 충족\n1) 도 공고일 현재 주민 등록을 두고 있는 체육인\n2) 소득 인정액이 기준 중위소득의 120% 수준 이하인 체육인\n3) 19세 이상 체육인 (주민등록 상 2007.12.31. 이전 출생 자)\n4) 도 공고문의 세부기준(현역선수, 지도자, 심판, 선수관리자, 행정종사자)을 충족하는 체육인",
+                (19, 120),
+            ),
+            (
                 "행복결혼공제",
                 "○ 도내 거주 중인 미혼 청년(19세~39세)이면서, 도내 중소기업의 근로자·농업인·소상공인",
                 (19, 39),
@@ -1432,8 +1463,12 @@ mod tests {
             ),
         ] {
             let norm = coded(title, target, band);
-            let min = (band.0 > 0).then_some(band.0);
-            assert_eq!(norm.min_age, min, "{target}");
+            let served = (norm.min_age, norm.max_age);
+            let kept = (
+                (band.0 > 0).then_some(band.0),
+                (band.1 < 100).then_some(band.1),
+            );
+            assert_eq!(served, kept, "{target}");
         }
     }
 
