@@ -1408,6 +1408,7 @@ struct Aid<'a> {
     reach: i16,
     verdict: &'a str,
     recipients: bool,
+    kind: &'a str,
 }
 
 async fn insert_aid(pool: &sqlx::PgPool, tag: &str, brand: Uuid, aid: Aid<'_>) -> Uuid {
@@ -1434,7 +1435,7 @@ async fn insert_aid(pool: &sqlx::PgPool, tag: &str, brand: Uuid, aid: Aid<'_>) -
         let value = match sql {
             _ if sql.contains("program_reach") => aid.reach.to_string(),
             _ if sql.contains("youth_fit") => aid.verdict.to_owned(),
-            _ if sql.contains("signals") => "direct".to_owned(),
+            _ if sql.contains("signals") => aid.kind.to_owned(),
             _ => brand.to_string(),
         };
         sqlx::query(sql).bind(id).bind(value).execute(pool).await.unwrap();
@@ -1463,6 +1464,7 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
     .unwrap();
     let person = |target: &str| json!({"지원대상": target, "사용자구분": "개인"});
     let staged = |stages: &str| json!({"lifeNmArray": stages, "lifeArray": stages});
+    let low = |stages: &str| json!({"lifeNmArray": stages, "lifeArray": stages, "trgterIndvdlNmArray": "저소득", "trgterIndvdlArray": "저소득"});
     let mut rows = Vec::new();
     for (source, title, raw, min_age, reach, verdict, recipients) in [
         ("gov_benefits", "소비자 피해구제", person(""), Some(19), 60, "fit", false),
@@ -1478,8 +1480,12 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
             true,
         ),
         ("national_welfare", "첫만남이용권", staged("영유아,임신 · 출산"), None, 100, "fit", false),
-        ("gov_benefits", "아동수당", person("8세 미만의 아동"), None, 100, "child_only", false),
+        ("gov_benefits", "아동수당", json!({"지원대상": "8세 미만의 아동", "사용자구분": "개인", "서비스분야": "보호·돌봄"}), None, 100, "child_only", false),
         ("national_welfare", "청년 월세 지원", staged("청년"), None, 50, "fit", false),
+        ("national_welfare", "아이돌봄서비스", staged("영유아,아동,청소년"), None, 100, "fit", false),
+        ("national_welfare", "유아학비 지원", staged("영유아"), None, 100, "fit", false),
+        ("national_welfare", "자활성공지원금", low("청년,중장년,노년"), None, 100, "fit", false),
+        ("national_welfare", "청소년특별지원", staged("아동,청소년,청년"), None, 100, "fit", false),
     ] {
         let aid = Aid {
             source,
@@ -1489,43 +1495,68 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
             reach,
             verdict,
             recipients,
+            kind: if title == "아이돌봄서비스" { "service" } else { "direct" },
         };
         rows.push(insert_aid(&pool, &tag, brand, aid).await);
     }
-    let [adults, crisis, little, voucher, birth, child, rent] = rows[..] else {
+    let [adults, crisis, little, voucher, birth, child, rent, care, nursery, low, youth] = rows[..]
+    else {
         unreachable!()
     };
     let (user, token, _) = create_test_user(&base).await;
     // age, children, income, the row, before the row for every adult?
-    for (age, children, income, row, before) in [
-        (30, None, None, crisis, true),
-        (72, None, None, crisis, true),
-        (30, None, None, little, false),
-        (72, None, None, voucher, true),
-        (72, None, Some("unknown"), voucher, true),
-        (72, None, Some("le100"), voucher, false),
-        (30, None, None, voucher, false),
-        (30, Some(1), None, voucher, true),
-        (30, Some(1), Some("le100"), voucher, false),
-        (58, Some(1), None, voucher, false),
-        (30, None, None, birth, true),
-        (38, Some(2), None, birth, true),
-        (72, None, None, birth, false),
-        (24, None, None, child, false),
-        (38, None, None, child, true),
-        (38, Some(0), None, child, false),
-        (38, Some(1), None, child, true),
-        (24, None, None, rent, true),
-        (37, None, None, rent, false),
-        (72, None, None, rent, false),
+    let single = Some("unmarried");
+    for (age, children, marital, income, row, before) in [
+        (30, None, None, None, crisis, true),
+        (72, None, None, None, crisis, true),
+        (30, None, None, None, little, false),
+        (72, None, None, None, voucher, true),
+        (72, None, None, Some("unknown"), voucher, true),
+        (72, None, None, Some("le50"), voucher, true),
+        (72, None, None, Some("le100"), voucher, false),
+        (30, None, None, None, voucher, false),
+        (30, Some(1), None, None, voucher, true),
+        (30, Some(1), None, Some("le100"), voucher, false),
+        (58, Some(1), None, None, voucher, false),
+        (30, None, None, None, birth, true),
+        (38, Some(2), None, None, birth, true),
+        (72, None, None, None, birth, false),
+        (24, None, None, None, child, false),
+        (38, None, None, None, child, true),
+        (38, Some(0), None, None, child, false),
+        (38, Some(1), None, None, child, true),
+        (24, None, None, None, rent, true),
+        (37, None, None, None, rent, false),
+        (72, None, None, None, rent, false),
+        // An answer that fits a row never lowers it against no answer.
+        (38, None, None, None, care, true),
+        (38, Some(1), None, None, care, true),
+        (38, None, None, Some("le100"), care, true),
+        (38, Some(1), None, Some("le100"), care, true),
+        (38, Some(1), None, None, birth, true),
+        // Whoever is unmarried and named no child has likely none.
+        (35, None, single, None, birth, false),
+        (33, Some(0), single, None, birth, false),
+        (35, None, single, None, child, false),
+        // Beside the welfare rows only for whoever has a child.
+        (38, None, None, None, nursery, false),
+        (38, Some(1), None, None, nursery, true),
+        // Marked for low incomes: not for whoever is clearly above them.
+        (45, None, None, None, low, true),
+        (45, None, None, Some("le100"), low, true),
+        (45, None, None, Some("gt180"), low, false),
+        (45, None, None, Some("gt180"), crisis, true),
+        (30, None, None, None, youth, true),
+        (45, Some(0), None, None, youth, false),
     ] {
         sqlx::query(
-            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, children_count = $3, income_median_band = $4 WHERE user_id = $1",
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, children_count = $3, income_median_band = $4, marital_status = $5 WHERE user_id = $1",
         )
         .bind(user)
         .bind(chrono::Datelike::year(&Utc::now()) - age)
         .bind(children)
         .bind(income)
+        .bind(marital)
         .execute(&pool)
         .await
         .unwrap();
@@ -1550,8 +1581,12 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         let title = rows.iter().position(|id| *id == row).unwrap();
         assert_eq!(
             is_before, before,
-            "{age}, {children:?}, {income:?}, row {title}: {body}"
+            "{age}, {children:?}, {marital:?}, {income:?}, row {title}: {body}"
         );
+        // The income they stated is the one it is for: before what is for all.
+        if income == Some("le50") {
+            assert_eq!(at(row), Some(0), "{body}");
+        }
     }
     sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
         .bind(&tag)
@@ -1598,6 +1633,7 @@ async fn the_recommendations_stand_in_the_order_of_the_lists() {
             reach,
             verdict: "fit",
             recipients: false,
+            kind: "direct",
         };
         rows.push(insert_aid(&pool, &tag, brand, aid).await);
     }

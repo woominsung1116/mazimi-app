@@ -771,14 +771,31 @@ fn evaluate_snapshot(
         // announced only waits ([`crate::routes::programs`] lists it later).
         let over = matches!(decision, Err(ExclusionReason::NotOpen))
             || !open && intake.phase != mazimi_core::intake::Phase::Upcoming;
-        let left_out = cached
+        let marital = input.marital_status.as_deref();
+        let included =
+            cached
+                .audience
+                .stages
+                .include(&audience_profile, input.children_count, marital);
+        // Of whoever was not asked about children most have none: a row for
+        // them stands among the welfare rows, not in the way of all others.
+        let in_the_way = input.children_count.is_none()
+            && row.categories.field_category.as_deref() != Some("welfare");
+        // Among the most used, for whoever may be one of those it is for.
+        let widely = open
+            && audience_profile.age.is_some()
+            && row.is_most_used()
+            && included
+            && !(in_the_way && cached.audience.stages.of_children())
+            && !(mazimi_core::income::above_median(input.income_median_band.as_deref())
+                && (cached.audience.low_income || row.income_fails(input)));
+        let listed = cached
             .audience
-            .stages
-            .leave_out(&audience_profile, input.children_count);
+            .lists(&audience_profile, input.children_count);
         // A row for children only leaves nothing to ask of a user who
         // answered that they have one, and little of one at the age most
         // people have.
-        let small_child = place == Place::General && cached.audience.small_child && !left_out;
+        let small_child = place == Place::General && cached.audience.small_child && included;
         let for_a_child = (place == Place::Open || small_child)
             && applicant != Some(ReviewEffect::Demote)
             && for_children_only(cached, &decision);
@@ -786,9 +803,19 @@ fn evaluate_snapshot(
             for_a_child && input.children_count.is_some_and(|children| children > 0);
         let likely_for_their_child = for_a_child
             && input.children_count.is_none()
-            && audience_profile
-                .age
-                .is_some_and(|age| (PARENT_AGE..audience::GROWN_CHILD_AGE).contains(&age));
+            && marital != Some("unmarried")
+            && !in_the_way
+            && audience_profile.age.is_some_and(|age| {
+                (audience::PARENT_AGE..audience::GROWN_CHILD_AGE).contains(&age)
+            });
+        // The answer they gave is the one the row is for.
+        let for_their_income = place < Place::Open
+            && open
+            && (widely || listed)
+            && mazimi_core::income::inside_the_lowest(
+                &row.program,
+                input.income_median_band.as_deref(),
+            );
         // The source says an organisation applies, its text names a small business,
         // and the user runs one.
         let for_their_business = place == Place::Open
@@ -808,9 +835,17 @@ fn evaluate_snapshot(
                 && audience_profile
                     .age
                     .is_none_or(|age| age < audience::GROWN_CHILD_AGE)
-                && row.is_widely_used(input) =>
+                && (row.is_widely_used(input) || widely && row.codes_no_income()) =>
             {
                 Place::Meets
+            }
+            _ if for_their_child
+                && widely
+                && audience_profile
+                    .age
+                    .is_some_and(|age| age < audience::GROWN_CHILD_AGE) =>
+            {
+                Place::MeetsBroadly
             }
             _ if for_their_child => Place::General,
             _ if likely_for_their_child && open && row.is_widely_used(input) => Place::MeetsBroadly,
@@ -831,6 +866,7 @@ fn evaluate_snapshot(
             {
                 Place::AnotherWay
             }
+            Place::General | Place::MeetsBroadly if for_their_income => Place::Meets,
             Place::ForMost
                 if !(open && row.is_for_most(&cached.audience, input, &audience_profile)) =>
             {
@@ -839,10 +875,8 @@ fn evaluate_snapshot(
             // As much as an age most adults are of says.
             Place::General
                 if audience_profile.age.is_some()
-                    && (row.is_most_used() && !left_out
-                        || cached
-                            .audience
-                            .lists(&audience_profile, input.children_count)
+                    && (widely
+                        || listed
                         || cached.audience.for_the_young(&audience_profile).is_some()) =>
             {
                 Place::MeetsBroadly
@@ -1951,6 +1985,18 @@ impl CatalogueRow {
             && self.is_most_used()
     }
 
+    /// Whether the row codes an income the stated one is known to be outside.
+    fn income_fails(&self, input: &ProfileInput) -> bool {
+        use mazimi_core::income::{condition, verdict};
+        condition(&self.program).is_some_and(|income| {
+            verdict(&income, input.income_median_band.as_deref()) == RuleVerdict::Fail
+        })
+    }
+
+    fn codes_no_income(&self) -> bool {
+        mazimi_core::income::condition(&self.program).is_none()
+    }
+
     /// Whether the row is nationwide and nine in ten rows of its source are
     /// read less.
     fn is_most_used(&self) -> bool {
@@ -2651,9 +2697,6 @@ fn place_among(stated: &[(ConditionKey, RuleVerdict)], ages: eligibility_text::A
 
 /// The age of majority.
 const ADULT_AGE: i32 = 19;
-
-/// From this age on most people who will have a child have a small one.
-const PARENT_AGE: i32 = 30;
 
 /// Where an age band without an upper limit is taken to end, and the widest
 /// bands that still name an age group: with both ends stated 19 to 39 or 15

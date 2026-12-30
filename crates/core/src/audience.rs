@@ -161,6 +161,8 @@ pub struct Audience {
     /// For small children by its life stages alone, whatever the family
     /// earns: whoever has one may apply.
     pub small_child: bool,
+    /// Its source marks it 저소득.
+    pub low_income: bool,
     /// The groups an age or a child answers that the target lists by their
     /// word alone ("- 노인 (…)"): in a row for recipients of a benefit, who of
     /// them it is for.
@@ -194,31 +196,46 @@ impl LifeStages {
         }
     }
 
-    /// Whether no stage named is the user's or their child's. The ages are
-    /// wide, as the tags are; nobody is asked how old a child is, so it is
-    /// taken for grown up from a parent's [`GROWN_CHILD_AGE`] on.
-    pub fn leave_out(self, profile: &AudienceProfile, children: Option<i32>) -> bool {
-        let Some(oldest) = profile.age.filter(|_| self != Self::default()) else {
+    /// Whether a stage named is likely the user's or their child's, or none is
+    /// named. Only ever lifts a row, so the ages are narrow; whoever says
+    /// nothing of their family is taken for a parent only at the age most are.
+    pub fn include(
+        self,
+        profile: &AudienceProfile,
+        children: Option<i32>,
+        marital: Option<&str>,
+    ) -> bool {
+        if self == Self::default() {
+            return true;
+        }
+        let Some(oldest) = profile.age else {
             return false;
         };
         let youngest = profile.youngest_age.unwrap_or(oldest);
         let within = |from: i32, to: i32| oldest >= from && youngest <= to;
-        let parent = children != Some(0);
-        !((self.infant || self.child) && parent && within(18, GROWN_CHILD_AGE - 1)
-            || self.birth && within(18, GROWN_CHILD_AGE - 1)
-            || self.teenager && (within(0, 24) || parent && within(30, 54))
-            || self.young && within(18, 45)
-            || self.middle_aged && within(35, 69)
-            || self.old && within(55, i32::MAX))
+        let parent = children.is_some_and(|children| children > 0);
+        let maybe = children.is_none() && marital != Some("unmarried");
+        let family = marital == Some("married") || parent || maybe;
+        (self.infant || self.child)
+            && (parent && within(18, GROWN_CHILD_AGE - 1)
+                || maybe && within(PARENT_AGE, GROWN_CHILD_AGE - 1))
+            || self.birth && family && within(25, 44)
+            || self.teenager && (within(0, 24) || parent && within(35, 54))
+            || self.young && within(19, YOUNG)
+            || self.middle_aged && within(MIDDLE_AGE, 64)
+            || self.old && within(65, i32::MAX)
     }
 
-    /// Whether the row is for small children: they are named, and no stage
-    /// of a grown-up but a birth.
-    fn of_a_small_child(self) -> bool {
-        self.infant && !(self.young || self.middle_aged || self.old)
+    /// Whether the row is for children: they are named, and no stage of a
+    /// grown-up but a birth.
+    pub fn of_children(self) -> bool {
+        (self.infant || self.child || self.teenager)
+            && !(self.young || self.middle_aged || self.old)
     }
 }
 
+/// From this age on most people who will have a child have a small one.
+pub const PARENT_AGE: i32 = 30;
 /// From this age on, a parent's child is more likely grown up than small.
 pub const GROWN_CHILD_AGE: i32 = 50;
 
@@ -1371,6 +1388,7 @@ pub fn classify(t: &AudienceText) -> Audience {
         !stages.is_empty() && stages.iter().all(|s| *s == "청년" || *s == "청소년")
     });
     let stages = LifeStages::read(t.life_stages.unwrap_or(""));
+    let low_income = t.target_tags.is_some_and(|tags| tags.contains("저소득"));
     let band_youth = matches!((t.min_age, t.max_age), (lo, Some(hi))
         if (24..=45).contains(&hi) && lo.is_none_or(|lo| (14..=29).contains(&lo)));
     let strong_youth = t.curated_youth
@@ -1598,8 +1616,8 @@ pub fn classify(t: &AudienceText) -> Audience {
             })
             .flatten(),
         stages,
-        small_child: stages.of_a_small_child()
-            && !t.target_tags.is_some_and(|tags| tags.contains("저소득")),
+        small_child: stages.infant && stages.of_children() && !low_income,
+        low_income,
         listed: listed_groups(whole_target),
     }
 }
@@ -2173,6 +2191,39 @@ mod tests {
     /// Rows of the inspection of 6572515: the source names a way in that no
     /// "no" and no age closes, in the title, the target or the summary. The
     /// counterexamples below name a condition on the group's own members.
+    /// A row lifted for its stage is lifted at the ages most of its people are.
+    #[test]
+    fn a_stage_includes_the_ages_most_of_its_people_are() {
+        let single = Some("unmarried");
+        for (stages, age, children, marital, want) in [
+            ("", 72, None, None, true),
+            ("청년", 30, None, None, true),
+            ("청년", 45, None, None, false),
+            ("중장년", 45, None, None, true),
+            ("노년", 60, None, None, false),
+            ("노년", 72, None, None, true),
+            ("영유아,임신 · 출산", 33, None, None, true),
+            ("영유아,임신 · 출산", 33, None, single, false),
+            ("영유아,임신 · 출산", 33, Some(0), single, false),
+            ("영유아,임신 · 출산", 33, Some(0), Some("married"), true),
+            ("영유아", 33, Some(0), Some("married"), false),
+            ("영유아", 24, None, None, false),
+            ("영유아", 24, Some(1), single, true),
+            ("청소년", 45, Some(1), None, true),
+            ("청소년", 45, None, None, false),
+        ] {
+            let profile = AudienceProfile {
+                age: Some(age),
+                ..Default::default()
+            };
+            assert_eq!(
+                LifeStages::read(stages).include(&profile, children, marital),
+                want,
+                "{stages}, {age}, {children:?}, {marital:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_row_goes_only_when_every_way_into_it_is_closed() {
         let read = |title: &str, target: &str, summary: &str, tags: Option<&str>, min_age| {

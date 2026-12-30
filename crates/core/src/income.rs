@@ -552,6 +552,21 @@ pub fn leaves_recipients(program: &Program, band: Option<&str>) -> bool {
         && (ceilings.contains(&RuleVerdict::Fail) || names_recipients(program))
 }
 
+/// Whether the stated income is clearly none of the low ones: all of its band
+/// is above the median, the widest ceiling of rows for low incomes.
+pub fn above_median(band: Option<&str>) -> bool {
+    band_verdict(100.0, band) == RuleVerdict::Fail
+}
+
+/// Whether the row is coded for the lowest band alone and the stated income is
+/// inside it.
+pub fn inside_the_lowest(program: &Program, band: Option<&str>) -> bool {
+    let lowest = MEDIAN_RUN[0].1;
+    matches!(condition(program), Some(IncomeCondition::MedianBands(bands))
+        if median_bound(&bands) == Some(lowest))
+        && band_verdict(lowest, band) == RuleVerdict::Pass
+}
+
 /// The income check of one programme for one band answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Check {
@@ -624,6 +639,20 @@ mod tests {
         let mut p = crate::structural::test_program("policy");
         p.normalized_payload = Some(payload);
         p
+    }
+
+    #[test]
+    fn a_high_income_is_above_the_median_and_a_low_one_inside_the_lowest_band() {
+        for (band, above) in [
+            (None, false),
+            (Some("unknown"), false),
+            (Some("le50"), false),
+            (Some("le100"), false),
+            (Some("le120"), true),
+            (Some("gt180"), true),
+        ] {
+            assert_eq!(above_median(band), above, "{band:?}");
+        }
     }
 
     #[test]
