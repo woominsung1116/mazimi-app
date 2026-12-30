@@ -102,6 +102,8 @@ pub(crate) struct SnapshotRow {
     /// [`audience::classify`] of the row's audience text, read once. The
     /// text itself is dropped after classification.
     pub audience: audience::Audience,
+    /// The special group its source marks it for.
+    pub marks: mazimi_core::special_group::Marks,
     /// When the row takes applications, read once.
     pub schedule: mazimi_core::intake::Schedule,
     /// The database's hash of every input of this row ([`ROW_HASH_SQL`]).
@@ -109,8 +111,15 @@ pub(crate) struct SnapshotRow {
 }
 
 impl SnapshotRow {
-    fn of(mut row: CatalogueRow, hash: String) -> Self {
+    pub(crate) fn of(mut row: CatalogueRow, hash: String) -> Self {
         let audience = audience::classify(&row.facts(None).audience);
+        let marks = mazimi_core::special_group::Marks::of(
+            &audience,
+            row.facts(None).tier(),
+            std::mem::take(&mut row.marked_people),
+            std::mem::take(&mut row.marked_households),
+            row.child_until,
+        );
         row.gate.drop_text();
         // The hash leaves the sync clock out, so a kept row must not show it.
         row.program.last_synced_at = None;
@@ -119,6 +128,7 @@ impl SnapshotRow {
         Self {
             row,
             audience,
+            marks,
             schedule,
             hash,
         }

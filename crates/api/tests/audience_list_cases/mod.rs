@@ -1444,11 +1444,11 @@ async fn insert_aid(pool: &sqlx::PgPool, tag: &str, brand: Uuid, aid: Aid<'_>) -
 }
 
 /// Whoever answers little still finds what most people use: a nationwide row
-/// that states no age (긴급복지) stands with the rows for every adult, a
-/// voucher for recipients who are old or have a small child (에너지바우처) with
-/// them for whoever is one of these and did not say they earn more, a row for
-/// small children by the age at which people have them. A row the title and
-/// the tag give to the young is theirs like one that codes the age.
+/// that states no age and names nobody in particular (긴급복지) stands with the
+/// rows for every adult. One for a group (a voucher for recipients who are old
+/// or have a small child, a row for small children, one tagged 저소득) stands
+/// there only for whoever said they are one of it. A row the title and the tag
+/// give to the young is theirs like one that codes the age.
 #[tokio::test]
 async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
@@ -1518,20 +1518,22 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         (30, Some(1), None, None, voucher, true),
         (30, Some(1), None, Some("le100"), voucher, false),
         (58, Some(1), None, None, voucher, false),
-        (30, None, None, None, birth, true),
+        (30, None, None, None, birth, false),
         (38, Some(2), None, None, birth, true),
         (72, None, None, None, birth, false),
         (24, None, None, None, child, false),
-        (38, None, None, None, child, true),
+        (38, None, None, None, child, false),
         (38, Some(0), None, None, child, false),
         (38, Some(1), None, None, child, true),
         (24, None, None, None, rent, true),
         (37, None, None, None, rent, false),
         (72, None, None, None, rent, false),
-        // An answer that fits a row never lowers it against no answer.
-        (38, None, None, None, care, true),
+        // For a child: only for whoever said they have one, at an age at which
+        // it likely is as young as the row asks.
+        (38, None, None, None, care, false),
         (38, Some(1), None, None, care, true),
-        (38, None, None, Some("le100"), care, true),
+        (38, None, None, Some("le100"), care, false),
+        (47, Some(1), None, None, birth, false),
         (38, Some(1), None, Some("le100"), care, true),
         (38, Some(1), None, None, birth, true),
         // Whoever is unmarried and named no child has likely none.
@@ -1541,12 +1543,16 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         // Beside the welfare rows only for whoever has a child.
         (38, None, None, None, nursery, false),
         (38, Some(1), None, None, nursery, true),
-        // Marked for low incomes: not for whoever is clearly above them.
-        (45, None, None, None, low, true),
-        (45, None, None, Some("le100"), low, true),
+        // Marked for low incomes: only for whoever stated one.
+        (45, None, None, None, low, false),
+        (45, None, None, Some("le50"), low, true),
         (45, None, None, Some("gt180"), low, false),
         (45, None, None, Some("gt180"), crisis, true),
-        (30, None, None, None, youth, true),
+        // An income without anybody the voucher names.
+        (45, None, None, Some("le50"), voucher, false),
+        // 청년 beside 청소년 alone are the youngest of them.
+        (22, None, None, None, youth, true),
+        (30, None, None, None, youth, false),
         (45, Some(0), None, None, youth, false),
     ] {
         sqlx::query(
@@ -1584,7 +1590,7 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
             "{age}, {children:?}, {marital:?}, {income:?}, row {title}: {body}"
         );
         // The income they stated is the one it is for: before what is for all.
-        if income == Some("le50") {
+        if (age, row) == (72, voucher) && income == Some("le50") {
             assert_eq!(at(row), Some(0), "{body}");
         }
     }

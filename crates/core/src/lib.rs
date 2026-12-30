@@ -101,6 +101,7 @@ pub mod rule_engine;
 pub mod scholarship;
 pub mod sensitive_digits;
 pub mod source_policy;
+pub mod special_group;
 pub mod stated_window;
 pub mod structural;
 pub mod text_rules;

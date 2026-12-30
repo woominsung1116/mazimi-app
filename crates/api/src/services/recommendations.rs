@@ -645,6 +645,11 @@ fn evaluate_snapshot(
     let audience_profile = audience_profile(input, mazimi_core::seoul_date(now));
     let persona = persona(input);
     let at_university = persona.student && input.school_type.as_deref() != Some("high_school");
+    let said = mazimi_core::special_group::Said {
+        input,
+        profile: &audience_profile,
+        student: at_university,
+    };
     let mut decisions: Vec<Result<bool, ExclusionReason>> = Vec::with_capacity(snapshot.rows.len());
     let mut statuses: Vec<u8> = Vec::with_capacity(snapshot.rows.len());
     let mut places: Vec<Place> = Vec::with_capacity(snapshot.rows.len());
@@ -658,6 +663,7 @@ fn evaluate_snapshot(
         let row = &cached.row;
         let id = row.program.id;
         let applicant = snapshot.applicant.get(&id).copied();
+        let one_of_them = cached.marks.met_by(&cached.audience, &said);
         let intake = cached.schedule.at(now);
         let open = super::program_content::can_recommend_in(&row.program, &intake, now);
         let decide = || {
@@ -695,6 +701,9 @@ fn evaluate_snapshot(
                 listed: cached
                     .audience
                     .lists(&audience_profile, input.children_count),
+                child_outgrown: cached.marks.child_outgrown(&said),
+                income_alone: !one_of_them,
+                age_aside: cached.audience.names_age_aside(),
                 named: [
                     cached
                         .audience
@@ -771,47 +780,23 @@ fn evaluate_snapshot(
         // announced only waits ([`crate::routes::programs`] lists it later).
         let over = matches!(decision, Err(ExclusionReason::NotOpen))
             || !open && intake.phase != mazimi_core::intake::Phase::Upcoming;
-        let marital = input.marital_status.as_deref();
-        let included =
-            cached
-                .audience
-                .stages
-                .include(&audience_profile, input.children_count, marital);
-        // Of whoever was not asked about children most have none: a row for
-        // them stands among the welfare rows, not in the way of all others.
-        let in_the_way = input.children_count.is_none()
-            && row.categories.field_category.as_deref() != Some("welfare");
-        // Among the most used, for whoever may be one of those it is for.
-        let widely = open
-            && audience_profile.age.is_some()
-            && row.is_most_used()
-            && included
-            && !(in_the_way && cached.audience.stages.of_children())
-            && !(mazimi_core::income::above_median(input.income_median_band.as_deref())
-                && (cached.audience.low_income || row.income_fails(input)));
+        // Only for whom the row is for ([`mazimi_core::special_group`]) is it
+        // lifted for being used by most, for a child or for an income.
+        let theirs = open && one_of_them && !row.income_fails(input);
+        let widely = theirs && row.is_most_used();
         let listed = cached
             .audience
             .lists(&audience_profile, input.children_count);
         // A row for children only leaves nothing to ask of a user who
-        // answered that they have one, and little of one at the age most
-        // people have.
-        let small_child = place == Place::General && cached.audience.small_child && included;
-        let for_a_child = (place == Place::Open || small_child)
+        // answered that they have one.
+        let for_their_child = (place == Place::Open
+            || place == Place::General && cached.audience.small_child)
             && applicant != Some(ReviewEffect::Demote)
+            && input.children_count.is_some_and(|children| children > 0)
             && for_children_only(cached, &decision);
-        let for_their_child =
-            for_a_child && input.children_count.is_some_and(|children| children > 0);
-        let likely_for_their_child = for_a_child
-            && input.children_count.is_none()
-            && marital != Some("unmarried")
-            && !in_the_way
-            && audience_profile.age.is_some_and(|age| {
-                (audience::PARENT_AGE..audience::GROWN_CHILD_AGE).contains(&age)
-            });
         // The answer they gave is the one the row is for.
         let for_their_income = place < Place::Open
-            && open
-            && (widely || listed)
+            && (widely || theirs && listed)
             && mazimi_core::income::inside_the_lowest(
                 &row.program,
                 input.income_median_band.as_deref(),
@@ -829,26 +814,15 @@ fn evaluate_snapshot(
             place if over && !place.hidden() => Place::Fails,
             _ if for_their_business => Place::General,
             // The most used of them stand with the rows met, whatever the age of
-            // the child leaves to check, unless the child is likely grown up.
+            // the child leaves to check.
             _ if for_their_child
-                && open
-                && audience_profile
-                    .age
-                    .is_none_or(|age| age < audience::GROWN_CHILD_AGE)
-                && (row.is_widely_used(input) || widely && row.codes_no_income()) =>
+                && widely
+                && (row.codes_no_income() || row.is_widely_used(input)) =>
             {
                 Place::Meets
             }
-            _ if for_their_child
-                && widely
-                && audience_profile
-                    .age
-                    .is_some_and(|age| age < audience::GROWN_CHILD_AGE) =>
-            {
-                Place::MeetsBroadly
-            }
+            _ if for_their_child && widely => Place::MeetsBroadly,
             _ if for_their_child => Place::General,
-            _ if likely_for_their_child && open && row.is_widely_used(input) => Place::MeetsBroadly,
             // The source gives no age, its title and tag do.
             Place::General | Place::MeetsBroadly
                 if cached.audience.for_the_young(&audience_profile)
@@ -1750,6 +1724,12 @@ pub(crate) struct Relevance {
     pub outside_ages: bool,
     /// The target lists a group the user is in ([`audience::Audience::lists`]).
     pub listed: bool,
+    /// Met conditions that say nothing for the row: an income while the group
+    /// it is for is not theirs, a child likely too old for it, an age its text
+    /// names aside.
+    pub income_alone: bool,
+    pub child_outgrown: bool,
+    pub age_aside: bool,
     /// What the row's text names and the answers say something about, by
     /// profile field: a state it asks for alone, the family of its title.
     pub named: [Option<(&'static str, RuleVerdict)>; 2],
@@ -1859,6 +1839,11 @@ pub(crate) struct CatalogueRow {
     /// They name high school pupils, and university students.
     pub names_pupils: bool,
     pub names_students: bool,
+    /// The special people and households the source's flags name, and the age
+    /// its children are at most ([`mazimi_core::special_group::Marks`]).
+    pub marked_people: Vec<String>,
+    pub marked_households: Vec<String>,
+    pub child_until: Option<i32>,
     /// The source files the row under taking part in policy (청년참여).
     pub participation: bool,
 }
@@ -1871,6 +1856,20 @@ const NAMES_EVERYBODY_SQL: &str = "COALESCE(source_type = 'gov_benefits' \
     AND raw_payload->'supportConditions' @> \
         '{\"JA0322\":\"Y\",\"JA0410\":\"Y\",\"JA0326\":\"Y\",\"JA0327\":\"Y\"}', false)";
 
+/// The groups [`CatalogueRow::marked_people`] holds; `key` is the payload's.
+fn marked_sql(key: &str) -> String {
+    format!(
+        "ARRAY(SELECT jsonb_array_elements_text(CASE WHEN source_type = 'gov_benefits' \
+           AND jsonb_typeof(normalized_payload->'{key}') = 'array' \
+           THEN normalized_payload->'{key}' ELSE '[]'::jsonb END))"
+    )
+}
+
+/// The upper age 보조금24 codes, where it ends in childhood.
+const CHILD_UNTIL_SQL: &str = "CASE WHEN source_type = 'gov_benefits' \
+    AND raw_payload->'supportConditions'->>'JA0111' ~ '^(\\d|1[0-8])$' \
+    THEN (raw_payload->'supportConditions'->>'JA0111')::int END";
+
 /// The columns of a [`CatalogueRow`], read from `current_programs`: the
 /// decision columns, the youth_center age and window fields the evidence
 /// reads, the campus scope, the audience text, the youth_fit tier, the
@@ -1882,11 +1881,15 @@ pub(crate) fn catalogue_columns() -> &'static str {
         format!(
             "{decision}, {raw} AS raw_payload, university_id, {AUDIENCE_COLUMNS},              {YOUTH_FIT_COLUMNS}, {categories}, {reach} AS reach, {PROVISION_COLUMNS}, \
              {NAMES_EVERYBODY_SQL} AS names_everybody, \
+             {people} AS marked_people, {households} AS marked_households, \
+             {CHILD_UNTIL_SQL} AS child_until, \
              COALESCE(raw_payload->'supportConditions'->>'JA0319' = 'Y', false) AS names_pupils, \
              COALESCE(raw_payload->'supportConditions'->>'JA0320' = 'Y', false) AS names_students, \
              COALESCE(source_type = 'youth_center' AND raw_payload->>'mclsfNm' LIKE '%청년참여%', false) \
              AS participation",
             reach = mazimi_core::usefulness::reach_sql("current_programs.id"),
+            people = marked_sql("target_groups"),
+            households = marked_sql("target_household_types"),
             decision = decision_columns(),
             raw = super::evidence::LIST_RAW_PAYLOAD_SQL,
             categories = mazimi_core::categories::columns_sql("current_programs"),
@@ -2439,10 +2442,14 @@ pub(crate) fn evaluate_assumed(
         counts.add(*verdict);
     }
     let (youngest, oldest) = rule_engine::ages(input.birth_year, input.birth_date, &basis);
-    let mut place = place_among(
-        &with_named(stated, relevance.named),
-        eligibility_text::band_for(prog, youngest, oldest),
-    );
+    let mut stated = with_named(stated, relevance.named);
+    stated.retain(|(key, verdict)| {
+        *verdict != RuleVerdict::Pass
+            || !(relevance.income_alone && *key == ConditionKey::Field("income")
+                || relevance.child_outgrown && *key == ConditionKey::Field("children_count")
+                || relevance.age_aside && *key == ConditionKey::Audience)
+    });
+    let mut place = place_among(&stated, eligibility_text::band_for(prog, youngest, oldest));
     if mazimi_core::income::leaves_recipients(prog, input.income_median_band.as_deref())
         && (income_answered || !relevance.listed)
     {
@@ -3355,6 +3362,196 @@ mod tests {
             "submission_documents": null, "screening_method": null
         }))
         .unwrap()
+    }
+
+    /// A row that says nothing.
+    fn marked_row() -> CatalogueRow {
+        CatalogueRow {
+            program: program("생활 지원", None, (None, None)),
+            university_id: None,
+            gate: Default::default(),
+            categories: Default::default(),
+            reach: None,
+            provision_kind: None,
+            provision_monthly: None,
+            names_everybody: false,
+            names_pupils: false,
+            names_students: false,
+            marked_people: Vec::new(),
+            marked_households: Vec::new(),
+            child_until: None,
+            participation: false,
+        }
+    }
+
+    /// Rows of every mix of what the sources mark, as the list holds them.
+    fn marked_snapshot() -> super::super::recommendation_cache::Snapshot {
+        use super::super::recommendation_cache::{Snapshot, SnapshotRow};
+        let text = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+        let list = |s: &str| -> Vec<String> {
+            s.split(',')
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut rows = Vec::new();
+        let mut rules = HashMap::new();
+        let mut add =
+            |program: Program, gate: GateColumns, marks: [&str; 2], child, reach, kind: &str| {
+                if child == Some(12) {
+                    let rule = json!({"id": Uuid::new_v4(), "program_id": program.id, "version": 1,
+                    "rule_json": {"all": [{"op": "gte", "field": "children_count", "value": 1,
+                        "origin": "source_codes", "weight": 20, "severity": "label"}]},
+                    "hard_filter_json": null, "explain_json": null, "created_by": null,
+                    "reviewed_by": null, "compiled_at": null,
+                    "created_at": Utc::now(), "updated_at": Utc::now()});
+                    let rule: EligibilityRule = serde_json::from_value(rule).unwrap();
+                    rules.insert(program.id, std::sync::Arc::new(rule));
+                }
+                let row = CatalogueRow {
+                    program,
+                    gate,
+                    reach: Some(reach),
+                    provision_kind: Some(kind.to_owned()),
+                    marked_people: list(marks[0]),
+                    marked_households: list(marks[1]),
+                    child_until: child,
+                    ..marked_row()
+                };
+                rows.push(std::sync::Arc::new(SnapshotRow::of(row, String::new())));
+            };
+        for (reach, kind) in [(100, "direct"), (100, "service"), (50, "direct")] {
+            for tags in [
+                "",
+                "저소득",
+                "장애인",
+                "다자녀,한부모·조손",
+                "장애인,저소득",
+            ] {
+                for stages in [
+                    "",
+                    "영유아",
+                    "영유아,임신 · 출산",
+                    "영유아,아동,청소년",
+                    "아동,청소년,청년",
+                    "청년,중장년,노년",
+                    "노년",
+                ] {
+                    let mut row = program("생활 지원", None, (None, None));
+                    row.source_type = "national_welfare".into();
+                    let gate = GateColumns {
+                        target_tags: text(tags),
+                        life_stages: text(stages),
+                        ..Default::default()
+                    };
+                    add(row, gate, ["", ""], None, reach, kind);
+                }
+            }
+            for people in [
+                "",
+                "worker",
+                "job_seeker",
+                "patient",
+                "disabled,patient",
+                "elementary_student",
+            ] {
+                for (households, min_age) in [("", None), ("multi_child", None), ("", Some(19))] {
+                    for bands in [&[][..], &["0-50"], &["0-50", "51-75"]] {
+                        for child in [None, Some(1), Some(12), Some(18)] {
+                            for target in
+                                ["", "수급자 중 다음 세대\n- 노인\n- 영유아\n- 중증질환자"]
+                            {
+                                let mut row = program("생활 지원", None, (min_age, None));
+                                row.normalized_payload = Some(json!({"income_median_bands": bands,
+                                    "income_recipient_text": target.contains("수급자"),
+                                    "income_bound_text": (bands.len() > 1).then_some([" 75% 이하 가구"])}));
+                                let gate = GateColumns {
+                                    audience_target: text(target),
+                                    applicant_kinds: text("개인"),
+                                    ..Default::default()
+                                };
+                                add(row, gate, [people, households], child, reach, kind);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Snapshot {
+            generation: 1,
+            index: rows
+                .iter()
+                .enumerate()
+                .map(|(i, row)| (row.row.program.id, i))
+                .collect(),
+            rows,
+            copies: HashMap::new(),
+            rules,
+            reviews: HashMap::new(),
+            overrides: HashMap::new(),
+            applicant: HashMap::new(),
+            hydration: Default::default(),
+        }
+    }
+
+    /// Over rows of every mix of marks and people of every age: an answer that
+    /// contradicts nothing lowers no row, and an income lifts none whose group
+    /// is not theirs.
+    #[test]
+    fn a_fitting_answer_lowers_no_row_and_lifts_only_for_whom_the_row_is() {
+        let snapshot = marked_snapshot();
+        let places = |age: i32, answers: &[(&str, serde_json::Value)]| {
+            let mut person = json!({"birth_year": mazimi_core::seoul_year(Utc::now()) - age,
+                "region_code": "seoul"});
+            for (field, answer) in answers {
+                person[field] = answer.clone();
+            }
+            let input: ProfileInput = serde_json::from_value(person).unwrap();
+            let scope = RecommendScope::All;
+            evaluate_snapshot(&snapshot, &input, None, scope, &[], &[], Utc::now(), false).places
+        };
+        let row = |i: usize| (&snapshot.rows[i].marks, &snapshot.rows[i].audience.stages);
+        let poor = ("income_median_band", json!("le50"));
+        let mut lifted = 0;
+        for age in [17, 22, 30, 38, 44, 47, 55, 63, 72, 80] {
+            for known in [
+                vec![],
+                vec![("children_count", json!(1))],
+                vec![poor.clone()],
+            ] {
+                let before = places(age, &known);
+                for answer in [
+                    poor.clone(),
+                    ("children_count", json!(1)),
+                    ("children_count", json!(3)),
+                    ("employment_status", json!("employed")),
+                    ("employment_status", json!("unemployed")),
+                    ("has_disability", json!(true)),
+                ] {
+                    if known.iter().any(|(field, _)| *field == answer.0) {
+                        continue;
+                    }
+                    let after = places(age, &[known.clone(), vec![answer.clone()]].concat());
+                    for (i, (before, after)) in before.iter().zip(&after).enumerate() {
+                        assert!(
+                            after.order() <= before.order(),
+                            "{age}, {known:?}, {answer:?}: {before:?} -> {after:?}, {:?}",
+                            row(i)
+                        );
+                        lifted += i32::from(after.order() < before.order());
+                        // At most a check less, never among the rows met.
+                        if answer == poor && known.is_empty() && row(i).0.people() == ["patient"] {
+                            assert!(
+                                after == before || after.order() > Place::Meets.order(),
+                                "{age}: {before:?} -> {after:?}, {:?}",
+                                row(i)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(lifted > 1000, "{lifted}");
     }
 
     fn input(region: &str, city: Option<&str>) -> ProfileInput {
@@ -4648,6 +4845,7 @@ mod tests {
                         outside_ages: false,
                         listed: false,
                         named: [None; 2],
+                        ..Default::default()
                     },
                     ReviewContext::none(Utc::now()),
                 )
