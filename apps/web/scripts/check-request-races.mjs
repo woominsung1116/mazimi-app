@@ -249,6 +249,8 @@ try {
   let completed = false;
   const blocked = { id: "hold", status: "change_review", title: "대학생 수강료 할인", program_ids: ["active-hold"], domain: "brand.example", review_at: "2026-12-19T10:00:00Z" };
   const recent = { id: "new", status: "review", title: "토익 강의 무료 이용", program_ids: [], domain: "youth.example", review_at: "2026-12-20T09:00:00Z" };
+  // The sources page also asks for approvals that expire within 30 days.
+  await page.route(base + "/bff/api/v1/admin/benefit-source-domains?*", route => route.fulfill({ json: { items: [] } }));
   await page.route(base + "/bff/api/v1/admin/source-review-queue?*", route => {
     const p = new URL(route.request().url()).searchParams;
     const key = p.get("status"), index = Number(p.get("page"));
