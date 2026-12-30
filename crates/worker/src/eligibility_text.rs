@@ -200,6 +200,11 @@ fn stated_bands(text: &str) -> Vec<StatedBand<'_>> {
     stated_beside(text, AgeBand::default())
 }
 
+/// The ages `text` states about the applicant.
+pub fn stated_ages(text: &str) -> Vec<AgeBand> {
+    stated_bands(text).iter().map(|age| age.band).collect()
+}
+
 /// [`stated_bands`] of a row coded `coded`: both ends of the code in the text
 /// are the applicant's, though the size of a home follows them ("만19~39세
 /// 청년 중 60㎡ 이하의 주택").

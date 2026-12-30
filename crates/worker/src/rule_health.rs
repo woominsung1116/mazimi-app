@@ -91,6 +91,27 @@ fn parses(tree: Option<&Value>) -> bool {
     tree.is_none_or(|tree| tree.is_null() || rule_engine::parse_rule_json(tree).is_ok())
 }
 
+/// Whether a stored district entry is one the district check can use.
+pub(crate) fn resolves(entry: &str) -> bool {
+    // A sido's code leaves the rest of the sido open on purpose
+    // (`regions::town_and_open_rest`).
+    let open_on_purpose = entry.len() == 5 && entry.ends_with("000");
+    open_on_purpose
+        || matches!(
+            structural::current_district(entry),
+            structural::Current::Current(_)
+        )
+}
+
+/// Whether the income is coded and the text states no ceiling within the code.
+pub(crate) fn income_bound_unstated(program: &Program) -> bool {
+    matches!(
+        income::condition(program),
+        Some(income::IncomeCondition::MedianBands(bands))
+            if income::median_bound(&bands).is_some() && income::decision_bound(program).is_none()
+    )
+}
+
 /// Counts over the rows given; the pure part of [`measure`].
 pub fn tally(rules: &[(Uuid, Value, Option<Value>)], programmes: &[Program]) -> RuleHealth {
     let mut health = RuleHealth {
@@ -110,16 +131,7 @@ pub fn tally(rules: &[(Uuid, Value, Option<Value>)], programmes: &[Program]) -> 
             .region_districts
             .iter()
             .flatten()
-            .filter(|entry| {
-                // A sido's code leaves the rest of the sido open on purpose
-                // (`regions::town_and_open_rest`).
-                let open_on_purpose = entry.len() == 5 && entry.ends_with("000");
-                let current = matches!(
-                    structural::current_district(entry),
-                    structural::Current::Current(_)
-                );
-                !open_on_purpose && !current
-            })
+            .filter(|entry| !resolves(entry))
             .collect();
         if !unresolved.is_empty() {
             health.unresolved_district.add(program.id);
@@ -134,10 +146,8 @@ pub fn tally(rules: &[(Uuid, Value, Option<Value>)], programmes: &[Program]) -> 
         if matches!((program.min_age, program.max_age), (Some(min), Some(max)) if min > max) {
             health.inverted_age_band.add(program.id);
         }
-        if let Some(income::IncomeCondition::MedianBands(bands)) = income::condition(program) {
-            if income::median_bound(&bands).is_some() && income::decision_bound(program).is_none() {
-                health.unstated_income_bound.add(program.id);
-            }
+        if income_bound_unstated(program) {
+            health.unstated_income_bound.add(program.id);
         }
     }
     health

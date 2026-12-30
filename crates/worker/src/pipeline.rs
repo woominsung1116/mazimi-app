@@ -8298,7 +8298,7 @@ fn starts_where_youth_ends(min: Option<i32>, max: Option<i32>) -> bool {
 
 /// The 온통청년 fields that say who may apply; the policy content repeats the
 /// target line of many records.
-const YOUTH_TEXT_FIELDS: &[&str] = &[
+pub(crate) const YOUTH_TEXT_FIELDS: &[&str] = &[
     "addAplyQlfcCndCn",
     "ptcpPrpTrgtCn",
     "plcyExplnCn",
@@ -9080,7 +9080,7 @@ fn apply_eligibility_text(texts: &[&str], code_states_age: bool, norm: &mut Norm
 }
 
 /// The non-empty text fields of a payload.
-fn texts_of<'a>(p: &'a serde_json::Value, fields: &[&str]) -> Vec<&'a str> {
+pub(crate) fn texts_of<'a>(p: &'a serde_json::Value, fields: &[&str]) -> Vec<&'a str> {
     fields
         .iter()
         .filter_map(|f| p[*f].as_str())
