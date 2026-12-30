@@ -2112,39 +2112,18 @@ async fn upsert_alert_preferences_returns_subscriptions() {
     let client = Client::new();
     let (_, token, _) = create_test_user(&base).await;
 
-    // Need an active program to subscribe to
-    let programs_resp = client
-        .get(format!("{base}/api/v1/programs"))
-        .send()
+    // Its own, with a deadline ahead: one without a date takes no alert (409).
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
         .await
-        .expect("programs request failed");
-    let programs_body: Value = programs_resp.json().await.expect("invalid json");
-    let items = programs_body["items"]
-        .as_array()
-        .expect("items must be array");
-
-    // Filter to active programs
-    let active = items
-        .iter()
-        .find(|p| p["is_active"].as_bool().unwrap_or(false));
-
-    if active.is_none() {
-        // No active programs; the handler returns 404 — just verify that
-        let fake_id = Uuid::new_v4();
-        let resp = client
-            .post(format!("{base}/api/v1/alerts/preferences"))
-            .bearer_auth(&token)
-            .json(&json!({ "program_id": fake_id, "enabled": true }))
-            .send()
-            .await
-            .expect("request failed");
-        assert_eq!(resp.status(), 404);
-        return;
-    }
-
-    let program_id = active.unwrap()["id"]
-        .as_str()
-        .expect("program must have id");
+        .unwrap();
+    let program_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO programs(id,program_type,source_type,title,program_status,is_active,application_end_at) VALUES($1,'scholarship','manual','알림 켜기 테스트','active',true,now()+interval '30 days')")
+        .bind(program_id)
+        .execute(&pool)
+        .await
+        .unwrap();
 
     let resp = client
         .post(format!("{base}/api/v1/alerts/preferences"))
@@ -2162,6 +2141,11 @@ async fn upsert_alert_preferences_returns_subscriptions() {
         "must have subscriptions: {body}"
     );
     assert_eq!(body["updated"]["enabled"], true);
+    sqlx::query("DELETE FROM programs WHERE id = $1")
+        .bind(program_id)
+        .execute(&pool)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
