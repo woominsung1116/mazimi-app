@@ -20,6 +20,9 @@ pub enum Need {
     No,
     /// Named, but maybe not the only way in.
     Named,
+    /// The only state the text names, with those about to enter it
+    /// ("재학생 (입학예정자 포함)").
+    AndEntrants,
     /// The only state the text names.
     Only,
 }
@@ -68,6 +71,10 @@ impl Words {
             Regex::new("※?기관확인필요|해당없음|주민등록|고등교육법|취업(?:역량|연계|지원)")
                 .expect("static pattern compiles")
         });
+        static ENTRANTS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\(?(?:입학예정자?|신입생)(?:도|를|을)?포함\)?")
+                .expect("static pattern compiles")
+        });
         static EXCLUDED: LazyLock<Regex> =
             LazyLock::new(|| Regex::new("[^\n.]*제외[^\n.]*").expect("static pattern compiles"));
         let whole = FORM.replace_all(target, "");
@@ -88,8 +95,13 @@ impl Words {
         let needed = [title, &lead, target]
             .iter()
             .any(|text| self.needed.is_match(text));
-        if named && needed && !self.others.is_match(&whole) {
-            return Need::Only;
+        if named && needed {
+            if !self.others.is_match(&whole) {
+                return Need::Only;
+            }
+            if !self.others.is_match(&ENTRANTS.replace_all(&whole, "")) {
+                return Need::AndEntrants;
+            }
         }
         let beside = lead
             .split([',', '·', 'ㆍ', '・', '○', '-', '/', '\n'])
@@ -212,7 +224,10 @@ impl States {
         let jobless = matches!(employment, Some("unemployed" | "preparing"));
         if self.worker != Need::No {
             None
-        } else if self.student == Need::Only && student && self.jobless == Need::No {
+        } else if matches!(self.student, Need::Only | Need::AndEntrants)
+            && student
+            && self.jobless == Need::No
+        {
             Some("enrollment_status")
         } else if self.jobless == Need::Only && jobless && (self.student == Need::No || student) {
             Some("employment_status")
@@ -465,6 +480,16 @@ mod tests {
         );
         assert_eq!(award.confirmed(true, None), Some("enrollment_status"));
         assert_eq!(award.confirmed(false, Some("employed")), None);
+        // 515c75c9: whoever studies there meets it, entrants or not. A row for
+        // entrants alone is another matter.
+        let work = States::read(
+            "대학생 근로장학금 지원",
+            "대한민국 국적을 소지한 사업 참여대학의 재학생을 대상으로 합니다. (입학예정자 포함)",
+        );
+        assert_eq!(work.confirmed(true, None), Some("enrollment_status"));
+        assert_eq!(work.confirmed(false, None), None);
+        let entrants = States::read("입학 장학금", "대학생 중 신입생");
+        assert_eq!(entrants.confirmed(true, None), None);
         // Students beside others: being one of them confirms nothing alone.
         let homes = States::read("행복주택 공급", "대학생, 청년(19~39세 등), 고령자");
         assert_eq!(homes.confirmed(true, None), None);
