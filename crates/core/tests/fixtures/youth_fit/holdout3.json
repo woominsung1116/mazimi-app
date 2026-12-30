@@ -4050,7 +4050,7 @@
 "소관기관유형": "공공기관"
 },
 "label": "R",
-"note": "v6 keeps it: the text names no school level",
+"note": "known miss of v6: for victims of school violence, most likely pupils; the label stands, but no structural sign in the text says so, so it stays to check",
 "reference": {
 "verdict": "fit",
 "rule": null

@@ -3424,6 +3424,9 @@ mod tests {
             "○ 기준 중위소득 50% 이하 가구\r\n○ 장애인",
             "○ 기초생활보장수급자 및 차상위계층",
             "기초생활수급자 또는 한부모가족",
+            // Recognised income: a whole entry, and beside another condition.
+            "○ 소득 인정액이 기준 중위소득의 50% 이하인 가구(의료급여를 받고 있는 자 제외)",
+            "소득\u{a0}인정액이 기준중위소득 50%이하 및 월 보험료 2만원 이하",
         ];
         let tag = format!("incomeagree{}", Uuid::new_v4().simple());
         for (n, text) in texts.iter().enumerate() {

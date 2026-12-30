@@ -7975,7 +7975,7 @@
 "소관기관유형": "시군구"
 },
 "label": "R",
-"note": "v6 keeps it: the text names no school level",
+"note": "v6 keeps it: open whether pupils only, the text says school students and names no level",
 "reference": {
 "verdict": "fit",
 "rule": null

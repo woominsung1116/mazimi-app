@@ -541,6 +541,9 @@ const ONE_CEILING: &str = "^[^가-힣0-9]*(?:소득인정액이)?(?:기준)?중�
 /// 차상위) and nobody else.
 const ONLY_RECIPIENTS: &str = "^[^가-힣0-9]*(?:국민)?기초생활(?:보장)?수급권?자?(?:가구|세대)?\
      (?:[,·및]*(?:법정)?차상위(?:계층)?(?:가구|세대)?)?$";
+/// A limit on recognised income (소득인정액): below what a household earns, by
+/// the part of its wages that does not count.
+const RECOGNISED_INCOME: &str = "소득인정액";
 /// Another way in beside either.
 const OR_ELSE: &str = "또는|거나|혹은";
 /// 선정기준 in the same form, when it adds nothing.
@@ -549,28 +552,37 @@ const NOTHING_MORE: &str = "^[^가-힣0-9]*(?:지원대상과동일)?[^가-힣0-
 /// part of what they earn. An answer from here on is past any such part.
 const NO_RECIPIENT_FROM: f64 = 100.0;
 
-/// What a 지원대상 of one entry limits everybody to.
+/// What limits everybody a row is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Whole {
-    /// [`ONE_CEILING`]: a status it names is among those below the ceiling.
+    /// [`ONE_CEILING`] on the income of a household: a status it names is
+    /// among those below the ceiling.
     Ceiling,
-    /// [`ONLY_RECIPIENTS`].
+    /// [`ONLY_RECIPIENTS`], or [`ONE_CEILING`] that rests on
+    /// [`RECOGNISED_INCOME`] or on being a recipient.
     Recipients,
+    /// Any other text with a limit on [`RECOGNISED_INCOME`].
+    Recognised,
 }
 
 /// SQL: [`whole_target`] of a row with coded bands as `ceiling`,
-/// `recipients` or null; the decision query stores it as
+/// `recipients`, `recognised` or null; the decision query stores it as
 /// `income_whole_target`. Binds nothing.
 pub fn whole_target_sql() -> String {
     let field = |key: &str| {
         format!("regexp_replace(COALESCE(raw_payload->>'{key}', ''), '[\\s\\u00a0]+', '', 'g')")
     };
     let (target, selection) = (field("지원대상"), field("선정기준"));
+    let whole = format!("{target} !~ '{OR_ELSE}' AND {selection} ~ '{NOTHING_MORE}'");
     format!(
-        "(CASE WHEN NOT {CODED_BANDS_SQL} OR {target} ~ '{OR_ELSE}' \
-         OR {selection} !~ '{NOTHING_MORE}' THEN NULL \
-         WHEN {target} ~ '{ONE_CEILING}' THEN 'ceiling' \
-         WHEN {target} ~ '{ONLY_RECIPIENTS}' THEN 'recipients' END)"
+        "(CASE WHEN NOT {CODED_BANDS_SQL} THEN NULL \
+         WHEN {whole} AND {target} ~ '{ONLY_RECIPIENTS}' THEN 'recipients' \
+         WHEN {whole} AND {target} ~ '{ONE_CEILING}' THEN \
+         CASE WHEN {target} ~ '{RECOGNISED_INCOME}|{RECIPIENT_TEXT}' THEN 'recipients' \
+         ELSE 'ceiling' END \
+         WHEN regexp_replace(concat_ws(' ', summary, raw_payload->>'지원대상', \
+         raw_payload->>'선정기준'), '[\\s\\u00a0]+', '', 'g') ~ '{RECOGNISED_INCOME}' \
+         THEN 'recognised' END)"
     )
 }
 
@@ -588,23 +600,32 @@ fn whole_target(program: &Program) -> Option<Whole> {
         return match stored.as_str() {
             Some("ceiling") => Some(Whole::Ceiling),
             Some("recipients") => Some(Whole::Recipients),
+            Some("recognised") => Some(Whole::Recognised),
             _ => None,
         };
     }
-    let [_, target, selection, _] = bound_fields(program).map(|text| {
+    let [summary, target, selection, _] = bound_fields(program).map(|text| {
         text.unwrap_or_default()
             .split_whitespace()
             .collect::<String>()
     });
     let [or_else, nothing_more, one_ceiling, only_recipients] = &*PATTERNS;
-    if or_else.is_match(&target) || !nothing_more.is_match(&selection) {
-        None
-    } else if one_ceiling.is_match(&target) {
-        Some(Whole::Ceiling)
+    let whole = !or_else.is_match(&target) && nothing_more.is_match(&selection);
+    let recognised = |text: &String| text.contains(RECOGNISED_INCOME);
+    if whole && only_recipients.is_match(&target) {
+        Some(Whole::Recipients)
+    } else if whole && one_ceiling.is_match(&target) {
+        let status = RECIPIENT_TEXT.split('|').any(|word| target.contains(word));
+        Some(if status || recognised(&target) {
+            Whole::Recipients
+        } else {
+            Whole::Ceiling
+        })
     } else {
-        only_recipients
-            .is_match(&target)
-            .then_some(Whole::Recipients)
+        [summary, target, selection]
+            .iter()
+            .any(recognised)
+            .then_some(Whole::Recognised)
     }
 }
 
@@ -677,8 +698,10 @@ pub struct Check {
 ///   and a status word may be another route: both are Unknown.
 ///
 /// Where 지원대상 is one entry ([`Whole`]), a status is no other route: a
-/// ceiling hides as if none were named, and a row for recipients alone hides
-/// from [`NO_RECIPIENT_FROM`] on without a stated ceiling.
+/// ceiling on household income hides as if none were named. The answer is
+/// household income too, so a ceiling on recognised income, stated or by a
+/// recipient's status, hides only from [`NO_RECIPIENT_FROM`] on, and beside
+/// more text not at all.
 ///
 /// [`STATUS_WORDS`] only pick the label. `None` when the programme has no
 /// coded income condition.
@@ -708,8 +731,12 @@ pub fn check(program: &Program, band: Option<&str>) -> Option<Check> {
         });
     };
     let verdict = band_verdict(bound, band);
-    let hides_on_the_code =
-        (!status || whole == Some(Whole::Ceiling)) && coded_bound == Some(bound);
+    let hides_on_the_code = coded_bound == Some(bound)
+        && match whole {
+            Some(Whole::Ceiling) => true,
+            Some(Whole::Recipients | Whole::Recognised) => false,
+            None => !status,
+        };
     Some(if verdict == RuleVerdict::Pass && status {
         Check {
             verdict: RuleVerdict::Unknown,
@@ -788,7 +815,8 @@ mod tests {
     }
 
     /// ac145842 주거급여, 45489def and their class: 지원대상 is one entry, so
-    /// the status in it is no way round the income limit.
+    /// the status in it is no way round the income limit. A household with
+    /// wages of 58 % may be within 50 % by its recognised income.
     #[test]
     fn one_entry_limits_everybody_it_names() {
         let verdict = |target: &str, selection: &str, band: &str| {
@@ -802,11 +830,20 @@ mod tests {
             "기준 중위소득 50% 이하 가구(기초생활수급자, 차상위계층 등)",
             "○ 소득인정액이 기준중위소득 50% 이하(수급자, 차상위 등)인 만 65세 이상 고령자",
         ] {
-            assert_eq!(verdict(target, "", "le60"), Fail, "{target}");
-            assert_eq!(verdict(target, "", "le50"), Unknown, "{target}");
+            assert_eq!(verdict(target, "", "le120"), Fail, "{target}");
+            for band in ["le50", "le60", "le100"] {
+                assert_eq!(verdict(target, "", band), Unknown, "{target} {band}");
+            }
             // Selection criteria of their own may open another way.
             assert_eq!(verdict(target, "한부모가족", "gt180"), Unknown, "{target}");
         }
+        // A ceiling on household income is the answer's own measure.
+        let elderly = "기준중위소득 50% 이하(독거노인 및 장애인 우선)";
+        assert_eq!(verdict(elderly, "", "le60"), Fail);
+        // Recognised income beside another condition.
+        let premium = "소득 인정액이 기준중위소득 50%이하 및 월 보험료 2만원 이하";
+        assert_eq!(verdict(premium, "", "le60"), Unknown);
+        assert_eq!(verdict(premium, "", "gt180"), Unknown);
         for target in ["기초생활수급자", "○ 기초생활보장수급자 및 차상위계층"]
         {
             assert_eq!(verdict(target, "", "le120"), Fail, "{target}");
