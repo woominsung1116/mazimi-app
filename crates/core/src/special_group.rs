@@ -72,8 +72,8 @@ pub struct Marks {
     households: Vec<String>,
     /// The age its children are at most, for a row for children.
     child_until: Option<i32>,
-    /// Whether the source codes an income for it.
-    limits_income: bool,
+    /// Whether its tag for low incomes is asked of whoever has a child too.
+    asks_income: bool,
 }
 
 /// What a person said of themselves.
@@ -99,13 +99,17 @@ impl Marks {
         let pupils = !people.is_empty() && people.iter().all(|p| PUPILS.contains(&p.as_str()));
         let children_only = tier.is_some_and(|tier| tier.verdict == Verdict::ChildOnly)
             || audience.groups == [Group::Child] && !audience.names_others;
+        // Beside a child a tag says who comes first ("한부모", "다자녀"). A low
+        // income is asked of the others too, unless it is one tag of several
+        // on a row that is for children alone and codes no income.
+        let one_of_several = children_only && audience.tags.len() > 1 && !limits_income;
         Self {
+            asks_income: audience.tags.contains(&LOW_INCOME) && !one_of_several,
             child_until: child_until
                 .or(audience.stages.children_until())
                 .or((pupils || children_only).then_some(if pupils { MINORITY } else { CHILDHOOD })),
             people,
             households,
-            limits_income,
         }
     }
 
@@ -118,13 +122,9 @@ impl Marks {
     pub fn met_by(&self, audience: &Audience, said: &Said) -> bool {
         let child = self.child_until.is_some();
         let tagged = |code: &&str| said.is(code, self);
-        // Beside a child a tag says who comes first ("한부모", "다자녀"). A low
-        // income is asked of the others too, where it stands alone or the
-        // source codes one.
-        let asks_income =
-            audience.tags.contains(&LOW_INCOME) && (audience.tags.len() == 1 || self.limits_income);
-        let tags =
-            audience.tags.is_empty() || child && !asks_income || audience.tags.iter().any(tagged);
+        let tags = audience.tags.is_empty()
+            || child && !self.asks_income
+            || audience.tags.iter().any(tagged);
         let any = |codes: &[String]| codes.is_empty() || codes.iter().any(|c| said.is(c, self));
         let whom = if child {
             self.for_their_child(said)
@@ -509,7 +509,7 @@ mod tests {
     /// about is never theirs, and no answer could make it so.
     #[test]
     fn a_tag_and_a_code_say_what_an_answer_can_settle() {
-        let row = |tags: &str, stages: &str, people: &[&str], limits_income| {
+        let row = |tags: &str, stages: &str, people: &[&str], limits_income, verdict| {
             let audience = classify(&AudienceText {
                 title: "생활 지원",
                 target_tags: Some(tags),
@@ -517,7 +517,11 @@ mod tests {
                 ..Default::default()
             });
             let people = people.iter().map(|&code| code.to_owned()).collect();
-            let marks = Marks::of(&audience, None, people, Vec::new(), None, limits_income);
+            let tier = Some(Tier {
+                verdict,
+                target: None,
+            });
+            let marks = Marks::of(&audience, tier, people, Vec::new(), None, limits_income);
             (audience, marks)
         };
         let input = json!({"birth_year": 1988, "region_code": "seoul", "children_count": 1});
@@ -530,12 +534,15 @@ mod tests {
             },
             student: false,
         };
-        for (tags, limits_income, want) in [
-            ("다문화·탈북민,장애인,저소득,한부모·조손", false, true),
-            ("다문화·탈북민,장애인,저소득,한부모·조손", true, false),
-            ("저소득", false, false),
+        let several = "다문화·탈북민,장애인,저소득,한부모·조손";
+        for (tags, limits_income, verdict, want) in [
+            (several, false, Verdict::ChildOnly, true),
+            (several, true, Verdict::ChildOnly, false),
+            // "저소득층 자녀의 교육기회": for others than children too.
+            (several, false, Verdict::Fit, false),
+            ("저소득", false, Verdict::ChildOnly, false),
         ] {
-            let (audience, marks) = row(tags, "영유아,아동", &[], limits_income);
+            let (audience, marks) = row(tags, "영유아,아동", &[], limits_income, verdict);
             assert_eq!(
                 marks.met_by(&audience, &said),
                 want,
@@ -553,7 +560,7 @@ mod tests {
         ] {
             let mut input = said.input.clone();
             input.employment_status = Some(work.into());
-            let (_, marks) = row("", "", people, false);
+            let (_, marks) = row("", "", people, false, Verdict::Fit);
             let said = Said {
                 input: &input,
                 ..said
@@ -567,7 +574,7 @@ mod tests {
             ("", &["patient", "job_seeker"], false),
             ("", &[], false),
         ] {
-            let (audience, marks) = row(tags, "", people, true);
+            let (audience, marks) = row(tags, "", people, true, Verdict::Fit);
             assert_eq!(marks.never_asked(&audience), want, "{tags}, {people:?}");
         }
     }
