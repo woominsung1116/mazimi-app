@@ -3,7 +3,7 @@
     "name": "youth_center_employment",
     "source_name": "youth_center",
     "source_id": "R202600001",
-    "normalizer_version": 13,
+    "normalizer_version": 14,
     "raw": {
       "plcyNo": "R202600001",
       "plcyNm": "부산 청년 일자리 도약",
@@ -322,7 +322,7 @@
     "name": "youth_yongin_must_not_reach_busan",
     "source_name": "youth_center",
     "source_id": "20260313005400212152",
-    "normalizer_version": 13,
+    "normalizer_version": 14,
     "raw": {
       "plcyNo": "20260313005400212152",
       "plcyNm": "용인 청년 일자리 지원",
@@ -415,7 +415,7 @@
     "name": "missing_youth_region_is_unknown_not_nationwide",
     "source_name": "youth_center",
     "source_id": "region-replay-unknown",
-    "normalizer_version": 13,
+    "normalizer_version": 14,
     "raw": {
       "plcyNo": "R202600001",
       "plcyNm": "부산 청년 일자리 도약",
@@ -457,7 +457,7 @@
     "name": "youth_source_closed_code_0057003",
     "source_name": "youth_center",
     "source_id": "20231102005400200004",
-    "normalizer_version": 13,
+    "normalizer_version": 14,
     "raw": {
       "plcyNo": "20231102005400200004",
       "plcyNm": "강원 고성군 청년 취업수당 지원",
@@ -547,7 +547,7 @@
     "name": "youth_center_coded_conditions",
     "source_name": "youth_center",
     "source_id": "R202600002",
-    "normalizer_version": 13,
+    "normalizer_version": 14,
     "raw": {
       "plcyNo": "R202600002",
       "plcyNm": "금정구 청년 일자리 도약",
@@ -800,7 +800,7 @@
     "name": "youth_center_graduate_code_admits_graduating",
     "source_name": "youth_center",
     "source_id": "R202600002G",
-    "normalizer_version": 13,
+    "normalizer_version": 14,
     "raw": {
       "plcyNo": "R202600002",
       "plcyNm": "금정구 청년 일자리 도약",
@@ -918,7 +918,7 @@
     "name": "youth_center_coded_groups_and_marital_status",
     "source_name": "youth_center",
     "source_id": "R202600010",
-    "normalizer_version": 13,
+    "normalizer_version": 14,
     "raw": {
       "plcyNo": "R202600010",
       "plcyNm": "군 장병 신혼부부 지원",
@@ -1344,7 +1344,7 @@
     "name": "youth_center_application_rounds",
     "source_name": "youth_center",
     "source_id": "R202600011",
-    "normalizer_version": 13,
+    "normalizer_version": 14,
     "raw": {
       "plcyNo": "R202600011",
       "plcyNm": "부산 청년 일자리 도약",
@@ -1402,7 +1402,7 @@
     "name": "youth_center_military_age_extension",
     "source_name": "youth_center",
     "source_id": "R202600012",
-    "normalizer_version": 13,
+    "normalizer_version": 14,
     "raw": {
       "plcyNo": "R202600012",
       "plcyNm": "부산 청년 일자리 도약",

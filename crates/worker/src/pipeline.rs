@@ -73,7 +73,10 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // v13: the consistency gate (crate::gate): a coded district, area or
         // child's age the record itself contradicts becomes unknown, and a
         // bare office is shown with its government.
-        "youth_center" => 13,
+        // v14: a list of a whole sido that misses a district by a slip of the
+        // source (a split one, or one of many) gets it back; students the
+        // notice leaves out are asked about beside a code that admits them.
+        "youth_center" => 14,
         // v3 preserves application guidance already present in official APIs.
         // v5 reads explicit dated windows out of the 신청기한 text.
         // v6 maps supportConditions (ages, target groups, applicant types),
@@ -7650,6 +7653,34 @@ mod normalization_golden_tests {
         }
     }
 
+    /// k-뉴딜 아카데미 5eec1af3: coded 미취업자, 재학생 left out by the text.
+    /// A student is asked, not ticked and not refused; the code still decides
+    /// for the others.
+    #[test]
+    fn a_student_the_text_leaves_out_is_left_to_check() {
+        use mazimi_core::rule_engine::{evaluate, parse_rule_json, AgeBasis, RuleVerdict};
+        let raw = serde_json::json!({
+            "plcyNm": "아카데미", "zipCd": "11110", "jobCd": "0013003",
+            "addAplyQlfcCndCn": "미취업 청년(만 15세 이상~만 34세 이하)",
+            "ptcpPrpTrgtCn": "① 취업 중인 사람\n② 대학(원) 재학생",
+        });
+        let norm = normalize("youth_center", "x", &raw, &HashSet::new());
+        let tree =
+            parse_rule_json(&serde_json::json!({ "all": norm.source_rule_conditions })).unwrap();
+        for (status, expected) in [
+            ("student", RuleVerdict::Unknown),
+            ("unemployed", RuleVerdict::Pass),
+            ("employed", RuleVerdict::Fail),
+        ] {
+            let profile: mazimi_core::models::ProfileInput = serde_json::from_value(
+                serde_json::json!({"birth_year": 2002, "region_code": "seoul", "employment_status": status}),
+            )
+            .unwrap();
+            let found = evaluate(&profile, &tree, &AgeBasis::today()).verdict;
+            assert_eq!(found, expected, "{status}");
+        }
+    }
+
     /// Review B1: the app's "대학 (전문대 포함)" answer is stored as
     /// `university` and cannot tell 4년제 from 전문대. A 전문대-only row is
     /// never hidden from it and a 4년제-only row never passes it; only the
@@ -8200,6 +8231,11 @@ fn normalize_youth_center(
         &texts_of(p, &["addAplyQlfcCndCn", "ptcpPrpTrgtCn", "plcyExplnCn"]),
         &mut norm,
     );
+    norm.source_rule_conditions
+        .extend(crate::eligibility_codes::students_left_out(
+            p,
+            &norm.youth_conditions.clone().unwrap_or_default(),
+        ));
     if childs_band {
         let childs_text = [
             norm.title.as_str(),

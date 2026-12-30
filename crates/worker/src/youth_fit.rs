@@ -390,7 +390,7 @@ mod tests {
                 "{key}"
             );
         }
-        assert!(!sql.contains("지원내용"));
+        assert!(!sql.contains("신청방법"));
         assert!(sql.contains("p.raw_payload->'detail'->'tgtrDtlCn'"));
         assert!(!sql.contains("p.raw_payload->'detail')"));
     }

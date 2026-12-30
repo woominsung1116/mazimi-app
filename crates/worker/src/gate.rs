@@ -62,6 +62,7 @@ pub const DISTRICT_AGAINST_TITLE: &str = "district_against_title";
 pub const REGION_AGAINST_OPERATOR: &str = "region_against_operator";
 pub const LOCAL_WITH_NATIONWIDE_LIST: &str = "local_with_nationwide_list";
 pub const NATIONWIDE_WITH_GAPS: &str = "nationwide_with_gaps";
+pub const DISTRICTS_LEFT_OUT: &str = "districts_left_out";
 pub const DISTRICT_FROM_DEPARTMENT: &str = "district_from_department";
 pub const CHILDS_AGE: &str = "childs_age";
 pub const AGE_OF_ONE_GROUP: &str = "age_of_one_group";
@@ -73,6 +74,9 @@ pub const GENDER_AGAINST_TEXT: &str = "gender_against_text";
 const ALL_SIDOS: usize = 17;
 /// A list missing at most this many sidos is a nationwide one with gaps.
 const FEW_MISSING: usize = 3;
+/// A sido's own list that names all but one of at least this many districts
+/// is one of the whole sido with a slip in it.
+const MANY_DISTRICTS: usize = 10;
 const CAPITAL_AREA: [&str; 3] = ["seoul", "incheon", "gyeonggi"];
 
 fn government(payload: &Value, field: &str) -> Option<&'static str> {
@@ -94,7 +98,113 @@ fn sidos(government: &str) -> Vec<String> {
 /// - A nationwide list on a programme one sido both runs and registered, or
 ///   a nationwide list that misses a few sidos with no word about them: the
 ///   area is left to check for everyone.
+/// - A list of a whole sido that misses a district by a slip of the source
+///   ([`districts_left_out`]) gets it back.
 pub fn youth_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
+    let mut found = operator_place(payload, scope);
+    found.extend(districts_left_out(payload, scope));
+    found
+}
+
+/// The districts a list of a whole sido leaves out by a slip, added to it:
+/// - a district split in two whose parts the source reads as the one part it
+///   recoded the old code to (인천 중구 → 제물포구 without 영종구), where that
+///   explains everything the list misses;
+/// - the one district missing from the list of a sido that registered the
+///   programme itself, when it has [`MANY_DISTRICTS`] or more.
+///
+/// Not where the programme's operator is the town left out, nor where the
+/// text names it: that list means what it says.
+fn districts_left_out(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
+    use mazimi_core::districts::{CITY_CODES, CITY_PARENTS, SUCCESSORS};
+    let Some(districts) = scope.districts.as_mut().filter(|d| !d.is_empty()) else {
+        return Vec::new();
+    };
+    let mut added = Vec::new();
+    for region in &scope.regions {
+        let own: Vec<&str> = CITY_CODES
+            .iter()
+            .copied()
+            .filter(|code| mazimi_core::structural::district_region(code) == Some(region))
+            .filter(|code| !CITY_PARENTS.iter().any(|(_, city)| city == code))
+            .collect();
+        let (listed, missing): (Vec<&str>, Vec<&str>) = own
+            .iter()
+            .partition(|code| districts.iter().any(|d| d == *code));
+        if missing.is_empty() || listed.is_empty() {
+            continue;
+        }
+        let parts = |of: &str| {
+            SUCCESSORS
+                .iter()
+                .filter(move |(retired, _, relation)| *retired == of && *relation == "part")
+                .map(|(_, part, _)| *part)
+                .collect::<Vec<_>>()
+        };
+        let lost_in_a_split = |code: &&str| {
+            SUCCESSORS
+                .iter()
+                .filter(|(_, part, relation)| part == code && *relation == "part")
+                .any(|(retired, ..)| parts(retired).iter().any(|part| listed.contains(part)))
+        };
+        let registered_by_the_sido = || {
+            government(payload, "rgtrInstCd")
+                .is_some_and(|g| !g.contains(' ') && sidos(g) == [region.as_str()])
+        };
+        let slip = missing.iter().all(lost_in_a_split)
+            || missing.len() == 1 && own.len() >= MANY_DISTRICTS && registered_by_the_sido();
+        if !slip || missing.iter().any(|code| concerns_town(payload, code)) {
+            continue;
+        }
+        added.extend(missing);
+    }
+    if added.is_empty() {
+        return Vec::new();
+    }
+    for code in &added {
+        let code = crate::regions::canonical_district(code).unwrap_or(code);
+        districts.extend(crate::regions::with_aliases(vec![code]));
+    }
+    districts.sort();
+    vec![Finding::applied(
+        DISTRICTS_LEFT_OUT,
+        payload["zipCd"].as_str().unwrap_or("").trim(),
+        format!("missing {}", added.join(",")),
+    )]
+}
+
+/// Whether the town of `code` runs the programme or stands in its text.
+fn concerns_town(payload: &Value, code: &str) -> bool {
+    let runs = ["sprvsnInstCd", "operInstCd"].iter().any(|field| {
+        government(payload, field)
+            .and_then(crate::regions::provider_districts)
+            .is_some_and(|own| own.iter().any(|c| c == code))
+    });
+    let current = crate::regions::canonical_district(code);
+    let name = crate::district_codes::DISTRICTS
+        .iter()
+        .find(|(c, ..)| Some(*c) == current)
+        .and_then(|(.., name)| name.split(' ').next_back())
+        .unwrap_or("");
+    // "서산" also stands for 서산시; "동" of 동구 stands for nothing.
+    let stem = name.trim_end_matches(['시', '군', '구']);
+    let name = if stem.chars().count() > 1 { stem } else { name };
+    runs || YOUTH_TEXTS
+        .iter()
+        .filter_map(|field| payload[*field].as_str())
+        .any(|text| text.contains(name))
+}
+
+const YOUTH_TEXTS: [&str; 5] = [
+    "plcyNm",
+    "addAplyQlfcCndCn",
+    "ptcpPrpTrgtCn",
+    "plcyExplnCn",
+    "plcySprtCn",
+];
+
+/// [`youth_place`] without what the list alone says about itself.
+fn operator_place(payload: &Value, scope: &mut Scope) -> Vec<Finding> {
     if scope.note.is_some() || scope.regions.is_empty() || scope.regions == [UNKNOWN] {
         return Vec::new();
     }
@@ -199,16 +309,10 @@ fn names_missing_area(payload: &Value, missing: &[&str]) -> bool {
             .map(|(name, _)| *name)
     };
     let names: Vec<&str> = missing.iter().filter_map(|r| short(r)).collect();
-    [
-        "plcyNm",
-        "addAplyQlfcCndCn",
-        "ptcpPrpTrgtCn",
-        "plcyExplnCn",
-        "plcySprtCn",
-    ]
-    .iter()
-    .filter_map(|field| payload[*field].as_str())
-    .any(|text| text.contains("수도권") || names.iter().any(|name| text.contains(name)))
+    YOUTH_TEXTS
+        .iter()
+        .filter_map(|field| payload[*field].as_str())
+        .any(|text| text.contains("수도권") || names.iter().any(|name| text.contains(name)))
 }
 
 /// The place of a 복지로 지자체 record without a 시·군·구 field (`sggNm`).
@@ -693,6 +797,56 @@ mod tests {
             let row = json!({"zipCd": zip, "sprvsnInstCd": operator});
             assert_eq!(place(row), (coded, vec![]), "{zip} {operator}");
         }
+    }
+
+    /// 71 인천 and 48 충남 rows of 2026-12-30: every resident of the sido is
+    /// meant, and the list misses what the source lost.
+    #[test]
+    fn a_district_the_source_lost_from_a_whole_sido_is_back() {
+        // Codes of the sido as the source lists them, without `lost`.
+        let sido = |prefix: &str, lost: &[&str]| {
+            mazimi_core::districts::CITY_CODES
+                .iter()
+                .filter(|c| c.starts_with(prefix) && !lost.contains(c))
+                .copied()
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let missing = |row: &Value, code: &str| {
+            let (scope, found) = place(row.clone());
+            let listed = scope.districts.unwrap().iter().any(|c| c == code);
+            assert_eq!(listed, found.iter().any(|f| f.check == DISTRICTS_LEFT_OUT));
+            !listed
+        };
+        // Both 인천 splits, by the city itself and by a ministry for several
+        // sidos: no word of the registrar is needed.
+        let incheon = sido("28", &["28155", "28275"]);
+        let ours = json!({"zipCd": incheon, "sprvsnInstCd": "6280000", "rgtrInstCd": "6280000"});
+        assert!(!missing(&ours, "28155") && !missing(&ours, "28275"));
+        let several = json!({"zipCd": format!("{incheon},11110"), "sprvsnInstCd": "1613000"});
+        assert!(!missing(&several, "28155"));
+        // 충남 without 서산시, registered by the province.
+        let chungnam = sido("44", &["44210"]);
+        let row = |registrar: &str, operator: &str, text: &str| {
+            json!({"zipCd": chungnam, "rgtrInstCd": registrar, "sprvsnInstCd": operator,
+                   "plcySprtCn": text})
+        };
+        assert!(!missing(&row("6441367", "6441550", "심리상담"), "44210"));
+
+        // Meant: the town runs it, the text names it, somebody else listed
+        // the districts, or more is missing than the slip explains.
+        let mut run = row("6441367", "6441550", "");
+        run["operInstCd"] = json!("4530135");
+        assert!(missing(&run, "44210"));
+        assert!(missing(&row("6441367", "6441550", "서산 제외"), "44210"));
+        assert!(missing(&row("1613000", "1613000", ""), "44210"));
+        let two = json!({"zipCd": sido("44", &["44210", "44250"]), "rgtrInstCd": "6441367"});
+        assert!(missing(&two, "44210"));
+        let some = json!({"zipCd": "28125,28177,28290", "rgtrInstCd": "6280000"});
+        assert!(missing(&some, "28155"));
+        // One town's own programme stays its own.
+        let town = json!({"zipCd": "28125", "sprvsnInstCd": "3500178", "rgtrInstCd": "6280000"});
+        assert!(missing(&town, "28155"));
     }
 
     #[test]
