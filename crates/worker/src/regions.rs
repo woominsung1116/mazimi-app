@@ -261,7 +261,7 @@ fn whole_successor(code: &str) -> Option<&'static str> {
 /// Profiles saved before the 2023-2026 province changes carry the retired
 /// codes (광주 북구 29170, 순천 46150, 춘천 42110); listing both keeps one
 /// exact comparison correct for either.
-fn with_aliases(codes: Vec<&'static str>) -> Vec<String> {
+pub(crate) fn with_aliases(codes: Vec<&'static str>) -> Vec<String> {
     use crate::district_codes::LEGACY;
     let mut out = BTreeSet::new();
     for code in codes {

@@ -197,6 +197,18 @@ struct StatedBand<'a> {
 /// narrows one group ("대규모기업 근로자(만 45세 미만)"). Where it is open what
 /// they are left out of, only the age of everybody is none.
 fn stated_bands(text: &str) -> Vec<StatedBand<'_>> {
+    stated_beside(text, AgeBand::default())
+}
+
+/// The ages `text` states about the applicant.
+pub fn stated_ages(text: &str) -> Vec<AgeBand> {
+    stated_bands(text).iter().map(|age| age.band).collect()
+}
+
+/// [`stated_bands`] of a row coded `coded`: both ends of the code in the text
+/// are the applicant's, though the size of a home follows them ("만19~39세
+/// 청년 중 60㎡ 이하의 주택").
+fn stated_beside(text: &str, coded: AgeBand) -> Vec<StatedBand<'_>> {
     let items = items(text);
     let listed = (0..items.len())
         .filter(|at| is_left_out(&items, *at))
@@ -215,14 +227,15 @@ fn stated_bands(text: &str) -> Vec<StatedBand<'_>> {
         let digits = text[..start].ends_with(|c: char| c.is_ascii_digit() || c == '.');
         let lead = before(text, start, 14);
         let tail = after(text, end, 14);
-        let someone_else =
-            OTHER_PERSON.is_match(lead) || OTHER_PERSON.is_match(after(text, end, 8));
+        let next = after(text, end, 8).split(',').next().unwrap_or("");
+        let someone_else = OTHER_PERSON.is_match(lead) || OTHER_PERSON.is_match(next);
         if ordered
             && !digits
             && !left_out.iter().any(|words| words.contains(&start))
             && !someone_else
             && !SERVICE.is_match(before(text, start, 24))
-            && !NOT_A_CONDITION.is_match(tail)
+            && (!NOT_A_CONDITION.is_match(tail)
+                || band == coded && band.min.is_some() && band.max.is_some())
             && !lead.contains("(단")
             && band.max.is_none_or(|hi| hi >= APPLIES_FROM)
         {
@@ -325,8 +338,8 @@ fn age_text_alone(texts: &[&str]) -> Option<AgeText> {
 }
 
 /// The age fact of a row coded `coded`, `None` when the text states no age
-/// or says the same.
-fn age_text(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
+/// or says the same. `applicants` are the texts that say who may apply.
+fn age_text(texts: &[&str], applicants: &[&str], coded: AgeBand) -> Option<AgeText> {
     if coded.min.is_none() && coded.max.is_none() {
         return None;
     }
@@ -342,7 +355,14 @@ fn age_text(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
         (Some(min), None) => coded.max == Some(min - 1),
         _ => false,
     };
-    let bands: Vec<StatedBand> = bands.into_iter().filter(|b| !complement(&b.band)).collect();
+    // Unless it is a way in of its own ("어르신 예방접종: 65세 이상 어르신").
+    let way_in = |b: &StatedBand| {
+        b.band.min.is_some() && applicants.iter().any(|text| starts_an_entry(text, b.quote))
+    };
+    let bands: Vec<StatedBand> = bands
+        .into_iter()
+        .filter(|b| !complement(&b.band) || way_in(b))
+        .collect();
     if bands.is_empty() {
         return left_out_to_check(texts, coded);
     }
@@ -496,6 +516,12 @@ fn is_seniors(phrase: &str) -> bool {
 
 /// The groups `line` lists, cut at a separator that follows one.
 fn listed_groups(line: &str) -> Vec<&str> {
+    listed(line, |group| is_group(group) || ends_in_seniors(group))
+}
+
+/// The parts of `line`, cut at a separator outside brackets that follows an
+/// `entry`.
+fn listed(line: &str, entry: impl Fn(&str) -> bool) -> Vec<&str> {
     let mut depth = 0i32;
     let (mut out, mut from, mut skip) = (Vec::new(), 0, 0);
     for (at, c) in line.char_indices() {
@@ -514,7 +540,7 @@ fn listed_groups(line: &str) -> Vec<&str> {
         let word = ["또는 ", "혹은 ", "및 ", ",", "/", "·", "ㆍ"]
             .iter()
             .find(|word| rest.starts_with(**word))
-            .filter(|_| is_group(&line[from..at]) || ends_in_seniors(&line[from..at]));
+            .filter(|_| entry(&line[from..at]));
         if let Some(word) = word {
             out.push(line[from..at].trim());
             skip = at + word.len();
@@ -547,7 +573,12 @@ pub fn seniors_are_one_of_several(texts: &[&str]) -> Option<String> {
             }
             let groups = listed_groups(item.text);
             let named = groups.iter().any(|g| is_seniors(g))
-                || (groups.len() >= 3 && groups.iter().any(|g| ends_in_seniors(g)));
+                || groups.len() >= 3
+                    && groups
+                        .iter()
+                        .enumerate()
+                        // "수급자, 장애인 중 65세 이상인 사람" is of them all.
+                        .any(|(i, g)| ends_in_seniors(g) && (i == 0 || !OF_ALL_BEFORE.is_match(g)));
             if !named {
                 continue;
             }
@@ -593,6 +624,7 @@ re!(
     r"이상[^.※\n]{0,30}(?:및|또는|혹은|거나)[^.※(\n]{0,45}$"
 );
 // "만 60세 미만인 자도 입소가능", "(만 60세 미만으로 … 경우 포함)".
+re!(EXCEPT, r"이상\s?\(\s?(?:단|다만),?\s?[^()]{0,20}$");
 re!(LET_IN, r"^[^.\n]{0,60}(?:가능|포함)");
 /// "○ 지원 제외 대상자" is a heading; a longer line above is an item.
 const HEADING: usize = 20;
@@ -624,7 +656,10 @@ pub fn younger_admitted(texts: &[&str], min: i32) -> Option<String> {
                 let item = line.chars().all(|c| !c.is_alphanumeric() && c != '※');
                 let under_exclusion =
                     item && above.chars().count() <= HEADING && NOT_ADMITTED.is_match(above);
-                let let_in = JOINED_TO_SENIORS.is_match(line)
+                // "만 65세 이상(단, 세대원이 65세미만 장애인인 경우 가능)".
+                let exception = EXCEPT.is_match(line) && LET_IN.is_match(next);
+                let let_in = exception
+                    || JOINED_TO_SENIORS.is_match(line)
                     || LET_IN.is_match(next)
                     || (item && !TOPIC.is_match(next))
                     || (m.as_str().ends_with("이하") && !seniors.is_match(text));
@@ -632,8 +667,9 @@ pub fn younger_admitted(texts: &[&str], min: i32) -> Option<String> {
                     && !NOT_ADMITTED.is_match(next)
                     && !NOT_ADMITTED.is_match(lead)
                     && !under_exclusion
-                    && !OTHER_PERSON.is_match(before(text, m.start(), 8))
-                    && !OTHER_PERSON.is_match(after(text, m.end(), 6))
+                    && (exception
+                        || !OTHER_PERSON.is_match(before(text, m.start(), 8))
+                            && !OTHER_PERSON.is_match(after(text, m.end(), 6)))
             })
             .map(|m| {
                 quote(&format!(
@@ -832,6 +868,483 @@ fn served_band(age: &AgeText, texts: &[&str]) -> AgeBand {
         min: (lo > 0).then_some(lo),
         max: (hi < OPEN_ENDED).then_some(hi),
     }
+}
+
+// ── an age of one way in ────────────────────────────────────────────────────
+
+// Names for people by their age.
+re!(
+    NAMED_BY_AGE,
+    r"노인|어르신|고령|경로|시니어|실버|독거|청년|청소년|아동|어린이|유아"
+);
+re!(ENDS_IN_AGE, r"\d\s?세(?:\s?(?:이상|이하|미만|까지))?$");
+// The young themselves: "한부모가족의 만 18세 미만 아동".
+re!(
+    YOUNGER,
+    r"(\d{1,2})\s?세\s?(?:미만|이하)(?:의|인)?\s?(?:영유아|유아|아동|어린이|청소년)$"
+);
+// Somebody described, not named: "거주하는 자", "이하인 사람". A list of such
+// is as often one of conditions that all hold.
+re!(
+    DESCRIBED,
+    r"(?:[은는한된린운둔진친을할]|[상하만내과중자구대원]인)\s?(?:자|사람|분|가구|세대|가정)$"
+);
+// But "장애인이 있는 세대" names a household by who is in it.
+re!(WITH_A_MEMBER, r"[이가]\s?있는\s?(?:가구|세대|가정)$");
+re!(
+    MADE_UP_OF,
+    r"^(?:인\s?(?:자|사람))?(?:으)?로\s?(?:만\s?)?구성된"
+);
+re!(SENIOR_NAME, r"노인|어르신|고령|경로|시니어|실버|독거");
+re!(RESIDES, r"거주|주소|[주시군구도국]민|전입");
+re!(
+    LINE_LABEL,
+    r"^(?:\(([^()]{1,20})\)|([^:：]{1,40}?)\s?[:：])\s*"
+);
+// "지원대상자" heads a list and is none of its groups.
+re!(HEADS_A_LIST, r"^[가-힣\s]{0,5}대상자?$");
+// A list of who comes first: the others get the benefit too.
+re!(COMES_FIRST, r"우선|순위|가점|우대");
+// "65세 이상의 다음에 해당하는 사람" heads the lines after it.
+re!(OF_ALL_AFTER, r"다음|아래");
+// "(신청자격) …", "소득기준 : …": what all of a list must meet.
+re!(A_CONDITION, r"(?:자격|요건|조건|기준)$");
+re!(
+    ALL_HOLD,
+    r"모든\s?(?:조건|요건|자격|기준|사항)|(?:모두|전부|동시에)\s?(?:충족|해당|만족|갖)"
+);
+re!(AND_ALSO, r"(?:이면서|이며|이고|(?:으)?로서)\s?$|이면서");
+re!(OF_ALL_BEFORE, r"중(?:에서)?\s|로서|이면서|이며|이고|모두");
+// "18세 미만의 손자녀", and "65세 이상 참전유공자의 유족".
+re!(
+    A_CHILDS,
+    r"^(?:의|인)?\s?(?:미혼\s?)?(?:자녀|손자녀|손자|손녀)"
+);
+re!(CHILD_APPLIES, r"자녀(?:$|로\s|로서|[.,])");
+const ADULT: i32 = 19;
+re!(
+    THE_SURVIVEDS,
+    r"^(?:의|인)?\s?[가-힣·]+의\s?(?:유족|유가족|미망인)"
+);
+
+/// "20~75세의 청년, 은퇴자, 주부" is no age of the young.
+const OLDER_FROM: i32 = 50;
+/// The least age a benefit for the old begins at.
+const SENIOR: i32 = 60;
+
+/// One way into a benefit: an entry of a list of people, with all the notice
+/// says under it.
+struct Way<'a> {
+    /// The words that name the people.
+    name: &'a str,
+    /// Where these and all under them stand in the text.
+    at: Vec<std::ops::Range<usize>>,
+    /// The lines under it.
+    below: Vec<&'a str>,
+    /// The entry's place on a line that lists several.
+    inline: Option<usize>,
+    /// The line begins with the name of the group: "(청년) …", "청년 : …".
+    labelled: bool,
+    /// The target of one section of several, each with its own.
+    section: bool,
+}
+
+fn place_in(text: &str, part: &str) -> std::ops::Range<usize> {
+    let from = part.as_ptr() as usize - text.as_ptr() as usize;
+    from..from + part.len()
+}
+
+/// The lists of people in `text`, each as its ways in. The entries of a list
+/// stand under one line, or under lines that differ in a figure only ("이용료
+/// 감면(50%)", "이용료 감면(30%)"), or are the target each section names.
+fn ways(text: &str) -> Vec<Vec<Way<'_>>> {
+    let items = items(text);
+    let label = |line: &str| {
+        let found = LINE_LABEL.captures(line)?;
+        let name = place_in(line, found.get(1).or(found.get(2))?.as_str());
+        Some((name, found.get(0)?.end()))
+    };
+    let mut lists: std::collections::BTreeMap<(Option<usize>, String), Vec<usize>> =
+        Default::default();
+    for (at, item) in items.iter().enumerate() {
+        if item.note || is_left_out(&items, at) {
+            continue;
+        }
+        let above = item.parent.map(|p| &items[p]);
+        let key = match above {
+            None => (None, String::new()),
+            Some(above) => (
+                above.parent,
+                above.text.chars().filter(|c| !c.is_ascii_digit()).collect(),
+            ),
+        };
+        lists.entry(key).or_default().push(at);
+        if let (Some(above), Some((name, _))) = (above, label(item.text)) {
+            let name = &item.text[name];
+            if HEADS_A_LIST.is_match(name) {
+                lists
+                    .entry((above.parent, format!("\n{name}")))
+                    .or_default()
+                    .push(at);
+            }
+        }
+    }
+    let below = |top: usize| -> Vec<&str> {
+        (0..items.len())
+            .filter(|i| {
+                std::iter::successors(items[*i].parent, |i| items[*i].parent).any(|i| i == top)
+            })
+            .map(|i| items[i].text)
+            .collect()
+    };
+    let a_condition = |at: &usize| {
+        let line = items[*at].text;
+        let lead = label(line).map_or("", |(name, _)| &line[name]);
+        AGE_LABEL.is_match(lead) || A_CONDITION.is_match(lead.trim_end())
+    };
+    let above = |at: &usize| items[*at].parent.map(|p| items[p].text);
+    let heads = |at: &usize| {
+        above(at).is_some_and(|above| {
+            AGE_LABEL.is_match(above) || EXCLUDES.is_match(above) || COMES_FIRST.is_match(above)
+        })
+    };
+    lists
+        .into_iter()
+        .filter(|(_, list)| !list.iter().any(|at| a_condition(at) || heads(at)))
+        .map(|((_, key), list)| {
+            let section = key.starts_with('\n');
+            let above: Vec<&str> = list.iter().filter_map(above).collect();
+            let mut out = Vec::new();
+            for at in list {
+                let line = items[at].text;
+                let (name, rest) = match label(line) {
+                    Some((name, end)) => (Some(&line[name]), &line[end..]),
+                    None => (None, line),
+                };
+                let groups = |line| {
+                    listed(line, |part| {
+                        is_group(part) || ends_in_seniors(part) || ENDS_IN_AGE.is_match(part.trim())
+                    })
+                };
+                let parts = groups(rest);
+                let labelled = !section && parts.len() == 1 && name.is_some_and(is_group);
+                let parts = match name {
+                    Some(name) if labelled => groups(name),
+                    _ if section => vec![rest],
+                    _ => parts,
+                };
+                let several = parts.len() > 1;
+                let below = below(at);
+                out.extend(parts.into_iter().enumerate().map(|(i, name)| {
+                    Way {
+                        name,
+                        at: match several {
+                            true => vec![place_in(text, name)],
+                            // A remark under it may speak of the whole list.
+                            false => {
+                                std::iter::once(place_in(text, line))
+                                    .chain(below.iter().map(|line| place_in(text, line)).filter(
+                                        |place| !text[..place.start].trim_end().ends_with('*'),
+                                    ))
+                                    .collect()
+                            }
+                        },
+                        below: match several {
+                            true => Vec::new(),
+                            false => below.clone(),
+                        },
+                        inline: several.then_some(i),
+                        labelled,
+                        section,
+                    }
+                }));
+            }
+            (above, out)
+        })
+        .filter(|(above, list)| list.len() > 1 && !of_all(above, list))
+        .map(|(_, list)| list)
+        .collect()
+}
+
+/// Whether every entry of `list` holds of the same people: a line `above` it
+/// says so, or is headed as conditions ("학생 지원자격"). Not where it names one
+/// of the entries too ("신혼부부 및 청년으로 아래의 모든 조건을 충족하는 자"):
+/// it lists them.
+fn of_all(above: &[&str], list: &[Way<'_>]) -> bool {
+    above.iter().any(|above| {
+        (ALL_HOLD.is_match(above) || A_CONDITION.is_match(bare(above).trim_end()))
+            && !list
+                .iter()
+                .any(|way| way.is_other() && way.is_named_in(above))
+    })
+}
+
+impl Way<'_> {
+    fn holds(&self, at: usize) -> bool {
+        self.at.iter().any(|range| range.contains(&at))
+    }
+
+    /// Whether the way, or one of those it leads to ("다음에 해당하는 사람"),
+    /// has a name, and one that says nothing of an age.
+    fn is_other(&self) -> bool {
+        let named = |name: &str| {
+            let name = bare(name);
+            is_group(&name)
+                && !HEADS_A_LIST.is_match(&name)
+                && (self.section
+                    || (!DESCRIBED.is_match(&name) || WITH_A_MEMBER.is_match(&name))
+                        && !RESIDES.is_match(&name)
+                        && !NAMED_BY_AGE.is_match(&name)
+                        && !ANY_AGE.is_match(&name))
+        };
+        named(self.name)
+            || DESCRIBED.is_match(self.name) && self.below.iter().any(|name| named(name))
+    }
+
+    /// Whether the title names these people beside those of an age.
+    fn is_in(&self, title: &str) -> bool {
+        NAMED_BY_AGE.is_match(title) && self.is_named_in(title)
+    }
+
+    fn is_named_in(&self, title: &str) -> bool {
+        let name = bare(self.name);
+        let name = name.split_whitespace().last().unwrap_or("");
+        name.chars().count() > 2
+            && title
+                .match_indices(name)
+                .any(|(at, _)| !title[..at].ends_with(|c: char| c.is_alphabetic()))
+    }
+
+    /// Whether the age at `at` is this way's and not said of the whole list:
+    /// in a line of several, "65세 이상 수급자, 장애인" and "수급자, 장애인 중
+    /// 65세 이상" are of all; a line by itself must name its people.
+    fn has_its_own_age(&self, text: &str, at: usize, band: &AgeBand) -> bool {
+        if self.labelled || self.section {
+            return true;
+        }
+        let bare = bare(self.name);
+        let Some(place) = self.inline else {
+            return is_group(&bare) && !DESCRIBED.is_match(&bare) && !RESIDES.is_match(&bare)
+                || NAMED_BY_AGE.is_match(&bare) && !DESCRIBED.is_match(&bare);
+        };
+        let own = place_in(text, self.name);
+        let lead = &text[own.start..at.max(own.start)];
+        let next = text.get(at..own.end).unwrap_or("");
+        // "청년(19~39세)이면서, 근로자, 농업인".
+        if AND_ALSO.is_match(next) {
+            return false;
+        }
+        let in_brackets = lead.matches('(').count() > lead.matches(')').count();
+        in_brackets
+            || place > 0 && !OF_ALL_BEFORE.is_match(lead)
+            || place == 0
+                && (ENDS_IN_AGE.is_match(&bare)
+                    || MADE_UP_OF.is_match(&AGE_BOUND.replace(next, ""))
+                    || band.max.is_none_or(|max| max < OLDER_FROM)
+                        && NAMED_BY_AGE.is_match(bare.split_whitespace().last().unwrap_or("")))
+    }
+}
+
+/// The age of one of several ways in that the source codes for all of them.
+pub struct OneWaysAge {
+    /// The ages that admit by a way of their own; empty when the text gives
+    /// the applicant none.
+    pub stated: Vec<AgeBand>,
+    pub quote: String,
+}
+
+/// Whether the line of `text` that holds `age` lets people of it in: it begins
+/// with the age, or a label and the age, and ends in their name.
+fn starts_an_entry(text: &str, age: &str) -> bool {
+    if !text.as_bytes().as_ptr_range().contains(&age.as_ptr()) {
+        return false;
+    }
+    items(text).iter().enumerate().any(|(at, item)| {
+        let place = place_in(text, item.text);
+        let age = place_in(text, age);
+        if item.note || !place.contains(&age.start) || place.end < age.end {
+            return false;
+        }
+        let lead = &text[place.start..age.start];
+        (lead.is_empty() || lead.trim_end().ends_with([':', '：']))
+            && names_people(item.text)
+            && !is_left_out(&items(text), at)
+    })
+}
+
+/// Whether the coded band is no condition of everybody the texts let in: they
+/// list several ways in, and an age belongs to some of them only. `None` where
+/// the texts state a coded bound outside such a list, or `title` names people
+/// of an age and none of the others.
+pub fn one_ways_age(title: &str, texts: &[&str], coded: AgeBand) -> Option<OneWaysAge> {
+    let touches = |band: &AgeBand| {
+        band.min.is_some() && band.min == coded.min || band.max.is_some() && band.max == coded.max
+    };
+    // The ages of `band` the code admits too: only these are sure.
+    let agreed = |band: &AgeBand| {
+        let both = AgeBand {
+            min: band.min.max(coded.min),
+            max: match (band.max, coded.max) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            },
+        };
+        both.max
+            .is_none_or(|max| both.min.is_none_or(|min| min <= max))
+            .then_some(both)
+    };
+    let mut found: Option<OneWaysAge> = None;
+    let mut titled = false;
+    let mut coded_there = false;
+    for text in texts {
+        let bands: Vec<(usize, StatedBand)> = stated_beside(text, coded)
+            .into_iter()
+            .map(|band| (place_in(text, band.quote).start, band))
+            .collect();
+        let mut own = vec![false; bands.len()];
+        for list in ways(text) {
+            let others: Vec<&Way> = list
+                .iter()
+                .filter(|way| way.is_other() && !bands.iter().any(|(at, _)| way.holds(*at)))
+                .collect();
+            let in_title = others.len() > 2 || others.iter().any(|way| way.is_in(title));
+            let labelled = others.iter().any(|way| way.section)
+                || others.iter().any(|way| way.labelled)
+                    && list
+                        .iter()
+                        .any(|way| way.labelled && NAMED_BY_AGE.is_match(way.name));
+            if others.len() < if in_title || labelled { 1 } else { 2 } {
+                continue;
+            }
+            let younger = list.iter().find(|way| {
+                YOUNGER
+                    .captures(&bare(way.name))
+                    .and_then(|c| c[1].parse::<i32>().ok())
+                    .is_some_and(|age| coded.min.is_some_and(|min| age <= min))
+            });
+            if let Some(way) = younger {
+                titled |= in_title;
+                found.get_or_insert(OneWaysAge {
+                    stated: Vec::new(),
+                    quote: quote(way.name),
+                });
+            }
+            let of_the_list: Vec<(usize, &Way)> = bands
+                .iter()
+                .enumerate()
+                .filter_map(|(i, (at, _))| Some((i, list.iter().find(|way| way.holds(*at))?)))
+                .filter(|(_, way)| way.inline.is_some() || !OF_ALL_AFTER.is_match(way.name))
+                .collect();
+            let is_own = |i: usize, way: &Way| {
+                way.has_its_own_age(text, bands[i].0, &bands[i].1.band)
+                    || others.len() > 2 && way.inline.is_none() && is_group(way.name)
+            };
+            // "독거노인, 장애인, 한부모가족": the code gives the age.
+            if let Some(way) = list.iter().find(|way| {
+                coded.min >= Some(SENIOR)
+                    && SENIOR_NAME.is_match(&bare(way.name))
+                    && is_group(way.name)
+                    && !bands.iter().any(|(at, _)| way.holds(*at))
+            }) {
+                titled |= in_title;
+                coded_there = true;
+                let found = found.get_or_insert(OneWaysAge {
+                    stated: Vec::new(),
+                    quote: quote(way.name),
+                });
+                if !found.stated.contains(&coded) {
+                    found.stated.push(coded);
+                }
+            }
+            let Some((_, first)) = of_the_list.iter().find(|(i, way)| is_own(*i, way)) else {
+                continue;
+            };
+            titled |= in_title;
+            let found = found.get_or_insert(OneWaysAge {
+                stated: Vec::new(),
+                quote: quote(first.name),
+            });
+            for (i, way) in of_the_list {
+                let band = &bands[i].1.band;
+                own[i] |= is_own(i, way);
+                coded_there |= own[i] && touches(band);
+                let admitted = agreed(band).or(is_seniors(way.name).then_some(*band));
+                if let Some(ages) = admitted.filter(|ages| !found.stated.contains(ages)) {
+                    found.stated.push(ages);
+                }
+            }
+        }
+        if bands
+            .iter()
+            .zip(&own)
+            .any(|((_, band), own)| !own && touches(&band.band))
+        {
+            return None;
+        }
+    }
+    // Ways that share the coded ages out among them ("60~64세 시민",
+    // "14~59세 수급자") leave nobody outside it.
+    if let (Some(lo), Some(hi)) = (coded.min, coded.max) {
+        let stated = found.iter().flat_map(|found| &found.stated);
+        let held: std::collections::BTreeSet<i32> = stated
+            .clone()
+            .flat_map(|band| band.min.unwrap_or(0)..=band.max.unwrap_or(OPEN_ENDED))
+            .collect();
+        if stated.count() > 1 && held.into_iter().eq(lo..=hi) {
+            return None;
+        }
+    }
+    // A bound the text has no word of is an adult's, entered for want of any;
+    // a band with both ends was known to somebody.
+    found.filter(|_| {
+        (coded_there || coded.max.is_none()) && (titled || !NAMED_BY_AGE.is_match(title))
+    })
+}
+
+/// The words that give the coded age to a relative of the applicant and to
+/// nobody else: a child's highest age, or that of the person survived.
+///
+/// The child may be the one who applies ("24세 이하의 자녀"): the ages then
+/// still admit.
+pub fn relatives_age(texts: &[&str], coded: AgeBand) -> Option<OneWaysAge> {
+    let of_a_child = |max: Option<i32>| {
+        coded.min.is_none_or(|min| min < APPLIES_FROM)
+            && max
+                .zip(coded.max)
+                .is_some_and(|(max, coded)| (max..=max + 3).contains(&coded))
+    };
+    let mut found = None;
+    for text in texts {
+        for c in AGE_BOUND.captures_iter(text) {
+            let whole = c.get(0).expect("group 0");
+            let Ok(age) = c[1].parse::<i32>() else {
+                continue;
+            };
+            let (min, max) = match &c[2] {
+                "이상" => (Some(age), None),
+                "초과" => (Some(age + 1), None),
+                "미만" => (None, Some(age - 1)),
+                _ => (None, Some(age)),
+            };
+            let touches = min.is_some() && min == coded.min || max.is_some() && max == coded.max;
+            let next = bare(after(text, whole.end(), 60));
+            let anothers = match max {
+                Some(_) => A_CHILDS.is_match(&next),
+                None => THE_SURVIVEDS.is_match(&next),
+            };
+            if anothers && (touches || of_a_child(max)) {
+                let applies = max >= Some(ADULT) && CHILD_APPLIES.is_match(&next);
+                found.get_or_insert_with(|| OneWaysAge {
+                    stated: applies.then_some(coded).into_iter().collect(),
+                    quote: quote(&text[whole.start()..whole.end()])
+                        + &quote(after(text, whole.end(), 30)),
+                });
+            } else if touches {
+                return None;
+            }
+        }
+    }
+    found
 }
 
 // ── military service ────────────────────────────────────────────────────────
@@ -1222,16 +1735,18 @@ fn area_routes(texts: &[&str], own: &[&str], regions: &[String]) -> Vec<AreaRout
 }
 
 /// Everything `texts` state for a row coded `coded` in `regions`, and the
-/// age band to serve. `own` is the row's title and provider. `coded` is
+/// age band to serve. `applicants` are those of them that say who may apply,
+/// not who may not. `own` is the row's title and provider. `coded` is
 /// `None` when the source's band is no statement about age.
 pub fn read(
     texts: &[&str],
+    applicants: &[&str],
     own: &[&str],
     coded: Option<AgeBand>,
     regions: &[String],
 ) -> (Option<EligibilityText>, AgeBand) {
     let age = match coded {
-        Some(coded) => age_text(texts, coded),
+        Some(coded) => age_text(texts, applicants, coded),
         None => age_text_alone(texts),
     };
     let coded = coded.unwrap_or_default();

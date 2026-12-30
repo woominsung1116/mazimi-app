@@ -289,7 +289,24 @@ pub enum Family {
     SingleParentHome,
 }
 
+const NEWLYWED: &str = "신혼(?:부부|가구|가정)";
+const SINGLE_PARENT: &str = "한부모";
+
 impl Family {
+    /// A family the title names, alone or among others.
+    pub fn among(title: &str) -> Option<Self> {
+        static WORDS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+            [NEWLYWED, SINGLE_PARENT]
+                .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+        });
+        let title = squash(title);
+        [Self::Newlywed, Self::SingleParent]
+            .into_iter()
+            .zip(&*WORDS)
+            .find(|(_, word)| word.is_match(&title))
+            .map(|(family, _)| family)
+    }
+
     /// The family of a title that names nobody beside it ("신혼부부 및 청년").
     /// What stands in brackets says of what or where ("(매입,전세)"), unless
     /// it names another group ("(조손가정수당)").
@@ -297,8 +314,8 @@ impl Family {
         static WORDS: LazyLock<[Regex; 6]> = LazyLock::new(|| {
             [
                 r"\([^)]*\)|\[[^\]]*\]",
-                "신혼(?:부부|가구|가정)",
-                "한부모",
+                NEWLYWED,
+                SINGLE_PARENT,
                 "[·ㆍ・,/&]|및|등(?:주택|의|을|에)|또는|청년(?:과|신혼부부청년)|부부청년",
                 "다자녀|출산|신생아|임신|임산부|임부|미혼|맞벌이|다문화|조손|노인|장애|취약계층",
                 "시설|퇴소|입소",

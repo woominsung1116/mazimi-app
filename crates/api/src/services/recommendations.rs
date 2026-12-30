@@ -753,7 +753,15 @@ fn evaluate_snapshot(
             .map(|family| family_verdict(family, input));
         // The answers settle a group its code cannot ask about.
         let own_family = family == Some(RuleVerdict::Pass);
+        let misses_every_age = misses_every_age(cached, input, &audience_profile);
         if let Ok((_, item)) = &mut decision {
+            if misses_every_age {
+                for check in &mut item.remaining_checks {
+                    if check.label == overrides::exception_label("S-age") {
+                        check.kind = overrides::EXCEPTION_KIND.to_owned();
+                    }
+                }
+            }
             if exception(item)
                 || undeclared(item) && !own_family
                 || applicant == Some(ReviewEffect::Demote)
@@ -833,8 +841,9 @@ fn evaluate_snapshot(
             _ if for_their_child => Place::General,
             // The source gives no age, its title and tag do.
             Place::General | Place::MeetsBroadly
-                if cached.audience.for_the_young(&audience_profile)
-                    == Some(audience::YouthOnly::Stated) =>
+                if !misses_every_age
+                    && cached.audience.for_the_young(&audience_profile)
+                        == Some(audience::YouthOnly::Stated) =>
             {
                 Place::Meets
             }
@@ -842,6 +851,7 @@ fn evaluate_snapshot(
                 if place < Place::AnotherWay
                     && (state.is_some()
                         || family == Some(RuleVerdict::Fail)
+                        || misses_every_age
                         || cached
                             .audience
                             .through_family(row.facts(None).tier(), &audience_profile)) =>
@@ -1780,7 +1790,7 @@ fn regional(prog: &Program) -> bool {
 /// `display` (an auto-published corporate offer, [`auto_published_offer`])
 /// and the income codes ([`mazimi_core::income::PAYLOAD_KEYS_SQL`]) with the
 /// three text reductions the income check reads (`income_status_text`,
-/// `income_bound_text`, `income_recipient_text`).
+/// `income_bound_text`, `income_recipient_text`, `income_whole_target`).
 pub(crate) fn decision_columns() -> &'static str {
     static COLUMNS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COLUMNS.get_or_init(|| {
@@ -1799,7 +1809,8 @@ pub(crate) fn decision_columns() -> &'static str {
                                 {income_keys}, \
                                 'income_status_text', {status_text}, \
                                 'income_bound_text', {bound_text}, \
-                                'income_recipient_text', {recipient_text}) \
+                                'income_recipient_text', {recipient_text}, \
+                                'income_whole_target', {whole_target}) \
              AS normalized_payload, min_age, \
              max_age, regions, deadline_at, benefit_valid_until, is_active, last_synced_at, \
              created_at, updated_at, company_name, company_logo_url, benefit_category, \
@@ -1811,6 +1822,7 @@ pub(crate) fn decision_columns() -> &'static str {
             status_text = mazimi_core::income::status_text_sql(),
             bound_text = mazimi_core::income::bound_text_sql(),
             recipient_text = mazimi_core::income::recipient_text_sql(),
+            whole_target = mazimi_core::income::whole_target_sql(),
         )
     })
 }
@@ -2313,7 +2325,11 @@ pub(crate) fn evaluate_assumed(
     // ([`mazimi_core::income`]): a band wholly above the bound hides the row.
     // A band within the bound on a notice that names a status (수급자,
     // 차상위, …) stays Unknown with its own named check.
-    let income_check = mazimi_core::income::check(prog, input.income_median_band.as_deref());
+    let income_check = mazimi_core::income::check(
+        prog,
+        input.income_median_band.as_deref(),
+        input.is_low_income_household,
+    );
     let income = income_check.map(|c| c.verdict);
     if income == Some(RuleVerdict::Fail) {
         return Err(ExclusionReason::Income);
@@ -2338,6 +2354,13 @@ pub(crate) fn evaluate_assumed(
             }
         });
     let income_missing: Option<String> = income_open.as_ref().map(|(label, _)| label.clone());
+    // An age no answer settles: the text gives another way in, or another age.
+    let age_open = checks.iter().any(|c| {
+        c.kind == CheckKind::Age
+            && c.status == RuleVerdict::Unknown
+            && c.missing_field.is_none()
+            && !c.exception
+    });
     // The predicate reads the same income check (audit M2): an open one
     // withholds "조건 확인됨" and is a remaining check.
     let list_checks: Vec<condition_review::ListCheck> = income_open
@@ -2349,6 +2372,12 @@ pub(crate) fn evaluate_assumed(
             question_id: *question,
         })
         .into_iter()
+        .chain(age_open.then_some(condition_review::ListCheck {
+            verdict: RuleVerdict::Unknown,
+            kind: "age",
+            label: overrides::exception_label("S-age"),
+            question_id: None,
+        }))
         .collect();
     let structural_missing: Vec<String> = checks
         .iter()
@@ -2581,7 +2610,7 @@ pub(crate) fn evaluate_assumed(
     }
     let status = if hard_eval
         .as_ref()
-        .is_some_and(|e| e.verdict == RuleVerdict::Pass)
+        .is_some_and(|e| e.verdict == RuleVerdict::Pass && !e.met_nothing())
         && eval_result.verdict == RuleVerdict::Pass
         && structural_pass
         && income.is_none_or(|v| v == RuleVerdict::Pass)
@@ -2807,6 +2836,29 @@ fn closed_to_applicant(
         || audience.named.excludes(input.employment_status.as_deref())
 }
 
+/// Whether the user is outside every age the text states and no answer of
+/// theirs puts them among those it lets in by something else.
+fn misses_every_age(
+    cached: &super::recommendation_cache::SnapshotRow,
+    input: &ProfileInput,
+    profile: &AudienceProfile,
+) -> bool {
+    let program = &cached.row.program;
+    cached.audience.age_ways.others
+        && profile.age.is_some_and(|oldest| {
+            let youngest = profile.youngest_age.unwrap_or(oldest);
+            eligibility_text::outside_every_band(program, youngest, oldest)
+        })
+        && !mazimi_core::applicant_state::Family::among(&program.title).is_some_and(|family| {
+            input.marital_status.is_some() && family_verdict(family, input) != RuleVerdict::Fail
+        })
+        && !cached.audience.another_way_is_theirs(profile)
+        && !audience::membership(&cached.audience, cached.row.facts(None).tier(), profile)
+            .checks()
+            .iter()
+            .any(|check| check.status == RuleVerdict::Pass)
+}
+
 /// Whether the user is known to be outside the group a row is reserved for
 /// ([`audience::outside_group`], which the card and the recommendations read
 /// too).
@@ -2887,7 +2939,8 @@ pub(super) fn demoted_place(
 /// verdict), and each override replacement. Conditions on the same profile
 /// field are one condition with the worse result (audit 2026-12-09 #5): a
 /// rule leaf on `region_code` or `age` is the structural region or age check
-/// read again, and the same condition in both rules counts once.
+/// read again, and the same condition in both rules counts once. A condition
+/// that only leaves people out (`"exclusion": true`) counts for those alone.
 fn stated_conditions(
     input: &impl rule_engine::EligibilityProfile,
     basis: &rule_engine::AgeBasis,
@@ -2929,8 +2982,11 @@ fn stated_conditions(
         let Ok(node) = rule_engine::parse_rule_json(condition) else {
             continue;
         };
-        let verdict = assume_eval(rule_engine::evaluate(input, &node, basis), assumed).verdict;
-        add(ConditionKey::of_rule(condition), verdict);
+        let evaluation = assume_eval(rule_engine::evaluate(input, &node, basis), assumed);
+        if evaluation.met_nothing() {
+            continue;
+        }
+        add(ConditionKey::of_rule(condition), evaluation.verdict);
     }
     for replacement in replacements {
         add(ConditionKey::Distinct, replacement.verdict);
@@ -3840,6 +3896,15 @@ mod tests {
             "기준중위소득 30%~50%이하인 아동",
             "중위소득 50% 이하는 우선 선발",
             "기준 중위소득 40% 이하 가구",
+            // 지원대상 of one entry, and near misses.
+            "○ 기준 중위소득 50%이하 차상위계층 중 고령자, 장애인 등",
+            "기준 중위소득\u{a0}50% 이하 가구(기초생활수급자 등)",
+            "○ 기준 중위소득 50% 이하 가구\r\n○ 장애인",
+            "○ 기초생활보장수급자 및 차상위계층",
+            "기초생활수급자 또는 한부모가족",
+            // Recognised income: a whole entry, and beside another condition.
+            "○ 소득 인정액이 기준 중위소득의 50% 이하인 가구(의료급여를 받고 있는 자 제외)",
+            "소득\u{a0}인정액이 기준중위소득 50%이하 및 월 보험료 2만원 이하",
         ];
         let tag = format!("incomeagree{}", Uuid::new_v4().simple());
         for (n, text) in texts.iter().enumerate() {
@@ -3912,10 +3977,17 @@ mod tests {
                 .unwrap();
         assert_eq!(reduced.len(), texts.len() * 4 + 4);
         for (r, f) in reduced.iter().zip(&full) {
-            for band in ["le50", "le60", "le100", "unknown"] {
+            for band in ["le50", "le60", "le100", "gt180", "unknown"] {
                 assert_eq!(
-                    mazimi_core::income::check(r, Some(band)),
-                    mazimi_core::income::check(f, Some(band)),
+                    mazimi_core::income::leaves_recipients(r, Some(band)),
+                    mazimi_core::income::leaves_recipients(f, Some(band)),
+                    "{:?} / {:?} / {band}",
+                    f.summary,
+                    f.raw_payload
+                );
+                assert_eq!(
+                    mazimi_core::income::check(r, Some(band), None),
+                    mazimi_core::income::check(f, Some(band), None),
                     "{:?} / {:?} / {band}",
                     f.summary,
                     f.raw_payload
@@ -4571,6 +4643,28 @@ mod tests {
         }
     }
 
+    /// 9f24ddb3 leaves out students and has no other job condition: it is one
+    /// for students, and no fitting condition of anybody else.
+    #[test]
+    fn being_none_of_those_left_out_is_no_condition_met() {
+        let mut rule = passing_rule();
+        rule.hard_filter_json = None;
+        rule.rule_json = json!({"all": [{"field": "employment_status", "op": "ne",
+            "value": "student", "severity": "label", "exclusion": true}]});
+        let basis = rule_engine::AgeBasis::today();
+        for (job, counted) in [
+            (Some("employed"), vec![]),
+            (Some("student"), vec![RuleVerdict::Unknown]),
+            (None, vec![RuleVerdict::Unknown]),
+        ] {
+            let mut i = input("seoul", None);
+            i.employment_status = job.map(str::to_owned);
+            let stated = stated_conditions(&i, &basis, &[], None, Some(&rule), &[], &[]);
+            let verdicts: Vec<RuleVerdict> = stated.into_iter().map(|(_, v)| v).collect();
+            assert_eq!(verdicts, counted, "{job:?}");
+        }
+    }
+
     /// a8af14df states 18 to 55, which is no age group; one that ends in an
     /// age or starts from one still is, up to 40 years.
     #[test]
@@ -4671,9 +4765,19 @@ mod tests {
                 now: Utc::now(),
                 section_enabled: true,
             };
-            let place = decide(&p, None, &i, None, None, &gate.facts(&p, None), context)
-                .map(|decided| decided.item.place);
-            assert_eq!(place, Ok(want), "{title}, {age}");
+            let item = decide(&p, None, &i, None, None, &gate.facts(&p, None), context)
+                .map(|decided| decided.item)
+                .expect("listed");
+            assert_eq!(item.place, want, "{title}, {age}");
+            // An age outside them all is named among what is left to check.
+            let within = |(min, max): &(Option<i32>, Option<i32>)| {
+                min.is_none_or(|min| age >= min) && max.is_none_or(|max| age <= max)
+            };
+            let named = item
+                .remaining_checks
+                .iter()
+                .any(|check| check.label == overrides::exception_label("S-age"));
+            assert_eq!(named, !bands.iter().any(within), "{title}, {age}");
             // Inside, the row stands where one with that age as its limit does.
             if let Some((min, max)) = bands.iter().find(|(min, max)| {
                 min.is_some_and(|min| age >= min) && max.is_none_or(|max| age <= max)

@@ -244,6 +244,20 @@ pub fn band_for(program: &Program, youngest: i32, oldest: i32) -> AgeBand {
         .unwrap_or_default()
 }
 
+/// Whether every age from `youngest` to `oldest` is outside the bands of a
+/// text that states any, and outside the code held against it.
+pub fn outside_every_band(program: &Program, youngest: i32, oldest: i32) -> bool {
+    EligibilityText::of(program)
+        .and_then(|text| text.age)
+        .is_some_and(|age| {
+            !age.stated.is_empty()
+                && age.coded.iter().chain(&age.stated).all(|band| {
+                    band.min.is_some_and(|min| oldest < min)
+                        || band.max.is_some_and(|max| youngest > max)
+                })
+        })
+}
+
 impl EligibilityText {
     pub fn of(program: &Program) -> Option<Self> {
         let value = program

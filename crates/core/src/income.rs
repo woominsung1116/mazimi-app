@@ -30,7 +30,9 @@
 //! on a ceiling the notice text states ("중위소득 150% 이하") inside the coded
 //! run ([`decision_bound`]); otherwise the coded bound is a named check,
 //! never a hide and never a Pass (audit M1).
+use regex::Regex;
 use serde_json::Value;
+use std::sync::LazyLock;
 
 use crate::models::Program;
 use crate::rule_engine::RuleVerdict;
@@ -529,6 +531,129 @@ fn names_recipients(program: &Program) -> bool {
         && (any(&whole, RECIPIENT_TEXT) || any(&[title, summary], LOW_INCOME_TEXT))
 }
 
+/// 지원대상 without its whitespace, when it is one entry: a median ceiling,
+/// with nothing but whom of those below it the row is for ("기준 중위소득 50%
+/// 이하 차상위계층 중 고령자, 장애인 등"). Read alike by Postgres and here.
+const ONE_CEILING: &str = "^[^가-힣0-9]*(?:소득인정액이)?(?:기준)?중위소득의?[0-9]+%(?:이하|이내)\
+     (?:에?해당하는|인)?(?:차상위계층|가구|세대|가정|자)?(?:\\([^()]*\\))?(?:인)?\
+     (?:중[^○◦ㅇ□※*]*|만?[0-9]+세이상[가-힣]{0,6})?$";
+/// 지원대상 in the same form, when it is the recipients of 기초생활보장 (with
+/// 차상위) and nobody else.
+const ONLY_RECIPIENTS: &str = "^[^가-힣0-9]*(?:국민)?기초생활(?:보장)?수급권?자?(?:가구|세대)?\
+     (?:[,·및]*(?:법정)?차상위(?:계층)?(?:가구|세대)?)?$";
+/// A limit on recognised income (소득인정액): below what a household earns, by
+/// the part of its wages that does not count.
+const RECOGNISED_INCOME: &str = "소득인정액";
+/// Another way in beside either.
+const OR_ELSE: &str = "또는|거나|혹은";
+/// 선정기준 in the same form, when it adds nothing.
+const NOTHING_MORE: &str = "^[^가-힣0-9]*(?:지원대상과동일)?[^가-힣0-9]*$";
+/// Recipients are within 50 % by their recognised income, which leaves out a
+/// part of what they earn. An answer from here on is past any such part.
+const NO_RECIPIENT_FROM: f64 = 100.0;
+
+/// What limits everybody a row is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whole {
+    /// [`ONE_CEILING`] on the income of a household: a status it names is
+    /// among those below the ceiling.
+    Ceiling,
+    /// [`ONLY_RECIPIENTS`], or [`ONE_CEILING`] that rests on
+    /// [`RECOGNISED_INCOME`] or on being a recipient.
+    Recipients,
+    /// Any other text with a limit on [`RECOGNISED_INCOME`].
+    Recognised,
+}
+
+/// SQL: [`whole_target`] of a row with coded bands as `ceiling`,
+/// `recipients`, `recognised` or null; the decision query stores it as
+/// `income_whole_target`. Binds nothing.
+pub fn whole_target_sql() -> String {
+    let field = |key: &str| {
+        format!("regexp_replace(COALESCE(raw_payload->>'{key}', ''), '[\\s\\u00a0]+', '', 'g')")
+    };
+    let (target, selection) = (field("지원대상"), field("선정기준"));
+    let whole = format!("{target} !~ '{OR_ELSE}' AND {selection} ~ '{NOTHING_MORE}'");
+    format!(
+        "(CASE WHEN NOT {CODED_BANDS_SQL} THEN NULL \
+         WHEN {whole} AND {target} ~ '{ONLY_RECIPIENTS}' THEN 'recipients' \
+         WHEN {whole} AND {target} ~ '{ONE_CEILING}' THEN \
+         CASE WHEN {target} ~ '{RECOGNISED_INCOME}|{RECIPIENT_TEXT}' THEN 'recipients' \
+         ELSE 'ceiling' END \
+         WHEN regexp_replace(concat_ws(' ', summary, raw_payload->>'지원대상', \
+         raw_payload->>'선정기준'), '[\\s\\u00a0]+', '', 'g') ~ '{RECOGNISED_INCOME}' \
+         THEN 'recognised' END)"
+    )
+}
+
+/// The decision query's reading when present, else the loaded text's.
+fn whole_target(program: &Program) -> Option<Whole> {
+    static PATTERNS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+        [OR_ELSE, NOTHING_MORE, ONE_CEILING, ONLY_RECIPIENTS]
+            .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
+    });
+    if let Some(stored) = program
+        .normalized_payload
+        .as_ref()
+        .and_then(|p| p.get("income_whole_target"))
+    {
+        return match stored.as_str() {
+            Some("ceiling") => Some(Whole::Ceiling),
+            Some("recipients") => Some(Whole::Recipients),
+            Some("recognised") => Some(Whole::Recognised),
+            _ => None,
+        };
+    }
+    let [summary, target, selection, _] = bound_fields(program).map(|text| {
+        text.unwrap_or_default()
+            .split_whitespace()
+            .collect::<String>()
+    });
+    let [or_else, nothing_more, one_ceiling, only_recipients] = &*PATTERNS;
+    let whole = !or_else.is_match(&target) && nothing_more.is_match(&selection);
+    let recognised = |text: &String| text.contains(RECOGNISED_INCOME);
+    if whole && only_recipients.is_match(&target) {
+        Some(Whole::Recipients)
+    } else if whole && one_ceiling.is_match(&target) {
+        let status = RECIPIENT_TEXT.split('|').any(|word| target.contains(word));
+        Some(if status || recognised(&target) {
+            Whole::Recipients
+        } else {
+            Whole::Ceiling
+        })
+    } else {
+        [summary, target, selection]
+            .iter()
+            .any(recognised)
+            .then_some(Whole::Recognised)
+    }
+}
+
+/// [`leaves_recipients`] of a 온통청년 row, whose income condition is only
+/// described: its title names recipients and the answer is not inside the
+/// lowest band, or the description states a ceiling the answer is above and no
+/// way in without one ("Ⅱ유형 소득 무관").
+fn described_leaves(program: &Program, band: Option<&str>) -> bool {
+    let recipients = RECIPIENT_TEXT
+        .split('|')
+        .any(|word| program.title.contains(word));
+    let described = program.normalized_payload.as_ref().and_then(|p| {
+        p.get("youth_conditions")?
+            .get("income_condition_text")?
+            .as_str()
+    });
+    let described = described.unwrap_or_default();
+    let open = described.contains("무관") || OR_ELSE.split('|').any(|w| described.contains(w));
+    let ceilings: Vec<RuleVerdict> = stated_bounds(described)
+        .into_iter()
+        .filter(|(_, kind)| *kind == BoundKind::Ceiling)
+        .map(|(bound, _)| band_verdict(f64::from(bound), band))
+        .collect();
+    !ceilings.contains(&RuleVerdict::Pass)
+        && (!open && ceilings.contains(&RuleVerdict::Fail)
+            || recipients && band_verdict(MEDIAN_RUN[0].1, band) != RuleVerdict::Pass)
+}
+
 /// Whether the row is coded for the lowest band alone, the answer is not
 /// inside it nor inside a ceiling the notice states, and the text agrees: it
 /// names recipients or low incomes ([`names_recipients`]) or states a ceiling
@@ -536,8 +661,10 @@ fn names_recipients(program: &Program) -> bool {
 /// nobody asked: the loose code refuses nobody ([`check`]), and nobody meets
 /// the row by the rest of it either.
 pub fn leaves_recipients(program: &Program, band: Option<&str>) -> bool {
-    let Some(IncomeCondition::MedianBands(bands)) = condition(program) else {
-        return false;
+    let bands = match condition(program) {
+        Some(IncomeCondition::MedianBands(bands)) => bands,
+        Some(IncomeCondition::Described) => return described_leaves(program, band),
+        _ => return false,
     };
     let lowest = MEDIAN_RUN[0].1;
     if median_bound(&bands) != Some(lowest) || band_verdict(lowest, band) == RuleVerdict::Pass {
@@ -584,15 +711,44 @@ pub struct Check {
 ///   route of several ("… 이하 또는 다문화가족"), a priority or a rate tier,
 ///   and a status word may be another route: both are Unknown.
 ///
+/// Where 지원대상 is one entry ([`Whole`]), a status is no other route: a
+/// ceiling on household income hides as if none were named. The answer is
+/// household income too, so a ceiling on recognised income, stated or by a
+/// recipient's status, hides only from [`NO_RECIPIENT_FROM`] on.
+///
 /// [`STATUS_WORDS`] only pick the label. `None` when the programme has no
 /// coded income condition.
-pub fn check(program: &Program, band: Option<&str>) -> Option<Check> {
+///
+/// `low_income`: the user's own answer that their household is one of low
+/// income. With an income above every recipient's it contradicts itself, so a
+/// row for recipients is theirs to check.
+pub fn check(program: &Program, band: Option<&str>, low_income: Option<bool>) -> Option<Check> {
     let condition = condition(program)?;
     let status = status_named(program);
     let coded_bound = match &condition {
         IncomeCondition::MedianBands(bands) => median_bound(bands),
         _ => None,
     };
+    let whole = whole_target(program);
+    let lowest = Some(MEDIAN_RUN[0].1);
+    let for_recipients = match whole {
+        // A ceiling the code does not hold ("120 % 이하") contradicts it.
+        Some(Whole::Recipients) => {
+            decision_bound(program).is_some() || notice_bounds(program).is_empty()
+        }
+        Some(Whole::Recognised) => !status && decision_bound(program) == lowest,
+        _ => false,
+    };
+    if for_recipients
+        && low_income != Some(true)
+        && coded_bound == lowest
+        && band_verdict(NO_RECIPIENT_FROM, band) == RuleVerdict::Fail
+    {
+        return Some(Check {
+            verdict: RuleVerdict::Fail,
+            status_unconfirmed: false,
+        });
+    }
     let Some(bound) = decision_bound(program) else {
         // Undecided: the status label only where the code alone would
         // have decided (a band on a contiguous run).
@@ -602,7 +758,12 @@ pub fn check(program: &Program, band: Option<&str>) -> Option<Check> {
         });
     };
     let verdict = band_verdict(bound, band);
-    let hides_on_the_code = !status && coded_bound == Some(bound);
+    let hides_on_the_code = coded_bound == Some(bound)
+        && match whole {
+            Some(Whole::Ceiling) => true,
+            Some(Whole::Recipients | Whole::Recognised) => false,
+            None => !status,
+        };
     Some(if verdict == RuleVerdict::Pass && status {
         Check {
             verdict: RuleVerdict::Unknown,
@@ -697,12 +858,99 @@ mod tests {
         assert_eq!(condition(&crate::structural::test_program("policy")), None);
     }
 
+    /// ac145842 주거급여, 45489def and their class: 지원대상 is one entry, so
+    /// the status in it is no way round the income limit. A household with
+    /// wages of 58 % may be within 50 % by its recognised income.
+    #[test]
+    fn one_entry_limits_everybody_it_names() {
+        let verdict = |target: &str, selection: &str, band: &str| {
+            let mut p = with(json!({"income_median_bands": ["0-50"]}));
+            p.raw_payload = Some(json!({"지원대상": target, "선정기준": selection}));
+            check(&p, Some(band), None).unwrap().verdict
+        };
+        use RuleVerdict::{Fail, Unknown};
+        for target in [
+            "○ 기준 중위소득 50%이하 차상위계층 중 고령자, 장애인, 한부모가족 등",
+            "기준 중위소득 50% 이하 가구(기초생활수급자, 차상위계층 등)",
+            "○ 소득인정액이 기준중위소득 50% 이하(수급자, 차상위 등)인 만 65세 이상 고령자",
+        ] {
+            assert_eq!(verdict(target, "", "le120"), Fail, "{target}");
+            for band in ["le50", "le60", "le100"] {
+                assert_eq!(verdict(target, "", band), Unknown, "{target} {band}");
+            }
+            // Selection criteria of their own may open another way.
+            assert_eq!(verdict(target, "한부모가족", "gt180"), Unknown, "{target}");
+        }
+        // A ceiling on household income is the answer's own measure.
+        let elderly = "기준중위소득 50% 이하(독거노인 및 장애인 우선)";
+        assert_eq!(verdict(elderly, "", "le60"), Fail);
+        // Recognised income beside another condition.
+        let premium = "소득 인정액이 기준중위소득 50%이하 및 월 보험료 2만원 이하";
+        assert_eq!(verdict(premium, "", "le60"), Unknown);
+        assert_eq!(verdict(premium, "", "gt180"), Fail);
+        // 0f255186: the code is far below the text's ceiling.
+        let above = "소득인정액이 기준중위소득 120% 이하";
+        assert_eq!(verdict(above, "", "gt180"), Unknown);
+        for target in ["기초생활수급자", "○ 기초생활보장수급자 및 차상위계층"]
+        {
+            assert_eq!(verdict(target, "", "le120"), Fail, "{target}");
+            // Recognised income leaves out a part of what they earn.
+            assert_eq!(verdict(target, "", "le100"), Unknown, "{target}");
+            assert_eq!(verdict(target, "", "unknown"), Unknown, "{target}");
+        }
+        for target in [
+            "기준 중위소득 50% 이하 가구 또는 한부모가족",
+            "○ 기준 중위소득 50% 이하 가구\n○ 장애인",
+            "기준 중위소득 50% 이하 가구, 국가유공자",
+            "기초생활수급자, 한부모가족",
+            "기초생활수급자 및 의료급여수급자",
+            "기초생활수급 중지(제외)자",
+            "기초생활수급자 우선",
+        ] {
+            assert_eq!(verdict(target, "", "gt180"), Unknown, "{target}");
+        }
+    }
+
+    /// fb166950 and the described ceilings: nobody above them meets the row
+    /// by the rest of it, and nobody is refused.
+    #[test]
+    fn a_described_income_condition_caps_whom_it_leaves_out() {
+        let row = |title: &str, text: &str| {
+            let mut p = with(json!({"youth_conditions": {"income_condition_text": text}}));
+            p.title = title.into();
+            p
+        };
+        let recipients = row("근로능력 있는 수급자의 탈수급 지원", "가구소득 요건");
+        assert!(!leaves_recipients(&recipients, Some("le50")));
+        for band in [None, Some("le60"), Some("gt180")] {
+            assert!(leaves_recipients(&recipients, band), "{band:?}");
+        }
+        let rent = row("청년 월세 지원", "기준 중위소득 150% 이하");
+        for (band, leaves) in [(None, false), (Some("le150"), false), (Some("le180"), true)] {
+            assert_eq!(leaves_recipients(&rent, band), leaves, "{band:?}");
+        }
+        for text in [
+            "본문 참고",
+            "Ⅰ유형 중위소득 60% 이하 / Ⅱ유형 소득 무관",
+            "중위소득 50% 이내 또는 복지사각지대 대상자",
+        ] {
+            assert!(
+                !leaves_recipients(&row("월세 지원", text), Some("gt180")),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            check(&rent, Some("gt180"), None).unwrap().verdict,
+            RuleVerdict::Unknown
+        );
+    }
+
     #[test]
     fn a_status_defined_row_never_passes_on_the_band() {
         let mut p = with(json!({"income_median_bands": ["0-50"]}));
         p.summary = Some("기준 중위소득 50% 이하 가구 지원".into());
         assert_eq!(
-            check(&p, Some("le50")),
+            check(&p, Some("le50"), None),
             Some(Check {
                 verdict: RuleVerdict::Pass,
                 status_unconfirmed: false
@@ -711,7 +959,7 @@ mod tests {
         p.summary = None;
         p.raw_payload = Some(json!({"선정기준": "국민기초생활보장 수급자 및 차상위계층"}));
         assert_eq!(
-            check(&p, Some("le50")),
+            check(&p, Some("le50"), None),
             Some(Check {
                 verdict: RuleVerdict::Unknown,
                 status_unconfirmed: true
@@ -721,7 +969,7 @@ mod tests {
         // hide (audit M1). With the bound stated and a status word, the
         // status may be another route: still a check (review B4).
         assert_eq!(
-            check(&p, Some("le60")),
+            check(&p, Some("le60"), None),
             Some(Check {
                 verdict: RuleVerdict::Unknown,
                 status_unconfirmed: true
@@ -731,7 +979,7 @@ mod tests {
         stated.raw_payload =
             Some(json!({"선정기준": "수급자 및 차상위계층(기준 중위소득 50% 이하)"}));
         assert_eq!(
-            check(&stated, Some("le60")),
+            check(&stated, Some("le60"), None),
             Some(Check {
                 verdict: RuleVerdict::Unknown,
                 status_unconfirmed: true
@@ -739,7 +987,7 @@ mod tests {
         );
         // No answer stays plain Unknown.
         assert_eq!(
-            check(&p, None),
+            check(&p, None, None),
             Some(Check {
                 verdict: RuleVerdict::Unknown,
                 status_unconfirmed: false
@@ -773,7 +1021,7 @@ mod tests {
             let mut p = with(json!({"income_median_bands": ["0-50"]}));
             p.raw_payload = Some(json!({"지원대상": text}));
             assert_eq!(
-                check(&p, Some("le50")),
+                check(&p, Some("le50"), None),
                 Some(Check {
                     verdict: RuleVerdict::Unknown,
                     status_unconfirmed: true
@@ -785,7 +1033,7 @@ mod tests {
         let mut plain = with(json!({"income_median_bands": ["0-50"]}));
         plain.raw_payload = Some(json!({"지원대상": "기준 중위소득 50% 이하 청년"}));
         assert_eq!(
-            check(&plain, Some("le50")).unwrap().verdict,
+            check(&plain, Some("le50"), None).unwrap().verdict,
             RuleVerdict::Pass
         );
     }
@@ -798,7 +1046,7 @@ mod tests {
         let mut p = with(json!({"income_median_bands": ["0-50"]}));
         p.raw_payload = Some(json!({"지원대상": "관내 거주 청년 누구나"}));
         assert_eq!(
-            check(&p, Some("le60")),
+            check(&p, Some("le60"), None),
             Some(Check {
                 verdict: RuleVerdict::Unknown,
                 status_unconfirmed: false
@@ -806,12 +1054,18 @@ mod tests {
         );
         // Stated: the band decides both ways.
         p.raw_payload = Some(json!({"지원대상": "기준 중위소득 50% 이하 청년"}));
-        assert_eq!(check(&p, Some("le60")).unwrap().verdict, RuleVerdict::Fail);
-        assert_eq!(check(&p, Some("le50")).unwrap().verdict, RuleVerdict::Pass);
+        assert_eq!(
+            check(&p, Some("le60"), None).unwrap().verdict,
+            RuleVerdict::Fail
+        );
+        assert_eq!(
+            check(&p, Some("le50"), None).unwrap().verdict,
+            RuleVerdict::Pass
+        );
         // Another percentage is not this bound.
         p.raw_payload = Some(json!({"선정기준": "기준 중위소득 150% 이하"}));
         assert_eq!(
-            check(&p, Some("le60")).unwrap().verdict,
+            check(&p, Some("le60"), None).unwrap().verdict,
             RuleVerdict::Unknown
         );
     }
@@ -859,7 +1113,7 @@ mod tests {
         p.raw_payload = Some(json!({"지원대상": "중위소득 50% 초과 100% 이하 청년"}));
         for band in ["le50", "le60"] {
             assert_eq!(
-                check(&p, Some(band)).unwrap().verdict,
+                check(&p, Some(band), None).unwrap().verdict,
                 RuleVerdict::Unknown,
                 "{band}"
             );
@@ -868,13 +1122,19 @@ mod tests {
             "지원대상": "중위소득 50% 이하 가구는 전액, 중위소득 120% 이하는 일부 지원"
         }));
         assert_eq!(
-            check(&p, Some("le100")).unwrap().verdict,
+            check(&p, Some("le100"), None).unwrap().verdict,
             RuleVerdict::Unknown
         );
         // One stated ceiling equal to the code still decides both ways.
         p.raw_payload = Some(json!({"지원대상": "기준 중위소득 50% 이내 가구"}));
-        assert_eq!(check(&p, Some("le60")).unwrap().verdict, RuleVerdict::Fail);
-        assert_eq!(check(&p, Some("le50")).unwrap().verdict, RuleVerdict::Pass);
+        assert_eq!(
+            check(&p, Some("le60"), None).unwrap().verdict,
+            RuleVerdict::Fail
+        );
+        assert_eq!(
+            check(&p, Some("le50"), None).unwrap().verdict,
+            RuleVerdict::Pass
+        );
     }
 
     #[test]
@@ -882,7 +1142,7 @@ mod tests {
         let mut p = with(json!({"income_median_bands": ["0-50"]}));
         p.raw_payload = Some(json!({"지원대상": "자립준비청년(보호종료아동)"}));
         assert_eq!(
-            check(&p, Some("le50")).unwrap().verdict,
+            check(&p, Some("le50"), None).unwrap().verdict,
             RuleVerdict::Unknown
         );
     }
@@ -913,7 +1173,10 @@ mod tests {
             "income_median_bands": ["0-50"],
             "income_bound_text": [" 50% 이하 가구"]
         }));
-        assert_eq!(check(&p, Some("le60")).unwrap().verdict, RuleVerdict::Fail);
+        assert_eq!(
+            check(&p, Some("le60"), None).unwrap().verdict,
+            RuleVerdict::Fail
+        );
         p.normalized_payload = Some(json!({
             "income_median_bands": ["0-50"],
             "income_bound_text": []
@@ -921,7 +1184,7 @@ mod tests {
         // The query's windows win over (absent) loaded text.
         p.raw_payload = Some(json!({"지원대상": "기준 중위소득 50% 이하"}));
         assert_eq!(
-            check(&p, Some("le60")).unwrap().verdict,
+            check(&p, Some("le60"), None).unwrap().verdict,
             RuleVerdict::Unknown
         );
         assert!(bound_text_sql().contains("중위\\s*소득"));
@@ -983,7 +1246,11 @@ mod tests {
             ("le180", RuleVerdict::Unknown),
             ("gt180", RuleVerdict::Unknown),
         ] {
-            assert_eq!(check(&p, Some(band)).unwrap().verdict, verdict, "{band}");
+            assert_eq!(
+                check(&p, Some(band), None).unwrap().verdict,
+                verdict,
+                "{band}"
+            );
         }
         assert_eq!(decision_bound(&p), Some(150.0));
         // 52 % is not inside the coded 0-50 run: the code and the text
@@ -991,14 +1258,17 @@ mod tests {
         let mut q = with(json!({"income_median_bands": ["0-50"]}));
         q.raw_payload = Some(json!({"지원대상": "기준중위소득 52% 이하인 가구의 아동"}));
         for band in ["le50", "le60"] {
-            assert_eq!(check(&q, Some(band)).unwrap().verdict, RuleVerdict::Unknown);
+            assert_eq!(
+                check(&q, Some(band), None).unwrap().verdict,
+                RuleVerdict::Unknown
+            );
         }
         // Two ceilings are tiers.
         let mut r = with(json!({"income_median_bands": ["0-50", "51-75", "76-100"]}));
         r.raw_payload =
             Some(json!({"지원대상": "중위소득 60% 이하(방과후자유수강권은 중위소득 90% 이하)"}));
         assert_eq!(
-            check(&r, Some("le50")).unwrap().verdict,
+            check(&r, Some("le50"), None).unwrap().verdict,
             RuleVerdict::Unknown
         );
         assert_eq!(decision_bound(&r), None);
@@ -1016,7 +1286,10 @@ mod tests {
         p.raw_payload = Some(
             json!({"지원대상": "기준 중위소득 100% 이하 가구 또는 다문화가족, 장애인 가구의 청년"}),
         );
-        assert_ne!(check(&p, Some("le150")).unwrap().verdict, RuleVerdict::Fail);
+        assert_ne!(
+            check(&p, Some("le150"), None).unwrap().verdict,
+            RuleVerdict::Fail
+        );
         for (field, text, band) in [
             (
                 "지원대상",
@@ -1043,7 +1316,7 @@ mod tests {
             let mut p = with(all.clone());
             p.raw_payload = Some(json!({ field: text }));
             assert_ne!(
-                check(&p, Some(band)).unwrap().verdict,
+                check(&p, Some(band), None).unwrap().verdict,
                 RuleVerdict::Fail,
                 "{text} / {band}"
             );
@@ -1051,8 +1324,34 @@ mod tests {
         // The coded bound stated as itself still decides both ways.
         let mut p = with(json!({"income_median_bands": ["0-50"]}));
         p.raw_payload = Some(json!({"지원대상": "기준 중위소득 50% 이하 청년"}));
-        assert_eq!(check(&p, Some("le60")).unwrap().verdict, RuleVerdict::Fail);
-        assert_eq!(check(&p, Some("le50")).unwrap().verdict, RuleVerdict::Pass);
+        assert_eq!(
+            check(&p, Some("le60"), None).unwrap().verdict,
+            RuleVerdict::Fail
+        );
+        assert_eq!(
+            check(&p, Some("le50"), None).unwrap().verdict,
+            RuleVerdict::Pass
+        );
+    }
+
+    /// 2e6be652: "yes" to 저소득 and an income above the median contradict
+    /// each other; a row for recipients is then theirs to check.
+    #[test]
+    fn a_declared_low_income_is_not_refused_as_no_recipient() {
+        let mut p = with(json!({"income_median_bands": ["0-50"]}));
+        p.raw_payload = Some(json!({"지원대상": "기초생활수급자"}));
+        for (low_income, want) in [
+            (None, RuleVerdict::Fail),
+            (Some(false), RuleVerdict::Fail),
+            (Some(true), RuleVerdict::Unknown),
+        ] {
+            let found = check(&p, Some("le150"), low_income).unwrap().verdict;
+            assert_eq!(found, want, "{low_income:?}");
+        }
+        // What the notice says of household income still refuses.
+        p.raw_payload = Some(json!({"지원대상": "기준 중위소득 50% 이하 청년"}));
+        let found = check(&p, Some("le150"), Some(true)).unwrap().verdict;
+        assert_eq!(found, RuleVerdict::Fail);
     }
 
     #[test]

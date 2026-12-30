@@ -73,7 +73,12 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // v13: the consistency gate (crate::gate): a coded district, area or
         // child's age the record itself contradicts becomes unknown, and a
         // bare office is shown with its government.
-        "youth_center" => 13,
+        // v14: a list of a whole sido that misses a district by a slip of the
+        // source (a split one, or one of many) gets it back; students the
+        // notice leaves out are asked about beside a code that admits them.
+        // v15: a coded age the text gives to one way in of several is no
+        // limit of the others (crate::gate::ages).
+        "youth_center" => 15,
         // v3 preserves application guidance already present in official APIs.
         // v5 reads explicit dated windows out of the 신청기한 text.
         // v6 maps supportConditions (ages, target groups, applicant types),
@@ -121,7 +126,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // 다자녀 asks for the number of children the text states, else for
         // three. A national body's area word asks for the area only where it
         // may limit who applies (regions::area_limit).
-        "gov_benefits" => 14,
+        // v15: a coded age the text gives to one way in of several, or to a
+        // relative of the applicant, is no limit of the others.
+        "gov_benefits" => 15,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
         // into the source rule and types a 상품구분 학자금대출 row as a
@@ -6780,7 +6787,7 @@ async fn upsert_program<'e, E: sqlx::PgExecutor<'e>>(
     .bind(&norm.benefit_category) // $16 benefit_category
     .bind(&norm.provider_kind) // $17 provider_kind
     .bind(&record.payload) // $18 raw_payload
-    .bind(serde_json::to_value(norm).ok()) // $19 normalized_payload
+    .bind(stored_payload(norm)) // $19 normalized_payload
     .bind(&norm.application_method) // $20 application_method
     .bind(&norm.submission_documents) // $21 submission_documents
     .bind(&norm.screening_method) // $22 screening_method
@@ -7236,6 +7243,10 @@ pub struct NormalizedProgram {
     /// beside what contradicts it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gate: Vec<crate::gate::Finding>,
+    /// The source's own ages, before anything read in the text changes
+    /// `min_age` and `max_age`.
+    #[serde(skip)]
+    pub source_ages: mazimi_core::eligibility_text::AgeBand,
     /// Hard-filter conditions compiled from source codes; written to
     /// `eligibility_rules` by [`sync_source_rule`], not stored here.
     #[serde(skip)]
@@ -7243,6 +7254,21 @@ pub struct NormalizedProgram {
     /// The housing facts of a 공공주택 모집공고 (`normalized_payload.housing`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub housing: Option<crate::sources::myhome_notice::HousingNotice>,
+}
+
+/// `programs.normalized_payload`. An age the source gives stays in it also
+/// where the text took it off the row: an operator's correction is held
+/// against what the source says (`programs_keep_operator_corrections`), and
+/// would end as agreed when only this reading comes to agree with it.
+fn stored_payload(norm: &NormalizedProgram) -> Option<serde_json::Value> {
+    let mut payload = serde_json::to_value(norm).ok()?;
+    for (end, served, source) in [
+        ("min_age", norm.min_age, norm.source_ages.min),
+        ("max_age", norm.max_age, norm.source_ages.max),
+    ] {
+        payload[end] = serde_json::json!(served.or(source));
+    }
+    Some(payload)
 }
 
 /// The `program_status` a normalized record is stored with, when it stores
@@ -7650,6 +7676,34 @@ mod normalization_golden_tests {
         }
     }
 
+    /// k-뉴딜 아카데미 5eec1af3: coded 미취업자, 재학생 left out by the text.
+    /// A student is asked, not ticked and not refused; the code still decides
+    /// for the others.
+    #[test]
+    fn a_student_the_text_leaves_out_is_left_to_check() {
+        use mazimi_core::rule_engine::{evaluate, parse_rule_json, AgeBasis, RuleVerdict};
+        let raw = serde_json::json!({
+            "plcyNm": "아카데미", "zipCd": "11110", "jobCd": "0013003",
+            "addAplyQlfcCndCn": "미취업 청년(만 15세 이상~만 34세 이하)",
+            "ptcpPrpTrgtCn": "① 취업 중인 사람\n② 대학(원) 재학생",
+        });
+        let norm = normalize("youth_center", "x", &raw, &HashSet::new());
+        let tree =
+            parse_rule_json(&serde_json::json!({ "all": norm.source_rule_conditions })).unwrap();
+        for (status, expected) in [
+            ("student", RuleVerdict::Unknown),
+            ("unemployed", RuleVerdict::Pass),
+            ("employed", RuleVerdict::Fail),
+        ] {
+            let profile: mazimi_core::models::ProfileInput = serde_json::from_value(
+                serde_json::json!({"birth_year": 2002, "region_code": "seoul", "employment_status": status}),
+            )
+            .unwrap();
+            let found = evaluate(&profile, &tree, &AgeBasis::today()).verdict;
+            assert_eq!(found, expected, "{status}");
+        }
+    }
+
     /// Review B1: the app's "대학 (전문대 포함)" answer is stored as
     /// `university` and cannot tell 4년제 from 전문대. A 전문대-only row is
     /// never hidden from it and a 4년제-only row never passes it; only the
@@ -8009,6 +8063,11 @@ fn validate_normalized_program(program: &mut NormalizedProgram) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) fn normalize_for_test(source: &str, payload: &serde_json::Value) -> NormalizedProgram {
+    normalize(source, "test", payload, &HashSet::new())
+}
+
 fn normalize(
     source_name: &str,
     _source_id: &str,
@@ -8200,6 +8259,11 @@ fn normalize_youth_center(
         &texts_of(p, &["addAplyQlfcCndCn", "ptcpPrpTrgtCn", "plcyExplnCn"]),
         &mut norm,
     );
+    norm.source_rule_conditions
+        .extend(crate::eligibility_codes::students_left_out(
+            p,
+            &norm.youth_conditions.clone().unwrap_or_default(),
+        ));
     if childs_band {
         let childs_text = [
             norm.title.as_str(),
@@ -8222,8 +8286,21 @@ fn normalize_youth_center(
         min: norm.min_age,
         max: norm.max_age,
     };
-    apply_eligibility_text(&texts, !age_entry_error && !childs_band, &mut norm);
-    crate::gate::ages(&texts, coded, &mut norm);
+    let applicants = texts_of(
+        p,
+        &YOUTH_TEXT_FIELDS
+            .iter()
+            .copied()
+            .filter(|field| *field != YOUTH_LEFT_OUT_FIELD)
+            .collect::<Vec<_>>(),
+    );
+    apply_eligibility_text(
+        &texts,
+        &applicants,
+        !age_entry_error && !childs_band,
+        &mut norm,
+    );
+    crate::gate::ages(&applicants, coded, &mut norm);
     norm
 }
 
@@ -8236,12 +8313,14 @@ fn starts_where_youth_ends(min: Option<i32>, max: Option<i32>) -> bool {
 
 /// The 온통청년 fields that say who may apply; the policy content repeats the
 /// target line of many records.
-const YOUTH_TEXT_FIELDS: &[&str] = &[
+pub(crate) const YOUTH_TEXT_FIELDS: &[&str] = &[
     "addAplyQlfcCndCn",
     "ptcpPrpTrgtCn",
     "plcyExplnCn",
     "plcySprtCn",
 ];
+/// Of [`YOUTH_TEXT_FIELDS`] the one that says who may not take part.
+const YOUTH_LEFT_OUT_FIELD: &str = "ptcpPrpTrgtCn";
 
 /// 온통청년 `aplyPrdSeCd` (신청기간 구분). The meanings come from the
 /// official detail page's own script (`ythPlcyDetail`): `0057001 // 특정기간`,
@@ -8535,7 +8614,7 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
         min: norm.min_age,
         max: norm.max_age,
     };
-    apply_eligibility_text(&texts, true, &mut norm);
+    apply_eligibility_text(&texts, &texts, true, &mut norm);
     crate::gate::ages(&texts, coded, &mut norm);
     norm
 }
@@ -8602,7 +8681,7 @@ fn normalize_scholarship(p: &serde_json::Value) -> NormalizedProgram {
     };
     let texts = texts_of(p, &["특정자격 상세내용", "자격제한 상세내용"]);
     apply_age_statements(&texts, &mut norm);
-    apply_eligibility_text(&texts, true, &mut norm);
+    apply_eligibility_text(&texts, &texts, true, &mut norm);
     norm
 }
 
@@ -8965,6 +9044,10 @@ fn infer_gov_program_type(p: &serde_json::Value) -> String {
 /// years replaces the age band, which cannot express it on any one day.
 fn apply_age_statements(texts: &[&str], norm: &mut NormalizedProgram) {
     use chrono::Datelike;
+    norm.source_ages = mazimi_core::eligibility_text::AgeBand {
+        min: norm.min_age,
+        max: norm.max_age,
+    };
     norm.age_basis = age_basis::stated_age_basis(texts).map(|b| b.as_stored());
     // The notice's own years; today's when it states none.
     let mut years: Vec<i32> = [norm.application_start_at, norm.application_end_at]
@@ -9000,9 +9083,15 @@ fn apply_age_statements(texts: &[&str], norm: &mut NormalizedProgram) {
 /// What the notice texts state about who may apply that the codes do not
 /// hold or contradict ([`crate::eligibility_text`]), with the age band to
 /// serve. After [`apply_age_statements`]: a band that a birth range replaced
-/// is gone by then. `code_states_age` is false when the source's band is no
+/// is gone by then. `applicants` are those of `texts` that say who may apply,
+/// not who may not. `code_states_age` is false when the source's band is no
 /// statement about age.
-fn apply_eligibility_text(texts: &[&str], code_states_age: bool, norm: &mut NormalizedProgram) {
+fn apply_eligibility_text(
+    texts: &[&str],
+    applicants: &[&str],
+    code_states_age: bool,
+    norm: &mut NormalizedProgram,
+) {
     use mazimi_core::eligibility_text::AgeBand;
     let own: Vec<&str> = [Some(norm.title.as_str()), norm.provider_name.as_deref()]
         .into_iter()
@@ -9012,13 +9101,14 @@ fn apply_eligibility_text(texts: &[&str], code_states_age: bool, norm: &mut Norm
         min: norm.min_age,
         max: norm.max_age,
     });
-    let (facts, served) = crate::eligibility_text::read(texts, &own, coded, &norm.regions);
+    let (facts, served) =
+        crate::eligibility_text::read(texts, applicants, &own, coded, &norm.regions);
     (norm.min_age, norm.max_age) = (served.min, served.max);
     norm.eligibility_text = facts;
 }
 
 /// The non-empty text fields of a payload.
-fn texts_of<'a>(p: &'a serde_json::Value, fields: &[&str]) -> Vec<&'a str> {
+pub(crate) fn texts_of<'a>(p: &'a serde_json::Value, fields: &[&str]) -> Vec<&'a str> {
     fields
         .iter()
         .filter_map(|f| p[*f].as_str())

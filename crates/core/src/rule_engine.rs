@@ -86,6 +86,10 @@ pub enum RuleNode {
         /// decides only where the old and the moved range agree.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cohort_year: Option<i32>,
+        /// The condition only leaves people out ("학생 제외"): being none of
+        /// them meets nothing the notice asks ([`RuleEvalResult::met_nothing`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        exclusion: bool,
     },
 }
 
@@ -176,6 +180,14 @@ pub struct RuleEvalResult {
     pub contradicted_percentage: f64,
     /// Human-readable Korean explanation strings for the recommendation card.
     pub explain_reasons: Vec<String>,
+}
+
+impl RuleEvalResult {
+    /// Whether the rule holds only because the profile is none of those it
+    /// leaves out: no condition of the notice is met by that.
+    pub fn met_nothing(&self) -> bool {
+        self.verdict == RuleVerdict::Pass && self.matched_rules.is_empty()
+    }
 }
 
 // ── Field extraction ───────────────────────────────────────────────────────
@@ -1203,6 +1215,7 @@ fn walk<P: EligibilityProfile>(
             weight,
             severity,
             cohort_year,
+            exclusion,
         } => {
             let candidates = profile
                 .eligibility_candidates(field)
@@ -1254,7 +1267,9 @@ fn walk<P: EligibilityProfile>(
                 .count();
             if passing == candidates.len() {
                 detail.passed = Some(true);
-                acc.matched.push(detail);
+                if !exclusion {
+                    acc.matched.push(detail);
+                }
                 leaf(RuleVerdict::Pass)
             } else if passing == 0 && *severity == Severity::Hard {
                 detail.passed = Some(false);
