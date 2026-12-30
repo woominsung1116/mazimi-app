@@ -2935,7 +2935,7 @@
 "소관기관유형": "시군구"
 },
 "label": "C",
-"note": "school students arts prize; v6 keeps it: the text names no school level",
+"note": "school students arts prize; known miss of v6: the schools of a county, probably no university; the label stands, but the text names no school level, so it stays to check",
 "reference": {
 "verdict": "fit",
 "rule": null

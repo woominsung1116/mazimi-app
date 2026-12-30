@@ -2718,7 +2718,8 @@ pub(super) fn demoted_place(
 /// verdict), and each override replacement. Conditions on the same profile
 /// field are one condition with the worse result (audit 2026-12-09 #5): a
 /// rule leaf on `region_code` or `age` is the structural region or age check
-/// read again, and the same condition in both rules counts once.
+/// read again, and the same condition in both rules counts once. A condition
+/// that only leaves people out (`"exclusion": true`) counts for those alone.
 fn stated_conditions(
     input: &impl rule_engine::EligibilityProfile,
     basis: &rule_engine::AgeBasis,
@@ -2761,6 +2762,10 @@ fn stated_conditions(
             continue;
         };
         let verdict = assume_eval(rule_engine::evaluate(input, &node, basis), assumed).verdict;
+        // Not being among those left out is no condition met.
+        if verdict == RuleVerdict::Pass && condition["exclusion"] == true {
+            continue;
+        }
         add(ConditionKey::of_rule(condition), verdict);
     }
     for replacement in replacements {
@@ -3424,6 +3429,9 @@ mod tests {
             "○ 기준 중위소득 50% 이하 가구\r\n○ 장애인",
             "○ 기초생활보장수급자 및 차상위계층",
             "기초생활수급자 또는 한부모가족",
+            // Recognised income: a whole entry, and beside another condition.
+            "○ 소득 인정액이 기준 중위소득의 50% 이하인 가구(의료급여를 받고 있는 자 제외)",
+            "소득\u{a0}인정액이 기준중위소득 50%이하 및 월 보험료 2만원 이하",
         ];
         let tag = format!("incomeagree{}", Uuid::new_v4().simple());
         for (n, text) in texts.iter().enumerate() {
@@ -4159,6 +4167,28 @@ mod tests {
             let named = with_named(stated, single);
             let open = named.iter().filter(|(_, v)| *v == Unknown).count();
             assert_eq!(open, left);
+        }
+    }
+
+    /// 9f24ddb3 leaves out students and has no other job condition: it is one
+    /// for students, and no fitting condition of anybody else.
+    #[test]
+    fn being_none_of_those_left_out_is_no_condition_met() {
+        let mut rule = passing_rule();
+        rule.hard_filter_json = None;
+        rule.rule_json = json!({"all": [{"field": "employment_status", "op": "ne",
+            "value": "student", "severity": "label", "exclusion": true}]});
+        let basis = rule_engine::AgeBasis::today();
+        for (job, counted) in [
+            (Some("employed"), vec![]),
+            (Some("student"), vec![RuleVerdict::Unknown]),
+            (None, vec![RuleVerdict::Unknown]),
+        ] {
+            let mut i = input("seoul", None);
+            i.employment_status = job.map(str::to_owned);
+            let stated = stated_conditions(&i, &basis, &[], None, Some(&rule), &[], &[]);
+            let verdicts: Vec<RuleVerdict> = stated.into_iter().map(|(_, v)| v).collect();
+            assert_eq!(verdicts, counted, "{job:?}");
         }
     }
 

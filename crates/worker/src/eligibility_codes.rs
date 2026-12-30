@@ -667,8 +667,8 @@ pub fn youth_rule_conditions(conditions: &YouthConditions, texts: &[&str]) -> Ve
     out
 }
 
-/// A second employment check where the code admits students (`jobCd` 미취업자
-/// has them among the unemployed) and the field for people who may not take
+/// An employment check where the code admits students (`jobCd` 미취업자 has
+/// them among the unemployed, 제한없음 everybody) and the field for people who may not take
 /// part names 재학생: a named check, as who of them may is in the notice ("졸업
 /// 예정자는 가능"). Some registrars write in that field whom a notice is for;
 /// then the field for who may apply says nothing, or the same.
@@ -681,7 +681,13 @@ pub fn students_left_out(payload: &Value, conditions: &YouthConditions) -> Optio
     if !text("ptcpPrpTrgtCn").contains("재학생") || !says_who || eligible.contains("재학") {
         return None;
     }
-    let statuses = conditions.employment_statuses.as_ref()?;
+    let Some(statuses) = conditions.employment_statuses.as_ref() else {
+        // Nobody meets a condition by being no student.
+        let mut condition = label_condition("employment_status", "ne", json!("student"));
+        condition["exclusion"] = json!(true);
+        condition["weight"] = json!(0);
+        return Some(condition);
+    };
     let others: Vec<&String> = statuses.iter().filter(|s| *s != "student").collect();
     (!others.is_empty() && others.len() < statuses.len())
         .then(|| label_condition("employment_status", "in", json!(others)))
@@ -973,9 +979,17 @@ mod tests {
             .filter_map(Value::as_str)
             .collect();
         assert!(left.contains(&"unemployed") && !left.contains(&"student"));
-        // No code that admits students, nobody left out, or the field says
+        // A code without students, nobody left out, or the field says
         // whom the notice is for.
-        assert_eq!(check("0013010", limits, "미취업 청년"), None);
+        // 9f24ddb3: no limit by the code, students left out by the text.
+        let found = check("0013010", "재학생 참여 불가", "구직단념청년").unwrap();
+        assert_eq!(found["severity"], "label");
+        assert_eq!(found["exclusion"], true);
+        assert_eq!(
+            (&found["op"], &found["value"]),
+            (&json!("ne"), &json!("student"))
+        );
+        assert_eq!(check("0013010", "입주대학 재학생", ""), None);
         assert_eq!(check("0013001", limits, "재직 청년"), None);
         assert_eq!(check("0013003", "구직급여 수급자", "미취업 청년"), None);
         assert_eq!(check("0013003", "도립대학교 재학생", "해당없음"), None);
