@@ -659,6 +659,10 @@ fn evaluate_snapshot(
     // through it.
     let mut indirect: HashSet<Uuid> = HashSet::new();
     let young = audience::in_youth(&audience_profile);
+    // The points of each item with its field, and the items a stated answer
+    // speaks against ([`hold_back`]).
+    let mut with_field: Vec<f64> = Vec::new();
+    let mut unlifted: HashSet<Uuid> = HashSet::new();
     for cached in &snapshot.rows {
         let row = &cached.row;
         let id = row.program.id;
@@ -851,6 +855,11 @@ fn evaluate_snapshot(
                 let enrollment = input.enrollment_status.as_deref();
                 !cached.audience.states.unanswered(enrollment, work)
             });
+        let unlifted_place = if for_their_child || for_their_business {
+            Place::General
+        } else {
+            place
+        };
         let place = match place {
             place if over && !place.hidden() => Place::Fails,
             place if against && place < Place::AnotherWay => Place::AnotherWay,
@@ -886,7 +895,19 @@ fn evaluate_snapshot(
             }
             place => place,
         };
-        places.push(place);
+        // An answer may speak against the row and refuse nobody: an income far
+        // above, a marriage of long ago. It is not lifted then; the first screen
+        // holds it back by its score ([`hold_back`]).
+        let no_lift =
+            mazimi_core::income::far_above(&row.program, input.income_median_band.as_deref())
+                || cached.audience.newlyweds
+                    && input.marital_status.as_deref() == Some("married")
+                    && input.newlywed == Some(false);
+        places.push(if no_lift {
+            place.max(unlifted_place)
+        } else {
+            place
+        });
         if let Ok((_, item)) = &mut decision {
             // Beside the best of every category a row for a group nobody is
             // asked about is no more than one for most.
@@ -913,8 +934,13 @@ fn evaluate_snapshot(
         });
         if let Ok(mut item) = decision {
             let value = RowValue::of(row);
+            let fit = item.0 + intake_points(&row.program, &intake, now);
+            with_field.push(ranking_score(fit, &value));
+            if no_lift {
+                unlifted.insert(id);
+            }
             item.0 = ranking_score(
-                item.0 + intake_points(&row.program, &intake, now),
+                fit,
                 // Which fields count more is set for the young.
                 &RowValue {
                     field: value.field.filter(|_| young),
@@ -932,6 +958,16 @@ fn evaluate_snapshot(
             items.push(item);
         }
     }
+    let by_score: Vec<Uuid> = if unlifted.is_empty() {
+        Vec::new()
+    } else {
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        order.sort_by(|&a, &b| {
+            standing(&items[a].1, &items[b].1, &indirect, section_enabled, false)
+                .then(with_field[b].total_cmp(&with_field[a]))
+        });
+        order.into_iter().map(|i| items[i].1.program_id).collect()
+    };
     rank_items(&mut items, &indirect, section_enabled);
     let mut items: Vec<RecommendationItem> = items.into_iter().map(|(_, item)| item).collect();
     if !section_enabled {
@@ -963,6 +999,17 @@ fn evaluate_snapshot(
                 .is_some_and(|programme| !listed.insert(*programme))
         })
         .collect();
+    if !unlifted.is_empty() {
+        // Places are counted as the list is read, without the copies.
+        let (mut shown, rest): (Vec<_>, Vec<_>) = items
+            .into_iter()
+            .partition(|item| !copies.contains(&item.program_id));
+        let ids = by_score.into_iter().filter(|id| !copies.contains(id));
+        let places = ids.zip(0..).filter(|(id, _)| unlifted.contains(id));
+        hold_back(&mut shown, &places.collect());
+        shown.extend(rest);
+        items = shown;
+    }
     let decisions = snapshot
         .rows
         .iter()
@@ -1193,26 +1240,56 @@ pub(crate) fn rank_items(
     indirect: &HashSet<Uuid>,
     section_enabled: bool,
 ) {
+    items.sort_by(|a, b| {
+        standing(&a.1, &b.1, indirect, section_enabled, true)
+            .then(b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
+    });
+}
+
+/// How two items stand to each other before their score, with or without the
+/// parts of the lists.
+fn standing(
+    a: &RecommendationItem,
+    b: &RecommendationItem,
+    indirect: &HashSet<Uuid>,
+    section_enabled: bool,
+    parts: bool,
+) -> std::cmp::Ordering {
     let first = |item: &RecommendationItem| section_enabled && item.verified;
     // The parts of [`super::candidates::arrange`]. Inside one the score decides:
     // it knows the deadline too, and leaves a row without one its chance.
     let part = |item: &RecommendationItem| {
         let (late, meets) = item.place.order();
-        (late, meets.max(1))
+        parts.then_some((late, meets.max(1)))
     };
-    items.sort_by(|a, b| {
-        exception(&a.1)
-            .cmp(&exception(&b.1))
-            .then_with(|| first(&b.1).cmp(&first(&a.1)))
-            .then_with(|| {
-                indirect
-                    .contains(&a.1.program_id)
-                    .cmp(&indirect.contains(&b.1.program_id))
-            })
-            .then_with(|| part(&a.1).cmp(&part(&b.1)))
-            .then_with(|| undeclared(&a.1).cmp(&undeclared(&b.1)))
-            .then(b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
+    let applies_through = |item: &RecommendationItem| indirect.contains(&item.program_id);
+    exception(a)
+        .cmp(&exception(b))
+        .then_with(|| first(b).cmp(&first(a)))
+        .then_with(|| applies_through(a).cmp(&applies_through(b)))
+        .then_with(|| part(a).cmp(&part(b)))
+        .then_with(|| undeclared(a).cmp(&undeclared(b)))
+}
+
+/// The parts of the lists lift no item a stated answer speaks against: it
+/// stands no higher than its score alone puts it (`by_score`).
+fn hold_back(items: &mut Vec<RecommendationItem>, by_score: &HashMap<Uuid, usize>) {
+    let mut held = Vec::new();
+    let mut at = 0..;
+    items.retain(|item| {
+        let now = at.next().unwrap_or(usize::MAX);
+        match by_score.get(&item.program_id) {
+            Some(place) if *place > now => {
+                held.push((*place, item.clone()));
+                false
+            }
+            _ => true,
+        }
     });
+    held.sort_by_key(|(place, _)| *place);
+    for (place, item) in held {
+        items.insert(place.min(items.len()), item);
+    }
 }
 
 /// Put the rows for nearly everybody of `mix` between the ranked `items`, as

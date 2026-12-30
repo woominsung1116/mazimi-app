@@ -301,6 +301,12 @@ pub(crate) const NEWLYWED: &str = "신혼(?:부부|가구|가정)";
 pub(crate) const SINGLE_PARENT: &str = "한부모";
 
 impl Family {
+    /// Whether a title names newlyweds alone, who are about to marry among
+    /// them ("신혼(예비)부부"): [`Self::read`] without that word.
+    pub fn names_newlyweds(title: &str) -> bool {
+        Self::read(&title.replace("예비", "")) == Some(Self::Newlywed)
+    }
+
     /// The family of a title that names nobody beside it ("신혼부부 및 청년").
     /// What stands in brackets says of what or where ("(매입,전세)"), unless
     /// it names another group ("(조손가정수당)").
@@ -727,6 +733,20 @@ mod tests {
         assert_eq!(read("생활안정자금(융자)", own, "self_employed"), None);
         let hired = "(3) 재직요건 : 중소·중견 기업에 취업(재직)이 확인된 자";
         assert_eq!(read("고교 취업연계 장려금 지원", hired, "unemployed"), None);
+    }
+
+    /// 777675c7, 38030969, f49b943e; an offer for several groups is no such row.
+    #[test]
+    fn who_is_about_to_marry_is_named_with_newlyweds() {
+        for (title, want) in [
+            ("신혼(예비)부부 건강검진비 지원", true),
+            ("예비 신혼 부부를 위한 건강검진", true),
+            ("신혼부부 임차보증금 지원사업", true),
+            ("청년·신혼부부 매입임대주택", false),
+            ("예비 창업자 지원", false),
+        ] {
+            assert_eq!(Family::names_newlyweds(title), want, "{title}");
+        }
     }
 
     /// 8c988e07; 43b0b534 names earners and asks for no earnings.

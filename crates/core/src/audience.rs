@@ -137,6 +137,8 @@ pub struct Audience {
     pub states: crate::applicant_state::States,
     /// The family the title names alone.
     pub family_named: Option<crate::applicant_state::Family>,
+    /// The title names newlyweds alone, or with who is about to marry.
+    pub newlyweds: bool,
     /// The title is about a leave for one's own small child.
     pub parental_leave: bool,
     /// The lowest age the source states, which an age group is read by.
@@ -1620,6 +1622,7 @@ pub fn classify(t: &AudienceText) -> Audience {
         names_owner: crate::applicant_state::Named::names_owner(whole_target),
         states: crate::applicant_state::States::read(t.title, told),
         family_named: crate::applicant_state::Family::read(t.title),
+        newlyweds: crate::applicant_state::Family::names_newlyweds(t.title),
         parental_leave: title.contains("육아휴직") || title.contains("육아기"),
         childless: crate::youth_fit::Childless::read(
             t.title,

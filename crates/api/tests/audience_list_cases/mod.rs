@@ -1908,6 +1908,123 @@ async fn an_answer_against_a_row_comes_before_what_lifts_it() {
         .unwrap();
 }
 
+/// An income far above a row's limit, or a marriage of long ago for a row for
+/// newlyweds, refuses nobody and lifts nothing on the first screen: the row
+/// stands where its score puts it, as in the lists its age still does.
+#[tokio::test]
+async fn an_answer_far_from_a_row_lifts_it_on_no_first_screen() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("far{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    for (title, min_age, reach) in [
+        ("조기재취업 수당", 19, 100),
+        ("생활 연금", 65, 10),
+        ("신혼(예비)부부 검진비", 65, 10),
+    ] {
+        let aid = Aid {
+            source: "gov_benefits",
+            title,
+            raw: json!({"지원대상": "", "사용자구분": "개인"}),
+            min_age: Some(min_age),
+            reach,
+            verdict: "fit",
+            recipients: false,
+            kind: "direct",
+        };
+        rows.push(insert_aid(&pool, &tag, brand, aid).await);
+    }
+    let [other, pension, couple] = rows[..] else {
+        unreachable!()
+    };
+    sqlx::query("UPDATE programs SET normalized_payload = $2 WHERE id = $1")
+        .bind(pension)
+        .bind(json!({"income_median_bands": ["0-50", "51-75"]}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    // By its score alone the other row is first.
+    sqlx::query("UPDATE programs SET deadline_at = now() + interval '20 days' WHERE id = $1")
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (user, token, _) = create_test_user(&base).await;
+    for (band, newlywed, row, lifted) in [
+        (Some("le100"), None, pension, true),
+        (Some("le150"), None, pension, true),
+        (None, None, pension, true),
+        (Some("le180"), None, pension, false),
+        (Some("gt180"), None, pension, false),
+        (None, Some(true), couple, true),
+        (None, Some(false), couple, false),
+    ] {
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, income_median_band = $3, marital_status = 'married', newlywed = $4 WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - 67)
+        .bind(band)
+        .bind(newlywed)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (path, id, before) in [
+            (
+                format!("programs?brand_id={brand}&sort=deadline"),
+                "id",
+                true,
+            ),
+            (
+                "recommendations?scope=youth&limit=200".to_owned(),
+                "program_id",
+                lifted,
+            ),
+        ] {
+            let body: Value = Client::new()
+                .get(format!("{base}/api/v1/{path}"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let items = body["items"]
+                .as_array()
+                .or(body["recommendations"].as_array())
+                .unwrap_or_else(|| panic!("{body}"));
+            let at = |row: Uuid| {
+                let found = items.iter().position(|item| item[id] == *row.to_string());
+                found.unwrap_or_else(|| panic!("not refused: {path}, {band:?}, {newlywed:?}"))
+            };
+            assert_eq!(
+                at(row) < at(other),
+                before,
+                "{band:?}, {newlywed:?}, {path}"
+            );
+        }
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
 /// The recommendations of the first screen have the parts of the lists to
 /// browse: what fits the person's own answers, the rest after. Inside a part a
 /// day it closes on is one point among others there, so a pension without one

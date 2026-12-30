@@ -688,6 +688,28 @@ pub fn leaves_recipients(program: &Program, band: Option<&str>) -> bool {
         && (ceilings.contains(&RuleVerdict::Fail) || names_recipients(program))
 }
 
+/// Whether the stated income is far above the limit the source codes, or the
+/// lowest one where only a title says for whom the row is ("청년 생계급여"):
+/// at least twice it, as the codes are coarse. The highest answer has no upper
+/// edge, so for it being above is enough.
+pub fn far_above(program: &Program, band: Option<&str>) -> bool {
+    let bands = &crate::rule_engine::INCOME_MEDIAN_BANDS;
+    let Some(answer) = bands.iter().position(|(code, _, _)| Some(*code) == band) else {
+        return false;
+    };
+    let limit = match condition(program) {
+        Some(IncomeCondition::MedianBands(coded)) => median_bound(&coded),
+        Some(_) => None,
+        None => RECIPIENT_TEXT
+            .split('|')
+            .any(|word| program.title.contains(word))
+            .then_some(MEDIAN_RUN[0].1),
+    };
+    let from = bands[answer].1;
+    let times = if answer + 1 == bands.len() { 1.0 } else { 2.0 };
+    limit.is_some_and(|limit| from >= times * limit)
+}
+
 /// Whether the stated income is inside the lowest band.
 pub fn in_the_lowest_band(band: Option<&str>) -> bool {
     band_verdict(MEDIAN_RUN[0].1, band) == RuleVerdict::Pass
@@ -824,6 +846,32 @@ mod tests {
         ] {
             let program = with(json!({"income_median_bands": bands}));
             assert_eq!(inside_a_low_one(&program, band), want, "{bands}, {band:?}");
+        }
+    }
+
+    /// 73983a6d, da10b90c, f095097f; the last bound is no low one.
+    #[test]
+    fn an_income_far_above_a_limit_is_none_a_row_is_for() {
+        let pension = json!({"income_median_bands": ["0-50", "51-75"]});
+        let school = json!({"income_median_bands": ["0-50", "51-75", "76-100"]});
+        let wide = json!({"income_median_bands": ["0-50", "51-75", "76-100", "101-200"]});
+        for (title, payload, band, want) in [
+            ("기초연금", &pension, Some("le100"), false),
+            ("기초연금", &pension, Some("le150"), false),
+            ("기초연금", &pension, Some("le180"), true),
+            ("기초연금", &pension, Some("gt180"), true),
+            ("기초연금", &pension, None, false),
+            ("기초연금", &pension, Some("unknown"), false),
+            ("교육비 지원", &school, Some("le180"), false),
+            ("교육비 지원", &school, Some("gt180"), true),
+            ("교육비 지원", &wide, Some("gt180"), false),
+            ("청년 생계급여 분리 지급", &json!({}), Some("le100"), false),
+            ("청년 생계급여 분리 지급", &json!({}), Some("le120"), true),
+            ("청년 월세 지원", &json!({}), Some("gt180"), false),
+        ] {
+            let mut program = with(payload.clone());
+            program.title = title.to_owned();
+            assert_eq!(far_above(&program, band), want, "{title}, {band:?}");
         }
     }
 
