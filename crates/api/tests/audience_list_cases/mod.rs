@@ -1533,7 +1533,7 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         (38, None, None, None, care, false),
         (38, Some(1), None, None, care, true),
         (38, None, None, Some("le100"), care, false),
-        (47, Some(1), None, None, birth, false),
+        (49, Some(1), None, None, birth, false),
         (38, Some(1), None, Some("le100"), care, true),
         (38, Some(1), None, None, birth, true),
         // Whoever is unmarried and named no child has likely none.

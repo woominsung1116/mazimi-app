@@ -663,7 +663,11 @@ fn evaluate_snapshot(
         let row = &cached.row;
         let id = row.program.id;
         let applicant = snapshot.applicant.get(&id).copied();
-        let one_of_them = cached.marks.met_by(&cached.audience, &said);
+        let marks = snapshot
+            .younger
+            .get(&cached.row.program.id)
+            .unwrap_or(&cached.marks);
+        let one_of_them = marks.met_by(&cached.audience, &said);
         let intake = cached.schedule.at(now);
         let open = super::program_content::can_recommend_in(&row.program, &intake, now);
         let decide = || {
@@ -701,7 +705,7 @@ fn evaluate_snapshot(
                 listed: cached
                     .audience
                     .lists(&audience_profile, input.children_count),
-                child_outgrown: cached.marks.child_outgrown(&said),
+                child_outgrown: marks.child_outgrown(&said),
                 income_alone: !one_of_them,
                 age_aside: cached.audience.names_age_aside(),
                 named: [
@@ -801,7 +805,7 @@ fn evaluate_snapshot(
         // The answer they gave is the one the row is for.
         let for_their_income = place < Place::Open
             && (widely || theirs && listed)
-            && mazimi_core::income::inside_the_lowest(
+            && mazimi_core::income::inside_a_low_one(
                 &row.program,
                 input.income_median_band.as_deref(),
             );
@@ -3508,12 +3512,32 @@ mod tests {
                 .collect(),
             rows,
             copies: HashMap::new(),
+            younger: HashMap::new(),
             rules,
             reviews: HashMap::new(),
             overrides: HashMap::new(),
             applicant: HashMap::new(),
             hydration: Default::default(),
         }
+    }
+
+    /// Of two sources of one programme the one for the younger children counts.
+    #[test]
+    fn the_younger_children_of_two_copies_count() {
+        use super::super::recommendation_cache::{younger_children, SnapshotRow};
+        let row = |child| {
+            let row = CatalogueRow {
+                child_until: child,
+                ..marked_row()
+            };
+            std::sync::Arc::new(SnapshotRow::of(row, String::new()))
+        };
+        let rows = [row(Some(12)), row(Some(6)), row(None), row(Some(12))];
+        let id = |i: usize| rows[i].row.program.id;
+        let copies = HashMap::from([(id(0), 0), (id(1), 0), (id(2), 0)]);
+        let younger = younger_children(&rows, &copies);
+        assert_eq!(younger.len(), 1);
+        assert_eq!(younger[&id(0)].child_until(), Some(6));
     }
 
     /// Nobody is asked which school they go to: a row for university students

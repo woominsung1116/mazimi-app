@@ -557,13 +557,13 @@ pub fn in_the_lowest_band(band: Option<&str>) -> bool {
     band_verdict(MEDIAN_RUN[0].1, band) == RuleVerdict::Pass
 }
 
-/// Whether the row is coded for the lowest band alone and the stated income is
-/// inside it.
-pub fn inside_the_lowest(program: &Program, band: Option<&str>) -> bool {
-    let lowest = MEDIAN_RUN[0].1;
+/// Whether the row is coded for low incomes alone, the first bands up to 75 %
+/// of the median, and the stated income is inside what it codes.
+pub fn inside_a_low_one(program: &Program, band: Option<&str>) -> bool {
+    let low = MEDIAN_RUN[1].1;
     matches!(condition(program), Some(IncomeCondition::MedianBands(bands))
-        if median_bound(&bands) == Some(lowest))
-        && in_the_lowest_band(band)
+        if median_bound(&bands)
+            .is_some_and(|bound| bound <= low && band_verdict(bound, band) == RuleVerdict::Pass))
 }
 
 /// The income check of one programme for one band answer.
@@ -638,6 +638,23 @@ mod tests {
         let mut p = crate::structural::test_program("policy");
         p.normalized_payload = Some(payload);
         p
+    }
+
+    /// Bands up to 75 % are for low incomes; wider ones leave out nearly nobody.
+    #[test]
+    fn an_income_inside_a_low_one_is_the_one_a_row_is_for() {
+        for (bands, band, want) in [
+            (json!(["0-50"]), Some("le50"), true),
+            (json!(["0-50"]), Some("le60"), false),
+            (json!(["0-50", "51-75"]), Some("le50"), true),
+            (json!(["0-50", "51-75"]), Some("le60"), true),
+            (json!(["0-50", "51-75"]), Some("le100"), false),
+            (json!(["0-50", "51-75"]), None, false),
+            (json!(["0-50", "51-75", "76-100"]), Some("le50"), false),
+        ] {
+            let program = with(json!({"income_median_bands": bands}));
+            assert_eq!(inside_a_low_one(&program, band), want, "{bands}, {band:?}");
+        }
     }
 
     #[test]

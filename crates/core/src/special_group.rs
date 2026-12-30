@@ -18,11 +18,11 @@ use crate::models::ProfileInput;
 use crate::rule_engine::RuleVerdict;
 use crate::youth_fit::{Tier, Verdict};
 
-/// Up to this age a parent may well have a small child: the last years most
-/// births fall in.
+/// Up to this age a parent may well have a small child, where a row names one
+/// by a word alone: the last years most births fall in.
 pub(crate) const SMALL_CHILD_PARENT: i32 = 44;
-/// How much older than their child a parent usually is.
-const GENERATION: i32 = 33;
+/// How much older than their child a parent is at most, for all but a few.
+const GENERATION: i32 = 40;
 /// Until when a row for children is for them, where only a word says so.
 const CHILDHOOD: i32 = 12;
 const MINORITY: i32 = 18;
@@ -94,6 +94,19 @@ impl Marks {
         }
     }
 
+    /// The age the row's children are at most.
+    pub fn child_until(&self) -> Option<i32> {
+        self.child_until
+    }
+
+    /// The same marks for children up to `until` only.
+    pub fn for_children_until(&self, until: i32) -> Self {
+        Self {
+            child_until: Some(until),
+            ..self.clone()
+        }
+    }
+
     /// The special people the row names.
     pub fn people(&self) -> &[String] {
         &self.people
@@ -134,7 +147,7 @@ impl Marks {
         profile
             .youngest_age
             .or(profile.age)
-            .is_some_and(|age| age > SMALL_CHILD_PARENT.max(until + GENERATION))
+            .is_some_and(|age| age > until + GENERATION)
     }
 
     /// Whether the children the person stated are likely too old for the row:
@@ -259,8 +272,28 @@ mod tests {
                 "",
                 "",
                 "",
-                Some(12),
+                Some(6),
                 person(47, json!({"children_count": 1})),
+                false,
+            ),
+            (
+                "",
+                "",
+                "",
+                "",
+                "",
+                Some(7),
+                person(47, json!({"children_count": 1})),
+                true,
+            ),
+            (
+                "",
+                "",
+                "",
+                "",
+                "",
+                Some(7),
+                person(48, json!({"children_count": 1})),
                 false,
             ),
             (
