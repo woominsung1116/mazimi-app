@@ -1161,13 +1161,150 @@ re!(
     r"(?:청년|노인|어르신|고령자)[\s*]*외(?:[\s).,:：]|$)"
 );
 
+// Words that let somebody in or leave it to be decided.
+re!(
+    LETS_IN,
+    r"포함|가능|인정|허용|예외|기타|누구나|그\s?(?:외|밖)|이외|외에|라도(?:\s|$)|면\s?(?:됨|된다|됩니다)|[가-힣]할\s?수\s?있(?:는|습|다)|[가-힣]도\s+(?:신청|지원|이용|참여|해당|대상)|(?:지원|신청|모집|선정|접수|참여|연장)(?:함|한다|합니다|됨|된다|됩니다|받음)?$"
+);
+re!(TOP_MARK, r"^[□■◇◆○◯●ㅇ❍▶►]$");
+re!(LOW_MARK, r"^[*·‧ㆍ–-]$");
+re!(AN_AGE, r"(\d+)\s?세(\s?미만)?");
+re!(CASE, r"경우");
+re!(ENDS_IN_A_LIMIT, r"(?:이하|이상|이내|미만|초과)$");
+// Another way in: "3개월 이내 혼인 예정 또는 …".
+re!(OR_ELSE, r"또는|혹은|거나");
+// "세대주를 포함한 세대원 전원이", "거주 중이거나 거주할": said of everybody,
+// and of where they live.
+re!(
+    OF_EVERYBODY,
+    r"[가-힣]+\s?포함(?:한|하여)\s[^,]*?(?:전원|모두)|거주[가-힣\s]{0,4}거나\s거주"
+);
+// A bracket or line that adds those about to be of the same group.
+re!(
+    ABOUT_TO_BE,
+    r"^(?:예정자|예비(?:\s?신혼부부)?|(?:혼인|결혼)\s?예정(?:자|인\s?신혼부부|\s?부부)?)(?:도|을|를)?\s?(?:포함|(?:신청|지원)?\s?가능)?$"
+);
+re!(OF_A_MARRIAGE, r"혼인|결혼");
+re!(
+    PARTICLE,
+    r"(?:에게|으로서|으로|로서|로|이며|이고|이면서|도|은|는|이|가|을|를|의|만|과|와|인)$"
+);
+// "무주택자이며", "무소득자의 경우", "받은 자로": what holds of somebody, not
+// who comes in.
+re!(SAID_OF, r"(?:이며|이고|이면서|으로서|으로|로서|로|의)$");
+re!(
+    NO_PERSON,
+    r"^(?:혼인|결혼|본인|출생|개인|(?:중|예정|이하|이상|이내|미만)인)$"
+);
+re!(SOMEBODY, r"^(?:자|사람|분|가구|세대|가정)$");
+re!(
+    DESCRIBES,
+    r"(?:[은는한된린운둔진친닌을할]|이하|이상|이내|미만|인|의)$"
+);
+re!(A_LAYER, r"층$");
+re!(A_RELATIVE, r"^(?:부모|배우자|보호자)$");
+re!(OWNS, r"^(?:연?소득|소유|재산)");
+
+/// Whether `piece`, a line without its brackets or what one of them holds,
+/// may let in anybody but the `found` people and those of the `aged` names.
+/// `inside`: it stands at an entry already told, where "주택이 없는 자" is
+/// that entry's. It is asked for the form of the sentence, and what is not
+/// understood counts as letting somebody in.
+fn may_let_in(
+    piece: &str,
+    inside: bool,
+    found: &[OtherWay],
+    aged: &[String],
+    stated: &[AgeBand],
+) -> bool {
+    let piece = piece.trim().trim_end_matches(['.', ',', ';']);
+    let newlywed = found.contains(&OtherWay::Newlywed);
+    if inside && newlywed && ABOUT_TO_BE.is_match(piece) {
+        return false;
+    }
+    let piece = OF_EVERYBODY.replace_all(piece, " ");
+    let of_the_stated = |piece: &str| {
+        AN_AGE.captures_iter(piece).all(|age| {
+            let number = age[1].parse::<i32>().ok();
+            let highest = number.map(|n| n - i32::from(age.get(2).is_some()));
+            stated
+                .iter()
+                .any(|band| number == band.min || highest == band.max)
+        })
+    };
+    if LETS_IN.is_match(&piece)
+        || WITH_A_MEMBER.is_match(&piece)
+        || CASE.is_match(&piece) && !(inside && ENDS_IN_A_LIMIT.is_match(&piece))
+        || ANY_AGE.is_match(&piece) && !(inside && of_the_stated(&piece))
+    {
+        return true;
+    }
+    let ors = OR_ELSE.split(&piece).collect::<Vec<_>>();
+    if ors.len() > 1 && !(inside && newlywed && ors.iter().all(|side| OF_A_MARRIAGE.is_match(side)))
+    {
+        return true;
+    }
+    piece
+        .split([',', '/', '·', 'ㆍ', ':', '：', ';'])
+        .any(|clause| {
+            let words: Vec<&str> = clause.split_whitespace().collect();
+            (0..words.len()).any(|i| {
+                let word = words[i].trim_matches(|c: char| !c.is_alphanumeric());
+                let known = |name: &str| {
+                    let phrase = [&words[..i], &[name]].concat().join(" ");
+                    OtherWay::named(&phrase).or_else(|| OtherWay::named(name))
+                };
+                let people = |name: &str| {
+                    !NO_PERSON.is_match(name)
+                        && (is_group(name) || A_LAYER.is_match(name) || known(name).is_some())
+                };
+                let next = words.get(i + 1).copied().unwrap_or("");
+                let stem = PARTICLE.replace(word, "");
+                let Some(name) = [word, &stem].into_iter().find(|name| people(name)) else {
+                    return false;
+                };
+                // "장애인 등", "국가유공자등".
+                if name.ends_with('등') || next.starts_with('등') {
+                    return true;
+                }
+                let told = known(name).is_some_and(|way| found.contains(&way))
+                    || aged.iter().any(|age| age == name)
+                    || newlywed
+                        && name == "부부"
+                        && (next == "모두" || OF_A_MARRIAGE.is_match(clause));
+                let described =
+                    inside && SOMEBODY.is_match(name) && i > 0 && DESCRIBES.is_match(words[i - 1]);
+                let among = inside && next == "중";
+                let said_of = inside && known(name).is_none() && SAID_OF.is_match(word);
+                let owner = inside && A_RELATIVE.is_match(name) && OWNS.is_match(next);
+                !(told || described || among || said_of || owner)
+            })
+        })
+}
+
+/// `line` without its brackets, and what each of them holds.
+fn pieces(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = line.to_owned();
+    while let Some(found) = BRACKETS.find(&rest) {
+        out.push(found.as_str()[1..found.len() - 1].to_owned());
+        rest.replace_range(found.range(), " ");
+    }
+    out.push(rest);
+    out
+}
+
 /// The people `texts` let in whatever their age, beside those of the `stated`
 /// ages. Empty unless every entry of every list of people is an age or
-/// somebody the profile asks about: one entry of anybody else ("청년 외", "그
-/// 밖에 필요한 사람"), or a word that no age is asked, and nobody is known to
-/// have no way in.
+/// somebody the profile asks about, and the rest of the texts lets in nobody
+/// else: one entry of anybody else ("청년 외", "그 밖에 필요한 사람"), a
+/// remark, a line or a bracket that adds somebody, or a word that no age is
+/// asked, and nobody is known to have no way in.
 pub fn other_ways(texts: &[&str], stated: &[AgeBand]) -> Vec<OtherWay> {
     let mut found = Vec::new();
+    let mut all_aged: Vec<String> = Vec::new();
+    // Every line: without the names already told, and whether it is about them.
+    let mut lines: Vec<(String, bool)> = Vec::new();
     for text in texts {
         if NO_AGE_LIMIT.is_match(text) || ALL_THE_OTHERS.is_match(text) {
             return Vec::new();
@@ -1243,6 +1380,72 @@ pub fn other_ways(texts: &[&str], stated: &[AgeBand]) -> Vec<OtherWay> {
                 }
             }
         }
+        let items = items(text);
+        let of_told: Vec<&Way> = lists
+            .iter()
+            .flatten()
+            .filter(|way| OtherWay::named(way.name).is_some() || of_an_age(way))
+            .collect();
+        let mut about_them = vec![false; items.len()];
+        for (at, item) in items.iter().enumerate() {
+            let line = place_in(text, item.text);
+            let mut ranges = of_told.iter().flat_map(|way| &way.at);
+            if ranges.any(|range| range.start < line.end && line.start < range.end) {
+                for up in std::iter::successors(Some(at), |at| items[*at].parent) {
+                    about_them[up] = true;
+                }
+            }
+        }
+        // A "○" or a line without a mark after a list of "-" begins something
+        // else, not a part of its last entry.
+        let mark = |at: usize| {
+            let line = &text[..place_in(text, items[at].text).start];
+            line[line.rfind('\n').map_or(0, |at| at + 1)..].trim()
+        };
+        let outranks = |at: usize| {
+            let above = items[at].parent.map_or("", mark);
+            mark(at).is_empty() && !above.is_empty()
+                || TOP_MARK.is_match(mark(at)) && LOW_MARK.is_match(above)
+        };
+        for (at, item) in items.iter().enumerate() {
+            let mut up = std::iter::successors(Some(at), |at| items[*at].parent);
+            let apart = up.any(outranks);
+            let inside = about_them[at] && !apart && !item.note;
+            // A line of its own beside the list is one more entry, unless it
+            // is a limit.
+            let beside = !inside
+                && !item.note
+                && items.iter().all(|other| other.parent != Some(at))
+                && (outranks(at) || item.parent.is_none_or(|up| about_them[up]))
+                && !ENDS_IN_A_LIMIT.is_match(item.text);
+            if beside {
+                return Vec::new();
+            }
+            let line = place_in(text, item.text);
+            let mut rest = item.text.to_owned();
+            for way in &of_told {
+                let name = place_in(text, way.name);
+                let outer = way.name.find(['(', '[']).unwrap_or(way.name.len());
+                if OtherWay::named(way.name).is_some()
+                    && line.start <= name.start
+                    && name.end <= line.end
+                {
+                    let from = name.start - line.start;
+                    rest.replace_range(from..from + outer, &" ".repeat(outer));
+                }
+            }
+            lines.push((rest, inside));
+        }
+        let of_ages = of_told.iter().filter(|way| of_an_age(way));
+        all_aged.extend(of_ages.filter_map(|way| by_age(way)));
+    }
+    let adds = |(line, inside): &(String, bool)| {
+        pieces(line)
+            .iter()
+            .any(|piece| may_let_in(piece, *inside, &found, &all_aged, stated))
+    };
+    if lines.iter().any(adds) {
+        return Vec::new();
     }
     found
 }

@@ -427,3 +427,81 @@ fn a_text_that_admits_everybody_else_tells_no_ways() {
         assert_eq!(other_ways(&[list, more], &young), vec![], "{more}");
     }
 }
+
+/// Whoever a text lets in outside the list that was read: in a remark, a
+/// line of its own, under or beside an entry, or by "등".
+#[test]
+fn whoever_the_rest_of_a_text_lets_in_leaves_the_ways_untold() {
+    use mazimi_core::eligibility_text::OtherWay::Newlywed;
+    let young = [band(18, 39)];
+    let list = "- 청년 : 만 18세~39세\n- 신혼부부 : 혼인신고일 7년 이내";
+    let below = |line: &str| format!("- 신혼부부\n  ㆍ{line}\n- 청년\n  ㆍ만 18세~39세");
+    let told = |texts: &[&str]| other_ways(texts, &young);
+    for more in [
+        "※ 자립준비청년과 보호종료아동도 신청 가능",
+        "* 산업단지 근로자는 연령과 상관없이 신청 가능",
+        "북한이탈주민도 신청할 수 있습니다",
+        "○ 그 외 시장이 인정하는 사람도 지원",
+        "※ 북한이탈주민은 별도 접수",
+        "○ 산업단지 근로자",
+        "○ 관내 기업",
+        "관내 기업",
+        "○ 무주택 세대주",
+        "○ 농업에 종사하며 거주하는 자",
+        "※ 저소득층 별도 모집",
+        "※ 임신 중인 경우 지원",
+        "※ 외국인의 경우 등록증 제출",
+        "※ 연령 초과자라도 심사 후 선정",
+        "※ 40세 이상은 별도 문의",
+        "※ 임차인이면 됨",
+        "※ 신생아 출산 시 지원",
+    ] {
+        assert_eq!(told(&[&format!("{list}\n{more}")]), vec![], "{more}");
+        assert_eq!(told(&[&format!("{list}\n\n{more}")]), vec![], "{more}");
+        assert_eq!(told(&[list, more]), vec![], "{more}");
+    }
+    assert_eq!(told(&[list, "북한이탈주민도 가능"]), vec![]);
+    for line in [
+        "또는 6세 이하 자녀가 있는 가구",
+        "6세 이하 자녀가 있는 가구",
+        "혼인신고일 7년 이내 또는 임신 중인 가구",
+        "(한부모가족 포함)",
+        "유족 포함",
+        "출산예정자 포함",
+        "유자녀 가구",
+        "자녀가 있는 가구",
+        "임신 중인 경우",
+        "40세 이상은 별도 문의",
+        "6세 이하 자녀를 둔 부모",
+        "임신 중인 경우 지원",
+    ] {
+        assert_eq!(told(&[&below(line)]), vec![], "{line}");
+    }
+    for text in [
+        "- 청년 : 만 18세~39세\n- 신혼부부(한부모가족 포함) : 혼인신고일 7년 이내",
+        "- 청년 : 만 18세~39세\n- 신혼부부 : 혼인신고일 7년 이내(유족 포함)",
+        "- 청년 : 만 18세~39세\n- 신혼부부 : 혼인신고일 7년 이내 또는 6세 이하 자녀가 있는 가구",
+        "신혼부부, 만 18세~39세 청년 등",
+        "만 18세~39세 청년, 신혼부부 등",
+    ] {
+        assert_eq!(told(&[text]), vec![], "{text}");
+    }
+    // What lets in nobody.
+    for more in ["※ 예산 소진 시 조기 마감", "○ 기준 중위소득 180% 이하"] {
+        let text = format!("{list}\n{more}");
+        assert_eq!(told(&[&text]), vec![Newlywed], "{more}");
+    }
+    // Conditions of the entry, and those about to be of the same group.
+    assert_eq!(told(&["신혼부부, 만 18세~39세 청년"]), vec![Newlywed]);
+    for line in [
+        "혼인신고일 기준 7년 이내",
+        "부부 모두 무주택자이며 본인 및 배우자 소유의 주택이 없는 자",
+        "신청일 기준 3개월 이내 혼인 예정 또는 혼인신고일 기준 7년 이내의 부부",
+        "예비신혼부부 포함",
+        "혼인 예정자 포함",
+    ] {
+        assert_eq!(told(&[&below(line)]), vec![Newlywed], "{line}");
+    }
+    let beside = "- 청년 : 만 18세~39세\n- 신혼부부(예비신혼부부 포함) : 혼인신고일 7년 이내";
+    assert_eq!(told(&[beside]), vec![Newlywed]);
+}
