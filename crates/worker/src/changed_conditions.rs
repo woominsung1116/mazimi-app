@@ -100,6 +100,8 @@ pub fn doubts(program: &Program, corrected: &[String]) -> BTreeSet<Doubt> {
         {
             let stated: Vec<String> = stated.iter().map(|b| band((b.min, b.max))).collect();
             add("age", format!("{} / {}", band(age), stated.join(", ")));
+        } else if stated.is_empty() && texts.iter().any(|text| AN_AGE.is_match(text)) {
+            add("age", format!("{} / not read", band(age)));
         }
     } else if texts.iter().any(|text| AN_AGE.is_match(text)) {
         add("age", "in the text, not stored".into());
@@ -138,9 +140,7 @@ pub fn doubts(program: &Program, corrected: &[String]) -> BTreeSet<Doubt> {
         add("student", "in the text, not stored".into());
     }
 
-    if crate::rule_health::income_bound_unstated(program) {
-        add("income", "coded, no such ceiling in the text".into());
-    } else if stored["income_median_bands"].is_null()
+    if stored["income_median_bands"].is_null()
         && stored["youth_conditions"]["income_condition_text"].is_null()
         && texts.iter().any(|text| MEDIAN_SHARE.is_match(text))
     {
@@ -246,6 +246,8 @@ mod tests {
         assert_eq!(conditions("65세 이상 어르신", aged(60), &[]), ["age"]);
         assert!(conditions("65세 이상 어르신", aged(60), &["min_age"]).is_empty());
         assert_eq!(conditions("65세 이상 어르신", json!({}), &[]), ["age"]);
+        // An age the reading takes for nobody's stands beside a stored one.
+        assert_eq!(conditions("돌봄이 필요한 8세 자녀", aged(19), &[]), ["age"]);
         assert_eq!(
             conditions("도내 거주자", json!({"regions": ["unknown"]}), &[]),
             ["district"]
