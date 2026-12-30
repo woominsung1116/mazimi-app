@@ -1565,9 +1565,10 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         .unwrap();
 }
 
-/// The recommendations of the first screen stand in the order of the lists to
-/// browse: what fits the person's own answers, by the week it closes in, the
-/// rest after.
+/// The recommendations of the first screen have the parts of the lists to
+/// browse: what fits the person's own answers, the rest after. Inside a part a
+/// day it closes on is one point among others there, so a pension without one
+/// is not behind a small row that has one.
 #[tokio::test]
 async fn the_recommendations_stand_in_the_order_of_the_lists() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
@@ -1587,6 +1588,7 @@ async fn the_recommendations_stand_in_the_order_of_the_lists() {
         ("경로 철도 할인", 65, 60),
         ("경로 검진", 65, 40),
         ("경로 응시료", 65, 10),
+        ("경로 연금", 65, 100),
     ] {
         let aid = Aid {
             source: "gov_benefits",
@@ -1599,19 +1601,22 @@ async fn the_recommendations_stand_in_the_order_of_the_lists() {
         };
         rows.push(insert_aid(&pool, &tag, brand, aid).await);
     }
-    let [early, train, checkup, test_fee] = rows[..] else {
+    let [early, train, checkup, test_fee, pension] = rows[..] else {
         unreachable!()
     };
-    // Closes this week, so it leads what fits.
-    sqlx::query("UPDATE programs SET deadline_at = now() + interval '3 days' WHERE id = $1")
+    sqlx::query("UPDATE programs SET deadline_at = now() + interval '20 days' WHERE id = $1")
         .bind(test_fee)
         .execute(&pool)
         .await
         .unwrap();
     let (user, token, _) = create_test_user(&base).await;
-    for (age, want) in [
-        (72, vec![test_fee, train, checkup, early]),
-        (45, vec![early]),
+    for (age, in_lists, at_home) in [
+        (
+            72,
+            vec![test_fee, pension, train, checkup, early],
+            vec![pension, train, test_fee, checkup, early],
+        ),
+        (45, vec![early], vec![early]),
     ] {
         sqlx::query(
             "UPDATE user_profiles SET birth_year = $2, birth_date = NULL WHERE user_id = $1",
@@ -1621,11 +1626,16 @@ async fn the_recommendations_stand_in_the_order_of_the_lists() {
         .execute(&pool)
         .await
         .unwrap();
-        for (path, id) in [
-            (format!("programs?brand_id={brand}&sort=deadline"), "id"),
+        for (path, id, want) in [
+            (
+                format!("programs?brand_id={brand}&sort=deadline"),
+                "id",
+                in_lists,
+            ),
             (
                 "recommendations?scope=youth&limit=200".to_owned(),
                 "program_id",
+                at_home,
             ),
         ] {
             let body: Value = Client::new()

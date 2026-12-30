@@ -653,6 +653,7 @@ fn evaluate_snapshot(
     // Reviewed `indirect`: an institution applies, the user takes part
     // through it.
     let mut indirect: HashSet<Uuid> = HashSet::new();
+    let young = audience::in_youth(&audience_profile);
     for cached in &snapshot.rows {
         let row = &cached.row;
         let id = row.program.id;
@@ -868,15 +869,16 @@ fn evaluate_snapshot(
             Err(_) => HIDDEN_NONE,
         });
         if let Ok(mut item) = decision {
+            let value = RowValue::of(row);
             item.0 = ranking_score(
                 item.0 + intake_points(&row.program, &intake, now),
-                &RowValue::of(row),
+                // Which fields count more is set for the young.
+                &RowValue {
+                    field: value.field.filter(|_| young),
+                    ..value
+                },
             );
             item.1.categories = row.categories.clone().into();
-            item.1.closing_week = intake
-                .closes_at
-                .filter(|_| !intake.rolling)
-                .map(|closes| mazimi_core::days_until(closes, now) / 7);
             if applicant == Some(ReviewEffect::Demote) {
                 // A reviewed row may already carry the note from its
                 // remaining checks; it is listed once, first.
@@ -1133,8 +1135,8 @@ pub(crate) fn verified_section_enabled() -> bool {
 /// [`overrides::EXCEPTION_KIND`] check) after every other row. Then
 /// "조건 확인됨" rows first (only while the section is enabled), then
 /// rows a person applies for directly before reviewed
-/// `indirect` rows, then by the [`Place`] and the closing week, as the lists
-/// to browse are, then
+/// `indirect` rows, then by the part of the lists to
+/// browse their [`Place`] puts them in, then
 /// rows open to the user as they are before rows for
 /// a group the profile has not declared
 /// ([`condition_review::reserved_for_undeclared_group`]: a row for single
@@ -1149,11 +1151,11 @@ pub(crate) fn rank_items(
     section_enabled: bool,
 ) {
     let first = |item: &RecommendationItem| section_enabled && item.verified;
-    // The order of [`super::candidates::arrange`].
-    let listed = |item: &RecommendationItem| {
+    // The parts of [`super::candidates::arrange`]. Inside one the score decides:
+    // it knows the deadline too, and leaves a row without one its chance.
+    let part = |item: &RecommendationItem| {
         let (late, meets) = item.place.order();
-        let week = item.closing_week;
-        (late, meets >= 2, week.is_none(), week, meets)
+        (late, meets.max(1))
     };
     items.sort_by(|a, b| {
         exception(&a.1)
@@ -1164,7 +1166,7 @@ pub(crate) fn rank_items(
                     .contains(&a.1.program_id)
                     .cmp(&indirect.contains(&b.1.program_id))
             })
-            .then_with(|| listed(&a.1).cmp(&listed(&b.1)))
+            .then_with(|| part(&a.1).cmp(&part(&b.1)))
             .then_with(|| undeclared(&a.1).cmp(&undeclared(&b.1)))
             .then(b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
     });
@@ -3104,7 +3106,6 @@ fn build_item(
         categories: Default::default(),
         conditions: Default::default(),
         place: Default::default(),
-        closing_week: None,
     }
 }
 

@@ -560,10 +560,6 @@ pub struct RecommendationItem {
     /// Where the row stands in a list for this person. Ordering only.
     #[serde(skip)]
     pub place: Place,
-    /// The week its intake closes in, from this one (0); `None` without a day.
-    /// Ordering only.
-    #[serde(skip)]
-    pub closing_week: Option<i64>,
 }
 
 /// Where a programme stands in a list for one person, best first: how its
@@ -1110,7 +1106,6 @@ mod tests {
             categories: Default::default(),
             conditions: Default::default(),
             place: Default::default(),
-            closing_week: None,
         };
         assert!(item.match_score <= 100, "score must not exceed 100");
         assert_eq!(item.program_type, "scholarship");
@@ -1146,7 +1141,6 @@ mod tests {
             categories: Default::default(),
             conditions: Default::default(),
             place: Default::default(),
-            closing_week: None,
         };
         let json = serde_json::to_string(&item).expect("serialize");
         let decoded: RecommendationItem = serde_json::from_str(&json).expect("deserialize");
@@ -1188,7 +1182,6 @@ mod tests {
             categories: Default::default(),
             conditions: Default::default(),
             place: Default::default(),
-            closing_week: None,
         };
         let item2 = RecommendationItem {
             eligibility_status: "unknown".into(),
@@ -1218,7 +1211,6 @@ mod tests {
             categories: Default::default(),
             conditions: Default::default(),
             place: Default::default(),
-            closing_week: None,
         };
         let result = RecommendationResult {
             total_available: 2,
