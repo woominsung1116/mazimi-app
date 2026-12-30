@@ -665,7 +665,7 @@ async fn a_row_of_several_ways_stands_low_for_who_misses_its_ages() {
     for (title, target) in [
         (
             "신혼부부 및 청년 전세자금 대출이자 지원",
-            "신혼부부 및 청년으로 아래 조건에 부합하는 자\n - 청년\n  · 만19세 이상 만39세 이하\n - 신혼부부\n  · 혼인신고일 기준 7년 이내",
+            "신혼부부 및 청년으로 아래 조건에 부합하는 자\n - 청년\n  · 만19세 이상 만39세 이하\n - 신혼부부\n  · 혼인신고일 기준 7년 이내\n - 국가유공자",
         ),
         ("장애인 이용료 할인", "등록장애인"),
     ] {
@@ -688,21 +688,23 @@ async fn a_row_of_several_ways_stands_low_for_who_misses_its_ages() {
     .await
     .unwrap();
     let (user, token, _) = create_test_user(&base).await;
-    for (age, marital, newlywed, first) in [
-        (30, Some("unmarried"), None, true),
-        (45, Some("married"), Some(true), true),
-        (45, Some("married"), None, true),
-        (45, Some("married"), Some(false), false),
-        (66, Some("unmarried"), None, false),
-        (66, None, None, false),
+    for (age, marital, newlywed, veteran, first) in [
+        (30, Some("unmarried"), None, None, true),
+        (45, Some("married"), Some(true), None, true),
+        (45, Some("married"), None, None, true),
+        (45, Some("married"), Some(false), None, false),
+        (66, Some("unmarried"), None, None, false),
+        (66, None, None, None, false),
+        (66, Some("unmarried"), None, Some(true), true),
     ] {
         sqlx::query(
-            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, marital_status = $3, newlywed = $4 WHERE user_id = $1",
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, marital_status = $3, newlywed = $4, veteran_family = COALESCE($5, false), veteran_family_answer = $5 WHERE user_id = $1",
         )
         .bind(user)
         .bind(chrono::Datelike::year(&Utc::now()) - age)
         .bind(marital)
         .bind(newlywed)
+        .bind(veteran)
         .execute(&pool)
         .await
         .unwrap();
@@ -729,6 +731,26 @@ async fn a_row_of_several_ways_stands_low_for_who_misses_its_ages() {
             first,
             "{age} {marital:?} {newlywed:?}"
         );
+        // Home puts what is only let in by another way after everything else.
+        let home: Value = Client::new()
+            .get(format!(
+                "{base}/api/v1/recommendations?scope=all&limit=500&brand_id={brand}"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let checks = home["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["program_id"] == *rent.to_string())
+            .map(|item| item["remaining_checks"].to_string())
+            .unwrap_or_else(|| panic!("{age} {marital:?}: {home}"));
+        assert_eq!(checks.contains("code_exception"), !first, "{checks}");
     }
     sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
         .bind(&tag)

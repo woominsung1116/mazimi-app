@@ -731,7 +731,15 @@ fn evaluate_snapshot(
             .map(|family| family_verdict(family, input));
         // The answers settle a group its code cannot ask about.
         let own_family = family == Some(RuleVerdict::Pass);
+        let misses_every_age = misses_every_age(cached, input, &audience_profile);
         if let Ok((_, item)) = &mut decision {
+            if misses_every_age {
+                for check in &mut item.remaining_checks {
+                    if check.label == overrides::exception_label("S-age") {
+                        check.kind = overrides::EXCEPTION_KIND.to_owned();
+                    }
+                }
+            }
             if exception(item)
                 || undeclared(item) && !own_family
                 || applicant == Some(ReviewEffect::Demote)
@@ -798,7 +806,7 @@ fn evaluate_snapshot(
                 if place < Place::AnotherWay
                     && (state.is_some()
                         || family == Some(RuleVerdict::Fail)
-                        || misses_every_age(cached, input, &audience_profile)
+                        || misses_every_age
                         || cached
                             .audience
                             .through_family(row.facts(None).tier(), &audience_profile)) =>
@@ -2672,6 +2680,7 @@ fn misses_every_age(
         && !mazimi_core::applicant_state::Family::among(&program.title).is_some_and(|family| {
             input.marital_status.is_some() && family_verdict(family, input) != RuleVerdict::Fail
         })
+        && !cached.audience.another_way_is_theirs(profile)
         && !audience::membership(&cached.audience, cached.row.facts(None).tier(), profile)
             .checks()
             .iter()
