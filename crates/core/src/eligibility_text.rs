@@ -72,7 +72,8 @@ pub enum OtherWay {
 impl OtherWay {
     /// Who `name` names, which ends in the word for them: what stands before
     /// it only narrows it ("혼인 7년 이내 신혼부부"). `None` for anybody else,
-    /// for several joined, and for who is about to be one of them.
+    /// for several joined, and for who is about to be one of them. What its
+    /// brackets hold is the caller's to read.
     pub fn named(name: &str) -> Option<Self> {
         static WORDS: LazyLock<Vec<(OtherWay, Regex)>> = LazyLock::new(|| {
             let ends_in = |words: &[&str], tail: &str| {
@@ -108,13 +109,14 @@ impl OtherWay {
             Regex::new(r"예비|(?:혼인|결혼)\s?예정|[과와,]\s|및|또는|혹은|거나")
                 .expect("static pattern compiles")
         });
-        if JOINED.is_match(name) {
-            return None;
-        }
         static BRACKETS: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(r"\([^()]*\)|\[[^\[\]]*\]").expect("static pattern compiles")
         });
-        let name = crate::audience::squash(&BRACKETS.replace_all(name, ""));
+        let name = BRACKETS.replace_all(name, "");
+        if JOINED.is_match(&name) {
+            return None;
+        }
+        let name = crate::audience::squash(&name);
         WORDS
             .iter()
             .find(|(_, word)| word.is_match(&name))
@@ -651,7 +653,9 @@ mod tests {
             ("국가유공자(본인)", Some(Veteran)),
             ("다문화가족", Some(Multicultural)),
             // Somebody else, somebody not yet so, or more than one.
-            ("(예비)신혼부부", None),
+            ("예비신혼부부", None),
+            // What a bracket adds is read apart from the name.
+            ("(예비)신혼부부", Some(Newlywed)),
             ("혼인 예정인 신혼부부", None),
             ("입주할 예정인 신혼부부", Some(Newlywed)),
             ("청년 외", None),
