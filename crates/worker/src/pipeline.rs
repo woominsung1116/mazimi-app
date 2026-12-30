@@ -76,7 +76,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // v14: a list of a whole sido that misses a district by a slip of the
         // source (a split one, or one of many) gets it back; students the
         // notice leaves out are asked about beside a code that admits them.
-        "youth_center" => 14,
+        // v15: a coded age the text gives to one way in of several is no
+        // limit of the others (crate::gate::ages).
+        "youth_center" => 15,
         // v3 preserves application guidance already present in official APIs.
         // v5 reads explicit dated windows out of the 신청기한 text.
         // v6 maps supportConditions (ages, target groups, applicant types),
@@ -124,7 +126,9 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // 다자녀 asks for the number of children the text states, else for
         // three. A national body's area word asks for the area only where it
         // may limit who applies (regions::area_limit).
-        "gov_benefits" => 14,
+        // v15: a coded age the text gives to one way in of several, or to a
+        // relative of the applicant, is no limit of the others.
+        "gov_benefits" => 15,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
         // into the source rule and types a 상품구분 학자금대출 row as a
@@ -6783,7 +6787,7 @@ async fn upsert_program<'e, E: sqlx::PgExecutor<'e>>(
     .bind(&norm.benefit_category) // $16 benefit_category
     .bind(&norm.provider_kind) // $17 provider_kind
     .bind(&record.payload) // $18 raw_payload
-    .bind(serde_json::to_value(norm).ok()) // $19 normalized_payload
+    .bind(stored_payload(norm)) // $19 normalized_payload
     .bind(&norm.application_method) // $20 application_method
     .bind(&norm.submission_documents) // $21 submission_documents
     .bind(&norm.screening_method) // $22 screening_method
@@ -7239,6 +7243,10 @@ pub struct NormalizedProgram {
     /// beside what contradicts it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gate: Vec<crate::gate::Finding>,
+    /// The source's ages where the gate found them to be one group's and took
+    /// them off the row ([`crate::gate::ages`]).
+    #[serde(skip)]
+    pub age_of_one_group: Option<mazimi_core::eligibility_text::AgeBand>,
     /// Hard-filter conditions compiled from source codes; written to
     /// `eligibility_rules` by [`sync_source_rule`], not stored here.
     #[serde(skip)]
@@ -7246,6 +7254,19 @@ pub struct NormalizedProgram {
     /// The housing facts of a 공공주택 모집공고 (`normalized_payload.housing`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub housing: Option<crate::sources::myhome_notice::HousingNotice>,
+}
+
+/// `programs.normalized_payload`. Its ages are the source's own also where the
+/// row holds none because they are one group's: an operator's correction is
+/// held against what the source says (`programs_keep_operator_corrections`),
+/// and would end as agreed when only this reading comes to agree with it.
+fn stored_payload(norm: &NormalizedProgram) -> Option<serde_json::Value> {
+    let mut payload = serde_json::to_value(norm).ok()?;
+    if let Some(coded) = norm.age_of_one_group {
+        payload["min_age"] = serde_json::json!(coded.min);
+        payload["max_age"] = serde_json::json!(coded.max);
+    }
+    Some(payload)
 }
 
 /// The `program_status` a normalized record is stored with, when it stores
@@ -8038,6 +8059,11 @@ fn validate_normalized_program(program: &mut NormalizedProgram) -> Result<()> {
     program.regions = regions.into_iter().collect();
     program.regions.sort_unstable();
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn normalize_for_test(source: &str, payload: &serde_json::Value) -> NormalizedProgram {
+    normalize(source, "test", payload, &HashSet::new())
 }
 
 fn normalize(

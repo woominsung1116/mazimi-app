@@ -127,6 +127,70 @@ async fn a_collection_keeps_corrections_and_derives_the_status_from_them() {
     .unwrap();
 }
 
+/// An operator emptied the age of one group before the reading found it
+/// itself. The correction stays, also when the source changes other parts.
+#[tokio::test]
+async fn an_emptied_age_of_one_group_stays_the_operators() {
+    let pool = test_pool().await;
+    let source_id = format!("one-group-{}", Uuid::new_v4().simple());
+    let payload = |target: &str| {
+        json!({
+            "서비스ID": source_id, "서비스명": "체육시설 이용요금 감면", "소관기관명": "서울특별시",
+            "소관기관유형": "광역시도", "지원대상": target,
+            "supportConditions": {"JA0110": 65, "JA0111": 120},
+        })
+    };
+    let listed = "○ 장애인\n○ 국가유공자\n○ 경로우대를 받는 65세 이상의 노인";
+    let row = || async {
+        sqlx::query_as::<_, (Uuid, Option<i32>, Value, Option<Value>)>(
+            "SELECT id, min_age, normalized_payload->'min_age',
+                    normalized_payload->'eligibility_text'->'age'
+               FROM programs WHERE source_type = 'gov_benefits' AND source_id = $1",
+        )
+        .bind(&source_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    fetch(&pool, &source_id, &payload("65세 이상")).await;
+    let (id, min, ..) = row().await;
+    assert_eq!(min, Some(65));
+    sqlx::query(
+        "INSERT INTO program_ai_field_overrides
+             (program_id, field, origin, operator_value, source_value)
+         VALUES ($1, 'min_age', 'operator', 'null', '65')",
+    )
+    .bind(id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for target in [listed.to_owned(), format!("{listed}\n○ 다자녀가정")] {
+        fetch(&pool, &source_id, &payload(&target)).await;
+        let (_, min, says, stated) = row().await;
+        assert_eq!((min, says, stated), (None, json!(65), None), "{target}");
+        let kept: Vec<(String, Option<Value>)> = sqlx::query_as(
+            "SELECT origin, source_now FROM program_ai_field_overrides WHERE program_id = $1",
+        )
+        .bind(id)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, [("operator".to_string(), None)], "{target}");
+    }
+    sqlx::query("DELETE FROM programs WHERE id = $1")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "DELETE FROM source_snapshots WHERE source_name = 'gov_benefits' AND source_id = $1",
+    )
+    .bind(&source_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+}
+
 /// The next round over an end that is past by now: the row takes the new
 /// window and its status, not the status of the corrected one.
 #[tokio::test]

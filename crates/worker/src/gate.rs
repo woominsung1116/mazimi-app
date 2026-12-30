@@ -562,10 +562,11 @@ re!(
 /// reviewed. A younger one (18, 19) is the usual bound of an adult.
 const UNSAID_FROM: i32 = 40;
 
-/// The coded band `coded` held against texts that name people outside it:
-/// seniors as one group of several on a band that starts at 60 or later,
-/// people below such a bound, or a group with no age limit. The band is one group's, so it refuses nobody
-/// and is not served as the limit. Runs after the text's own ages are read.
+/// The coded band `coded` held against texts that name people outside it: an
+/// age of one way in of several, or of a relative of the applicant, people
+/// below a senior's bound, or a group with no age limit. The band is one
+/// group's, so it refuses nobody and is not served as the limit; the group's
+/// own ages are kept as stated, so that whoever is of them loses no place. Runs after the text's own ages are read.
 ///
 /// An older people's code the text has no word of is only reviewed: on
 /// 참전명예수당 and the like it is true and the text leaves it out.
@@ -578,6 +579,9 @@ pub fn ages(
         return;
     }
     let title = norm.title.replace("노인장기요양", "");
+    let one_ways = crate::eligibility_text::one_ways_age(&title, texts, coded)
+        .or_else(|| crate::eligibility_text::relatives_age(texts, coded));
+    let read_anew = one_ways.is_some();
     let seniors = (coded.min.is_some_and(|min| min >= SENIOR_FROM)
         && !FOR_SENIORS.is_match(&title))
     .then(|| crate::eligibility_text::seniors_are_one_of_several(texts))
@@ -586,10 +590,15 @@ pub fn ages(
         let min = coded.min.filter(|min| *min >= SENIOR_FROM)?;
         crate::eligibility_text::younger_admitted(texts, min)
     };
-    let Some(quote) = seniors
-        .or_else(|| crate::eligibility_text::group_without_age_limit(texts))
-        .or_else(younger)
-    else {
+    let Some(one) = one_ways.or_else(|| {
+        let quote = seniors
+            .or_else(|| crate::eligibility_text::group_without_age_limit(texts))
+            .or_else(younger)?;
+        Some(crate::eligibility_text::OneWaysAge {
+            stated: vec![coded],
+            quote,
+        })
+    }) else {
         if coded.min.is_some_and(|min| min >= UNSAID_FROM)
             && !AGE_WORD.is_match(&norm.title)
             && !texts.iter().any(|text| AGE_WORD.is_match(text))
@@ -602,23 +611,31 @@ pub fn ages(
         }
         return;
     };
-    let facts = norm.eligibility_text.get_or_insert_with(Default::default);
-    match &mut facts.age {
-        Some(age) => age.other_routes = true,
-        None => {
-            facts.age = Some(mazimi_core::eligibility_text::AgeText {
+    let mut facts = norm.eligibility_text.take().unwrap_or_default();
+    facts.age = facts
+        .age
+        // Held against a code that is no limit, it says nothing. Bands the
+        // code agrees with ("24세 이하 및 65세 이상") stay as read.
+        .filter(|age| age.coded.is_none() || !read_anew)
+        .or_else(|| {
+            (!one.stated.is_empty()).then(|| mazimi_core::eligibility_text::AgeText {
                 coded: None,
-                stated: vec![coded],
+                stated: one.stated,
                 other_routes: true,
-                quote: quote.clone(),
+                quote: one.quote.clone(),
             })
-        }
-    }
+        })
+        .map(|age| mazimi_core::eligibility_text::AgeText {
+            other_routes: true,
+            ..age
+        });
+    norm.eligibility_text = (!facts.is_empty()).then_some(facts);
     (norm.min_age, norm.max_age) = (None, None);
+    norm.age_of_one_group = Some(coded);
     norm.gate.push(Finding::applied(
         AGE_OF_ONE_GROUP,
         band(coded.min, coded.max),
-        quote,
+        one.quote,
     ));
 }
 
@@ -1197,6 +1214,7 @@ mod tests {
             "○ 65세 이하로서 영주시를 제외한 지역에서 1년 이상 거주한 자로 전입한 세대주\n* 65세 이하 : 1960. 1. 1. 이후 출생자",
             "등급을 받은 만65세 이상 또는 만65세 미만으로 질병을 가진 자(다만, 일반인은 감면혜택 없음)",
             "만 65세 이상, 국비지원에 해당되지 않는 자(만 65세미만 중 감별검사가 필요한 경우 지원 가능)",
+            "최저보험료 이하인 만65세 이상(단, 세대원이 65세미만 장애인, 18세미만 아동인 경우 지원가능)",
         ] {
             assert_eq!(aged("재가급여", target, 65).min_age, None, "{target}");
         }
@@ -1210,7 +1228,7 @@ mod tests {
             "65세 이상 노인\n지원제외: 65세 미만인 자",
             "65세 이상 노인\n○ 제외 대상\n- 65세 미만인 자",
             "65세 이상 노인\n- 65세 미만은 보건소 문의",
-            "65세 이상 유공자의 유족\n60세 미만의 직계존속",
+            "65세 이상 유공자\n60세 미만의 직계존속",
             "65세 이상\n※ 65세 미만 연령에서 접종했다면 의사와 상의",
         ] {
             assert_eq!(aged("재가급여", target, 65).min_age, Some(65), "{target}");
@@ -1238,6 +1256,184 @@ mod tests {
             ),
         ] {
             assert_eq!(aged(title, target, 65).min_age, Some(65), "{title}");
+        }
+    }
+
+    fn coded(title: &str, target: &str, band: (i32, i32)) -> crate::pipeline::NormalizedProgram {
+        let row = json!({
+            "서비스ID": "1", "서비스명": title, "지원대상": target,
+            "supportConditions": {"JA0110": band.0, "JA0111": band.1},
+        });
+        crate::pipeline::normalize_for_test("gov_benefits", &row)
+    }
+
+    fn stated(norm: &crate::pipeline::NormalizedProgram) -> Vec<(Option<i32>, Option<i32>)> {
+        let age = norm.eligibility_text.as_ref().and_then(|t| t.age.as_ref());
+        age.map_or(Vec::new(), |age| {
+            assert!(age.other_routes && age.coded.is_none());
+            age.stated.iter().map(|b| (b.min, b.max)).collect()
+        })
+    }
+
+    /// The code gives one way in's age to all. It refuses nobody, and stays
+    /// as the ages of that way.
+    #[test]
+    fn an_age_of_one_way_in_is_not_the_others() {
+        let old = (Some(65), None);
+        for (title, target, band, ages) in [
+            // Each group with a label of its own.
+            (
+                "신혼부부· 청년 전·월세 보증금 대출이자 지원",
+                "(신혼부부) 혼인일 기준 7년 이내 85㎡이하의 주택에서 임차하여 살고 있는 가구\n(청년) 만19~만39세 이하 청년 중 60㎡이하의 주택에서 임차하여 살고 있는 가구",
+                (19, 39),
+                vec![(Some(19), Some(39))],
+            ),
+            (
+                "완주군 청년·신혼부부·다자녀가구 대출이자 지원",
+                "ㅇ (대상) 청년(18~39세), 신혼부부(5년이내), 다자녀가구(2명이상 자녀 양육하면서 자녀 중 1명이상이 18세 이하)",
+                (18, 39),
+                vec![(Some(18), Some(39))],
+            ),
+            // The age under the group's own line.
+            (
+                "신혼부부 청년 주택 대출이자 지원",
+                "○ 지원대상\n - 청년\n  ㆍ만19세 ~ 39세 이하\n  ㆍ본인 연소득 5천만원 이하\n - 신혼부부\n  ㆍ혼인신고일 기준 7년 이내의 부부",
+                (19, 39),
+                vec![(Some(19), Some(39))],
+            ),
+            // Lists under headings that differ in a figure.
+            (
+                "체육시설 이용요금 감면",
+                "○ 이용료 감면(50%)\n - 장애인(본인)\n - 국가유공자(본인과 배우자)\n○ 이용료 감면(30%)\n - 경로우대자(본인, 만 65세 이상)",
+                (65, 120),
+                vec![old],
+            ),
+            (
+                "독거노인·장애인 응급안전안심서비스",
+                "○ 독거 노인\n - 실제로 혼자 살고있는 65세이상의 노인\n○ 조손가구 : 노인(65세이상)과 손자녀(24세이하)로만 구성된 가구\n○ 장애인\n - 상시 보호가 필요하다고 인정하는 장애인",
+                (65, 120),
+                vec![old],
+            ),
+            (
+                "국민건강보험료 지원",
+                "최저보험료 이하인 세대 중 만65세이상, 장애인, 한부모, 소년소녀가장세대",
+                (65, 120),
+                vec![old],
+            ),
+            // Every vaccine has its own; a code no other text repeats.
+            (
+                "지자체 예방접종 지원",
+                "○ 무료 예방접종\n -인플루엔자 : 60~64세, 수급자, 장애인, 국가유공자 본인\n -대상포진(생백신) : 65세 이상 기초생활수급자",
+                (18, 64),
+                vec![(Some(60), Some(64))],
+            ),
+            // An adult's code beside a list that lets the young in.
+            (
+                "문화시설 이용요금 감면",
+                "○ 국가유공자 본인\n○ 등록장애인, 장애인동반자\n○ 유아할인(만6세이상), 경로우대(65세이상)",
+                (19, 120),
+                vec![old],
+            ),
+            (
+                "상하수도 요금 감면",
+                "- 생계·의료 급여수급자\n- 국가유공자\n- 한부모가족 및 조손가족의 만 18세 미만 아동",
+                (19, 120),
+                vec![],
+            ),
+        ] {
+            let norm = coded(title, target, band);
+            assert_eq!((norm.min_age, norm.max_age), (None, None), "{target}");
+            assert_eq!(stated(&norm), ages, "{target}");
+            assert!(norm.gate.iter().any(|f| f.check == AGE_OF_ONE_GROUP));
+        }
+    }
+
+    /// The age of a grandchild or of the veteran survived is no age of the
+    /// one who applies; a child who may apply keeps it.
+    #[test]
+    fn a_relatives_age_is_not_the_applicants() {
+        for (target, band, ages) in [
+            (
+                "○ 조부모와 만18세 미만의 손자녀로 구성된 세대(단, 고등학교에 재학중인 아동은 18세 이상이라도 포함)",
+                (0, 20),
+                vec![],
+            ),
+            (
+                "○ 사망위로금\n - 대상 : 65세 이상 참전유공자(1년 이상 거주, 주민등록)의 유족",
+                (65, 120),
+                vec![],
+            ),
+            (
+                "○ 자녀가 3명 이상인 가정 중\n - 34세 이하의 자녀로 국내대학에 재학 중인 자",
+                (0, 34),
+                vec![(None, Some(34))],
+            ),
+        ] {
+            let norm = coded("위로금 지급", target, band);
+            assert_eq!((norm.min_age, norm.max_age), (None, None), "{target}");
+            assert_eq!(stated(&norm), ages, "{target}");
+        }
+    }
+
+    #[test]
+    fn an_age_said_of_the_whole_list_is_kept() {
+        for (title, target, band) in [
+            ("지원금", "65세 이상이면서 장애인인 사람", (65, 120)),
+            ("지원금", "수급자, 국가유공자, 장애인 중 65세 이상인 사람", (65, 120)),
+            (
+                "지원금",
+                "65세 이상 기초생활수급자, 국가유공자, 장애인",
+                (65, 120),
+            ),
+            (
+                "보훈명예수당 지원",
+                "만 65세 이상의 다음에 해당하는 국가보훈대상자\n▹ 전몰군경 유족\n▹ 특수임무유공자 본인\n▹ 고엽제 환자",
+                (65, 120),
+            ),
+            (
+                "인플루엔자 예방접종 지원",
+                "○ 의료급여 수급권자\n○ 장애 정도가 심한 장애인\n○ 국가유공자(본인)\n*15~64세(1962.1.1.~2011.12.31.) 구민",
+                (15, 64),
+            ),
+            (
+                "K-패스",
+                "○ 지원조건\n - 만 19세 이상의 국민\n - 청년층 : 만19~34세 국민\n - 저소득층 : 기초생활수급자 및 차상위계층",
+                (19, 120),
+            ),
+            (
+                "특별상환유예대출",
+                "○ 자격요건\n 1. 신청일 기준 만 35세 이하\n 2. 대학원 졸업생\n 3. 학자금대출 잔액 보유자\n 4. 부실채무 미보유자",
+                (18, 35),
+            ),
+            (
+                "행복결혼공제",
+                "○ 도내 거주 중인 미혼 청년(19세~39세)이면서, 도내 중소기업의 근로자·농업인·소상공인",
+                (19, 39),
+            ),
+            (
+                "통합돌봄서비스 지원",
+                "(신청자격) 18세 이상의 등록된 장애인\n(지원대상) 돌봄이 필요한 개인, 통합돌봄이 필요한 발달장애인",
+                (18, 120),
+            ),
+            (
+                "청년농업인 맞춤 지원",
+                "청년농업인(18~39세)\n1년 이상 영농을 하고 있는 농업인(농업경영체등록자)",
+                (18, 39),
+            ),
+            (
+                "한우 사료자동급이기 지원",
+                "○ 지원대상 : 한우농가\n  ∙ 우선 선정 대상자\n - 고령(만65세 이상)농가\n - 장애인 농가\n - 깨끗한 축산농장 지정 농가",
+                (19, 120),
+            ),
+            (
+                "인플루엔자 예방접종 지원",
+                "- 만60~64세 시민(주민등록자), 수급자(만14~59세), 장애인, 국가유공자",
+                (14, 64),
+            ),
+        ] {
+            let norm = coded(title, target, band);
+            let min = (band.0 > 0).then_some(band.0);
+            assert_eq!(norm.min_age, min, "{target}");
         }
     }
 
