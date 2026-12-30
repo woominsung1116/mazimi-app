@@ -664,6 +664,7 @@ fn evaluate_snapshot(
         let id = row.program.id;
         let applicant = snapshot.applicant.get(&id).copied();
         let one_of_them = cached.marks.met_by(&cached.audience, &said);
+        let never_asked = !one_of_them && cached.marks.never_asked(&cached.audience);
         let intake = cached.schedule.at(now);
         let open = super::program_content::can_recommend_in(&row.program, &intake, now);
         let decide = || {
@@ -702,7 +703,7 @@ fn evaluate_snapshot(
                     .audience
                     .lists(&audience_profile, input.children_count),
                 child_outgrown: cached.marks.child_outgrown(&said),
-                income_alone: !one_of_them && !cached.marks.never_asked(&cached.audience),
+                income_alone: !one_of_them && !never_asked,
                 age_aside: cached.audience.names_age_aside(),
                 named: [
                     cached
@@ -825,6 +826,8 @@ fn evaluate_snapshot(
         // An answer speaks against the row: nothing below may lift it then.
         let work = input.employment_status.as_deref();
         let against = family == Some(RuleVerdict::Fail)
+            || cached.marks.asks_for_a_job(&said)
+            || cached.audience.parental_leave && input.children_count == Some(0)
             || if for_their_child {
                 // The ages, the school and the "or their family" of a row for
                 // children are the child's; the work is the parent's.
@@ -885,7 +888,13 @@ fn evaluate_snapshot(
         };
         places.push(place);
         if let Ok((_, item)) = &mut decision {
-            item.place = place;
+            // Beside the best of every category a row for a group nobody is
+            // asked about is no more than one for most.
+            item.place = if never_asked {
+                place.max(Place::MeetsBroadly)
+            } else {
+                place
+            };
         }
         if !open {
             decision = Err(ExclusionReason::NotOpen);

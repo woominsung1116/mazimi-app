@@ -1789,6 +1789,13 @@ async fn an_answer_against_a_row_comes_before_what_lifts_it() {
             50,
         ),
         (
+            "gov_benefits",
+            "육아휴직급여",
+            json!({"지원대상": "", "사용자구분": "개인"}),
+            Some(19),
+            100,
+        ),
+        (
             "national_welfare",
             "한부모가족 양육비 지원",
             staged("영유아,아동"),
@@ -1808,7 +1815,7 @@ async fn an_answer_against_a_row_comes_before_what_lifts_it() {
         };
         rows.push(insert_aid(&pool, &tag, brand, aid).await);
     }
-    let [adults, young, worker, alone] = rows[..] else {
+    let [adults, young, worker, leave, alone] = rows[..] else {
         unreachable!()
     };
     let (user, token, _) = create_test_user(&base).await;
@@ -1836,6 +1843,8 @@ async fn an_answer_against_a_row_comes_before_what_lifts_it() {
         ),
         (Some("on_leave"), Some("employed"), None, None, worker, true),
         (None, None, None, None, worker, false),
+        (None, None, None, Some(0), leave, false),
+        (None, None, None, Some(1), leave, true),
         (None, None, Some("married"), Some(1), alone, false),
         (None, None, Some("unmarried"), Some(1), alone, true),
     ] {

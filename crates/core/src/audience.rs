@@ -137,6 +137,8 @@ pub struct Audience {
     pub states: crate::applicant_state::States,
     /// The family the title names alone.
     pub family_named: Option<crate::applicant_state::Family>,
+    /// The title is about a leave for one's own small child.
+    pub parental_leave: bool,
     /// The lowest age the source states, which an age group is read by.
     pub min_age: Option<i32>,
     /// The ages the text states beside other ways in: being inside meets the
@@ -1568,6 +1570,34 @@ pub fn classify(t: &AudienceText) -> Audience {
     if reserved_for_victims(&title, first_line(t.target.unwrap_or("")), applicants) {
         open_groups.push(Group::Unmodelled);
     }
+    let youth_only = (t.max_age.is_none())
+        .then(|| {
+            if not_for_the_young_themselves(&title, &format!("{summary}\n{lines}")) {
+                return None;
+            }
+            let titled = title_names_only_the_young(&title);
+            let others = [t.summary, t.target]
+                .into_iter()
+                .flatten()
+                .any(|text| names_others_beside_the_young(&squash(text)))
+                || summary.contains("청년부부");
+            // A title alone may name the young among others: "청년창업
+            // 특례보증" is for "소기업, 소상공인" by its text.
+            let text = format!("{summary}{lines}");
+            let young = text.is_empty() || contains_any(&text, YOUTH_TERMS);
+            if titled && life_youth_only && young && !others {
+                Some(YouthOnly::Stated)
+            } else {
+                (titled || life_youth_only).then_some(YouthOnly::Hinted)
+            }
+        })
+        .flatten();
+    // Where the source gives no target, the summary of a row for the young
+    // says what they do ("미취업 청년의 응시료").
+    let told = match t.summary {
+        Some(summary) if youth_only.is_some() && whole_target.trim().is_empty() => summary,
+        _ => whole_target,
+    };
     Audience {
         youth,
         applicant,
@@ -1588,8 +1618,9 @@ pub fn classify(t: &AudienceText) -> Audience {
             }
         },
         names_owner: crate::applicant_state::Named::names_owner(whole_target),
-        states: crate::applicant_state::States::read(t.title, whole_target),
+        states: crate::applicant_state::States::read(t.title, told),
         family_named: crate::applicant_state::Family::read(t.title),
+        parental_leave: title.contains("육아휴직") || title.contains("육아기"),
         childless: crate::youth_fit::Childless::read(
             t.title,
             t.summary.unwrap_or(""),
@@ -1607,28 +1638,7 @@ pub fn classify(t: &AudienceText) -> Audience {
             .summary
             .filter(|_| t.min_age.is_none() && t.max_age.is_none())
             .and_then(|text| stated_ages(first_line(text))),
-        youth_only: (t.max_age.is_none())
-            .then(|| {
-                if not_for_the_young_themselves(&title, &format!("{summary}\n{lines}")) {
-                    return None;
-                }
-                let titled = title_names_only_the_young(&title);
-                let others = [t.summary, t.target]
-                    .into_iter()
-                    .flatten()
-                    .any(|text| names_others_beside_the_young(&squash(text)))
-                    || summary.contains("청년부부");
-                // A title alone may name the young among others: "청년창업
-                // 특례보증" is for "소기업, 소상공인" by its text.
-                let text = format!("{summary}{lines}");
-                let young = text.is_empty() || contains_any(&text, YOUTH_TERMS);
-                if titled && life_youth_only && young && !others {
-                    Some(YouthOnly::Stated)
-                } else {
-                    (titled || life_youth_only).then_some(YouthOnly::Hinted)
-                }
-            })
-            .flatten(),
+        youth_only,
         stages,
         small_child: stages.infant && stages.children_until().is_some() && !low_income,
         tags,
@@ -3327,6 +3337,47 @@ mod tests {
             title,
             target: Some(target),
             ..Default::default()
+        }
+    }
+
+    /// Where the source gives no target, the summary of a row for the young
+    /// says what they do now; of any other row it is not read.
+    #[test]
+    fn the_summary_tells_the_state_of_a_row_for_the_young_without_a_target() {
+        let against = |title, summary, target, life, work| {
+            let text = AudienceText {
+                title,
+                summary: Some(summary),
+                target,
+                source_type: "local_welfare",
+                life_stages: Some(life),
+                ..Default::default()
+            };
+            let states = classify(&text).states;
+            states.verdict(None, Some(work)).is_some()
+        };
+        let card = "중소기업에 근무하는 청년근로자의 복지 지원";
+        let exam = "미취업 청년에게 응시료를 지원";
+        for (title, summary, target, life, work, want) in [
+            ("청년 기쁨카드 지원", card, None, "청년", "student", true),
+            ("청년 기쁨카드 지원", card, None, "청년", "employed", false),
+            ("청년 응시료 지원", exam, None, "청년", "employed", true),
+            ("청년 응시료 지원", exam, None, "청년", "unemployed", false),
+            (
+                "청년 응시료 지원",
+                exam,
+                Some("관내 거주 청년"),
+                "청년",
+                "employed",
+                false,
+            ),
+            ("응시료 지원", exam, None, "중장년", "employed", false),
+        ] {
+            assert_eq!(
+                against(title, summary, target, life, work),
+                want,
+                "{title}, {work}"
+            );
         }
     }
 

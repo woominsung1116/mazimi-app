@@ -138,6 +138,17 @@ impl Marks {
                 || audience.lists(said.profile, said.input.children_count))
     }
 
+    /// Whether the source marks the row for people in a job alone and they
+    /// said they have none.
+    pub fn asks_for_a_job(&self, said: &Said) -> bool {
+        !self.people.is_empty()
+            && self.people.iter().all(|code| code == "worker")
+            && matches!(
+                said.input.employment_status.as_deref(),
+                Some("unemployed" | "preparing" | "student")
+            )
+    }
+
     /// Whether the row is for a group that no answer can speak of: every code
     /// its source marks is one nobody is asked about.
     pub fn never_asked(&self, audience: &Audience) -> bool {
@@ -530,6 +541,24 @@ mod tests {
                 want,
                 "{tags}, {limits_income}"
             );
+        }
+        for (people, work, want) in [
+            (&["worker"][..], "unemployed", true),
+            (&["worker"], "student", true),
+            (&["worker"], "employed", false),
+            // Rows for people in work often take who runs a business.
+            (&["worker"], "self_employed", false),
+            (&["worker", "job_seeker"], "unemployed", false),
+            (&[], "unemployed", false),
+        ] {
+            let mut input = said.input.clone();
+            input.employment_status = Some(work.into());
+            let (_, marks) = row("", "", people, false);
+            let said = Said {
+                input: &input,
+                ..said
+            };
+            assert_eq!(marks.asks_for_a_job(&said), want, "{people:?}, {work}");
         }
         for (tags, people, want) in [
             ("", &["patient"][..], true),
