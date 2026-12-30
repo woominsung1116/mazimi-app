@@ -78,8 +78,9 @@ use std::sync::LazyLock;
 /// is the statutory category list (`audience::VETERAN_TERMS`, review R-M3).
 /// v4: 복지로 central rows are read for a youth signal by [`CENTRAL_TARGET_KEY`].
 /// v5: D1, V1 and S5 read one structured target ([`Reserved`]) for 보조금24
-/// and 복지로 alike.
-pub const CLASSIFIER_VERSION: &str = "youth_fit_v5";
+/// and 복지로 alike. v6: S4a needs more than the three pupil flags where the
+/// notice names no school level ([`says_pupils`]).
+pub const CLASSIFIER_VERSION: &str = "youth_fit_v6";
 
 /// The version stored with each verdict: [`CLASSIFIER_VERSION`] plus a
 /// digest of every word list and threshold this module and
@@ -125,6 +126,7 @@ fn rule_words() -> Vec<String> {
     list("facility_titles", FACILITY_TITLES);
     list("older_words", OLDER_WORDS);
     list("child_nouns", CHILD_NOUNS);
+    list("any_student_nouns", ANY_STUDENT_NOUNS);
     list("not_child_title", NOT_CHILD_TITLE);
     list("adult_pupil_terms", ADULT_PUPIL_TERMS);
     list("adult_words", ADULT_WORDS);
@@ -162,6 +164,8 @@ fn rule_words() -> Vec<String> {
 pub const RAW_KEYS: &[&str] = &[
     "지원대상",
     "선정기준",
+    "지원내용",
+    "소관기관유형",
     "사용자구분",
     "서비스분야",
     "supportConditions",
@@ -665,6 +669,8 @@ struct Fields {
     selection: Option<String>,
     /// [`CENTRAL_TARGET_KEY`].
     central: Option<String>,
+    benefit: Option<String>,
+    operator_kind: Option<String>,
     kinds: Option<String>,
     service_field: Option<String>,
     youth_extra: Option<String>,
@@ -683,6 +689,8 @@ impl Fields {
             target: pick(gov, "지원대상"),
             central: central_target(source_type, raw),
             selection: pick(gov, "선정기준"),
+            benefit: pick(gov, "지원내용"),
+            operator_kind: pick(gov, "소관기관유형"),
             kinds: pick(gov, "사용자구분"),
             service_field: pick(gov, "서비스분야"),
             youth_extra: pick(youth, "addAplyQlfcCndCn"),
@@ -1175,6 +1183,46 @@ fn reaches_adults(target: &str) -> bool {
         })
 }
 
+/// A school level below university: "초등", "고교", "초·중·고", "중3", or an
+/// education office, which has pupils only ("교육청소년과" is a town's).
+static SCHOOL_LEVEL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        "초등|중학|고등|고교|초[^가-힣]{0,3}중|중[^가-힣]{0,3}고(?:[^가-힣]|생|학)\
+         |[초중고][1-6](?:학년|[^0-9%]|$)|교육지원청|교육청(?:[^소]|$)",
+    )
+    .expect("static pattern compiles")
+});
+/// University students paid by the notice: an amount or a head count of
+/// their own ("대학생 1명"), not "대학생 멘토".
+static UNIVERSITY_PAID: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new("대학생[^가-힣0-9]{0,2}각?[0-9][0-9,]*[만천백]*[원명]")
+        .expect("static pattern compiles")
+});
+/// The nouns of [`CHILD_NOUNS`] a university student is also called by.
+const ANY_STUDENT_NOUNS: &[&str] = &["학생", "학교"];
+
+/// Whether something besides the three pupil flags says that a row flagged
+/// for pupils is for them. 보조금24 providers tick 초·중·고 together for
+/// "학생", so all three on a row with no age limit, from no education office,
+/// and with a text that names no level do not make it one for children; nor
+/// do the flags where the text pays university students as well.
+fn says_pupils(p: &ProgramFacts, f: &Fields, title_target: &str, flags: usize, aged: bool) -> bool {
+    let benefit = squash(f.benefit.as_deref().unwrap_or(""));
+    if UNIVERSITY_PAID.is_match(&benefit) {
+        return false;
+    }
+    let names = |text: &str| SCHOOL_LEVEL.is_match(text);
+    aged || flags < SCHOOL_FLAGS.len()
+        || f.operator_kind.as_deref() == Some("교육청")
+        || CHILD_NOUNS
+            .iter()
+            .any(|noun| !ANY_STUDENT_NOUNS.contains(noun) && title_target.contains(noun))
+        || names(title_target)
+        || names(&benefit)
+        || names(&squash(f.selection.as_deref().unwrap_or("")))
+        || names(&squash(p.summary.unwrap_or("")))
+}
+
 /// The `supportConditions` object of a 보조금24 row.
 struct Conditions<'a>(Option<&'a Value>);
 
@@ -1275,8 +1323,10 @@ fn structured(
     // An age ceiling of 20 or more on pupil flags reaches adults (a 34-year
     // disabled student); 19 is the usual ceiling of a high-school band.
     let adult_ceiling = ceiling.is_some_and(|hi| (ADULT_CEILING_MIN..AGE_RANGE_CAP).contains(&hi));
+    let aged = floor.is_some_and(|lo| lo > 0) || ceiling.is_some_and(|hi| hi < AGE_RANGE_CAP);
     if restricted
         && only(SCHOOL_FLAGS)
+        && says_pupils(p, f, &title_target, on.len(), aged)
         && !adult_ceiling
         && !title_target.contains("대학")
         && !contains_any(&title_target, ADULT_PUPIL_TERMS)
@@ -2155,6 +2205,78 @@ mod tests {
         assert_eq!(pupils("○ 학생 및 교원", 120), Verdict::Fit);
     }
 
+    /// All three pupil flags and no age: only a named level, an education
+    /// office or a child in the text makes the row one for children.
+    #[test]
+    fn pupil_flags_alone_do_not_make_a_row_for_children() {
+        let row = |title: &str, operator: &str, target: &str, benefit: &str, conditions: Value| {
+            gov(
+                title,
+                json!({"사용자구분": "개인", "소관기관유형": operator, "지원대상": target,
+                       "지원내용": benefit, "supportConditions": conditions}),
+            )
+            .verdict
+        };
+        let all = json!({"JA0110": 0, "JA0111": 120, "JA0317": "Y", "JA0318": "Y", "JA0319": "Y"});
+        let open = |title, target, benefit| row(title, "시군구", target, benefit, all.clone());
+        for (title, target, benefit) in [
+            (
+                "성적우수 장학생 선발",
+                "○ 성적이 우수한 자",
+                "○ 장학금 지급",
+            ),
+            (
+                "장학재단 장학금(이사장 추천)",
+                "○ 각 기관(부서)의 추천을 받아 결정 예정",
+                "○ 지역내 소재 학교 재학중인 학생, 학교밖청소년, 자립준비청년",
+            ),
+            (
+                "화상외국어 교육",
+                "○ 관내 거주 및 학교 학생",
+                "○ 주관 : 시청 교육청소년과",
+            ),
+            (
+                "동 장학회 장학금 지원",
+                "○ 3년 이상 거주하고 있는 학생",
+                "○ 선발인원 6명(고등학생 5명, 대학생 1명)",
+            ),
+        ] {
+            assert_eq!(open(title, target, benefit), Verdict::Fit, "{title}");
+        }
+        for (title, target, benefit) in [
+            (
+                "장학재단 장학금(예체능·특기)",
+                "○ 시 교육청의 추천을 받아 결정 예정",
+                "○ 선발방법 : 추천제(시교육청)",
+            ),
+            ("진로진학코칭", "초6, 중, 고 학생 및 학부모", "상담"),
+            ("후식 지원", "○ 관내학교 학생", "10개교(초,중,고학교)학생"),
+            ("청소년 방과후 지원", "맞벌이 가정", "학습지원"),
+            (
+                "멘토링 학생 지원",
+                "○ 관내 학교 학생",
+                "초등학생을 대학생 멘토와 1:1로 연결",
+            ),
+        ] {
+            assert_eq!(open(title, target, benefit), Verdict::ChildOnly, "{title}");
+        }
+        // An education office, an age limit, or one level alone.
+        let title = "장학생 선발";
+        assert_eq!(
+            row(title, "교육청", "○ 성적 우수자", "", all.clone()),
+            Verdict::ChildOnly
+        );
+        for conditions in [
+            json!({"JA0110": 7, "JA0111": 18, "JA0317": "Y", "JA0318": "Y", "JA0319": "Y"}),
+            json!({"JA0110": 0, "JA0111": 120, "JA0319": "Y"}),
+        ] {
+            assert_eq!(
+                row(title, "시군구", "○ 성적 우수자", "", conditions),
+                Verdict::ChildOnly
+            );
+        }
+    }
+
     /// Rows the catalogue stores as for children only (local welfare rows
     /// have no target text): "no children" closes the ones a child who is
     /// there is the only way into.
@@ -2673,7 +2795,7 @@ mod tests {
             })
         };
         let base = facts(&json!({"지원대상": "a"}));
-        assert_eq!(base, facts(&json!({"지원대상": "a", "지원내용": "unread"})));
+        assert_eq!(base, facts(&json!({"지원대상": "a", "문의처": "unread"})));
         assert_ne!(base, facts(&json!({"지원대상": "b"})));
         assert_eq!(base.len(), 64);
     }
