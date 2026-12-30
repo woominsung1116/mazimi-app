@@ -23,6 +23,7 @@ use mazimi_core::youth_fit;
 
 use super::condition_reviews::ReviewFacts;
 use super::profile_validation::School;
+use super::standing::Mix;
 
 /// POST /api/v1/recommend/preview
 /// Returns recommendations based on profile input without requiring login.
@@ -872,6 +873,10 @@ fn evaluate_snapshot(
                 &RowValue::of(row),
             );
             item.1.categories = row.categories.clone().into();
+            item.1.closing_week = intake
+                .closes_at
+                .filter(|_| !intake.rolling)
+                .map(|closes| mazimi_core::days_until(closes, now) / 7);
             if applicant == Some(ReviewEffect::Demote) {
                 // A reviewed row may already carry the note from its
                 // remaining checks; it is listed once, first.
@@ -883,7 +888,11 @@ fn evaluate_snapshot(
         }
     }
     rank_items(&mut items, &indirect, section_enabled);
-    let items: Vec<RecommendationItem> = items.into_iter().map(|(_, item)| item).collect();
+    let mut items: Vec<RecommendationItem> = items.into_iter().map(|(_, item)| item).collect();
+    if !section_enabled {
+        let for_most = Placed::of(snapshot, places.iter().copied()).for_most;
+        mix_in(&mut items, &Mix::of(for_most, answers(input)));
+    }
     // Of one programme's copies the best ranked is the row, one that states
     // its area before one that leaves it to check; the others are no
     // programme of their own, so the summary counts the list's rows.
@@ -1124,7 +1133,9 @@ pub(crate) fn verified_section_enabled() -> bool {
 /// [`overrides::EXCEPTION_KIND`] check) after every other row. Then
 /// "조건 확인됨" rows first (only while the section is enabled), then
 /// rows a person applies for directly before reviewed
-/// `indirect` rows, then rows open to the user as they are before rows for
+/// `indirect` rows, then by the [`Place`] and the closing week, as the lists
+/// to browse are, then
+/// rows open to the user as they are before rows for
 /// a group the profile has not declared
 /// ([`condition_review::reserved_for_undeclared_group`]: a row for single
 /// parents, patients or veterans never leads a general profile's list, and
@@ -1138,6 +1149,12 @@ pub(crate) fn rank_items(
     section_enabled: bool,
 ) {
     let first = |item: &RecommendationItem| section_enabled && item.verified;
+    // The order of [`super::candidates::arrange`].
+    let listed = |item: &RecommendationItem| {
+        let (late, meets) = item.place.order();
+        let week = item.closing_week;
+        (late, meets >= 2, week.is_none(), week, meets)
+    };
     items.sort_by(|a, b| {
         exception(&a.1)
             .cmp(&exception(&b.1))
@@ -1147,9 +1164,29 @@ pub(crate) fn rank_items(
                     .contains(&a.1.program_id)
                     .cmp(&indirect.contains(&b.1.program_id))
             })
+            .then_with(|| listed(&a.1).cmp(&listed(&b.1)))
             .then_with(|| undeclared(&a.1).cmp(&undeclared(&b.1)))
             .then(b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal))
     });
+}
+
+/// Put the rows for nearly everybody of `mix` between the ranked `items`, as
+/// the lists to browse do ([`super::candidates::arrange`]).
+fn mix_in(items: &mut Vec<RecommendationItem>, mix: &Mix) {
+    let number: HashMap<Uuid, usize> = mix.rows.iter().copied().zip(0..).collect();
+    let (mut lifted, others): (Vec<_>, Vec<_>) = std::mem::take(items)
+        .into_iter()
+        .partition(|item| number.contains_key(&item.program_id));
+    lifted.sort_by_key(|item| number[&item.program_id]);
+    let mut lifted = lifted.into_iter().zip(0..).peekable();
+    for (before, item) in (0_i64..).zip(others) {
+        let late = item.place.order().0 > 0;
+        while let Some((row, _)) = lifted.next_if(|(_, n)| late || mix.after(*n) <= before) {
+            items.push(row);
+        }
+        items.push(item);
+    }
+    items.extend(lifted.map(|(row, _)| row));
 }
 
 /// Listed only through another way in (an [`overrides::EXCEPTION_KIND`]
@@ -3067,6 +3104,7 @@ fn build_item(
         categories: Default::default(),
         conditions: Default::default(),
         place: Default::default(),
+        closing_week: None,
     }
 }
 
@@ -4330,6 +4368,42 @@ mod tests {
                 assert_eq!(open, age < 65, "{title}, {age}");
             }
         }
+    }
+
+    /// K-패스 and the like stand between the rows that fit, as in the lists to
+    /// browse, and none of them after a row that is left to check.
+    #[test]
+    fn rows_for_nearly_everybody_are_mixed_in_before_what_is_left_to_check() {
+        let i = input("seoul", None);
+        let mut items: Vec<_> = [
+            Place::Meets,
+            Place::ForMost,
+            Place::Meets,
+            Place::ForMost,
+            Place::Open,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(n, place)| {
+            let mut p = program("지원", None, (None, None));
+            p.id = Uuid::from_u128(n as u128);
+            let (_, mut item) = evaluate(&p, None, &i, None, None).expect("listed");
+            item.place = place;
+            item
+        })
+        .collect();
+        // 9 is not recommended: the next takes its place.
+        let mix = |rows: &[u128], answers| {
+            Mix::of(rows.iter().copied().map(Uuid::from_u128).collect(), answers)
+        };
+        let numbers = |items: &[RecommendationItem]| -> Vec<u128> {
+            items.iter().map(|item| item.program_id.as_u128()).collect()
+        };
+        mix_in(&mut items, &mix(&[9, 3, 1], 0));
+        assert_eq!(numbers(&items), [0, 3, 2, 1, 4]);
+        // Few rows fit somebody who answered much.
+        mix_in(&mut items, &mix(&[1, 3], 9));
+        assert_eq!(numbers(&items), [0, 2, 1, 3, 4]);
     }
 
     /// A 경남 user and a housing notice whose homes are in 경남, or a pass

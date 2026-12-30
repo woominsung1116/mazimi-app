@@ -560,6 +560,10 @@ pub struct RecommendationItem {
     /// Where the row stands in a list for this person. Ordering only.
     #[serde(skip)]
     pub place: Place,
+    /// The week its intake closes in, from this one (0); `None` without a day.
+    /// Ordering only.
+    #[serde(skip)]
+    pub closing_week: Option<i64>,
 }
 
 /// Where a programme stands in a list for one person, best first: how its
@@ -602,6 +606,21 @@ impl Place {
     /// out. A search still finds it.
     pub fn hidden(self) -> bool {
         self >= Self::Demoted
+    }
+
+    /// The order of every list for a person: what is left to check, needs
+    /// another way in or fails (0 to 3), then the rows that fit, then how
+    /// closely.
+    pub fn order(self) -> (u8, u8) {
+        match self {
+            Self::MeetsSeveral => (0, 0),
+            Self::Meets => (0, 1),
+            Self::ForMost | Self::MeetsBroadly => (0, 2),
+            Self::General => (0, 3),
+            Self::Open => (1, 3),
+            Self::AnotherWay => (2, 3),
+            _ => (3, 3),
+        }
     }
 }
 
@@ -1091,6 +1110,7 @@ mod tests {
             categories: Default::default(),
             conditions: Default::default(),
             place: Default::default(),
+            closing_week: None,
         };
         assert!(item.match_score <= 100, "score must not exceed 100");
         assert_eq!(item.program_type, "scholarship");
@@ -1126,6 +1146,7 @@ mod tests {
             categories: Default::default(),
             conditions: Default::default(),
             place: Default::default(),
+            closing_week: None,
         };
         let json = serde_json::to_string(&item).expect("serialize");
         let decoded: RecommendationItem = serde_json::from_str(&json).expect("deserialize");
@@ -1167,6 +1188,7 @@ mod tests {
             categories: Default::default(),
             conditions: Default::default(),
             place: Default::default(),
+            closing_week: None,
         };
         let item2 = RecommendationItem {
             eligibility_status: "unknown".into(),
@@ -1196,6 +1218,7 @@ mod tests {
             categories: Default::default(),
             conditions: Default::default(),
             place: Default::default(),
+            closing_week: None,
         };
         let result = RecommendationResult {
             total_available: 2,

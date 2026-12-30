@@ -1481,6 +1481,7 @@ mod tests {
             categories: Default::default(),
             conditions: Default::default(),
             place: Default::default(),
+            closing_week: None,
         }
     }
 

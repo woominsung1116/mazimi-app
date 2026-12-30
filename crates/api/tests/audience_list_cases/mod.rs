@@ -1564,3 +1564,100 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         .await
         .unwrap();
 }
+
+/// The recommendations of the first screen stand in the order of the lists to
+/// browse: what fits the person's own answers, by the week it closes in, the
+/// rest after.
+#[tokio::test]
+async fn the_recommendations_stand_in_the_order_of_the_lists() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("home{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    for (title, min_age, reach) in [
+        ("조기재취업 수당", 19, 100),
+        ("경로 철도 할인", 65, 60),
+        ("경로 검진", 65, 40),
+        ("경로 응시료", 65, 10),
+    ] {
+        let aid = Aid {
+            source: "gov_benefits",
+            title,
+            raw: json!({"지원대상": "", "사용자구분": "개인"}),
+            min_age: Some(min_age),
+            reach,
+            verdict: "fit",
+            recipients: false,
+        };
+        rows.push(insert_aid(&pool, &tag, brand, aid).await);
+    }
+    let [early, train, checkup, test_fee] = rows[..] else {
+        unreachable!()
+    };
+    // Closes this week, so it leads what fits.
+    sqlx::query("UPDATE programs SET deadline_at = now() + interval '3 days' WHERE id = $1")
+        .bind(test_fee)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (user, token, _) = create_test_user(&base).await;
+    for (age, want) in [
+        (72, vec![test_fee, train, checkup, early]),
+        (45, vec![early]),
+    ] {
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - age)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (path, id) in [
+            (format!("programs?brand_id={brand}&sort=deadline"), "id"),
+            (
+                "recommendations?scope=youth&limit=200".to_owned(),
+                "program_id",
+            ),
+        ] {
+            let body: Value = Client::new()
+                .get(format!("{base}/api/v1/{path}"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let items = body["items"]
+                .as_array()
+                .or(body["recommendations"].as_array());
+            let listed: Vec<Uuid> = items
+                .unwrap_or_else(|| panic!("{body}"))
+                .iter()
+                .map(|item| item[id].as_str().unwrap().parse().unwrap())
+                .filter(|id| rows.contains(id))
+                .take(want.len())
+                .collect();
+            assert_eq!(listed, want, "{age}, {path}");
+        }
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
