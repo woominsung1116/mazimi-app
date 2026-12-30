@@ -372,11 +372,23 @@ class Timers(HostScripts):
 
     def test_all_units_are_installed_for_this_checkout(self):
         self.install()
-        shipped = {p.name for p in (REPO / 'scripts' / 'systemd').iterdir()}
+        shipped = {p.name for p in (REPO / 'scripts' / 'systemd').iterdir()} - self.BY_HAND
         self.assertEqual({p.name for p in self.units.iterdir()}, shipped)
         self.assertEqual(self.started(), {n for n in shipped if n.endswith('.timer')})
         for unit in self.units.iterdir():
             self.assertNotIn('/opt/mazimi', unit.read_text())
+
+    BY_HAND = {'mazimi-cost-guard.service', 'mazimi-cost-guard.timer'}
+
+    def test_the_guard_that_can_stop_the_server_is_not_touched(self):
+        for answer in (None, 'disabled', 'enabled'):
+            with self.subTest(answer):
+                self.setUp()
+                self.enabled(answer)
+                (self.units / 'mazimi-cost-guard.service').write_text('as installed')
+                self.install()
+                self.assertEqual((self.units / 'mazimi-cost-guard.service').read_text(), 'as installed')
+                self.assertFalse([c for c in self.called('cost-guard') if 'enable --now' in c])
 
     def test_work_timers_somebody_switched_off_stay_off(self):
         self.enabled('disabled')

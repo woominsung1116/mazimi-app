@@ -15,6 +15,11 @@ class LocalPostgres(HostScripts):
                               capture_output=True, text=True,
                               env={'PATH': f'{self.bin}:/usr/bin:/bin', 'PGDATA': str(data), 'PG_MAJOR': '17'})
 
+    def test_production_keeps_the_version_of_its_volume(self):
+        db = (REPO / 'compose.yml').read_text().split('\n  db:\n')[1].split('\n  db-tools:\n')[0]
+        self.assertIn('image: ${LOCAL_POSTGRES_IMAGE:-postgres:17-alpine}', db)
+        self.assertIn('memory: 2g', db)
+
     def test_new_and_current_volumes_start(self):
         for made_by in (None, '17'):
             with self.subTest(made_by):

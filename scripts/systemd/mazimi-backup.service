@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily Mazimi Supabase database backup
+Description=Daily Mazimi database backup
 After=docker.service network-online.target
 OnFailure=mazimi-failure@%N.service
 [Service]

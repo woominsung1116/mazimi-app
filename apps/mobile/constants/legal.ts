@@ -26,7 +26,7 @@ export function legalRows(rows: [label: string, value: string][]): [string, stri
  * scripts/check-event-queue.cjs가 확인). 방침을 바꾸면 시행 전이나 시행과 동시에 앱 공지로 알린다(제16조).
  * 동의 화면의 재동의는 store/consent.ts PRIVACY_VERSION이 따로 정한다.
  */
-export const PRIVACY_POLICY = { version: "2026-12-09", announced: "2026-12-09", effective: "2026-12-13" } as const;
+export const PRIVACY_POLICY = { version: "2026-12-28", announced: "2026-12-28", effective: "2026-12-28" } as const;
 
 /** 앱 이용 기록을 모으기 시작하는 날(00:00 KST, 이 기록을 처음 알린 방침의 시행일). 방침이 다시 바뀌어도
  * 옮기지 않는다(crates/core/src/privacy_policy.rs BEHAVIOR_EVENTS_FROM). 이날 전에는 앱이 기록을 쌓지도

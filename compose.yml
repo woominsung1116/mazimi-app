@@ -72,10 +72,9 @@ services:
       - RUST_LOG=info
       - PUBLIC_API_BASE_URL=https://${DOMAIN}
       - API_RUN_MIGRATIONS_ON_STARTUP=false
-      # The defaults share the 15 sessions of the hosted database pooler:
-      # API 7, worker 5, a one-shot job 2, one session left for a migration, a
-      # backup or psql. After the pooler is set to 30: 20, 5, 2, three left
-      # (docs/oracle-runbook.md).
+      # The defaults fit a hosted pooler with 15 sessions: API 7, worker 5, a
+      # one-shot job 2, one left for a migration, a backup or psql. The local
+      # `db` takes 100 (docs/oracle-runbook.md).
       - API_DB_MAX_CONNECTIONS=${API_DB_MAX_CONNECTIONS:-7}
       - API_DB_ACQUIRE_TIMEOUT_SECS=${API_DB_ACQUIRE_TIMEOUT_SECS:-3}
       - DB_CONNECT_ATTEMPTS=${DB_CONNECT_ATTEMPTS:-6}
@@ -427,8 +426,8 @@ services:
           pids: 64
 
   db:
-    # The major version of the hosted database: a backup made by 17 does not
-    # restore into 16. local-postgres.sh explains an older volume.
+    # Production's database since 28 December 2026: the volume was made by 17, and
+    # another major version does not open it (local-postgres.sh explains why).
     image: ${LOCAL_POSTGRES_IMAGE:-postgres:17-alpine}
     entrypoint: ["sh", "/local-postgres.sh"]
     command: ["postgres"]
@@ -449,11 +448,11 @@ services:
     deploy:
       resources:
         limits:
-          memory: 512m
+          memory: 2g
 
   # Keep database client tooling independent from the optional local database.
-  # PostgreSQL 17 clients can back up the current Supabase 17 service and a
-  # local database of 17 or older.
+  # PostgreSQL 17 clients can back up the local PostgreSQL 17 database above and
+  # any database of 17 or older.
   db-tools:
     image: ${POSTGRES_CLIENT_IMAGE:-postgres:17-alpine}
     profiles:

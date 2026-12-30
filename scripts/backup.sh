@@ -6,9 +6,12 @@
 # Crontab example (daily at 03:00):
 #   0 3 * * * /opt/mazimi/scripts/backup.sh >> /var/log/mazimi-backup.log 2>&1
 #
-# Optional off-host copy (off until OFFSITE_BACKUP_TARGET is set): the backup and
-# the settings file, both encrypted for a public key whose private half is not
-# on this host. docs/oracle-runbook.md, section 5.
+# Optional copies off this host, each off until its setting is there:
+#   BACKUP_UPLOAD_URL      the backup as it is, through a write-only Object Storage
+#                          pre-authenticated request URL (ends in /o/)
+#   OFFSITE_BACKUP_TARGET  the backup and the settings file, both encrypted for a
+#                          public key whose private half is not on this host
+# docs/oracle-runbook.md, section 5.
 # Backups older than RETENTION_DAYS are automatically pruned.
 #
 # Exit status: 0 everything asked for was done; 3 the backup on this host is
@@ -63,9 +66,9 @@ trap cleanup_partial EXIT
 
 log "Starting backup -> $BACKUP_FILE"
 
-# Tables whose rows are not backed up. Every byte pg_dump reads leaves the
-# hosted database as billed egress, so a table belongs here only when an empty
-# copy after a restore loses nothing and breaks nothing:
+# Tables whose rows are not backed up. Every backup is stored for a week, here
+# and off this host, so a table belongs here only when an empty copy after a
+# restore loses nothing and breaks nothing:
 #   _sqlx_migrations  owned by the deployed application version, never copied
 #                     between environments.
 #   ingestion_items   per-run crawl log; the worker's retention job already
@@ -131,8 +134,10 @@ else
 fi
 
 # -----------------------------------------------------------------------------
-# Optional: off-host copy
+# Optional: copies off this host
 # -----------------------------------------------------------------------------
+UPLOAD_URL="${BACKUP_UPLOAD_URL:-}"
+UPLOAD_URL="${UPLOAD_URL%/}"
 OFFSITE_TARGET="${OFFSITE_BACKUP_TARGET:-}"
 OFFSITE_TARGET="${OFFSITE_TARGET%/}"
 OFFSITE_KEY="${OFFSITE_BACKUP_AGE_RECIPIENT:-}"
@@ -149,6 +154,19 @@ in_time() {
     local left=$((OFFSITE_DEADLINE - SECONDS))
     ((left > 0)) || { offsite_error "the uploads took longer than $OFFSITE_SECONDS seconds"; return 1; }
     timeout "$left" "$@"
+}
+
+# Through the link, as it is: never the settings file, which holds secrets.
+upload_plain() {
+    local file
+    [[ "$UPLOAD_URL" == https://* ]] || { offsite_error "BACKUP_UPLOAD_URL must start with https://"; return 1; }
+    for file in "$BACKUP_FILE" "$CHECKSUM_FILE"; do
+        # The URL is a credential, so it goes through stdin instead of argv.
+        printf 'url = "%s/%s"\n' "$UPLOAD_URL" "$(basename "$file")" \
+            | in_time curl --config - --fail --silent --show-error --retry 3 \
+                --output /dev/null --upload-file "$file" \
+            || { offsite_error "$(basename "$file") was not uploaded to Object Storage"; return 1; }
+    done
 }
 
 # offsite_put <file> <name>: one upload, checked against what was sent. The
@@ -202,7 +220,6 @@ offsite_copy() {
     command -v age >/dev/null 2>&1 || { offsite_error "age is not installed"; return 1; }
     command -v "$tool" >/dev/null 2>&1 || { offsite_error "$tool is not installed"; return 1; }
 
-    OFFSITE_DEADLINE=$((SECONDS + OFFSITE_SECONDS))
     # The settings hold secrets but no user data, and a new host needs them long
     # after the last backup is gone. So they have a folder of their own, outside
     # the 7-day rule: one file a month, replaced daily.
@@ -222,10 +239,20 @@ offsite_copy() {
 }
 
 OFFSITE_STATE=off
+OFFSITE_DEADLINE=$((SECONDS + OFFSITE_SECONDS))
+if [[ -n "$UPLOAD_URL" ]]; then
+    log "Uploading to Object Storage"
+    if upload_plain; then
+        OFFSITE_STATE=ok
+        ok "Uploaded to Object Storage"
+    else
+        OFFSITE_STATE=failed
+    fi
+fi
 if [[ -n "$OFFSITE_TARGET" || "${USE_S3:-false}" == "true" ]]; then
     log "Copying the backup and the settings off this host"
     if offsite_copy; then
-        OFFSITE_STATE=ok
+        [[ "$OFFSITE_STATE" == failed ]] || OFFSITE_STATE=ok
         ok "Encrypted copies are off this host"
     else
         OFFSITE_STATE=failed
@@ -257,6 +284,6 @@ echo ""
 "$REPO_ROOT/scripts/ops-notify.sh" backup "$OFFSITE_STATE" || warn "The backup could not be reported to the app"
 
 if [[ "$OFFSITE_STATE" == failed ]]; then
-    offsite_error "NOT made; the only copy of this backup is on this host"
+    offsite_error "NOT complete (see above); the backup on this host is good"
     exit 3
 fi

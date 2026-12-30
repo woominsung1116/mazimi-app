@@ -1,0 +1,7 @@
+[Unit]
+Description=Check Oracle egress every ten minutes and cost every hour
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+[Install]
+WantedBy=timers.target

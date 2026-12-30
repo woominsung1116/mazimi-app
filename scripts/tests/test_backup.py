@@ -98,6 +98,46 @@ case "$1" in copyto) wc -c < "$2" | tr -d " " > "{self.tmp}/size" ;; lsf) cat "{
         self.command('curl', 'cat >/dev/null; exit 22')
         self.assertEqual(self.run_script('backup.sh').returncode, 3)
 
+    LINK = 'https://store.example/p/secret-token/o/'
+
+    def test_plain_upload_through_the_link(self):
+        """BACKUP_UPLOAD_URL, which production uses: the backup as it is, never the settings."""
+        self.settings(f'BACKUP_UPLOAD_URL={self.LINK}')
+        self.command('curl', f'cat >> "{self.tmp}/curl-stdin"')
+        done = self.run_script('backup.sh')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        backup, = self.backups()
+        urls = re.findall(r'url = "(.*)"', (self.tmp / 'curl-stdin').read_text())
+        self.assertEqual(urls, [self.LINK + backup, self.LINK + backup + '.sha256'])
+        self.assertNotIn('secret-token', done.stdout + done.stderr + self.calls.read_text())
+        self.assertEqual(self.reported(), ['backup ok'])
+        self.assertFalse(self.called('age '))
+
+    def test_a_failed_plain_upload_keeps_the_backup_and_is_loud(self):
+        """3, not 1: a deploy goes on with the good backup on this host."""
+        for name, link, curl in (('refused', self.LINK, 'cat >/dev/null; exit 22'),
+                                 ('no TLS', 'http://store.example/o/', 'cat >/dev/null')):
+            with self.subTest(name):
+                self.setUp()
+                self.settings(f'BACKUP_UPLOAD_URL={link}')
+                self.command('curl', curl)
+                done = self.run_script('backup.sh')
+                self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+                self.assertEqual(len(self.backups()), 1)
+                self.assertEqual(self.reported(), ['backup failed'])
+
+    def test_one_failed_copy_of_two_is_a_failure(self):
+        for name, breaks in (('link', lambda: self.command('curl', 'cat >/dev/null; exit 22')),
+                             ('encrypted', lambda: self.command('age', 'exit 1'))):
+            with self.subTest(name):
+                self.setUp()
+                self.settings(f'BACKUP_UPLOAD_URL={self.LINK}', *REMOTE)
+                self.command('curl', 'cat >/dev/null')
+                breaks()
+                self.assertEqual(self.run_script('backup.sh').returncode, 3)
+                self.assertEqual(self.reported(), ['backup failed'])
+                self.assertTrue(self.called('curl ') and self.called('age '), 'one failure does not skip the other copy')
+
     def test_local_copies_last_eight_days_at_most(self):
         """The policy: a backup past 7 days goes with the next daily one."""
         self.settings('USE_S3=true')

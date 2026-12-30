@@ -425,7 +425,7 @@ recent_backup_exists() {
 }
 
 if [[ "${PRE_DEPLOY_BACKUP:-true}" == "true" ]]; then
-    # Every backup is a full read of the hosted database, billed as egress.
+    # Every backup reads the whole database and is uploaded off this host.
     # A migration gets its own backup right before it. A deploy without one
     # relies on the daily backup, as long as that backup is recent: code can
     # still change rows, and up to that backup's age of changes is the accepted

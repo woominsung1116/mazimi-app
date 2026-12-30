@@ -1,0 +1,13 @@
+[Unit]
+Description=Keep the Oracle VM free of charges (egress cut, stop on cost)
+After=network-online.target
+Wants=network-online.target
+OnFailure=mazimi-failure@%N.service
+[Service]
+Type=oneshot
+StateDirectory=mazimi-cost-guard
+StateDirectoryMode=0700
+Environment=COST_GUARD_ARMED=1
+ExecStart=/usr/bin/python3 /usr/local/sbin/mazimi-cost-guard
+ExecStartPost=-/bin/bash /opt/mazimi/scripts/ops-notify.sh unit-ok %N
+TimeoutStartSec=180

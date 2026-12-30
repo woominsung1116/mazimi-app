@@ -40,10 +40,10 @@ services:
     volumes:
       - planner_models:/root/.ollama
       - ${PLANNER_MODEL_DIR:-/opt/mazimi/planner}:/models:ro
-    # Disjoint from the API's classifier cpuset (compose.classifier.yml, 0-1).
+    # The VM has 2 cores (Always Free), so a core above 1 stops the container from starting.
     # Ollama sizes its pool by host cores, so the API sends num_thread =
     # ASSISTANT_AGENT_PLANNER_NUM_THREADS: keep it equal to this CPU count.
-    cpuset: "${PLANNER_CPUSET:-2,3}"
+    cpuset: "${PLANNER_CPUSET:-0,1}"
     security_opt:
       - no-new-privileges:true
     # Security review F5: no capabilities, a read-only root; the model store

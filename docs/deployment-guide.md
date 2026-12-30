@@ -14,7 +14,7 @@
 권장 운영 구성은 다음과 같다.
 
 - Oracle VM: Caddy, Web, API, worker
-- Supabase: PostgreSQL
+- PostgreSQL 17: VM의 compose `db` 서비스(운영 구성은 `docs/oracle-runbook.md` 7장)
 - VM 아키텍처: Ampere A1이면 ARM64, 일반 Compute면 x86_64
 - 메모리: 외부 Supabase 사용 기준 최소 2 GB, 여유 있게 4 GB 이상 권장
 
@@ -225,7 +225,7 @@ make backup
 
 백업·복구는 애플리케이션용 로컬 DB 이미지와 분리된 PostgreSQL 17
 클라이언트 컨테이너를 사용한다. 로컬 DB 이미지도 17이다. 17에서 만든 백업은
-16에 복구되지 않는다. Supabase의 메이저 버전이 바뀌면 `POSTGRES_CLIENT_IMAGE`와
+16에 복구되지 않는다. 외부 DB를 쓰고 그 메이저 버전이 바뀌면 `POSTGRES_CLIENT_IMAGE`와
 로컬 DB 이미지도 같은 버전 이상으로 올린다.
 
 백업에는 Supabase가 관리하는 내부 스키마·전용 확장을 넣지 않고 `public`
@@ -234,7 +234,7 @@ make backup
 데이터를 넣는다. 이 방식으로 Supabase 백업을 일반 PostgreSQL 기반 Oracle
 환경에도 복구할 수 있으며 `_sqlx_migrations`는 현재 배포 버전을 유지한다.
 
-백업이 읽는 모든 바이트는 Supabase egress로 청구된다. 비워도 잃는 것이
+백업은 서버와 Object Storage에 7일 동안 남는다. 비워도 잃는 것이
 없는 테이블은 데이터를 빼고 백업하며, 목록과 이유는 `scripts/backup.sh`의
 `EXCLUDED_TABLE_DATA` 한 곳에만 둔다. 배포 전 백업은 적용할 마이그레이션이
 있거나, 마이그레이션 원장을 읽지 못했거나, 최근

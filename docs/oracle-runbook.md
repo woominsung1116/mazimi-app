@@ -1,20 +1,56 @@
 # Mazimi Oracle Cloud 운영 런북
 
-이 문서는 Oracle Cloud VM으로 API·웹·worker를 옮길 때의 실행 순서와
-롤백 기준을 고정한다. 현재 권장 1단계는 **컴퓨팅만 Oracle로 옮기고
-PostgreSQL은 Supabase에 유지**하는 것이다. DB까지 VM으로 옮기는 작업은
-별도 컷오버로 하고, 그때 새 VM의 DB에 백업을 복원해 내용을 확인한 뒤 전환한다.
+이 문서는 Oracle Cloud VM에서 API, 웹, worker, PostgreSQL을 운영하는 구성과
+실행 순서, 롤백 기준을 정한다. 운영 DB는 2026-12-28부터 VM의 compose `db`
+서비스(PostgreSQL 17)다.
 
 ## 1. 목표 구성
 
 ```text
 Internet → OCI NSG (22/80/443만) → Caddy → Web / API
                                       └── Worker (외부 포트 없음)
-API / Worker ── TLS ── Supabase PostgreSQL
-백업 ──────────────── 암호화해서 서버 밖 저장소 (기본값 꺼짐, 5장)
+API / Worker ── compose 내부망 ── PostgreSQL 17 (외부 포트 없음)
+백업 ──────────────── VM 디스크와 OCI Object Storage (5장)
 ```
 
-2026-12-08에 확인한 운영 구성은 VM이 `ap-osaka-1`(일본), Supabase DB가 `ap-northeast-2`(서울)이고, DB 백업은 VM의 `/opt/mazimi/backups`에 매일 만들어 7일이 지나면 지운다(`mazimi-backup.timer`). 개인정보처리방침 제6조의 국외 이전 항목이 이 구성을 기준으로 하므로, 리전이나 백업 위치를 바꾸면 방침도 함께 고친다.
+2026-12-28에 확인한 운영 구성은 VM과 DB, 백업 저장소가 모두 `ap-osaka-1`(일본)에 있다. DB 백업은 매일 VM의 `/opt/mazimi/backups`와 OCI Object Storage에 만들고 7일이 지나면 지운다(`mazimi-backup.timer`). 개인정보처리방침 제6조의 국외 이전 항목이 이 구성을 기준으로 하므로, 리전이나 백업 위치를 바꾸면 방침도 함께 고친다.
+
+운영 계정은 카드가 등록된 Pay As You Go 요금제다(시작일 2026-07-01, 2026-12-28 콘솔에서 확인). 운영 VM은 2026-07-13에 4 OCPU와
+24GB로 만들었고, 2026년 7월부터 12월 28일까지 매달 비용이 SGD 0.00이며 청구서도 없다. 11월에는 A1을 2,880 OCPU 시간과 17,280GB 시간,
+10월에는 2,976 OCPU 시간과 17,856GB 시간 썼는데 모두 0으로 계산됐다. 계정 공지에도 조치 요청이 없다. 비용을 쓰지 않는 것이
+원칙이므로 A1 VM은 이 한 대만 두고 사양을 늘리지 않는다.
+
+Oracle 공식 단가표(2026-12-10 갱신)에서 Pay As You Go의 A1은 월 3,000 OCPU 시간과 18,000GB 시간까지 0달러이고, 넘은 만큼 OCPU 시간당
+0.01달러와 GB 시간당 0.0015달러다. 운영 VM은 31일 내내 켜도 2,976 OCPU 시간과 17,856GB 시간이라 무료 구간 안에 있다. Always Free
+문서의 2 OCPU와 12GB는 이 단가표와 다르며, 운영 계정은 단가표대로 0으로 계산되고 있다. 2026-12-28에 찾아본 이용자 글에서는
+Pay As You Go 계정의 4 OCPU와 24GB가 2026년 7월에 0원이었다는 실측이 있으나, 새 한도가 이 요금제에도 적용된다는 지원팀 답변을 받았다는
+글도 있어 앞으로도 무료라고 보장할 수 없다. 2 OCPU와 12GB는 두 기준에서 모두 무료다. 4 OCPU와 24GB에 문서의 한도가 적용되면 31일인 달에
+약 28달러가 나온다. 자동 차단은 이때 VM을 중지하므로, 사용자를 받기 전에 VM을 줄일지 요금을 감수할지 정해야 한다. 2026-12-28에
+줄여 보았을 때 fault domain 1, 2, 3에서 모두 `Out of host capacity`로 거부됐으므로, VM을 손으로 중지하면 다시 켜지지 않을 수 있다.
+
+Oracle에는 청구 금액을 막는 기능이 없고 예산은 알림만 보낸다. 그래서 유료 자원 생성은 quota로 막고, 나머지는 VM의 자동 차단이 막는다.
+2026-12-28에 quota policy로 유료 자원을 만들지 못하게 했다.
+`no-extra-cost`는 A1을 4 OCPU와 24GB, 블록 스토리지를 200GB로 제한하고 다른 종류의 VM을 막는다. A1은 `-count`와 `-regional-count`를 둘 다 적어야 하며,
+하나만 적으면 운영 VM의 크기 변경이나 재시작도 막힐 수 있다. `no-extra-cost-other`는 DB,
+로드밸런서, File Storage를 막고 Object Storage를 무료 구간인 10GB로 제한한다. 제한을 건 뒤 DB 백업 업로드가 성공하는 것을 확인했다.
+비용이 SGD 0.01을 넘으면 예산 `zero-cost-alert`가 계정 메일로 알린다. 새 자원이 필요하면 단가표의 무료 구간을 먼저 확인하고 quota를 고친다.
+
+quota로 막지 못하는 외부 전송과 단가 변경은 `mazimi-cost-guard.timer`가 막는다. 10분마다 이번 달 외부 전송량을 세고, 8TB를 넘으면
+SSH를 뺀 외부 연결을 다음 달까지 끊는다(무료 한도 10TB). 한 시간마다 공식 단가표와 이번 달 비용을 읽어, 줄어든 무료 시간이 곧
+끝나거나 비용이 0보다 큰 상태가 두 번 이어지면 VM을 중지한다. 단가표나 비용을 읽지 못하면 중지하지 않고 서비스가 실패로 남는다.
+비용 집계가 늦으면 그 사이의 요금은 나올 수 있다. VM이 중지되면 마지미와 같은 VM의 다른 서비스가 모두 멈추고, Osaka에 자리가 없으면
+다시 켜지지 않을 수 있다. 디스크의 데이터는 남는다.
+
+- 코드는 `scripts/cost-guard.py`이고 서버에는 `/usr/local/sbin/mazimi-cost-guard`로 설치했다. 고치면 다시 설치해야 한다.
+  `deploy.sh`는 서버를 멈출 수 있는 이 타이머를 설치하거나 켜지 않는다. `scripts/systemd`의 두 유닛도 손으로 설치한다.
+- 권한은 IAM policy `mazimi-cost-guard`가 준다. 이 VM만 비용을 조회하고 자기 자신을 중지할 수 있다. VM 안의 컨테이너도 같은 권한을 쓸 수 있다.
+- 점검은 `sudo mazimi-cost-guard --check`로 한다. 권한과 규칙만 확인하고 아무것도 끊거나 중지하지 않는다.
+- VM이 갑자기 중지됐다면 콘솔의 Cost Analysis를 먼저 본다. 켠 뒤에도 비용이 있으면 약 한 시간 뒤 다시 중지되므로, 계속 켜 두려면
+  `sudo systemctl disable --now mazimi-cost-guard.timer`로 끈다.
+- 외부 연결을 되돌리려면 타이머를 끈 뒤 `sudo nft delete table inet mazimi_cost_guard`를 실행한다.
+
+단가표: https://apexapps.oracle.com/pls/apex/cetools/api/v1/products/?partNumber=B93297&currencyCode=USD
+https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm
 
 OCI는 서브넷 전체보다 VNIC 단위로 적용하기 쉬운 Network Security Group을
 권장한다. VM에는 22번을 관리자 IP에만, 80/443만 전체에 공개한다. 5432는
@@ -41,7 +77,10 @@ sudo bash scripts/oracle-bootstrap.sh
 Ubuntu 24.04와 ARM64/x86_64는 Docker Engine의 공식 지원 대상이다.
 [Docker Ubuntu 설치 공식 문서](https://docs.docker.com/engine/install/ubuntu/)
 
-## 3. 1단계: Supabase DB 유지
+## 3. 운영 설정
+
+운영 서버는 `DATABASE_MODE=local`이고 `DATABASE_URL`은 `db:5432`를 가리킨다. 아래 DB 주소는 외부 DB를 쓸 때만
+해당한다.
 
 `/opt/mazimi/.env.production`에서 다음을 설정한다.
 
@@ -56,6 +95,7 @@ PRE_DEPLOY_BACKUP=true
 - 비밀번호의 `@`, `/`, `:`, `#`, `%`는 DSN 안에서 percent-encoding 한다.
 - SQLx 장기 실행 서비스는 6543 transaction pooler가 아닌 direct/session
   연결의 5432를 사용한다.
+- 운영 DB(compose `db`)는 PostgreSQL 기본값인 연결 100개를 받는다. 아래 표는 외부 DB의 pooler를 쓸 때의 기준이다.
 - DB 연결 수는 session pooler의 `Pool Size` 안에 들어가야 한다. 넘으면 pooler가 새 연결을 거절하고
   API는 503을 답한다. 배포(백업, 마이그레이션)와 일회성 작업은 겹치지 않게 실행한다.
 
@@ -74,8 +114,8 @@ PRE_DEPLOY_BACKUP=true
 - 직접 수집은 관리자 승인, 허용 경로, 이용조건 검토, robots 사전검사가 모두
   유효한 도메인에만 별도로 열린다.
 
-개인정보처리방침의 날짜는 코드 상수로 정한다. 현재 판은 2026-12-09 공고, 2026-12-13 시행이고,
-앱 이용 기록 수집과 AI 비서 대화 학습도 2026-12-13 00:00 KST부터다. AI 비서 대화 기록은 시작 시점과
+개인정보처리방침의 날짜는 코드 상수로 정한다. 현재 판은 2026-12-28 공고, 2026-12-28 시행이다.
+앱 이용 기록 수집과 AI 비서 대화 학습은 2026-12-13 00:00 KST부터다. AI 비서 대화 기록은 시작 시점과
 관계없이 마지막 활동 후 12개월 보관한다.
 
 - 같은 날짜를 Rust 상수(`crates/core/src/privacy_policy.rs`), 앱 상수(`apps/mobile/constants/legal.ts`),
@@ -258,7 +298,7 @@ sudo ./scripts/ops-notify.sh test
 
 ### 서버 타이머
 
-`deploy.sh`가 `scripts/systemd`의 타이머를 모두 설치한다. root가 아니면 설치하지 못하고 경고하므로
+`deploy.sh`가 비용 차단(1장)을 뺀 `scripts/systemd`의 타이머를 모두 설치한다. root가 아니면 설치하지 못하고 경고하므로
 `sudo bash scripts/install-timers.sh`를 실행한다. 백업, 정리, 감시 타이머는 항상 켠다. 서식 작성과
 신청 감시 타이머는 사람이 끈 상태면 그대로 둔다. 타이머 작업이 실패하면 `mazimi-failure@`가 운영
 이벤트를 열고 알림을 보내며, 다음에 성공하면 닫힌다. 감시 타이머가 서비스를 다시 시작해도 알림이
@@ -266,11 +306,23 @@ sudo ./scripts/ops-notify.sh test
 
 ### 서버 밖 백업
 
-VM 내부 백업만으로는 VM 손실을 복구할 수 없다. `OFFSITE_BACKUP_TARGET`을 정하면 `backup.sh`가 DB
+VM 내부 백업만으로는 VM 손실을 복구할 수 없다. 서버 밖에 두는 방법은 두 가지이고 함께 켤 수 있다. 하나라도
+실패하면 스크립트가 3으로 끝나고 알림이 간다. 서버 안의 백업은 그대로 남고, 배포는 경고만 하고 계속한다.
+업로드는 모두 합쳐 10분까지 기다린다. 마지막 성공 시각은 매일 요약에 나오고, 30시간 넘게 성공이 없으면 운영
+이벤트가 열린다.
+
+**`BACKUP_UPLOAD_URL`: 지금 운영 서버가 쓰는 방법.** 쓰기 전용 사전 인증 요청(PAR) 주소를 넣으면 DB 백업과
+체크섬을 그대로 올린다. `.env.production`은 비밀값이 있어 이 방법으로 올리지 않는다. 이 주소로는 백업을 읽거나
+지울 수 없다. PAR에는 만료일이 있으므로 만료 전에 새 주소로 바꾼다.
+
+2026-12-28에 `ap-osaka-1`에 비공개 버킷 `mazimi-db-backup`을 만들고 PAR `mazimi-server-write-only`를
+운영 서버에 넣었다. PAR는 2028-01-05에 만료된다. 올린 백업은 수명 주기 규칙 `delete-after-7-days`가 7일 뒤에
+지우며, 이 규칙에 필요한 권한은 IAM 정책 `mazimi-backup-lifecycle`이 이 버킷에만 준다. 개인정보처리방침
+제3조가 백업을 최대 8일 보관한다고 알리므로 기간을 늘리려면 방침도 고친다.
+
+**`OFFSITE_BACKUP_TARGET`: 암호화해서 두는 방법(지금 꺼짐).** 값을 정하면 `backup.sh`가 DB
 백업과 `.env.production`을 age 공개키로 암호화해 서버 밖에 둔다. 체크섬 파일은 암호화하지 않는다.
-복사가 켜져 있는데 실패하면 스크립트가 3으로 끝나고 알림이 간다. 서버 안의 백업은 그대로 남고,
-배포는 경고만 하고 계속한다. 업로드는 모두 합쳐 10분까지 기다린다. 마지막 성공 시각은 매일 요약에 나오고, 30시간 넘게 성공이 없으면
-운영 이벤트가 열린다.
+위 버킷의 규칙은 7일이 지난 파일을 모두 지우므로 `settings/`를 남기려면 버킷을 따로 만든다.
 
 개인정보처리방침은 백업 장소로 오라클 오사카 리전만, 보관 기간으로 최대 8일을 적고 있다. 다른
 회사나 리전을 쓰려면 방침을 먼저 바꾸고 알린다.
@@ -355,25 +407,32 @@ API와 트리거는 그 회원의 가명 번호도 기록도 만들지 않는다
 
 롤백 조건은 API health 연속 실패, 로그인 불가, 쓰기 실패, 예상하지 못한 대량
 비공개다. 이 경우 DNS를 이전 주소로 되돌리고 Oracle의 API/worker를 중지해
-두 환경이 동시에 쓰지 않게 한다. 같은 외부 Supabase DB를 유지하면 데이터
-역복사 없이 컴퓨팅만 롤백할 수 있다.
+두 환경이 동시에 쓰지 않게 한다. DB가 VM에 있으므로 다른 서버로 되돌릴 때는
+최신 백업을 그 서버에 먼저 복구한다.
 
-## 7. 2단계: DB까지 Oracle로 이동
+## 7. 운영 DB
 
-옮길 때 새 VM의 빈 DB에 백업을 복원하고, 6번의 비교가 원본과 맞은 뒤에만 서비스를 전환한다.
+2026-12-28 11:22-11:24(KST)에 Supabase(서울, 무료 요금제)의 DB를 VM으로 옮겼다. API가 멈춘 시간은 약 2분이다.
+132개 테이블 301,226행의 건수가 원본과 같았고, 3,000행 이하인 113개 테이블은 내용의 해시까지 같았다. 백업에서
+제외하는 `ingestion_items`는 비어 있다. 매일 백업이 한 달에 약 7.3GB를 읽어 Supabase 무료 전송량 5GB를 넘는
+것이 옮긴 이유 가운데 하나다.
 
-1. 기존 환경에서 `scripts/backup.sh`로 checksum 포함 최종 이전 후보를 만든다.
-2. 쓰기 가능한 API와 worker를 중지한다.
-3. 한 번 더 최종 백업을 만들고 파일과 `.sha256`을 Oracle VM으로 전송한다.
-4. Oracle `.env.production`을 `DATABASE_MODE=local`로 바꾸고 `deploy.sh`로 빈
-   PostgreSQL과 현재 이미지를 준비한다.
-5. `scripts/restore.sh <backup>`으로 복원한다. 스크립트는 대상의 안전 백업,
-   checksum 확인, 현재 SQLx 스키마 적용, `public` 애플리케이션 데이터의
-   단일 트랜잭션 교체를 수행한다.
-6. 프로그램/브랜드/탐색대상/사용자 수와 `_sqlx_migrations`를 원본과 비교한다.
-7. 최소 24시간 안정화 전까지 원본 Supabase 프로젝트와 최종 백업을 삭제하지
-   않는다.
+- DB 데이터는 `mazimi_pgdata` 볼륨에 PostgreSQL 17 형식으로 있다. `compose.yml`의 `db` 이미지를 16으로 되돌리면
+  DB가 켜지지 않는다. 배포하는 버전의 `compose.yml`이 `postgres:17-alpine`인지 먼저 확인한다.
+- 5432는 외부에 공개하지 않는다. 직접 조회할 때는 VM에서 `docker exec -it mazimi-db-1 psql -U wello -d wello`를 쓴다.
+- 옮기기 전 접속 값은 VM의 `/opt/mazimi/.env.supabase-rollback`에 있다. Supabase 프로젝트를 지우면 이 파일도 지운다.
+- `deploy.sh`는 `db` 정의(이미지, 시작 스크립트, 메모리 한도)가 바뀐 버전을 처음 배포할 때만 `db` 컨테이너를 다시
+  만든다. 볼륨은 그대로 두며, 그동안 몇 초 DB 연결이 끊긴다. 정의가 같으면 건드리지 않는다.
+- `docker compose down -v`는 DB 볼륨을 지우므로 운영 서버에서 쓰지 않는다.
 
-DB를 VM에 둘 때는 `pgdata` 볼륨을 별도 Block Volume에 두고, 5432를 외부에
-공개하지 않는다. RPO는 마지막 외부 백업 시각, RTO는 새 VM 준비 + restore
-실측 시간으로 정의하고, 옮길 때 복원에 걸린 시간과 6번의 비교 결과를 기록한다.
+복구 순서는 다음과 같다.
+
+1. `mazimi-watchdog.timer`와 API, worker를 멈춘다.
+2. VM의 `backups/`나 OCI 버킷에서 백업과 `.sha256`을 준비한다. 서버에 넣은 PAR는 쓰기 전용이라 버킷의 파일은
+   OCI 콘솔에서 받는다.
+3. `scripts/restore.sh <backup>`으로 복구한다. 대상의 안전 백업, checksum 확인, SQLx 스키마 적용, `public`
+   데이터의 단일 트랜잭션 교체를 차례로 한다.
+4. API와 worker, `mazimi-watchdog.timer`를 켜고 `/ready`와 주요 테이블 건수를 확인한다.
+
+최대 데이터 손실은 마지막 백업 이후 하루다. 데이터 복구는 2026-12-28 훈련에서 스키마 3초, 데이터 21초, 통계
+갱신 5초가 걸렸다.

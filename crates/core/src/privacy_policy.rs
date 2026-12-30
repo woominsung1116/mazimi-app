@@ -7,7 +7,7 @@ use chrono::{DateTime, FixedOffset, Months, NaiveDate, Utc};
 /// 시행일 of the current policy version, 00:00 KST. Moves with each new
 /// version: it drives only the date the app shows, never a retention period
 /// or the start of a collection.
-pub const EFFECTIVE_DATE: &str = "2026-12-13";
+pub const EFFECTIVE_DATE: &str = "2026-12-28";
 
 /// The day behaviour event collection starts, 00:00 KST (the 시행일 of the
 /// policy that first discloses it). A later policy version does not move it.

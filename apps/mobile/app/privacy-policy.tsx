@@ -172,8 +172,7 @@ export default function PrivacyPolicyScreen() {
           </Para>
           <BulletList
             items={[
-              "Oracle Corporation(Oracle Cloud Infrastructure): API 서버, 수집 작업, AI 모델 운영",
-              "Supabase, Inc.(재수탁: Amazon Web Services): 계정, 프로필, 신청 기록 데이터베이스 운영(서버 위치 대한민국 서울)",
+              "Oracle Corporation(Oracle Cloud Infrastructure): API 서버, 계정, 프로필, 신청 기록 데이터베이스, 수집 작업, AI 모델 운영(서버 위치 일본 오사카)",
               "650 Industries, Inc.(Expo): 푸시 알림 전송 중계, 앱 업데이트 배포",
               "Google LLC(Firebase Cloud Messaging), Apple Inc.(Apple Push Notification service): 기기로 푸시 알림 전달",
             ]}
@@ -185,7 +184,7 @@ export default function PrivacyPolicyScreen() {
           </Para>
           <BulletList
             items={[
-              "Oracle Corporation / 일본(오사카 리전) / API 요청 처리, AI 모델 처리, 데이터베이스 복구용 백업 보관 / 제2조의 항목, 가린 AI 요청 문장 / 서비스 이용 시와 매일 백업 시 네트워크로 전송 / 서버 기록과 백업은 제3조의 기간 동안 보관 / 연락처: Oracle 개인정보 문의 웹 양식(oracle.com/legal/privacy)",
+              "Oracle Corporation / 일본(오사카 리전) / API 요청 처리, 계정, 프로필, 신청 기록 데이터베이스 보관, AI 모델 처리, 데이터베이스 복구용 백업 보관 / 제2조의 항목, 가린 AI 요청 문장 / 서비스 이용 시와 매일 백업 시 네트워크로 전송 / 데이터베이스와 서버 기록, 백업은 제3조의 기간 동안 보관 / 연락처: Oracle 개인정보 문의 웹 양식(oracle.com/legal/privacy)",
               "650 Industries, Inc. / 미국 / 푸시 알림 중계와 앱 업데이트 배포 / 푸시 알림 토큰, 알림 제목과 내용(요청 내용과 개인 조건은 넣지 않음), 업데이트 확인 시 기기 접속 정보(IP 주소, 앱 버전, 운영체제) / 알림을 보낼 때와 앱이 업데이트를 확인할 때 네트워크로 전송 / 전달 처리에 필요한 기간(Expo 개인정보 처리방침에 따름) / 연락처: privacy@expo.dev",
               "Google LLC, Apple Inc. / 미국 / 기기로 푸시 알림 전달 / 푸시 알림 토큰, 알림 내용 / 알림을 보낼 때 네트워크로 전송 / 전달 처리에 필요한 기간(각 사 개인정보 처리방침에 따름) / 연락처: Google 개인정보 문의 양식(support.google.com/policies), Apple 개인정보 문의 양식(apple.com/legal/privacy/contact)",
             ]}
@@ -379,7 +378,8 @@ export default function PrivacyPolicyScreen() {
           />
           <Para style={styles.noteText}>
             개정 이력: {dottedDate(PRIVACY_POLICY.effective)}({dottedDate(PRIVACY_POLICY.announced)} 공고)
-            앱 이용 기록과 그 처리 근거, AI 비서 대화 학습(선택 동의)의 항목과 동의, 철회 방법, AI
+            계정, 프로필, 신청 기록 데이터베이스를 대한민국 서울(Supabase)에서 일본 오사카(Oracle)로 옮긴 내용을 반영했습니다.
+            2026.12.13(2026.12.09 공고) 앱 이용 기록과 그 처리 근거, AI 비서 대화 학습(선택 동의)의 항목과 동의, 철회 방법, AI
             비서 대화 기록 보관 기간(12개월), 학습 자료 파일의 보관과 삭제, 동의한 회원의 대화만 쓰는
             학습, 설문 참여 기록과 즐겨찾기한 브랜드, AI 답변 신고 방법, 방침 변경을 알리는 방법을 반영했습니다. 2026.12.08 국외 이전, 처리 근거별 항목, 추천과 자동화된 결정, AI 비서
             기록의 품질 개선 이용, 실제 수집 항목(생년월일과 선택 조건), 푸시 전송 업체를

@@ -55,7 +55,9 @@ jobs:
 
       # Backup, deploy, watchdog and timers, with stand-ins for docker.
       - name: Test the host scripts
-        run: python3 -m unittest discover -s scripts/tests -p 'test*.py'
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test*.py'
+          python3 scripts/test_cost_guard.py
 
       - name: Service env allowlists cover every variable the code reads
         run: python3 scripts/check-service-env.py
