@@ -1670,6 +1670,10 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         (49, Some(1), None, None, birth, false),
         (38, Some(1), None, None, hearing, true),
         (49, Some(1), None, None, hearing, false),
+        (46, Some(1), None, None, hearing, true),
+        (47, Some(1), None, None, hearing, false),
+        (46, Some(1), None, None, birth, true),
+        (47, Some(1), None, None, birth, false),
         (38, Some(1), None, Some("le100"), care, true),
         (38, Some(1), None, None, birth, true),
         // Whoever is unmarried and named no child has likely none.
@@ -1692,13 +1696,15 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         (45, Some(0), None, None, youth, false),
     ] {
         sqlx::query(
-            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, children_count = $3, income_median_band = $4, marital_status = $5 WHERE user_id = $1",
+            "UPDATE user_profiles SET birth_year = $2, birth_date = CASE WHEN $6 THEN make_date($2, 1, 1) END, children_count = $3, income_median_band = $4, marital_status = $5 WHERE user_id = $1",
         )
         .bind(user)
         .bind(chrono::Datelike::year(&Utc::now()) - age)
         .bind(children)
         .bind(income)
         .bind(marital)
+        // Right at the edge the year alone leaves two ages open.
+        .bind(matches!(age, 46 | 47))
         .execute(&pool)
         .await
         .unwrap();
@@ -1728,6 +1734,157 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
         // The income they stated is the one it is for: before what is for all.
         if (age, row) == (72, voucher) && income == Some("le50") {
             assert_eq!(at(row), Some(0), "{body}");
+        }
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
+/// No answer that speaks against a row leaves it lifted for the age, the tag
+/// or the child it is for, in the lists or on the first screen; one not given
+/// leaves it where its text puts it.
+#[tokio::test]
+async fn an_answer_against_a_row_comes_before_what_lifts_it() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("against{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let staged = |stages: &str| json!({"lifeNmArray": stages, "lifeArray": stages});
+    let mut rows = Vec::new();
+    for (source, title, raw, min_age, reach) in [
+        (
+            "gov_benefits",
+            "소비자 피해구제",
+            json!({"지원대상": "", "사용자구분": "개인"}),
+            Some(19),
+            60,
+        ),
+        (
+            "gov_benefits",
+            "청년 문화 강좌",
+            json!({"지원대상": "", "사용자구분": "개인"}),
+            None,
+            60,
+        ),
+        (
+            "national_welfare",
+            "청년 노동자 지원사업",
+            staged("청년"),
+            None,
+            50,
+        ),
+        (
+            "national_welfare",
+            "한부모가족 양육비 지원",
+            staged("영유아,아동"),
+            None,
+            100,
+        ),
+    ] {
+        let aid = Aid {
+            source,
+            title,
+            raw,
+            min_age,
+            reach,
+            verdict: "fit",
+            recipients: false,
+            kind: "direct",
+        };
+        rows.push(insert_aid(&pool, &tag, brand, aid).await);
+    }
+    let [adults, young, worker, alone] = rows[..] else {
+        unreachable!()
+    };
+    let (user, token, _) = create_test_user(&base).await;
+    // enrolment, work, marital status, children, the row, before the other row
+    // for its age?
+    for (enrollment, work, marital, children, row, before) in [
+        (
+            Some("graduated"),
+            Some("unemployed"),
+            None,
+            None,
+            worker,
+            false,
+        ),
+        (Some("enrolled"), Some("student"), None, None, worker, false),
+        (Some("on_leave"), Some("student"), None, None, worker, false),
+        (Some("on_leave"), None, None, None, worker, false),
+        (
+            Some("graduated"),
+            Some("employed"),
+            None,
+            None,
+            worker,
+            true,
+        ),
+        (Some("on_leave"), Some("employed"), None, None, worker, true),
+        (None, None, None, None, worker, false),
+        (None, None, Some("married"), Some(1), alone, false),
+        (None, None, Some("unmarried"), Some(1), alone, true),
+    ] {
+        // The first screen shows the young what is for the young.
+        let (age, other) = if row == worker {
+            (26, young)
+        } else {
+            (42, adults)
+        };
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, enrollment_status = $3, employment_status = $4, marital_status = $5, children_count = $6 WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - age)
+        .bind(enrollment)
+        .bind(work)
+        .bind(marital)
+        .bind(children)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (path, id) in [
+            (format!("programs?brand_id={brand}&sort=deadline"), "id"),
+            (
+                "recommendations?scope=youth&limit=200".to_owned(),
+                "program_id",
+            ),
+        ] {
+            let body: Value = Client::new()
+                .get(format!("{base}/api/v1/{path}"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let items = body["items"]
+                .as_array()
+                .or(body["recommendations"].as_array())
+                .unwrap_or_else(|| panic!("{body}"));
+            let at = |row: Uuid| items.iter().position(|item| item[id] == *row.to_string());
+            let other = at(other).unwrap_or_else(|| panic!("{path}"));
+            assert_eq!(
+                at(row).is_some_and(|row| row < other),
+                before,
+                "{enrollment:?}, {work:?}, {marital:?}, {children:?}, {path}: {:?}",
+                rows.iter().map(|id| at(*id)).collect::<Vec<_>>()
+            );
         }
     }
     sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")

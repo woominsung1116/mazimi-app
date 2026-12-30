@@ -702,7 +702,7 @@ fn evaluate_snapshot(
                     .audience
                     .lists(&audience_profile, input.children_count),
                 child_outgrown: cached.marks.child_outgrown(&said),
-                income_alone: !one_of_them,
+                income_alone: !one_of_them && !cached.marks.never_asked(&cached.audience),
                 age_aside: cached.audience.names_age_aside(),
                 named: [
                     cached
@@ -822,8 +822,35 @@ fn evaluate_snapshot(
             && cached.audience.names_owner
             && !cached.audience.outside_stated_ages(&audience_profile)
             && !cached.audience.leaves_unasked(&audience_profile);
+        // An answer speaks against the row: nothing below may lift it then.
+        let work = input.employment_status.as_deref();
+        let against = family == Some(RuleVerdict::Fail)
+            || if for_their_child {
+                // The ages, the school and the "or their family" of a row for
+                // children are the child's; the work is the parent's.
+                cached.audience.states.verdict(None, work).is_some()
+            } else {
+                // Who runs the business a row names is in one of its states,
+                // whatever other it names.
+                !for_their_business
+                    && (state.is_some()
+                        || misses_every_way
+                        || cached
+                            .audience
+                            .through_family(row.facts(None).tier(), &audience_profile))
+            };
+        // A state it asks for that nobody told of leaves the row where its
+        // other conditions put it.
+        let for_the_young = cached
+            .audience
+            .for_the_young(&audience_profile)
+            .filter(|_| {
+                let enrollment = input.enrollment_status.as_deref();
+                !cached.audience.states.unanswered(enrollment, work)
+            });
         let place = match place {
             place if over && !place.hidden() => Place::Fails,
+            place if against && place < Place::AnotherWay => Place::AnotherWay,
             _ if for_their_business => Place::General,
             // The most used of them stand with the rows met, whatever the age of
             // the child leaves to check.
@@ -837,22 +864,9 @@ fn evaluate_snapshot(
             _ if for_their_child => Place::General,
             // The source gives no age, its title and tag do.
             Place::General | Place::MeetsBroadly
-                if !misses_every_way
-                    && cached.audience.for_the_young(&audience_profile)
-                        == Some(audience::YouthOnly::Stated) =>
+                if for_the_young == Some(audience::YouthOnly::Stated) =>
             {
                 Place::Meets
-            }
-            place
-                if place < Place::AnotherWay
-                    && (state.is_some()
-                        || family == Some(RuleVerdict::Fail)
-                        || misses_every_way
-                        || cached
-                            .audience
-                            .through_family(row.facts(None).tier(), &audience_profile)) =>
-            {
-                Place::AnotherWay
             }
             Place::General | Place::MeetsBroadly if for_their_income => Place::Meets,
             Place::ForMost
@@ -863,9 +877,7 @@ fn evaluate_snapshot(
             // As much as an age most adults are of says.
             Place::General
                 if audience_profile.age.is_some()
-                    && (widely
-                        || listed
-                        || cached.audience.for_the_young(&audience_profile).is_some()) =>
+                    && (widely || listed || for_the_young.is_some()) =>
             {
                 Place::MeetsBroadly
             }
@@ -3656,10 +3668,13 @@ mod tests {
                             row(i)
                         );
                         lifted += i32::from(after.order() < before.order());
-                        // At most a check less, never among the rows met.
+                        // Nobody is asked about an illness: the income
+                        // counts only where the source codes one.
                         if answer == poor && known.is_empty() && row(i).0.people() == ["patient"] {
+                            let coded =
+                                mazimi_core::income::condition(&snapshot.rows[i].row.program);
                             assert!(
-                                after == before || after.order() > Place::Meets.order(),
+                                after == before || coded.is_some(),
                                 "{age}: {before:?} -> {after:?}, {:?}",
                                 row(i)
                             );

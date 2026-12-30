@@ -119,6 +119,7 @@ impl SnapshotRow {
             std::mem::take(&mut row.marked_people),
             std::mem::take(&mut row.marked_households),
             row.child_until,
+            mazimi_core::income::condition(&row.program).is_some(),
         );
         row.gate.drop_text();
         // The hash leaves the sync clock out, so a kept row must not show it.

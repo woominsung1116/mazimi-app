@@ -215,6 +215,13 @@ impl States {
             }
     }
 
+    /// Whether the row asks for a state the answers say nothing of.
+    pub fn unanswered(&self, enrollment: Option<&str>, employment: Option<&str>) -> bool {
+        let named = |need: Need| need != Need::No;
+        employment.is_none() && (named(self.worker) || named(self.jobless) || named(self.business))
+            || enrollment.is_none() && named(self.student)
+    }
+
     /// Whether whoever studies at a university now meets the row and nobody
     /// else does.
     pub fn for_students(&self) -> bool {
