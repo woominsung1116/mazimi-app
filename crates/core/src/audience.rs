@@ -3358,7 +3358,28 @@ mod tests {
         };
         let card = "중소기업에 근무하는 청년근로자의 복지 지원";
         let exam = "미취업 청년에게 응시료를 지원";
+        // 6c552ff1, 66960897, bfcce924; the last is for every young person.
+        let allowance = "청년구직활동수당 지원사업";
+        let costs = "청년의 취업을 장려하고 실질적인 취업활동이 되도록 구직활동비 지원";
+        let stay = "청년일자리 근속장려금 지원사업";
+        let growth = "구직활동 및 지역사회 참여를 돕는 프로그램";
         for (title, summary, target, life, work, want) in [
+            (allowance, "", None, "청년", "employed", true),
+            (allowance, "", None, "청년", "unemployed", false),
+            ("청년내일희망카드", costs, None, "청년", "employed", true),
+            ("청년내일희망카드", costs, None, "청년", "unemployed", false),
+            (stay, "", None, "청년", "unemployed", true),
+            (stay, "", None, "청년", "student", true),
+            (stay, "", None, "청년", "employed", false),
+            (
+                "청년 응시료 지원",
+                "구직청년 지원",
+                None,
+                "청년",
+                "employed",
+                true,
+            ),
+            ("청년성장 프로젝트", growth, None, "청년", "employed", false),
             ("청년 기쁨카드 지원", card, None, "청년", "student", true),
             ("청년 기쁨카드 지원", card, None, "청년", "employed", false),
             ("청년 응시료 지원", exam, None, "청년", "employed", true),
