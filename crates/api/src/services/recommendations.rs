@@ -3671,6 +3671,15 @@ mod tests {
                     }
                     let after = places(age, &[known.clone(), vec![answer.clone()]].concat());
                     for (i, (before, after)) in before.iter().zip(&after).enumerate() {
+                        // The one answer here that contradicts a mark.
+                        if answer.1 == json!("unemployed") && row(i).0.people() == ["worker"] {
+                            assert!(
+                                *after >= Place::AnotherWay,
+                                "{age}: {after:?}, {:?}",
+                                row(i)
+                            );
+                            continue;
+                        }
                         assert!(
                             after.order() <= before.order(),
                             "{age}, {known:?}, {answer:?}: {before:?} -> {after:?}, {:?}",
