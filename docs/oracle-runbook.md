@@ -421,10 +421,8 @@ API와 트리거는 그 회원의 가명 번호도 기록도 만들지 않는다
   DB가 켜지지 않는다. 배포하는 버전의 `compose.yml`이 `postgres:17-alpine`인지 먼저 확인한다.
 - 5432는 외부에 공개하지 않는다. 직접 조회할 때는 VM에서 `docker exec -it mazimi-db-1 psql -U wello -d wello`를 쓴다.
 - 옮기기 전 접속 값은 VM의 `/opt/mazimi/.env.supabase-rollback`에 있다. Supabase 프로젝트를 지우면 이 파일도 지운다.
-- `deploy.sh`는 `db` 정의(이미지, 시작 스크립트, 메모리 한도)가 바뀐 버전을 처음 배포할 때만 `db` 컨테이너를 다시
+- `deploy.sh`는 `db` 정의(이미지, 메모리 한도)가 바뀐 버전을 처음 배포할 때만 `db` 컨테이너를 다시
   만든다. 볼륨은 그대로 두며, 그동안 몇 초 DB 연결이 끊긴다. 정의가 같으면 건드리지 않는다.
-- `db`는 저장소의 `infra/docker/local-postgres.sh`로 시작한다. 서버에서 이 파일이 없는 예전 커밋으로 `git checkout`하면
-  지금은 돌아도 다음 재시작 때 DB가 켜지지 않는다. 서버의 체크아웃을 예전으로 되돌리지 않는다.
 - `docker compose down -v`는 DB 볼륨을 지우므로 운영 서버에서 쓰지 않는다.
 
 복구 순서는 다음과 같다.

@@ -19,6 +19,8 @@ class LocalPostgres(HostScripts):
         db = (REPO / 'compose.yml').read_text().split('\n  db:\n')[1].split('\n  db-tools:\n')[0]
         self.assertIn('image: ${LOCAL_POSTGRES_IMAGE:-postgres:17-alpine}', db)
         self.assertIn('memory: 2g', db)
+        # A file of the checkout would have to be there at every restart.
+        self.assertNotIn('local-postgres.sh:', db)
 
     def test_new_and_current_volumes_start(self):
         for made_by in (None, '17'):

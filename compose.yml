@@ -427,10 +427,8 @@ services:
 
   db:
     # Production's database since 28 December 2026: the volume was made by 17, and
-    # another major version does not open it (local-postgres.sh explains why).
+    # another major version does not open it.
     image: ${LOCAL_POSTGRES_IMAGE:-postgres:17-alpine}
-    entrypoint: ["sh", "/local-postgres.sh"]
-    command: ["postgres"]
     restart: unless-stopped
     logging: *default-logging
     environment:
@@ -439,7 +437,6 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:-}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./infra/docker/local-postgres.sh:/local-postgres.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U wello"]
       interval: 5s
