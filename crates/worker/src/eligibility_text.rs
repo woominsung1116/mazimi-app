@@ -8,7 +8,7 @@
 //! it finds can only turn a decided check into an open one, except where it
 //! agrees with the source's codes.
 use mazimi_core::eligibility_text::{
-    AgeBand, AgeText, AreaRoute, EligibilityText, Relation, ServiceExtension,
+    AgeBand, AgeText, AreaRoute, EligibilityText, OtherWay, Relation, ServiceExtension,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -332,6 +332,7 @@ fn age_text_alone(texts: &[&str]) -> Option<AgeText> {
     (!stated.is_empty()).then_some(AgeText {
         coded: None,
         other_routes: true,
+        ways: Vec::new(),
         stated,
         quote,
     })
@@ -377,6 +378,7 @@ fn age_text(texts: &[&str], applicants: &[&str], coded: AgeBand) -> Option<AgeTe
             return Some(AgeText {
                 coded: None,
                 other_routes: true,
+                ways: Vec::new(),
                 quote,
                 stated,
             });
@@ -394,6 +396,7 @@ fn age_text(texts: &[&str], applicants: &[&str], coded: AgeBand) -> Option<AgeTe
             return Some(AgeText {
                 coded: None,
                 other_routes: names_people_beside_ages(texts),
+                ways: Vec::new(),
                 quote,
                 stated,
             });
@@ -422,6 +425,7 @@ fn age_text(texts: &[&str], applicants: &[&str], coded: AgeBand) -> Option<AgeTe
     Some(AgeText {
         coded: Some(coded),
         other_routes: stated.len() > 1 && names_people_beside_ages(texts),
+        ways: Vec::new(),
         stated,
         quote,
     })
@@ -797,6 +801,7 @@ fn left_out_to_check(texts: &[&str], coded: AgeBand) -> Option<AgeText> {
             max: Some(entry.age - 1),
         }],
         other_routes: false,
+        ways: Vec::new(),
         quote: quote(entry.words),
     })
 }
@@ -1143,6 +1148,103 @@ impl Way<'_> {
                     || band.max.is_none_or(|max| max < OLDER_FROM)
                         && NAMED_BY_AGE.is_match(bare.split_whitespace().last().unwrap_or("")))
     }
+}
+
+re!(
+    HEADS_WHAT_FOLLOWS,
+    r"(?:으)?로(?:서)?,?\s(?:.*\s)?(?:아래|다음).*$"
+);
+
+// "(청년 외) 연소득 6천만원 이하", "청년* 외 임차인": everybody else.
+re!(
+    ALL_THE_OTHERS,
+    r"(?:청년|노인|어르신|고령자)[\s*]*외(?:[\s).,:：]|$)"
+);
+
+/// The people `texts` let in whatever their age, beside those of the `stated`
+/// ages. Empty unless every entry of every list of people is an age or
+/// somebody the profile asks about: one entry of anybody else ("청년 외", "그
+/// 밖에 필요한 사람"), or a word that no age is asked, and nobody is known to
+/// have no way in.
+pub fn other_ways(texts: &[&str], stated: &[AgeBand]) -> Vec<OtherWay> {
+    let mut found = Vec::new();
+    for text in texts {
+        if NO_AGE_LIMIT.is_match(text) || ALL_THE_OTHERS.is_match(text) {
+            return Vec::new();
+        }
+        let ages: Vec<usize> = stated
+            .iter()
+            .flat_map(|band| {
+                let same = |age: &StatedBand| {
+                    band.min.is_some() && band.min == age.band.min
+                        || band.max.is_some() && band.max == age.band.max
+                };
+                stated_beside(text, *band).into_iter().filter(same)
+            })
+            .map(|age| place_in(text, age.quote).start)
+            .collect();
+        let lists = ways(text);
+        // "청년", also in "청년으로 아래 조건에 부합하는 자".
+        let by_age = |way: &Way| {
+            let name = bare(way.name);
+            let name = HEADS_WHAT_FOLLOWS.replace(&name, "");
+            let last = name.split_whitespace().last().unwrap_or("");
+            NAMED_BY_AGE.is_match(last).then(|| last.to_owned())
+        };
+        let states_an_age = |way: &Way| {
+            ages.iter().any(|at| match by_age(way) {
+                Some(_) => way.holds(*at),
+                None => way.at[0].contains(at),
+            })
+        };
+        // Those of an age, whose age may stand at another mention of them.
+        let aged: Vec<String> = lists
+            .iter()
+            .flatten()
+            .filter(|way| states_an_age(way))
+            .filter_map(by_age)
+            .collect();
+        let of_an_age = |way: &Way| {
+            states_an_age(way)
+                || by_age(way).is_some_and(|name| aged.contains(&name))
+                || is_seniors(way.name) && stated.iter().any(|band| band.min >= Some(SENIOR))
+        };
+        // What stands under an entry already told is more about it.
+        let told: Vec<std::ops::Range<usize>> = lists
+            .iter()
+            .flatten()
+            .filter(|way| OtherWay::named(way.name).is_some() || of_an_age(way))
+            .flat_map(|way| way.at[1..].iter().cloned())
+            .collect();
+        for list in &lists {
+            // "지원대상 : …" beside "대상주택 : …": headings, not people.
+            let headings = list.iter().any(|way| {
+                let line = &text[..way.at[0].start];
+                let label = line[line.rfind('\n').map_or(0, |at| at + 1)..].trim_end();
+                HEADS_A_LIST.is_match(way.name)
+                    || label.ends_with([':', '：'])
+                        && HEADS_A_LIST.is_match(label.trim_matches(|c: char| !c.is_alphabetic()))
+            });
+            let people = |way: &Way| {
+                is_group(way.name) || OtherWay::named(way.name).is_some() || of_an_age(way)
+            };
+            if !list.iter().any(people) {
+                continue;
+            }
+            for way in list {
+                if told.iter().any(|range| range.contains(&way.at[0].start)) {
+                    continue;
+                }
+                match OtherWay::named(way.name) {
+                    Some(named) if !found.contains(&named) => found.push(named),
+                    Some(_) => {}
+                    None if of_an_age(way) || headings && !is_group(way.name) => {}
+                    None => return Vec::new(),
+                }
+            }
+        }
+    }
+    found
 }
 
 /// The age of one of several ways in that the source codes for all of them.

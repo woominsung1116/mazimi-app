@@ -8301,6 +8301,7 @@ fn normalize_youth_center(
         &mut norm,
     );
     crate::gate::ages(&applicants, coded, &mut norm);
+    tell_other_ways(&applicants, &mut norm);
     norm
 }
 
@@ -8616,6 +8617,7 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
     };
     apply_eligibility_text(&texts, &texts, true, &mut norm);
     crate::gate::ages(&texts, coded, &mut norm);
+    tell_other_ways(&texts, &mut norm);
     norm
 }
 
@@ -8682,6 +8684,7 @@ fn normalize_scholarship(p: &serde_json::Value) -> NormalizedProgram {
     let texts = texts_of(p, &["특정자격 상세내용", "자격제한 상세내용"]);
     apply_age_statements(&texts, &mut norm);
     apply_eligibility_text(&texts, &texts, true, &mut norm);
+    tell_other_ways(&texts, &mut norm);
     norm
 }
 
@@ -9105,6 +9108,15 @@ fn apply_eligibility_text(
         crate::eligibility_text::read(texts, applicants, &own, coded, &norm.regions);
     (norm.min_age, norm.max_age) = (served.min, served.max);
     norm.eligibility_text = facts;
+}
+
+/// Names the people the `applicants` texts let in beside the ages, once all
+/// ages are read.
+fn tell_other_ways(applicants: &[&str], norm: &mut NormalizedProgram) {
+    let age = norm.eligibility_text.as_mut().and_then(|t| t.age.as_mut());
+    if let Some(age) = age.filter(|age| age.other_routes) {
+        age.ways = crate::eligibility_text::other_ways(applicants, &age.stated);
+    }
 }
 
 /// The non-empty text fields of a payload.

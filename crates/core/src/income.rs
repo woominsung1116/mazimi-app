@@ -159,6 +159,15 @@ fn band_verdict(bound: f64, band: Option<&str>) -> RuleVerdict {
 /// The profile field that settles an unanswered income check.
 pub const ANSWER_FIELD: &str = "income_median_pct";
 
+/// The statutory recipients: whoever gets one of the four benefits.
+pub(crate) const RECIPIENT_STATUS: [&str; 5] = [
+    STATUS_WORDS[2],
+    STATUS_WORDS[3],
+    STATUS_WORDS[4],
+    STATUS_WORDS[5],
+    STATUS_WORDS[6],
+];
+
 /// Status words: a notice that names one restricts to a status or group
 /// (수급자, 차상위, 한부모, 장애인, 피해자, 취약계층, 북한이탈주민, 다문화,
 /// 보훈·국가유공자, …) that an income band does not prove.
