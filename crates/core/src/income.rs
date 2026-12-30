@@ -700,8 +700,7 @@ pub struct Check {
 /// Where 지원대상 is one entry ([`Whole`]), a status is no other route: a
 /// ceiling on household income hides as if none were named. The answer is
 /// household income too, so a ceiling on recognised income, stated or by a
-/// recipient's status, hides only from [`NO_RECIPIENT_FROM`] on, and beside
-/// more text not at all.
+/// recipient's status, hides only from [`NO_RECIPIENT_FROM`] on.
 ///
 /// [`STATUS_WORDS`] only pick the label. `None` when the programme has no
 /// coded income condition.
@@ -713,8 +712,17 @@ pub fn check(program: &Program, band: Option<&str>) -> Option<Check> {
         _ => None,
     };
     let whole = whole_target(program);
-    if whole == Some(Whole::Recipients)
-        && coded_bound == Some(MEDIAN_RUN[0].1)
+    let lowest = Some(MEDIAN_RUN[0].1);
+    let for_recipients = match whole {
+        // A ceiling the code does not hold ("120 % 이하") contradicts it.
+        Some(Whole::Recipients) => {
+            decision_bound(program).is_some() || notice_bounds(program).is_empty()
+        }
+        Some(Whole::Recognised) => !status && decision_bound(program) == lowest,
+        _ => false,
+    };
+    if for_recipients
+        && coded_bound == lowest
         && band_verdict(NO_RECIPIENT_FROM, band) == RuleVerdict::Fail
     {
         return Some(Check {
@@ -843,7 +851,10 @@ mod tests {
         // Recognised income beside another condition.
         let premium = "소득 인정액이 기준중위소득 50%이하 및 월 보험료 2만원 이하";
         assert_eq!(verdict(premium, "", "le60"), Unknown);
-        assert_eq!(verdict(premium, "", "gt180"), Unknown);
+        assert_eq!(verdict(premium, "", "gt180"), Fail);
+        // 0f255186: the code is far below the text's ceiling.
+        let above = "소득인정액이 기준중위소득 120% 이하";
+        assert_eq!(verdict(above, "", "gt180"), Unknown);
         for target in ["기초생활수급자", "○ 기초생활보장수급자 및 차상위계층"]
         {
             assert_eq!(verdict(target, "", "le120"), Fail, "{target}");

@@ -682,7 +682,11 @@ pub fn students_left_out(payload: &Value, conditions: &YouthConditions) -> Optio
         return None;
     }
     let Some(statuses) = conditions.employment_statuses.as_ref() else {
-        return Some(label_condition("employment_status", "ne", json!("student")));
+        // Nobody meets a condition by being no student.
+        let mut condition = label_condition("employment_status", "ne", json!("student"));
+        condition["exclusion"] = json!(true);
+        condition["weight"] = json!(0);
+        return Some(condition);
     };
     let others: Vec<&String> = statuses.iter().filter(|s| *s != "student").collect();
     (!others.is_empty() && others.len() < statuses.len())
@@ -980,6 +984,7 @@ mod tests {
         // 9f24ddb3: no limit by the code, students left out by the text.
         let found = check("0013010", "재학생 참여 불가", "구직단념청년").unwrap();
         assert_eq!(found["severity"], "label");
+        assert_eq!(found["exclusion"], true);
         assert_eq!(
             (&found["op"], &found["value"]),
             (&json!("ne"), &json!("student"))
