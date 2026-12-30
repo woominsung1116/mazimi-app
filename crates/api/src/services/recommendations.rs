@@ -690,6 +690,9 @@ fn evaluate_snapshot(
                     &row.program.title,
                 ),
                 outside_ages: cached.audience.outside_stated_ages(&audience_profile),
+                listed: cached
+                    .audience
+                    .lists(&audience_profile, input.children_count),
                 named: [
                     cached
                         .audience
@@ -766,12 +769,24 @@ fn evaluate_snapshot(
         // announced only waits ([`crate::routes::programs`] lists it later).
         let over = matches!(decision, Err(ExclusionReason::NotOpen))
             || !open && intake.phase != mazimi_core::intake::Phase::Upcoming;
+        let left_out = cached
+            .audience
+            .stages
+            .leave_out(&audience_profile, input.children_count);
         // A row for children only leaves nothing to ask of a user who
-        // answered that they have one.
-        let for_their_child = place == Place::Open
-            && input.children_count.is_some_and(|children| children > 0)
+        // answered that they have one, and little of one at the age most
+        // people have.
+        let small_child = place == Place::General && cached.audience.small_child && !left_out;
+        let for_a_child = (place == Place::Open || small_child)
             && applicant != Some(ReviewEffect::Demote)
             && for_children_only(cached, &decision);
+        let for_their_child =
+            for_a_child && input.children_count.is_some_and(|children| children > 0);
+        let likely_for_their_child = for_a_child
+            && input.children_count.is_none()
+            && audience_profile
+                .age
+                .is_some_and(|age| (PARENT_AGE..audience::GROWN_CHILD_AGE).contains(&age));
         // The source says an organisation applies, its text names a small business,
         // and the user runs one.
         let for_their_business = place == Place::Open
@@ -781,19 +796,29 @@ fn evaluate_snapshot(
             && cached.audience.names_owner
             && !cached.audience.outside_stated_ages(&audience_profile)
             && !cached.audience.leaves_unasked(&audience_profile);
-        places.push(match place {
+        let place = match place {
             place if over && !place.hidden() => Place::Fails,
             _ if for_their_business => Place::General,
             // The most used of them stand with the rows met, whatever the age of
             // the child leaves to check, unless the child is likely grown up.
             _ if for_their_child
                 && open
-                && audience_profile.age.is_none_or(|age| age < GROWN_CHILD_AGE)
+                && audience_profile
+                    .age
+                    .is_none_or(|age| age < audience::GROWN_CHILD_AGE)
                 && row.is_widely_used(input) =>
             {
                 Place::Meets
             }
             _ if for_their_child => Place::General,
+            _ if likely_for_their_child && open && row.is_widely_used(input) => Place::MeetsBroadly,
+            // The source gives no age, its title and tag do.
+            Place::General | Place::MeetsBroadly
+                if cached.audience.for_the_young(&audience_profile)
+                    == Some(audience::YouthOnly::Stated) =>
+            {
+                Place::Meets
+            }
             place
                 if place < Place::AnotherWay
                     && (state.is_some()
@@ -809,8 +834,23 @@ fn evaluate_snapshot(
             {
                 Place::MeetsBroadly
             }
+            // As much as an age most adults are of says.
+            Place::General
+                if audience_profile.age.is_some()
+                    && (row.is_most_used() && !left_out
+                        || cached
+                            .audience
+                            .lists(&audience_profile, input.children_count)
+                        || cached.audience.for_the_young(&audience_profile).is_some()) =>
+            {
+                Place::MeetsBroadly
+            }
             place => place,
-        });
+        };
+        places.push(place);
+        if let Ok((_, item)) = &mut decision {
+            item.place = place;
+        }
         if !open {
             decision = Err(ExclusionReason::NotOpen);
         }
@@ -1635,6 +1675,8 @@ pub(crate) struct Relevance {
     /// The user is outside the age band the row's summary opens with
     /// ([`audience::Audience::outside_stated_ages`]).
     pub outside_ages: bool,
+    /// The target lists a group the user is in ([`audience::Audience::lists`]).
+    pub listed: bool,
     /// What the row's text names and the answers say something about, by
     /// profile field: a state it asks for alone, the family of its title.
     pub named: [Option<(&'static str, RuleVerdict)>; 2],
@@ -1867,7 +1909,13 @@ impl CatalogueRow {
             && condition(&self.program).is_none_or(|income| {
                 verdict(&income, input.income_median_band.as_deref()) == RuleVerdict::Pass
             })
-            && self.program.regions.as_ref().is_none_or(Vec::is_empty)
+            && self.is_most_used()
+    }
+
+    /// Whether the row is nationwide and nine in ten rows of its source are
+    /// read less.
+    fn is_most_used(&self) -> bool {
+        self.program.regions.as_ref().is_none_or(Vec::is_empty)
             && self.reach.is_some_and(|percentile| percentile >= 90)
     }
 
@@ -2310,7 +2358,9 @@ pub(crate) fn evaluate_assumed(
         &with_named(stated, relevance.named),
         eligibility_text::band_for(prog, youngest, oldest),
     );
-    if mazimi_core::income::leaves_recipients(prog, input.income_median_band.as_deref()) {
+    if mazimi_core::income::leaves_recipients(prog, input.income_median_band.as_deref())
+        && (income_answered || !relevance.listed)
+    {
         place = place.max(Place::Open);
     }
     let facts = review.facts;
@@ -2562,8 +2612,9 @@ fn place_among(stated: &[(ConditionKey, RuleVerdict)], ages: eligibility_text::A
 
 /// The age of majority.
 const ADULT_AGE: i32 = 19;
-/// From this age on, a parent's child is more likely grown up than small.
-const GROWN_CHILD_AGE: i32 = 50;
+
+/// From this age on most people who will have a child have a small one.
+const PARENT_AGE: i32 = 30;
 
 /// Where an age band without an upper limit is taken to end, and the widest
 /// bands that still name an age group: with both ends stated 19 to 39 or 15
@@ -2605,16 +2656,21 @@ fn place_of(
 }
 
 /// Whether children are the only group a row is for: by its stored verdict,
-/// or by an age band (the one the user failed) that ends in childhood.
+/// by the groups or the life stages its source names, or by an age band (the
+/// one the user failed) that ends in childhood.
 fn for_children_only(
     cached: &super::recommendation_cache::SnapshotRow,
     decision: &Result<(f64, RecommendationItem), ExclusionReason>,
 ) -> bool {
+    let audience = &cached.audience;
     let of_children = match decision {
-        Ok(_) => cached.row.facts(None).youth_fit_verdict() == Some(youth_fit::Verdict::ChildOnly),
+        Ok(_) => {
+            cached.row.facts(None).youth_fit_verdict() == Some(youth_fit::Verdict::ChildOnly)
+                || audience.small_child
+                || !audience.groups.is_empty() && !audience.names_others
+        }
         Err(reason) => *reason == ExclusionReason::Age,
     };
-    let audience = &cached.audience;
     of_children
         && audience
             .groups
@@ -4472,6 +4528,7 @@ mod tests {
                         own_group_title: audience::youth_title(title),
                         persona: false,
                         outside_ages: false,
+                        listed: false,
                         named: [None; 2],
                     },
                     ReviewContext::none(Utc::now()),

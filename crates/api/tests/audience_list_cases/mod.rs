@@ -1398,3 +1398,169 @@ async fn an_answer_leaves_out_no_row_whose_text_names_another_applicant() {
         .await
         .unwrap();
 }
+
+/// A nationwide row of a public source, open without a date.
+struct Aid<'a> {
+    source: &'a str,
+    title: &'a str,
+    raw: Value,
+    min_age: Option<i32>,
+    reach: i16,
+    verdict: &'a str,
+    recipients: bool,
+}
+
+async fn insert_aid(pool: &sqlx::PgPool, tag: &str, brand: Uuid, aid: Aid<'_>) -> Uuid {
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO programs(program_type,source_type,source_id,title,summary,program_status,is_active, \
+             regions,min_age,raw_payload,normalized_payload) \
+         VALUES('policy',$1,$2,$3,$3,'active',true,'{}',$4,$5,$6) RETURNING id",
+    )
+    .bind(aid.source)
+    .bind(format!("{tag}-{}", aid.title))
+    .bind(format!("{} {tag}", aid.title))
+    .bind(aid.min_age)
+    .bind(aid.raw)
+    .bind(aid.recipients.then(|| json!({"income_median_bands": ["0-50"]})))
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    for sql in [
+        "INSERT INTO program_reach(program_id,percentile) VALUES($1,$2::text::smallint) ON CONFLICT (program_id) DO UPDATE SET percentile = $2::text::smallint",
+        "INSERT INTO program_youth_fit(program_id,verdict,target,rule,classifier_version,input_hash,reviewed_verdict,reviewed_target,reviewed_by,reviewed_at) VALUES($1,$2,CASE WHEN $2 = 'child_only' THEN 'child' END,'S2','youth_fit_v1',repeat('a',64),$2,CASE WHEN $2 = 'child_only' THEN 'child' END,'test',now()) ON CONFLICT (program_id) DO NOTHING",
+        "INSERT INTO program_benefit_signals(program_id,kind,rules_version,input_hash) VALUES($1,$2,'test',repeat('a',64)) ON CONFLICT (program_id) DO UPDATE SET kind = $2",
+        "INSERT INTO program_brands(program_id,brand_id,relationship_type,is_primary) VALUES($1,$2::uuid,'redeemable_at',true)",
+    ] {
+        let value = match sql {
+            _ if sql.contains("program_reach") => aid.reach.to_string(),
+            _ if sql.contains("youth_fit") => aid.verdict.to_owned(),
+            _ if sql.contains("signals") => "direct".to_owned(),
+            _ => brand.to_string(),
+        };
+        sqlx::query(sql).bind(id).bind(value).execute(pool).await.unwrap();
+    }
+    id
+}
+
+/// Whoever answers little still finds what most people use: a nationwide row
+/// that states no age (긴급복지) stands with the rows for every adult, a
+/// voucher for recipients who are old or have a small child (에너지바우처) with
+/// them for whoever is one of these and did not say they earn more, a row for
+/// small children by the age at which people have them. A row the title and
+/// the tag give to the young is theirs like one that codes the age.
+#[tokio::test]
+async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("wide{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let person = |target: &str| json!({"지원대상": target, "사용자구분": "개인"});
+    let staged = |stages: &str| json!({"lifeNmArray": stages, "lifeArray": stages});
+    let mut rows = Vec::new();
+    for (source, title, raw, min_age, reach, verdict, recipients) in [
+        ("gov_benefits", "소비자 피해구제", person(""), Some(19), 60, "fit", false),
+        ("national_welfare", "긴급복지 생계지원", staged(""), None, 100, "fit", false),
+        ("national_welfare", "물품 대여", staged(""), None, 50, "fit", false),
+        (
+            "gov_benefits",
+            "에너지바우처",
+            person("○ (소득기준) 생계급여 수급자\r\n○ (세대원 특성기준)\r\n - 노인 (65세 이상)\r\n - 영유아 (7세 이하)\r\n - 중증질환자"),
+            None,
+            100,
+            "fit",
+            true,
+        ),
+        ("national_welfare", "첫만남이용권", staged("영유아,임신 · 출산"), None, 100, "fit", false),
+        ("gov_benefits", "아동수당", person("8세 미만의 아동"), None, 100, "child_only", false),
+        ("national_welfare", "청년 월세 지원", staged("청년"), None, 50, "fit", false),
+    ] {
+        let aid = Aid {
+            source,
+            title,
+            raw,
+            min_age,
+            reach,
+            verdict,
+            recipients,
+        };
+        rows.push(insert_aid(&pool, &tag, brand, aid).await);
+    }
+    let [adults, crisis, little, voucher, birth, child, rent] = rows[..] else {
+        unreachable!()
+    };
+    let (user, token, _) = create_test_user(&base).await;
+    // age, children, income, the row, before the row for every adult?
+    for (age, children, income, row, before) in [
+        (30, None, None, crisis, true),
+        (72, None, None, crisis, true),
+        (30, None, None, little, false),
+        (72, None, None, voucher, true),
+        (72, None, Some("unknown"), voucher, true),
+        (72, None, Some("le100"), voucher, false),
+        (30, None, None, voucher, false),
+        (30, Some(1), None, voucher, true),
+        (30, Some(1), Some("le100"), voucher, false),
+        (58, Some(1), None, voucher, false),
+        (30, None, None, birth, true),
+        (38, Some(2), None, birth, true),
+        (72, None, None, birth, false),
+        (24, None, None, child, false),
+        (38, None, None, child, true),
+        (38, Some(0), None, child, false),
+        (38, Some(1), None, child, true),
+        (24, None, None, rent, true),
+        (37, None, None, rent, false),
+        (72, None, None, rent, false),
+    ] {
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, children_count = $3, income_median_band = $4 WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - age)
+        .bind(children)
+        .bind(income)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let body: Value = Client::new()
+            .get(format!(
+                "{base}/api/v1/programs?brand_id={brand}&sort=deadline"
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let at = |id: Uuid| {
+            let id = id.to_string();
+            let items = body["items"].as_array().unwrap();
+            items.iter().position(|item| item["id"] == *id)
+        };
+        // A row for children is left out for whoever has none.
+        let is_before = at(row).is_some_and(|row| row < at(adults).unwrap());
+        let title = rows.iter().position(|id| *id == row).unwrap();
+        assert_eq!(
+            is_before, before,
+            "{age}, {children:?}, {income:?}, row {title}: {body}"
+        );
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}

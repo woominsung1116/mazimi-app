@@ -156,7 +156,71 @@ pub struct Audience {
     pub stated_ages: Option<(i32, i32)>,
     /// For young people alone, without an upper age that says so.
     pub youth_only: Option<YouthOnly>,
+    /// The life stages its source files it under.
+    pub stages: LifeStages,
+    /// For small children by its life stages alone, whatever the family
+    /// earns: whoever has one may apply.
+    pub small_child: bool,
+    /// The groups an age or a child answers that the target lists by their
+    /// word alone ("- 노인 (…)"): in a row for recipients of a benefit, who of
+    /// them it is for.
+    pub listed: Vec<Group>,
 }
+
+/// The life stages 복지로 files a row under (`lifeArray`); none for every
+/// other source, and for a row for people of any age.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LifeStages {
+    infant: bool,
+    child: bool,
+    teenager: bool,
+    young: bool,
+    middle_aged: bool,
+    old: bool,
+    birth: bool,
+}
+
+impl LifeStages {
+    fn read(raw: &str) -> Self {
+        let named = |stage: &str| raw.split(',').any(|item| squash(item) == stage);
+        Self {
+            infant: named("영유아"),
+            child: named("아동"),
+            teenager: named("청소년"),
+            young: named("청년"),
+            middle_aged: named("중장년"),
+            old: named("노년"),
+            birth: named("임신·출산"),
+        }
+    }
+
+    /// Whether no stage named is the user's or their child's. The ages are
+    /// wide, as the tags are; nobody is asked how old a child is, so it is
+    /// taken for grown up from a parent's [`GROWN_CHILD_AGE`] on.
+    pub fn leave_out(self, profile: &AudienceProfile, children: Option<i32>) -> bool {
+        let Some(oldest) = profile.age.filter(|_| self != Self::default()) else {
+            return false;
+        };
+        let youngest = profile.youngest_age.unwrap_or(oldest);
+        let within = |from: i32, to: i32| oldest >= from && youngest <= to;
+        let parent = children != Some(0);
+        !((self.infant || self.child) && parent && within(18, GROWN_CHILD_AGE - 1)
+            || self.birth && within(18, GROWN_CHILD_AGE - 1)
+            || self.teenager && (within(0, 24) || parent && within(30, 54))
+            || self.young && within(18, 45)
+            || self.middle_aged && within(35, 69)
+            || self.old && within(55, i32::MAX))
+    }
+
+    /// Whether the row is for small children: they are named, and no stage
+    /// of a grown-up but a birth.
+    fn of_a_small_child(self) -> bool {
+        self.infant && !(self.young || self.middle_aged || self.old)
+    }
+}
+
+/// From this age on, a parent's child is more likely grown up than small.
+pub const GROWN_CHILD_AGE: i32 = 50;
 
 /// What says that a row is for young people alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +273,32 @@ impl Audience {
             };
             outside_group(&alone, tier, profile)
         }
+    }
+
+    /// What says that the row is for young people alone, for a user who is one
+    /// wherever a source says until when: of age, and up to the lowest usual
+    /// limit.
+    pub fn for_the_young(&self, profile: &AudienceProfile) -> Option<YouthOnly> {
+        self.youth_only.filter(|_| {
+            profile
+                .age
+                .is_some_and(|oldest| profile.youngest_age.unwrap_or(oldest) >= 19 && oldest <= 34)
+        })
+    }
+
+    /// Whether the target lists a group the user is in by age or by a child
+    /// they said they have.
+    pub fn lists(&self, profile: &AudienceProfile, children: Option<i32>) -> bool {
+        self.listed.iter().any(|group| match group {
+            Group::Senior => profile
+                .youngest_age
+                .or(profile.age)
+                .is_some_and(|age| age >= 65),
+            _ => {
+                children.is_some_and(|children| children > 0)
+                    && profile.age.is_none_or(|age| age < GROWN_CHILD_AGE)
+            }
+        })
     }
 
     /// Whether every reading of the user's age is outside `stated_ages`.
@@ -1280,6 +1370,7 @@ pub fn classify(t: &AudienceText) -> Audience {
             .collect();
         !stages.is_empty() && stages.iter().all(|s| *s == "청년" || *s == "청소년")
     });
+    let stages = LifeStages::read(t.life_stages.unwrap_or(""));
     let band_youth = matches!((t.min_age, t.max_age), (lo, Some(hi))
         if (24..=45).contains(&hi) && lo.is_none_or(|lo| (14..=29).contains(&lo)));
     let strong_youth = t.curated_youth
@@ -1506,7 +1597,27 @@ pub fn classify(t: &AudienceText) -> Audience {
                 }
             })
             .flatten(),
+        stages,
+        small_child: stages.of_a_small_child()
+            && !t.target_tags.is_some_and(|tags| tags.contains("저소득")),
+        listed: listed_groups(whole_target),
     }
+}
+
+/// The groups an age or a child answers whose word is all a line of `target`
+/// says before a bracket.
+fn listed_groups(target: &str) -> Vec<Group> {
+    let items: Vec<String> = target
+        .lines()
+        .map(line_subject)
+        .map(|line| line.split(['(', ':']).next().unwrap_or("").to_owned())
+        .collect();
+    GROUP_TERMS
+        .iter()
+        .filter(|(group, _)| matches!(group, Group::Senior | Group::Child))
+        .filter(|(_, terms)| items.iter().any(|item| terms.contains(&item.as_str())))
+        .map(|(group, _)| *group)
+        .collect()
 }
 
 /// Whether the title (no whitespace) names 청년 and nobody beside them:
