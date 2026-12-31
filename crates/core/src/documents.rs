@@ -839,14 +839,30 @@ fn asks_for_papers(line: &str) -> bool {
             .any(|end| line.trim_end().ends_with(end))
 }
 
+/// "신청서, 신분증 사본 각 1부" names papers as one paper does, and
+/// "대리인, 외국인인 경우 가족관계증명서" one paper with its case before it.
+/// `copied`: so does "사업장 전경 및 투자설비 등 현장 사진 1부".
+fn is_paper(line: &str, copied: bool) -> bool {
+    let line = line.trim_end_matches(['.', '*']);
+    let (outside, _) = unbracketed(line);
+    let outside: Vec<char> = outside.trim().chars().collect();
+    let end: String = outside[outside.len().saturating_sub(40)..].iter().collect();
+    names_document(&end)
+        || copied && end.split_whitespace().last().is_some_and(copies)
+        || comma_parts(line)
+            .iter()
+            .all(|part| names_document(part.trim()))
+}
+
 /// An item that is only a title ("공통", "방문신청", "1. 본인이 신청") over
 /// lines that name papers, as those papers under that title. Every other
 /// item comes back as it is: a paper with details, a title whose lines name
 /// no paper. A line that names none stays with the paper above it.
 /// `common`: the notice lists its common papers under a title of their own.
-fn titled_papers(item: DocumentItem, common: bool) -> Vec<DocumentItem> {
+/// `titles`: see [`read`].
+fn titled_papers(item: DocumentItem, common: bool, titles: bool) -> Vec<DocumentItem> {
     // "공통서류" over papers is their title, not one paper more.
-    let title_only = heading(&item.name) || common_title(&item.name);
+    let title_only = titles && (heading(&item.name) || common_title(&item.name));
     // "소득증빙서류" and "신분증(아래 중 1개)" are papers whatever stands below.
     // So is "신청서 1부, 통장사본 1부," written over a further paper.
     if (names_document(&item.name) && !title_only)
@@ -861,20 +877,7 @@ fn titled_papers(item: DocumentItem, common: bool) -> Vec<DocumentItem> {
         .flat_map(|d| d.lines())
         .skip(usize::from(item.group.is_some()))
         .collect();
-    // "신청서, 신분증 사본 각 1부" names papers as one paper does, and
-    // "대리인, 외국인인 경우 가족관계증명서" one paper with its case before it.
-    let paper = |line: &str| {
-        let line = line.trim_end_matches(['.', '*']);
-        let (outside, _) = unbracketed(line);
-        let outside: Vec<char> = outside.trim().chars().collect();
-        let end: String = outside[outside.len().saturating_sub(40)..].iter().collect();
-        names_document(&end)
-            // "사업장 전경 및 투자설비 등 현장 사진 1부"
-            || end.split_whitespace().last().is_some_and(copies)
-            || comma_parts(line)
-                .iter()
-                .all(|part| names_document(part.trim()))
-    };
+    let paper = |line: &str| is_paper(line, titles);
     // "신청인 제출서류" straight under the title says no more than it does
     // ("신청자" may stand beside "담당자"). "공통서류" there points to the
     // common papers, which have their own title in the same list.
@@ -882,7 +885,7 @@ fn titled_papers(item: DocumentItem, common: bool) -> Vec<DocumentItem> {
     if lines.len() > 1
         && names_nothing(lines[0])
         && lines[0].ends_with("서류")
-        && (common || !common_title(lines[0]))
+        && (!titles || common || !common_title(lines[0]))
     {
         lines.remove(0);
     }
@@ -949,9 +952,48 @@ fn titled_papers(item: DocumentItem, common: bool) -> Vec<DocumentItem> {
     out
 }
 
-/// The checklist of a documents text, or `None` when it is not a list.
+/// The checklist of a documents text, or `None` when it is not a list. The
+/// papers under titles of any mark are listed only when that reading is clear:
+/// every item it adds is a paper by its own words and no title was in doubt.
+/// Else the text is read by its one item mark.
 pub fn split(text: Option<&str>) -> Option<DocumentList> {
     let text = readable(text?).replace("\r\n", "\n").replace('\r', "\n");
+    let (plain, _) = read(&text, false);
+    let (titled, sure) = read(&text, true);
+    let known = |item: &DocumentItem| {
+        let mut items = plain.iter().flat_map(|list| &list.items);
+        items.any(|old| {
+            old.name.trim_end_matches([' ', ':', '：']) == item.name
+                // A title with its papers in its own lines adds none.
+                || old.group.as_ref() == Some(&item.name)
+        })
+    };
+    // "… 경우 추가서류" is a title, whatever stands before it, and
+    // "(보증인의 신분증 사본 첨부), 가족관계증명서" the rest of a sentence.
+    let a_paper = |name: &str| {
+        let parts = comma_parts(name);
+        is_paper(name, true)
+            && !name.split_whitespace().last().is_some_and(heading)
+            && !parts
+                .iter()
+                .any(|part| unbracketed(part).0.trim().is_empty())
+    };
+    let clear = |list: &DocumentList| {
+        let mut items = list.items.iter();
+        items.all(|item| known(item) || a_paper(&item.name))
+    };
+    if sure && titled.as_ref().is_some_and(clear) {
+        titled
+    } else {
+        plain
+    }
+}
+
+/// One reading of a documents text, and whether every title in it was plain.
+/// `titles`: papers whose mark is not the item mark are read under their
+/// titles; else only the pieces with the item mark are items.
+fn read(text: &str, titles: bool) -> (Option<DocumentList>, bool) {
+    let mut sure = true;
     // (piece, split off inside a line, first after a blank line)
     let mut raw: Vec<(&str, bool, bool)> = Vec::new();
     let mut blank = false;
@@ -1035,7 +1077,7 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             under = None;
         }
         if is_group_title(index) {
-            let above = current.filter(|i| {
+            let above = current.filter(|_| titles).filter(|i| {
                 let (name, lines, title) = &items[*i];
                 lines.is_empty()
                     && title.is_none()
@@ -1065,8 +1107,11 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             .iter()
             .find(|(_, next)| *next != Some(Mark::Note))
             .filter(|(_, next)| next.is_some() && *next != m);
-        let own = m.is_some() && m != primary && m != group;
+        let own = titles && m.is_some() && m != primary && m != group;
         let first_seen = |mark: Option<Mark>| marked_pieces.iter().position(|(_, m)| *m == mark);
+        // "○ 전세보증금반환보증 보증료 지원" stands like a title and has the
+        // word of a paper.
+        sure &= !(own && m == title_mark && below.is_some() && asks_for_papers(&cleaned));
         if own
             && (m == title_mark
                 || (opened.is_some()
@@ -1122,7 +1167,7 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             if m == primary {
                 opened = None;
             }
-        } else if heading(&cleaned) && (m.is_none() || current.is_none()) {
+        } else if heading(&cleaned) && (m.is_none() || titles && current.is_none()) {
             // "<해당 세대 제출>": a heading line describes no item; it
             // qualifies the items after it, as a group title does.
             current = None;
@@ -1130,7 +1175,7 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             title_mark = m.or(title_mark);
             let title = cleaned
                 .trim_matches(|c| matches!(c, '<' | '>' | '[' | ']'))
-                .trim_end_matches([' ', ':', '：'])
+                .trim_end_matches(|c| titles && matches!(c, ' ' | ':' | '：'))
                 .trim();
             headed = (group_role(title) == Role::Conditional).then_some(items.len());
             under = Some(title.to_owned());
@@ -1164,11 +1209,12 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
         .filter(|(_, (name, lines, title))| {
             let first = lines.get(usize::from(title.is_some()));
             !heading(name)
-                || first.is_some_and(|line| {
-                    // "접수부서 : 보건소" names an office.
-                    let said = line.rsplit([':', '：']).next().unwrap_or(line);
-                    asks_for_papers(name) || asks_for_papers(said) || names_document(line)
-                })
+                || titles
+                    && first.is_some_and(|line| {
+                        // "접수부서 : 보건소" names an office.
+                        let said = line.rsplit([':', '：']).next().unwrap_or(line);
+                        asks_for_papers(name) || asks_for_papers(said) || names_document(line)
+                    })
         })
         .map(|(index, (name, description, group))| DocumentItem {
             role: roles[index],
@@ -1180,7 +1226,9 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
                     .map(|(_, flag)| *flag)
             }),
             description: (!description.is_empty()).then(|| description.join("\n")),
-            name: name.trim_end_matches([':', '：']).trim_end().to_owned(),
+            name: name
+                .trim_end_matches(|c| titles && matches!(c, ' ' | ':' | '：'))
+                .to_owned(),
         })
         .collect();
     // A name listed twice is one item (the first, with its details), unless
@@ -1214,7 +1262,7 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
     });
     list.items = once
         .into_iter()
-        .flat_map(|item| titled_papers(item, common))
+        .flat_map(|item| titled_papers(item, common, titles))
         .collect();
     // A title without lines of its own is no paper, but it counted as an
     // entry: "신청인 제출서류" over one line of papers is still a list.
@@ -1223,7 +1271,8 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
         let lines = item.description.iter().flat_map(|d| d.lines()).count();
         lines > usize::from(item.group.is_some()) || !names_nothing(&item.name)
     });
-    (entries >= 2 && !list.items.is_empty()).then_some(list)
+    let list = (entries >= 2 && !list.items.is_empty()).then_some(list);
+    (list, sure)
 }
 
 #[cfg(test)]
@@ -1328,43 +1377,40 @@ mod tests {
         );
     }
 
-    /// 6680544b (출산지원금 지원), b31613a1 (한국형 상병수당 시범사업) and 89098a01
-    /// (인제군 군민안전보험), the whole texts: the papers straight under a title
-    /// whose mark is not that of the items were nowhere.
+    /// 6680544b (출산지원금 지원), the whole text: the papers straight under a
+    /// title whose mark is not that of the items were nowhere.
     #[test]
     fn papers_under_a_title_are_listed_whatever_their_mark() {
-        let shown = |text: &str| -> Vec<(String, String)> {
-            let items = split(Some(text)).unwrap().items.into_iter();
-            items
-                .map(|i| (i.group.unwrap_or_default(), i.name))
-                .collect()
+        let list = split(Some("1. 온라인 신청: 별도 구비서류 없음\r\n\r\n2. 방문신청\r\n  ○ 필수: 신분증(외국인인 경우 외국인등록증)\r\n\r\n  ○ 신청인 제출서류\r\n    - 출생증명서\r\n    - 통장사본\r\n\r\n  ○ 공무원 확인가능 서류(신청인 미제출 서류)\r\n    - 주민등록등본\r\n    - 기본증명서(상세)\r\n    - 가족관계증명서\r\n    - 외국인등록사실증명서\r\n   ※ 행정정보공동이용 사전 동의 필요")).unwrap();
+        let has = |group: &str, name: &str| {
+            let mut items = list.items.iter();
+            assert!(items.any(|i| i.group.as_deref() == Some(group) && i.name == name));
         };
-        let has = |list: &[(String, String)], group: &str, name: &str| {
-            assert!(
-                list.iter().any(|(g, n)| g == group && n == name),
-                "{group} / {name}: {list:#?}"
-            );
-        };
-        let birth = shown("1. 온라인 신청: 별도 구비서류 없음\r\n\r\n2. 방문신청\r\n  ○ 필수: 신분증(외국인인 경우 외국인등록증)\r\n\r\n  ○ 신청인 제출서류\r\n    - 출생증명서\r\n    - 통장사본\r\n\r\n  ○ 공무원 확인가능 서류(신청인 미제출 서류)\r\n    - 주민등록등본\r\n    - 기본증명서(상세)\r\n    - 가족관계증명서\r\n    - 외국인등록사실증명서\r\n   ※ 행정정보공동이용 사전 동의 필요");
         for name in ["출생증명서", "통장사본"] {
-            has(&birth, "신청인 제출서류", name);
+            has("신청인 제출서류", name);
         }
-        has(
-            &birth,
-            "공무원 확인가능 서류(신청인 미제출 서류)",
-            "주민등록등본",
-        );
-        let sick = shown("○ 근로활동불가 모형(경기 부천시, 경북 포항시, 서울 종로구, 충남 천안시, 경기 안양시, 대구 달서구, 충북 충주시, 충남 홍성군, 전북 전주시, 강원 원주시)\r\n  1. 공통서류\r\n  - 상병수당 지급 신청서 및 개인정보 동의서\r\n  - 상병수당 신청용 진단서\r\n  - 의무기록지\r\n  - 상병수당 진단서 작성용 사전문답서\r\n  - 사업활동 및 매출신고서(자영업자에 한함)\r\n  - 근로중단확인서(승인후 제출)\r\n 2. 추가서류 (안양시, 달서구,대구 달서구, 충북 충주시, 충남 홍성군, 전북 전주시, 강원 원주시) \r\n  - 가족관계증명서 및 개인정보 수집·이용 조회 동의서(가구원용)\r\n\r\n○ 혼합근로활동불가모형(경기 용인시, 전북 익산시)\r\n  1. 공통서류\r\n  - 상병수당 지급 신청서 및 개인정보 동의서\r\n  - 의무기록지\r\n  - 상병수당 신청용 진단서(진단서 신청시 해당)\r\n  - 상병수당 진단서 작성용 사전문답서(진단서 신청시 해당)\r\n  - 사업활동 및 매출신고서(자영업자에 한함)\r\n  - 근로중단확인서(진단서 신청시 승인후 제출)\r\n 2. 추가서류 \r\n  - 가족관계증명서 및 개인정보 수집·이용 조회 동의서(가구원용)\r\n\r\n○ 의료이용일수모형(전남 순천시, 경남 창원시) \r\n  1. 공통서류\r\n  - 상병수당 지급 신청서 및 개인정보동의서\r\n  - 의료이용 증비서류(진료비 납입확인서, 입원요약지 또는 입퇴원기록지, 통원치료확인서 또는 진료확인서)\r\n  - 사업활동 및 매출신고서(자영업자에 한함)\r\n  - 근로중단 확인서(승인후 제출)\r\n\r\n  \r\n※ 제출서류 서식은 국민건강보험공단 누리집(www.nhis.or.kr)에서 확인 가능합니다.");
-        for model in [
-            "혼합근로활동불가모형(경기 용인시, 전북 익산시): 공통서류",
-            "의료이용일수모형(전남 순천시, 경남 창원시): 공통서류",
-        ] {
-            has(&sick, model, "사업활동 및 매출신고서(자영업자에 한함)");
+        has("공무원 확인가능 서류(신청인 미제출 서류)", "주민등록등본");
+    }
+
+    /// Whole texts whose titles cannot be told from their papers: they are
+    /// read by their one item mark, with fewer papers and none wrong.
+    #[test]
+    fn a_doubtful_title_adds_no_papers() {
+        let cases: [(&str, &[&str]); 5] = [
+            // 89098a01: a title "2-1) … 추가서류" would be a paper, and its papers asked of everybody.
+            ("○ 공통서류\r\n- 보험금 청구서\r\n- 사고경위서 \r\n- 개인정보처리동의서\r\n- 사고자 기준 주민등록 등본 또는 초본(주소변동 및 전출입 일자 표시)\r\n  ※외국인은 외국인등록 사실증명서(체류지 변동 포함)\r\n- 신분증 사본(공제금 수령인)\r\n- 통장 사본(공제금 수령인)\r\n- 기타 담보별 청구 서류\r\n [사고사자 미성년자인 경우]\r\n-  미성년자 본인의 기본증명서 및 가족관계증명서, 법정대리인(부모 중 대표 1인에 위임 시 위임장 및 위임하는 자의 인감증명서)의 신분증 사본 통장 사본\r\n\r\n○ 사망\r\n 1) 필수서류\r\n  - 사망진단서(시체검안서)\r\n  - 제적등본(여성의 경우 배우자 기준)\r\n  - 혼인관계증명서(상세)\r\n  - 가족관계 증명서(상세)\r\n  - 입건 전 조사 결과보고서\r\n  - 기타 상해 입증 서류\r\n 2-1) 다수의 법정상속인 중 1인이 대표로 수령하는 경우 추가서류\r\n  - 위임장(인감도장 날인 또는 본인 서명)\r\n  - 위임자 인감증명서 또는 본인서명사실확인서(서명한 경우)\r\n  - 위암자 모두의 개인(신용)정보 처리 동의서\r\n 2-2) 개명, 친권, 주민등록번호 변동 등이 발생한 법정상속인의 경우\r\n  - 각 공제수익자(법정상속인)의 기본증명서\r\n\r\n○ 후유장해\r\n 1) 필수서류 \t\r\n  - 입건 전 조사결과 보고서\r\n  - (교통)사고사실확인원(입건 전 조사결과 보고서 발급 불가 시) \r\n  - 기타 상해입증서류\r\n[1번과 2번 중 택 1]\r\n 1. 후유장해 진단서(AMA식) : 약관상 장해분류표에 따른 장해판정 필요 \r\n  - 장해진단명 및 발생시기 \r\n  - 장해의 내용과 그 정도 \r\n  - 사고와의 인과관계 및 사고의 관여도 \r\n  - 향후 치료의 문제 및 호전도 등\r\n 2. (일반)진단서로 대체가 가능한 경우 \r\n  - 만성신부전 : 혈액투석(최초 투석일, 환자 상태 기재) \r\n  - 사지절단(절단부위 명시) : X-RAY 영상CD \r\n  - 인공관절치환술(치환일자, 부위 명시) : 수술 기록지 \r\n  - 신장·안구적출(적출일자, 부위 명시) : 수술 기록지 \r\n  - 장기전절제(절제일자, 부위 명시) : 수술 기록지", &["후유장해 진단서(AMA식) : 약관상 장해분류표에 따른 장해판정 필요", "(일반)진단서로 대체가 가능한 경우"]),
+            // 92c727d0: "보증보험" papers would stand under the title before theirs.
+            ("□ 신청인제출서류\r\n ○ 공통서류\r\n※ 서식은 공고문(아래 링크)에서 다운로드하여 작성\r\nhttps://www.incheon.go.kr/IC010101/view?nttNo=2046421\r\n\r\n 1. 신청서(서식1)       \r\n 2. 개인정보 수집·이용 등 동의서(서식3)\r\n 3. 주민등록등본(주민등록번호 전부 포함 제출, 1개월 내 발급)\r\n 4. 전세사기피해자등 결정문 사본(이자신청 제외)\r\n 5. 신청인 통장 사본\r\n 6. 신분증      ※ 대리인 방문시 대리인 신분증, 신청인 신분증(사본) 지참\r\n 7. 위임장(서식4) ※ 대리인 방문시 해당\r\n \r\n○ 월세     ※ 새로운 민간주택으로 이사한 자 신청(공공주택은 해당없음)\r\n  1. 가족관계증명서(주민등록번호 전부 포함 제출, 1개월 내 발급) \r\n   - 본인 기준, 부 기준, 모 기준 각 1부\r\n  2. 임대차(월세)계약서 사본(임대차계약신고필증 또는 확정일자 포함)\r\n  3. 월세납부 증빙서류(계좌이체확인증, 카드결제 또는 인터넷 결제내역), 임대인 발행 영수증\r\n  4. 행정정보 공동이용 신청서(서식5)\r\n\r\n○  전세피해임차인 버팀목대출 이자 지원     ※ 전세피해임차인 버팀목 신규 또는 대환대출만 해당\r\n  1. 대출사실확인서(은행에서 발행한 금융거래확인서 제출)\r\n  2. 대출이자납부 증빙서류 (대출이자납부내역서 등) \r\n  3. 행정정보 공동이용 신청서(서식5)\r\n\r\n○ 전세보증금반환보증 보증료 지원\r\n  1. 전세보증금반환보증 가입보증서 사본(보증기관에서 발행한 확인서)\r\n  2. 전세보증금반환 보증료 납부 증빙서류(카드영수증, 현금영수증 등)\r\n     * HUG와 SGI의 경우 보증서에 보증료 기재되어 있어 별도 증빙서류 불필요\r\n  3. 임대차(월세)계약서 사본(임대차계약신고필증 또는 확정일자 포함)\r\n\r\n□  공무원 확인가능 서류\r\n  - 주민등록등본  ( ※ 행정정보공동이용 사전동의 필요)", &["신청서(서식1)", "개인정보 수집·이용 등 동의서(서식3)", "주민등록등본(주민등록번호 전부 포함 제출, 1개월 내 발급)", "전세사기피해자등 결정문 사본(이자신청 제외)", "신청인 통장 사본", "신분증", "위임장(서식4)", "가족관계증명서(주민등록번호 전부 포함 제출, 1개월 내 발급)", "임대차(월세)계약서 사본(임대차계약신고필증 또는 확정일자 포함)", "월세납부 증빙서류(계좌이체확인증, 카드결제 또는 인터넷 결제내역), 임대인 발행 영수증", "행정정보 공동이용 신청서(서식5)", "대출사실확인서(은행에서 발행한 금융거래확인서 제출)", "대출이자납부 증빙서류 (대출이자납부내역서 등)", "전세보증금반환보증 가입보증서 사본(보증기관에서 발행한 확인서)", "전세보증금반환 보증료 납부 증빙서류(카드영수증, 현금영수증 등)"]),
+            // cd90b632: "[주거증빙]" and an explanation would be papers.
+            ("- 신청서 및 서약서, 동의서\r\n- [주거증빙] \r\n   (전   세) 주택계약서(확정일자 必) 사본 또는 전세권 설정 등기\r\n   (매   입) 주택계약서 사본 또는 부동산등기부등본\r\n [대출증빙] 금융권 발행 주택자금대출 확인서류\r\n   → 관련서류를 통해 대출의 용도, 금액, 잔액, 기간, 이자납부내역\r\n      (당해연도) 확인이 가능한 것\r\n-  [무주택증빙]  ※ 미성년자를 포함한 모든 세대원 각 1부 제출\r\n   (전   세) 전국 기준 재산세(주택), 취득세(부동산) 미과세증명서\r\n   (매   입) \r\n    · 주택소유자 : 전국기준 재산세(주택), 취득세(부동산) 미과세증명서,\r\n      충북 기준(보은군 제외) 재산세(주택), 취득세(부동산) 미과세증명서,\r\n      보은군 기준 재산세(주택), 취득세(부동산) 과세증명서\r\n    · 주택소유자 외 : 전국기준 재산세(주택), 취득세(부동산) 미과세증명서\r\n- [소득증빙] 건강·장기요양보험료 납부확인서, 자격득실확인서\r\n- [지원대상자] 통장사본 및 신분증 사본", &["신청서 및 서약서, 동의서", "[소득증빙] 건강·장기요양보험료 납부확인서, 자격득실확인서", "[지원대상자] 통장사본 및 신분증 사본"]),
+            // 2ccde4f0: the report after the work would be a paper.
+            ("❍ 사업신청 : 읍면사무소로 신청 \r\n \r\n❍신청인 제출 서류 \r\n    - 공통 : ①신청서 ②견적서(타견적 포함) \r\n    - 작목반 : 작목반 관리카드(2025. 9월 기준) 및 회원별 신청내역\r\n    - 영농조합법인 : 사업자등록증, 법인등기부등본 및 회원별 신청내역\r\n    - 가공식품업체 : 사업자등록증, 식품허가증, 주요1품목 원재료 원산지 증명서(증명서 없는 경우 원재료 제공자 거래(판매)확인서), 매출증빙서류(재무재표 또는 부가가치세 과세표준증명원)  \r\n\r\n❍ 공무원 확인가능 서류\r\n    - 없음 \r\n\r\n\r\n  ❍ 완료보고\r\n    - 사업완료 후에 해당 읍면에서는 납품된 포장재 물량을 현지 확인→ 공급 당일 검수확인서 작성(상하차 차량사진 필수)\r\n    - 구비서류 : 정산보고서, 청구서, 통장사본, 전자세금계산서, 제작·구입계약서, 자부담입금확인서, 공급·검수확인서, 사진대지, 업체사업자등록증 등", &["신청서", "견적서(타견적 포함)"]),
+            // fa332eea: where to apply would be a paper.
+            ("- 긴급돌봄 신청은 해당 읍, 면, 동 행정복지센터로 접수 \r\n- 구비서류\r\n · 사회보장급여(사회서비스이용권) 신청서\r\n · 개인정보 수집 및 이용·제공 동의서 \r\n · 사회서비스 이용자 준수사항 안내확인 동의서\r\n · 신청 당사자의 신분증\r\n · 신청 자격요건 필요 서류 등 \r\n  * 자세한 사항은 지자체(읍 · 면 · 동)에 문의", &[]),
+        ];
+        for (text, listed) in cases {
+            assert_eq!(names(text), listed);
         }
-        let safety = shown("○ 공통서류\r\n- 보험금 청구서\r\n- 사고경위서 \r\n- 개인정보처리동의서\r\n- 사고자 기준 주민등록 등본 또는 초본(주소변동 및 전출입 일자 표시)\r\n  ※외국인은 외국인등록 사실증명서(체류지 변동 포함)\r\n- 신분증 사본(공제금 수령인)\r\n- 통장 사본(공제금 수령인)\r\n- 기타 담보별 청구 서류\r\n [사고사자 미성년자인 경우]\r\n-  미성년자 본인의 기본증명서 및 가족관계증명서, 법정대리인(부모 중 대표 1인에 위임 시 위임장 및 위임하는 자의 인감증명서)의 신분증 사본 통장 사본\r\n\r\n○ 사망\r\n 1) 필수서류\r\n  - 사망진단서(시체검안서)\r\n  - 제적등본(여성의 경우 배우자 기준)\r\n  - 혼인관계증명서(상세)\r\n  - 가족관계 증명서(상세)\r\n  - 입건 전 조사 결과보고서\r\n  - 기타 상해 입증 서류\r\n 2-1) 다수의 법정상속인 중 1인이 대표로 수령하는 경우 추가서류\r\n  - 위임장(인감도장 날인 또는 본인 서명)\r\n  - 위임자 인감증명서 또는 본인서명사실확인서(서명한 경우)\r\n  - 위암자 모두의 개인(신용)정보 처리 동의서\r\n 2-2) 개명, 친권, 주민등록번호 변동 등이 발생한 법정상속인의 경우\r\n  - 각 공제수익자(법정상속인)의 기본증명서\r\n\r\n○ 후유장해\r\n 1) 필수서류 \t\r\n  - 입건 전 조사결과 보고서\r\n  - (교통)사고사실확인원(입건 전 조사결과 보고서 발급 불가 시) \r\n  - 기타 상해입증서류\r\n[1번과 2번 중 택 1]\r\n 1. 후유장해 진단서(AMA식) : 약관상 장해분류표에 따른 장해판정 필요 \r\n  - 장해진단명 및 발생시기 \r\n  - 장해의 내용과 그 정도 \r\n  - 사고와의 인과관계 및 사고의 관여도 \r\n  - 향후 치료의 문제 및 호전도 등\r\n 2. (일반)진단서로 대체가 가능한 경우 \r\n  - 만성신부전 : 혈액투석(최초 투석일, 환자 상태 기재) \r\n  - 사지절단(절단부위 명시) : X-RAY 영상CD \r\n  - 인공관절치환술(치환일자, 부위 명시) : 수술 기록지 \r\n  - 신장·안구적출(적출일자, 부위 명시) : 수술 기록지 \r\n  - 장기전절제(절제일자, 부위 명시) : 수술 기록지");
-        has(&safety, "공통서류", "보험금 청구서");
-        has(&safety, "사망: 필수서류", "사망진단서(시체검안서)");
-        has(&safety, "후유장해: 필수서류", "입건 전 조사결과 보고서");
     }
 
     /// 88c33a9f (서울시 난임부부 시술비 지원), the whole text: what the notice
