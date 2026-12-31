@@ -1084,14 +1084,16 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
         }
         // The lines straight under the title, when a paper is among them or
         // among what stands below the first ("맞벌이가정" over its papers).
+        // "보건소에서" ends like "신청서" and is a place.
+        let names_one = |p: &str| asks_for_papers(&clean(p).replace("에서 ", " "));
         let mut run = marked_pieces[index..]
             .iter()
             .take_while(|(_, next)| *next == m || matches!(next, None | Some(Mark::Note)));
         if own
             && current.is_none()
             && under.is_some()
-            && (run.any(|(p, next)| *next == m && asks_for_papers(&clean(p)))
-                || below.is_some_and(|(p, next)| *next != primary && asks_for_papers(&clean(p))))
+            && (run.any(|(p, next)| *next == m && names_one(p))
+                || below.is_some_and(|(p, next)| *next != primary && names_one(p)))
         {
             opened = m;
         }
@@ -1163,7 +1165,9 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             let first = lines.get(usize::from(title.is_some()));
             !heading(name)
                 || first.is_some_and(|line| {
-                    asks_for_papers(name) || asks_for_papers(line) || names_document(line)
+                    // "접수부서 : 보건소" names an office.
+                    let said = line.rsplit([':', '：']).next().unwrap_or(line);
+                    asks_for_papers(name) || asks_for_papers(said) || names_document(line)
                 })
         })
         .map(|(index, (name, description, group))| DocumentItem {
@@ -1361,6 +1365,18 @@ mod tests {
         has(&safety, "공통서류", "보험금 청구서");
         has(&safety, "사망: 필수서류", "사망진단서(시체검안서)");
         has(&safety, "후유장해: 필수서류", "입건 전 조사결과 보고서");
+    }
+
+    /// 88c33a9f (서울시 난임부부 시술비 지원), the whole text: what the notice
+    /// says under "안내사항" is no paper.
+    #[test]
+    fn remarks_under_a_title_are_no_papers() {
+        let list = split(Some("[기본서류] \r\n 1. 난임부부 시술비 지원 신청서(지정 서식_ 온라인 신청 시 해당 정보 입력)\r\n 2. 난임진단서(최초 신청 시 제출 내용 최종 지원 시까지 갈음) \r\n   - 정부 지정 난임시술 의료기관의 난임시술 의사가 발급한 진단서만 인정\r\n   - 체외수정(신선․동결배아)과 인공수정용 진단서는 각 시술별 지원신청 시 따로 제출\r\n   - 사실혼 관계 부부의 경우, 난임진단서없이 신청은 가능하나, 시술 종료 후 비용청구 전까지 진단서를 별도 제출 받아야 함\r\n 3. 부부 모두의 건강보험증 사본(또는 건강보험자격확인서) 각 1부\r\n 4. 주민등록등본(추가 상세 가족관계증명서_부부 거주지가 상이한 경우 부부관계 확인)\r\n 5. 개인정보 제공동의(서), 행정정보 공동이용 동의(서)*\r\n    ※「전자정법」에 따라 행정정보 공동이용 확인 동의 시 3~4 서류 제출 생략\r\n\r\n[추가서류] \r\n 6. 사실혼의 경우 1년 이상 사실상 혼인관계 증빙 서류\r\n   - 당사자 시술동의서, 당사자별 주민등록등본 및 가족관계증명서(상세), 사실혼 관계 증명 공문서(또는 사실혼 확인보증서 및 보증인 신분증 사본) 등\r\n   - 단, 건강보험 적용만을 위한 사실상 혼인관계 인정은 부부 중 최소한 한 명은 건강보험 가입이 되어 있어야 하며, 건강보험 가입자에 한하여 난임시술 급여 적용 가능\r\n 7. 당사자 중 1인의 외국인의 경우(부부 모두 건강보험가입 및 보험료 고지여부가 확인되어야 함)\r\n   - 1년 이상 체류 증빙 자료(외국인등록사실증명 또는 국내거주 신고사실 증명서) 등\r\n\r\n< 안내사항 >\r\n  - 신청정보 허위 기재 시 지원 대상에서 제외, 지급된 지원 비용 환수 조치 함\r\n  - 시술비 지원 후 보건소에서 임신결과, 출산확인(출생아) 등 시술 사후 질문에 대해 성실히 응답해야 함\r\n  - 시술관련 개인정보는 통계 등 정부와 지자체 정책과 관련해서만 활용\r\n  - 본 안내문에 명시되지 않는 내용은 거주지 자치구 보건소 상담 및 문의를 통해 확인 필요")).unwrap();
+        assert_eq!(list.items.len(), 7);
+        let titled = |i: &DocumentItem| i.group.as_deref() == Some("안내사항");
+        assert!(!list.items.iter().any(titled));
+        // 9a82799b (임산부 및 영유아 영양제 지원): two ways to apply, no list.
+        assert_eq!(split(Some("○ 온라인 신청 : 정부24시\r\n○ 오프라인 신청 :\r\n접수부서 : 주민등록 주소지 관할 읍면동 행정복지센터 및 보건소\r\n구비서류 : 신분증, 산모수첩 또는 임신확인서 지참")), None);
     }
 
     /// 37b8fcdb (화성시민안전보험), the whole text: the common papers were
