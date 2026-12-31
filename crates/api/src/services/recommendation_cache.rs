@@ -930,6 +930,10 @@ mod tests {
             .with_env_filter("sqlx::query=debug")
             .with_writer(move || writer.clone())
             .finish();
+        // While a process has one subscriber, a log line that another test
+        // reaches first is switched off for good: only that test's thread is
+        // asked, and it has none. With a second one every subscriber is.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         {
             let _capture = tracing::subscriber::set_default(capture);
             let changes = vec![(Uuid::new_v4(), Some(String::new()))];
