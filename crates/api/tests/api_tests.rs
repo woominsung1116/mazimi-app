@@ -3915,6 +3915,19 @@ async fn admin_get_program_shows_hidden_listing_in_public_detail_shape() {
             .status(),
         404
     );
+    // The edit form reads the stored texts, not the ones shown to users.
+    let papers = "○ 신청서\n○ 통장 사본";
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&DATABASE_URL)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE programs SET submission_documents=$2 WHERE id=$1")
+        .bind(Uuid::parse_str(&id).unwrap())
+        .bind(papers)
+        .execute(&pool)
+        .await
+        .unwrap();
     // … the admin route still serves it, in the same shape as the public detail.
     let resp = client
         .get(format!("{base}/api/v1/admin/programs/{id}"))
@@ -3927,6 +3940,7 @@ async fn admin_get_program_shows_hidden_listing_in_public_detail_shape() {
     assert_eq!(body["id"], id);
     assert_eq!(body["is_active"], false);
     assert_eq!(body["title"], "비공개 편집 테스트");
+    assert_eq!(body["submission_documents"], papers);
     for key in [
         "eligibility_rules",
         "required_documents",

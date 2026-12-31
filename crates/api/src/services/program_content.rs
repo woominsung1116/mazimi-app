@@ -144,6 +144,23 @@ pub(crate) fn apply_guide(p: &mut Program) {
     }
 }
 
+/// The source texts clients print as they come (the notice's papers when no
+/// list could be read, the way to apply, the screening), without the symbols
+/// of a list. Run last: evidence, papers and channels are read from the stored
+/// text.
+pub(crate) fn show_source_texts(p: &mut Program) {
+    // The clients split these two into items themselves, numbers off.
+    for text in [&mut p.submission_documents, &mut p.screening_method] {
+        *text = display_text::normalize(text.as_deref()).display;
+    }
+    // This one they print whole.
+    p.application_method = p
+        .application_method
+        .as_deref()
+        .map(super::application_procedure::unmarked)
+        .filter(|text| !text.trim().is_empty());
+}
+
 /// The second value is the condition list, kept out of the award amount.
 /// Do not mutate the stored summary or the fingerprint of any application.
 pub fn details(p: &Program, conditions: Option<&str>) -> (Option<String>, Option<String>) {
@@ -370,6 +387,101 @@ mod tests {
         assert!(!can_recommend(&p, Utc::now()));
         p.application_end_at = Some(Utc::now() + chrono::Duration::days(3));
         assert!(can_recommend(&p, Utc::now()));
+    }
+
+    /// Installed apps print these texts and know no "ㅁ" (1c402de6, 97222f2a);
+    /// the way to apply they print with every symbol (0e63ada6, b5c4db1d).
+    #[test]
+    fn source_texts_are_shown_without_list_symbols() {
+        let shown = |field: &str, text: &str| -> Option<String> {
+            let mut p: Program = serde_json::from_value(serde_json::json!({
+                "id":uuid::Uuid::new_v4(),"program_type":"benefit","source_type":"youth_center",
+                "title":"예시 지원","program_status":"active","is_active":true,
+                "created_at":Utc::now(),"updated_at":Utc::now(), field:text
+            }))
+            .unwrap();
+            show_source_texts(&mut p);
+            serde_json::to_value(&p).unwrap()[field]
+                .as_str()
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            shown(
+                "submission_documents",
+                "ㅁ신청방법\r\n대전일자리정보망 (http://www.jobdaejeon.or.kr) 공고에 따른 신청"
+            )
+            .as_deref(),
+            Some("신청방법\n대전일자리정보망 (http://www.jobdaejeon.or.kr) 공고에 따른 신청")
+        );
+        let stated = concat!(
+            "ㅁ 설치*설계장려금 공통서류\r\n",
+            " ㅇ장려금 신청공문(법인)\r\n",
+            " ㅇ법인(개인)통장 사본(원본대조필)\r\n",
+            " ㅇ사업자등록증 사본(개인은 주민등록등본)(원본대조필)\r\n",
+            " ㅇ계좌입금 거래약정서  \r\n",
+            " ㅇ제3자 정보제공·활용 동의서\r\n",
+            "\r\n",
+            "ㅁ 설치장려금 구비서류\r\n",
+            " ㅇ가스냉방설비 설치장려금 신청서\r\n",
+            " ㅇ고효율에너지기자재인증서[한국에너지공단 발행](원본대조필) \r\n",
+            " ㅇ 가스냉방설비 구입확인서(세금계산서 또는 구매계약서) 사본(원본대조필)\r\n",
+            " ㅇ 건물등기부등본 또는 건축물대장(건물 임시사용 승인서) 사본(원본대조필)\r\n",
+            " ㅇ가스냉방설비 설치사진(전경 및 명판)\r\n",
+            " ㅇ완성검사증명서 사본(원본대조필)[한국가스안전공사 발행](완성검사 비대상인 경우 도시가스 공급확인서)\r\n",
+            " ㅇ장려금 수령동의서(집합건물에 한함)\r\n",
+            " ㅇ중소기업·소상공인 확인서(신청일 기준 유효기간 이내)\r\n",
+            "\r\n",
+            "ㅁ 설계장려금 구비서류\r\n",
+            " ㅇ 가스냉방설비 설계장려금 신청서  \r\n",
+            " ㅇ 설계수행 실적 증명서류(계약서 또는 용역확인원) 사본(원본대조필)\r\n",
+            " ㅇ 가스냉방설비 장비일람표·배관평면도 사본(원본대조필)\r\n",
+            " ㅇ 엔지니어링 활동주체증 또는 기술사 사무소, 건축사 사무소 개설등록증 사본(원본대조필)",
+        );
+        let papers = concat!(
+            "설치*설계장려금 공통서류\n",
+            "장려금 신청공문(법인)\n",
+            "법인(개인)통장 사본(원본대조필)\n",
+            "사업자등록증 사본(개인은 주민등록등본)(원본대조필)\n",
+            "계좌입금 거래약정서\n",
+            "제3자 정보제공·활용 동의서\n",
+            "설치장려금 구비서류\n",
+            "가스냉방설비 설치장려금 신청서\n",
+            "고효율에너지기자재인증서[한국에너지공단 발행](원본대조필)\n",
+            "가스냉방설비 구입확인서(세금계산서 또는 구매계약서) 사본(원본대조필)\n",
+            "건물등기부등본 또는 건축물대장(건물 임시사용 승인서) 사본(원본대조필)\n",
+            "가스냉방설비 설치사진(전경 및 명판)\n",
+            "완성검사증명서 사본(원본대조필)[한국가스안전공사 발행](완성검사 비대상인 경우 도시가스 공급확인서)\n",
+            "장려금 수령동의서(집합건물에 한함)\n",
+            "중소기업·소상공인 확인서(신청일 기준 유효기간 이내)\n",
+            "설계장려금 구비서류\n",
+            "가스냉방설비 설계장려금 신청서\n",
+            "설계수행 실적 증명서류(계약서 또는 용역확인원) 사본(원본대조필)\n",
+            "가스냉방설비 장비일람표·배관평면도 사본(원본대조필)\n",
+            "엔지니어링 활동주체증 또는 기술사 사무소, 건축사 사무소 개설등록증 사본(원본대조필)",
+        );
+        assert_eq!(
+            shown("submission_documents", stated).as_deref(),
+            Some(papers)
+        );
+        assert_eq!(
+            shown("application_method", "○ 이메일 접수: crafts_j@gdc.or.kr\n· 제출 후 접수 확인 전화 필수(062-611-5033)\n· 제출 파일은 모두 PDF로 제출").as_deref(),
+            Some("이메일 접수: crafts_j@gdc.or.kr\n제출 후 접수 확인 전화 필수(062-611-5033)\n제출 파일은 모두 PDF로 제출")
+        );
+        assert_eq!(
+            shown("screening_method", "○ 평가일시/장소: 2026. 4. 2.(목) 10:00~ / 진흥원 4층 대회의실(예정)\n· 대면평가(신청자 인터뷰: 발표 5분, 질의응답 10분 이내)\n· 결과발표: 2026. 4. 8.(수) 예정(유선 또는 문자 통보)").as_deref(),
+            Some("평가일시/장소: 2026. 4. 2.(목) 10:00~ / 진흥원 4층 대회의실(예정)\n대면평가(신청자 인터뷰: 발표 5분, 질의응답 10분 이내)\n결과발표: 2026. 4. 8.(수) 예정(유선 또는 문자 통보)")
+        );
+        // Numbers, sites and the parts of a list of channels stay.
+        assert_eq!(
+            shown("application_method", "- (방문신청) 주소지 관할 동 행정복지센터 \n- (온라인신청) 정부24 (https://www.gov.kr) / HUG 안심전세포털 (https://www.khug.or.kr)").as_deref(),
+            Some("(방문신청) 주소지 관할 동 행정복지센터 \n(온라인신청) 정부24 (https://www.gov.kr) / HUG 안심전세포털 (https://www.khug.or.kr)")
+        );
+        let channels = "기타 온라인신청||방문신청||직접입력";
+        assert_eq!(
+            shown("application_method", channels).as_deref(),
+            Some(channels)
+        );
+        assert_eq!(shown("application_method", "-"), None);
     }
 
     /// Every notice in one format; what cannot be sorted stays as it was, and

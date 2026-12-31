@@ -229,7 +229,7 @@ fn unconfirmed_period(program: &Program, today: NaiveDate) -> Option<String> {
 
 /// `text` without the list symbols its lines and items open with. Every word,
 /// number, line break and "※" remark inside a line stays.
-fn unmarked(text: &str) -> String {
+pub(super) fn unmarked(text: &str) -> String {
     use mazimi_core::display_text::{inline_jamo, inline_symbol, without_symbols};
     let line = |line: &str| {
         let line = without_symbols(line);

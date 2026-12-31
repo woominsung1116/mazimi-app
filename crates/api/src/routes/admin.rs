@@ -530,11 +530,21 @@ async fn admin_detail(pool: &PgPool, id: Uuid) -> Result<Value, ApiError> {
         .map_err(crate::errors::internal_error)?
         .ok_or_else(program_not_found)?;
 
+    let stored = (
+        program.submission_documents.clone(),
+        program.application_method.clone(),
+        program.screening_method.clone(),
+    );
     let mut detail = crate::routes::programs::load_program_detail(pool, program)
         .await
         .map_err(crate::errors::internal_error)?;
-    // The edit form writes back the regions it reads: give it the stored
-    // list, not the one users are told (`Program::shown_regions`).
+    // The edit form writes back what it reads: give it the stored texts and
+    // regions, not the ones users are told (`Program::shown_regions`).
+    (
+        detail.program.submission_documents,
+        detail.program.application_method,
+        detail.program.screening_method,
+    ) = stored;
     detail.program.normalized_payload = None;
     let mut detail = serde_json::to_value(detail).map_err(crate::errors::internal_error)?;
     let (retired_at, retirement_reason, corrections, changes): (

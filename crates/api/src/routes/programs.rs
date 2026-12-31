@@ -348,6 +348,7 @@ pub(crate) async fn load_program_detail(
         program.submission_documents = None;
     }
     let required_document_notes = documents.all_notes();
+    crate::services::program_content::show_source_texts(&mut program);
     Ok(ProgramDetail {
         application_procedure,
         application_progress: crate::services::application_procedure::guest_stages(),
@@ -1631,6 +1632,7 @@ async fn program_list(
         rows.into_iter()
             .map(|mut row| {
                 crate::services::program_content::apply_guide(&mut row.program);
+                crate::services::program_content::show_source_texts(&mut row.program);
                 ProgramListItem {
                     title_display: mazimi_core::title_display::title_display(&row.program.title),
                     effective_deadline: row.program.effective_deadline(),

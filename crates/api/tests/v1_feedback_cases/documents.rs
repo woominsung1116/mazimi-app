@@ -36,7 +36,11 @@ async fn detail_and_checklist_list_the_notice_documents_when_none_are_curated() 
         detail["required_document_notes"],
         json!(["자세한 사항은 홈페이지 참고"])
     );
-    assert_eq!(detail["submission_documents"], text);
+    // The text itself comes without the list symbols too.
+    assert_eq!(
+        detail["submission_documents"],
+        "장학생 신청서\n재학증명서\n통장 사본(선택)\n자세한 사항은 홈페이지 참고"
+    );
     // Stable ids across reads.
     let again: Value = client
         .get(format!("{base}/api/v1/programs/{id}"))

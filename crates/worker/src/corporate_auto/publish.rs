@@ -3428,6 +3428,7 @@ mod detail_table_tests {
                 "program_content::condition_lines",
                 "program_content::details",
                 "program_content::apply_guide",
+                "program_content::show_source_texts",
                 "required_documents::load"
             ]
             .into_iter()
@@ -3452,6 +3453,7 @@ mod detail_table_tests {
         read.extend(tables(body(content, "pub fn details(")));
         read.extend(tables(body(content, "pub fn condition_lines(")));
         read.extend(tables(body(content, "pub(crate) fn apply_guide(")));
+        read.extend(tables(body(content, "pub(crate) fn show_source_texts(")));
         let destination = include_str!("../../../api/src/services/application_destination.rs");
         read.extend(tables(body(destination, "pub async fn load(")));
         // The view the route reads, as last defined by a migration: the newest
