@@ -96,6 +96,7 @@ pub mod notice_pieces;
 pub mod notice_rules;
 pub mod official_page;
 pub mod privacy_policy;
+pub mod process;
 pub mod programme_name;
 pub mod rule_engine;
 pub mod scholarship;

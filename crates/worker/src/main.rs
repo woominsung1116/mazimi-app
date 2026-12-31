@@ -20,6 +20,9 @@ async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
     let app_env = runtime::environment()?;
     runtime::init_tracing(&app_env);
+    if !mazimi_core::process::without_huge_pages() {
+        tracing::warn!("huge pages stay on: the container is charged for memory given back");
+    }
     runtime::remove_worker_heartbeat().await;
     // An invalid corporate flag (an unknown CORPORATE_AUTO_HIDE_REASONS key,
     // an unknown mode, a missing contact URL) stops the worker here instead
