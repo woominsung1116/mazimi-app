@@ -1483,9 +1483,9 @@ impl Childless {
                 // Who looks after the children for pay, or any resident.
                 "(?:아이돌보미|보육교사)들?(?:에게|의?처우|에대한|의식비|의?수당)\
                  |결혼이[주민](?:여성|자)(?:일자리|취업)\
-                 |(?:[^탈]주민|[시도군구국]민)(?:에게|또는|을위한)",
+                 |(?:[^탈]주민|[시도군구국]민)(?:에게|또는|을위한)|[시도군구국]민\\(",
                 "조부모|손주|임신부|임산부|산모|임부|태아|예비부모|난임|출산(?:가정|예정)\
-                 |양육하기를희망|위탁[가-힣&&[^아]]{0,9}(?:가정|가구|부모)|조카|(?:친족|친인척)(?:포함|이|도|등)",
+                 |양육하기를희망|위탁[가-힣&&[^아]]{0,9}(?:가정|가구|세대|부모)|조카|(?:친족|친인척)(?:포함|이|도|등)",
                 "출산|출생|임신|임산부|산모|난임|신생아|입양(?:가정)?(?:축하|장려|촉진)",
             ]
             .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
@@ -1514,9 +1514,13 @@ impl Childless {
                         .iter()
                         .any(|group| *group != audience::Group::Child)
             });
+        // "학생 및 교사", "이용아동, 어린이집, 보육교사".
+        let staff = JOINS
+            .split(list)
+            .any(|item| matches!(squash(item).as_str(), "교사" | "보육교사" | "교직원"));
         if birth.is_match(&title) || expecting.is_match(&text) {
             Self::Expecting
-        } else if !child.is_match(&text) || grown_up.is_match(&text) || group {
+        } else if !child.is_match(&text) || grown_up.is_match(&text) || group || staff {
             Self::Anyone
         } else {
             Self::Never
@@ -2467,6 +2471,33 @@ mod tests {
                 "농업인자녀 학자금 지원",
                 "",
                 "직접 부양하는 손자녀, 조카, 동생이 있는 농어업인",
+            ),
+            // c6e80ebd, 2290d962: the household that takes one in
+            (
+                Expecting,
+                "가정위탁세대 어린이날 위문 격려금 지급",
+                "",
+                "○ 가정위탁세대",
+            ),
+            // 8cc1c87e, 8094e203: the staff beside the children
+            (
+                Anyone,
+                "청소년비즈쿨",
+                "",
+                "○ 비즈쿨 운영학교(센터) 학생 및 교사, 일반 학생 등",
+            ),
+            (
+                Anyone,
+                "누리과정 보육료 지원",
+                "",
+                "○ 어린이집 이용아동(만3~5세),어린이집,보육교사",
+            ),
+            // 3499565e: the residents, most of them parents
+            (
+                Anyone,
+                "대구광역시 아동돌봄사업 안내",
+                "",
+                "대구시민(초등학생 학부모나 아동이 대다수이며, 특히 다자녀 가구 등의 학부모나 아동)",
             ),
             (
                 Never,
