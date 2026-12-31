@@ -206,7 +206,10 @@ pub(crate) fn split_sentences(text: &str) -> Vec<String> {
 struct Builder<'a> {
     program: &'a Program,
     passages: Vec<Passage>,
-    seen_fields: Vec<String>,
+    /// Fields taken so far, each with the topic it answers.
+    seen_fields: Vec<(Option<Topic>, String)>,
+    /// Different sentences taken so far, at most [`MAX_PASSAGES`].
+    sentences: usize,
 }
 
 impl Builder<'_> {
@@ -217,7 +220,7 @@ impl Builder<'_> {
         else {
             return;
         };
-        let normalized = text::compact(&value).0;
+        let normalized = (section.topic(), text::compact(&value).0);
         if self.seen_fields.contains(&normalized) {
             return;
         }
@@ -308,17 +311,26 @@ impl Builder<'_> {
         }
     }
 
+    /// A sentence that a second field repeats is kept once for each topic, so
+    /// that no topic loses its answer to another one. An answer quotes it once
+    /// ([`super::retrieval::retrieve`]).
     fn push(&mut self, passage: Passage) {
-        if self.passages.len() >= MAX_PASSAGES {
-            return;
-        }
         let key = text::compact(&passage.text).0;
-        if self
-            .passages
-            .iter()
-            .any(|p| text::compact(&p.text).0 == key)
-        {
-            return;
+        let mut repeated = false;
+        for kept in &self.passages {
+            if text::compact(&kept.text).0 == key {
+                if kept.section.topic() == passage.section.topic() {
+                    return;
+                }
+                repeated = true;
+            }
+        }
+        // A repeat takes no other sentence's place.
+        if !repeated {
+            if self.sentences >= MAX_PASSAGES {
+                return;
+            }
+            self.sentences += 1;
         }
         self.passages.push(passage);
     }
@@ -426,6 +438,7 @@ pub fn build(program: &Program, evidence: &[CheckEvidence]) -> Vec<Passage> {
         program,
         passages: Vec::new(),
         seen_fields: Vec::new(),
+        sentences: 0,
     };
     builder.field(
         "summary",
@@ -494,12 +507,14 @@ pub fn build(program: &Program, evidence: &[CheckEvidence]) -> Vec<Passage> {
         if needle.is_empty() {
             continue;
         }
-        if let Some(existing) = builder
-            .passages
-            .iter_mut()
-            .find(|p| text::compact(&p.text).0.contains(&needle))
-        {
-            existing.approved_at = existing.approved_at.or(item.approved_at);
+        let mut quoted = false;
+        for existing in &mut builder.passages {
+            if text::compact(&existing.text).0.contains(&needle) {
+                existing.approved_at = existing.approved_at.or(item.approved_at);
+                quoted = true;
+            }
+        }
+        if quoted {
             continue;
         }
         let (key, section) = check_key(cited.check);
@@ -576,6 +591,35 @@ pub(crate) mod tests {
         let parts = split_sentences(&long);
         assert_eq!(parts.len(), 2, "{parts:?}");
         assert!(parts.iter().all(|p| p.chars().count() <= 240));
+    }
+
+    /// 8cc58d1a (장기간부 도약적금), the whole texts: the conditions repeat what
+    /// the support text says, so a question about them found no condition.
+    #[test]
+    fn a_repeated_sentence_stays_in_each_topic() {
+        let support = "ㅇ가입대상 : 관련법령 시행(26.2.3) 이후 중·장기복무 확정/선발자부터 가입가능\n(가입 적용 특례) 25.12.1일 이후 장기복무 선발(임명)된 자부터 가입 가능\n 1. 임관시 중·장기복무 확정자(장교, 부사관)\n   - 임관 시 최소 6~10년 의무복무 확정자[단, 군가산복무지원금(군 장학금) 수령자 제외]\n단기복무로 임관하는 3사관학교, 간호사관학교 졸업자가 장기복무에 선발되더라도 26년 1월 1일 이후 임관자부터 가입대상으로 적용함 (3사관학교 및 간호사관학교의 경우 장기복무선발을 기준으로 가입자격이 부여되지 않고 , 임관과 동시에 졸업생 전원에게 가입자격을 부여함)\n항공과학고등학교 졸업 후 임관한 부사관, 임관시 장기복무 부사관으로 선발되어 임관한 부사관\n  2. 단기복무자 중 장기복무선발자(장교, 부사관)\n   - 군 가산복무지원금 수령자도 장기복무 선발 시 가입 가능\nㅇ 가입 기간 및 가입 가능 기한 : 36 개월\n   - 장기복무 명령 발령 해당 일부터 다음 월의(12일)까지만 가입 가능\n      ex) 26. 3. 1. 임관자는 26. 3. 1.~ 12. / 26. 4. 1. ~ 12. 가입가능\nㅇ 가입한도 :  1인 1계좌, 최소 10만원 ~ 월 최대 30만원(1만원 단위 납입 가능)\nㅇ 가입혜택 : 기본금리 5.5% 과세 (은행 및 군인공제회 우대금리 별도) + 재정지원금(원금의 100% 지원)\n   - 매월 개인 적금계정으로 본인 납입금의 100% 매칭한 재정지원금이 적립되며,적립된 재정지원금에서 발생하는 이자를 포함하여 만기 시 개인에게 지급";
+        let conditions = "* 가입대상 : 관련법령 시행(26.2.3) 이후 중·장기복무 확정/선발자부터 가입가능\n(가입 적용 특례) 25.12.1일 이후 장기복무 선발(임명)된 자부터 가입 가능\n ① 임관시 중·장기복무 확정자(장교, 부사관)\n임관 시 최소 6~10년 의무복무 확정자[단, 군가산복무지원금(군 장학금) 수령자 제외]\n단기복무로 임관하는 3사관학교, 간호사관학교 졸업자가 장기복무에 선발되더라도 26년 1월 1일 이후 임관자부터 가입대상으로 적용함 (3사관학교 및 간호사관학교의 경우 장기복무선발을 기준으로 가입자격이 부여되지 않고 , 임관과 동시에 졸업생 전원에게 가입자격을 부여함)\n항공과학고등학교 졸업 후 임관한 부사관, 임관시 장기복무 부사관으로 선발되어 임관한 부사관\n ② 단기복무자 중 장기복무선발자(장교, 부사관)\n군 가산복무지원금 수령자도 장기복무 선발 시 가입 가능";
+        let p = program(json!({
+            "summary": support,
+            "raw_payload": {"plcySprtCn": support, "addAplyQlfcCndCn": conditions},
+        }));
+        let all = build(&p, &[]);
+        let of = |topic| -> Vec<&str> {
+            all.iter()
+                .filter(|p| p.section.topic() == Some(topic))
+                .map(|p| p.text.as_str())
+                .collect()
+        };
+        let who = "임관시 중·장기복무 확정자(장교, 부사관)";
+        for topic in [Topic::Summary, Topic::Eligibility] {
+            assert_eq!(of(topic).iter().filter(|t| **t == who).count(), 1);
+        }
+        // An answer quotes the sentence once, as the topic asked for.
+        let question = "장교 부사관 확정자 자격이 어떻게 돼?";
+        let found = super::super::retrieval::retrieve(question, &[Topic::Eligibility], &all);
+        let quoted: Vec<&Passage> = found.ranked.iter().map(|r| &all[r.index]).collect();
+        assert_eq!(quoted.iter().filter(|p| p.text == who).count(), 1);
+        assert_eq!(quoted[0].section, PassageSection::Conditions);
     }
 
     #[test]

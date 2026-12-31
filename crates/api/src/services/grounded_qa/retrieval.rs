@@ -219,6 +219,14 @@ pub fn retrieve(question: &str, topics: &[Topic], passages: &[Passage]) -> Retri
             not_found: true,
         };
     }
+    // One sentence may stand in two topics: the better placed one is quoted.
+    let mut quoted: Vec<&str> = Vec::new();
+    candidates.retain(|(ranked, _)| {
+        let text = docs[ranked.index].compact.as_str();
+        let first = !quoted.contains(&text);
+        quoted.push(text);
+        first
+    });
     let best = candidates[0].0.score;
     let ranked = candidates
         .into_iter()
