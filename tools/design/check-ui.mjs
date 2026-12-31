@@ -89,6 +89,8 @@ async function pickBusan(page) {
 }
 // 취업 상태 field placeholder (components/ConditionFields.tsx StatusSelect) when nothing is chosen.
 const NO_EMPLOYMENT = "상태를 선택해 주세요";
+// A step ignores 다음 for half a second after it is shown and a second after its own tap (lib/stepLock.ts).
+async function pressNext(page, name = "다음") { await page.waitForTimeout(1100); await page.getByRole("button", { name, exact: true }).click(); }
 // BirthDatePicker: three Figma dropdowns, 연도 / 월 / 일 (step2 asks for a birth date, not an age).
 async function pickBirth(page, year, month = 3, day = 15) {
   for (const [field, value] of [["연도", `${year}년`], ["월", `${month}월`], ["일", `${day}일`]]) { await page.getByRole("button", { name: `생년월일 ${field} 선택`, exact: true }).click(); await page.getByRole("radio", { name: value, exact: true }).click(); }
@@ -111,25 +113,25 @@ try {
   // Onboarding is where 홈 sends a member with no saved conditions (goRecommendation in app/(tabs)/index.tsx).
   ctx = await context(true, 375, { profileStatus: 404 }); const onboarding = await ctx.newPage(); onboarding.setDefaultTimeout(15000);
   await onboarding.goto(base); await onboarding.getByRole("button", { name: "맞춤 혜택 확인", exact: true }).click();
-  await onboarding.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).fill("디자인 테스트"); await onboarding.getByRole("button", { name: "다음", exact: true }).click();
-  await pickBusan(onboarding); await shot(onboarding, "onboarding-region"); await onboarding.getByRole("button", { name: "다음", exact: true }).click();
+  await onboarding.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).fill("디자인 테스트"); await pressNext(onboarding);
+  await pickBusan(onboarding); await shot(onboarding, "onboarding-region"); await pressNext(onboarding);
   // Without a date 다음 stays on the step and says why (OnboardingFrame onBlocked).
-  await onboarding.getByRole("button", { name: "다음", exact: true }).click(); await onboarding.getByRole("alert").first().waitFor(); assert.match(onboarding.url(), /step2/);
+  await pressNext(onboarding); await onboarding.getByRole("alert").first().waitFor(); assert.match(onboarding.url(), /step2/);
   // Under 만 14 (lib/birthDate.ts MIN_MAN_AGE): the youngest listed year with a birthday still ahead this year.
   const today = new Date();
   if (!(today.getMonth() === 11 && today.getDate() === 31)) {
     await pickBirth(onboarding, today.getFullYear() - 14, 12, 31);
     await onboarding.getByText("만 14세 이상만 이용할 수 있어요.", { exact: true }).waitFor();
-    await onboarding.getByRole("button", { name: "다음", exact: true }).click(); assert.match(onboarding.url(), /step2/, "under 14 stays on the step");
+    await pressNext(onboarding); assert.match(onboarding.url(), /step2/, "under 14 stays on the step");
   }
-  await pickBirth(onboarding, new Date().getFullYear() - 24); await shot(onboarding, "onboarding-birth"); await onboarding.getByRole("button", { name: "다음", exact: true }).click();
+  await pickBirth(onboarding, new Date().getFullYear() - 24); await shot(onboarding, "onboarding-birth"); await pressNext(onboarding);
   await onboarding.getByRole("radio", { name: /^재학 중/ }).click(); await shot(onboarding, "onboarding-school");
   await onboarding.getByRole("button", { name: "대학 선택", exact: true }).click(); await onboarding.getByRole("radio", { name: /부산대학교/ }).click();
   // 취업 상태 is on the 학업 step (166:1719). 재학 leaves it empty: the field shows its placeholder (the web drops the
   // 선택 안 함 accessibilityValue), nothing is pre-shown, and the save carries no answer.
   assert.equal(await onboarding.getByRole("button", { name: "취업 상태 선택", exact: true }).innerText(), NO_EMPLOYMENT, "onboarding: 미취업 is not pre-shown");
-  await onboarding.getByRole("button", { name: "다음", exact: true }).click(); await shot(onboarding, "onboarding-income");
-  await onboarding.getByRole("button", { name: "맞춤 혜택 보기", exact: true }).click();
+  await pressNext(onboarding); await shot(onboarding, "onboarding-income");
+  await pressNext(onboarding, "맞춤 혜택 보기");
   // Entered from 홈 (mode=edit): conditions only, no 회원가입을 환영합니다.
   await onboarding.waitForFunction(() => !location.pathname.includes("onboarding"));
   assert.equal(ctx.fixtureState.profileWrites.length, 1); assert.equal(ctx.fixtureState.profileWrites[0].region_code, "busan");
@@ -299,9 +301,9 @@ try {
   await start.click();
   await signup.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).fill("첫 회원"); await shot(signup, "signup-onboarding");
   assert.deepEqual(ctx.fixtureState.termsWrites, [{ terms_version: "2026-12-08", privacy_version: "2026-12-08", over_14: true }]);
-  await signup.getByRole("button", { name: "다음", exact: true }).click();
-  await pickBusan(signup); await signup.getByRole("button", { name: "다음", exact: true }).click();
-  await pickBirth(signup, new Date().getFullYear() - 24); await signup.getByRole("button", { name: "다음", exact: true }).click(); await signup.getByRole("button", { name: "다음", exact: true }).click(); await signup.getByRole("button", { name: "맞춤 혜택 보기", exact: true }).click();
+  await pressNext(signup);
+  await pickBusan(signup); await pressNext(signup);
+  await pickBirth(signup, new Date().getFullYear() - 24); await pressNext(signup); await pressNext(signup); await pressNext(signup, "맞춤 혜택 보기");
   // The relaunch above dropped the in-memory first sign-up mark, so the steps end on home, not on 환영합니다.
   await signup.getByRole("button", { name: "맞춤 혜택 확인", exact: true }).waitFor();
   assert(!new URL(signup.url()).pathname.includes("onboarding"), "onboarding ends on home");
@@ -312,9 +314,9 @@ try {
   const welcome = await ctx.newPage(); welcome.setDefaultTimeout(15000);
   await welcome.goto(base + "/login?code=local-ui-code"); await welcome.getByText("약관 동의", { exact: true }).waitFor();
   await welcome.getByRole("checkbox", { name: "모두 확인하고 동의합니다.", exact: true }).click(); await welcome.getByRole("button", { name: "동의하고 시작하기", exact: true }).click();
-  await welcome.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).fill("첫 회원"); await welcome.getByRole("button", { name: "다음", exact: true }).click();
-  await pickBusan(welcome); await welcome.getByRole("button", { name: "다음", exact: true }).click();
-  await pickBirth(welcome, new Date().getFullYear() - 24); await welcome.getByRole("button", { name: "다음", exact: true }).click(); await welcome.getByRole("button", { name: "다음", exact: true }).click(); await welcome.getByRole("button", { name: "맞춤 혜택 보기", exact: true }).click();
+  await welcome.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).fill("첫 회원"); await pressNext(welcome);
+  await pickBusan(welcome); await pressNext(welcome);
+  await pickBirth(welcome, new Date().getFullYear() - 24); await pressNext(welcome); await pressNext(welcome); await pressNext(welcome, "맞춤 혜택 보기");
   await welcome.getByText("회원가입을 환영합니다 !", { exact: true }).waitFor(); await shot(welcome, "onboarding-welcome");
   await welcome.getByRole("button", { name: "시작하기", exact: true }).click();
   await welcome.getByRole("button", { name: "맞춤 혜택 확인", exact: true }).waitFor();
@@ -347,9 +349,9 @@ try {
   assert.equal(ctx.fixtureState.termsWrites.length, 0);
   results.push("동의하지 않고 로그아웃 on the consent sheet signs out to login without recording anything.");
   await ctx.close(); ctx = await context(true, 375, { profileStatus: 404 }); const freshMember = await ctx.newPage();
-  await freshMember.goto(base + "/onboarding"); await freshMember.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).fill("새 회원"); await freshMember.getByRole("button", { name: "다음", exact: true }).click();
-  await pickBusan(freshMember); await freshMember.getByRole("button", { name: "다음", exact: true }).click();
-  await pickBirth(freshMember, new Date().getFullYear() - 24); await freshMember.getByRole("button", { name: "다음", exact: true }).click(); await freshMember.getByRole("button", { name: "다음", exact: true }).click(); await freshMember.getByRole("button", { name: "맞춤 혜택 보기", exact: true }).click();
+  await freshMember.goto(base + "/onboarding"); await freshMember.getByRole("textbox", { name: "닉네임 (필수)", exact: true }).fill("새 회원"); await pressNext(freshMember);
+  await pickBusan(freshMember); await pressNext(freshMember);
+  await pickBirth(freshMember, new Date().getFullYear() - 24); await pressNext(freshMember); await pressNext(freshMember); await pressNext(freshMember, "맞춤 혜택 보기");
   // Opened directly (no sign-up in this session, like 신청 도우미's "저장된 프로필 확인하기"): no 회원가입을 환영합니다.
   await freshMember.getByRole("button", { name: "맞춤 혜택 확인", exact: true }).waitFor();
   assert.equal(await freshMember.getByText("회원가입을 환영합니다 !", { exact: true }).count(), 0, "an existing member never sees the welcome");
@@ -373,7 +375,7 @@ try {
     await racing.waitForFunction(() => { const input = document.querySelector('input[aria-label="닉네임 (필수)"]'); return input && !input.disabled && !input.readOnly; }, null, { timeout: 15000 });
     if (profileStatus === 200) assert.equal(await nickname.inputValue(), "마지미", `${label}: the saved nickname is filled in, not overwritten later`);
     else await nickname.fill("경합 회원");
-    await racing.getByRole("button", { name: "다음", exact: true }).click();
+    await pressNext(racing);
     await pickBusan(racing);
   }
   results.push("The onboarding nickname step waits for /auth/me and /profile in either order, then a 다음 tap always reaches 거주지역; a saved nickname is kept.");

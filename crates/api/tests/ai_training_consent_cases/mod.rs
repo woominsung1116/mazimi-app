@@ -325,9 +325,10 @@ async fn a_deferral_is_asked_again_after_three_months_not_before() {
             .unwrap();
         }
     };
-    // A minute either side of the boundary (the exact instant is the unit
-    // test's: server time moves between this update and the read).
-    defer_since("interval '3 months' - interval '1 minute'").await;
+    // Either side of the boundary; the exact instant is the unit test's. Four
+    // days before it, because three months back from a day the month lacks
+    // (31 December, 31 May) lands up to three days early.
+    defer_since("interval '3 months' - interval '4 days'").await;
     assert_eq!(get(&client, &base, &token).await["ask"], false);
     defer_since("interval '3 months' + interval '1 minute'").await;
     assert_eq!(get(&client, &base, &token).await["ask"], true);
