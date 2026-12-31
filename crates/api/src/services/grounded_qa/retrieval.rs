@@ -100,10 +100,17 @@ pub fn retrieve(question: &str, topics: &[Topic], passages: &[Passage]) -> Retri
             not_found: true,
         };
     }
-    let n = docs.len() as f64;
-    let average = docs
+    // A sentence that stands in two topics is one text: its second copy makes
+    // no word more common.
+    let mut seen = std::collections::HashSet::new();
+    let first: Vec<bool> = docs
         .iter()
-        .map(|d| d.compact.chars().count() as f64)
+        .map(|d| seen.insert(d.compact.as_str()))
+        .collect();
+    let once = || docs.iter().zip(&first).filter(|(_, first)| **first);
+    let n = once().count() as f64;
+    let average = once()
+        .map(|(d, _)| d.compact.chars().count() as f64)
         .sum::<f64>()
         / n;
     // matches[t][d]: spans of term t in doc d.
@@ -116,7 +123,11 @@ pub fn retrieve(question: &str, topics: &[Topic], passages: &[Passage]) -> Retri
         .map(|per_doc| {
             // An absent term weighs like the rarest present one, so one
             // unknown word does not outweigh every matched term.
-            let df = (per_doc.iter().filter(|spans| !spans.is_empty()).count() as f64).max(1.0);
+            let held = per_doc.iter().zip(&first);
+            let df = held
+                .filter(|(spans, first)| **first && !spans.is_empty())
+                .count();
+            let df = (df as f64).max(1.0);
             (1.0 + (n - df + 0.5) / (df + 0.5)).ln()
         })
         .collect();
@@ -282,6 +293,29 @@ mod tests {
         let passages = sample();
         let none = retrieve("외국인도 신청할 수 있어?", &[Topic::Eligibility], &passages);
         assert!(none.not_found && none.ranked.is_empty());
+    }
+
+    /// 7da0694a (참전보훈명예수당), the whole notice: the support text repeats
+    /// the conditions, which made their words too common to answer with.
+    #[test]
+    fn a_repeated_sentence_is_counted_once() {
+        let passages = passages::build(
+            &program(json!({
+                "title": "참전보훈명예수당",
+                "summary": "참전유공자 및 보훈대상자에게 명예수당 지급",
+                "application_method": "신청불필요",
+                "submission_documents": "해당없음",
+                "provider_name": "부산광역시",
+                "min_age": 65,
+                "raw_payload": {"detail": {"구비서류": "해당없음", "신청방법": "○ 개인 신청절차 없음\r\n - 신청 불요"}, "부서명": "총무과", "조회수": 1309, "서비스ID": "626000000133", "등록일시": "20210923123456", "서비스명": "참전보훈명예수당", "수정일시": "20261104091550", "신청기한": "상시신청", "신청방법": "신청불필요", "전화문의": "총무과/051-888-1911", "지원내용": "○ 부산시 거주 만 65세 이상 참전유공자에게 참전명예수당 지급\r\n\r\n○ 부산시 거주 만 65세 이상 전몰순직군경 유족, 4·19혁명  사망자·부상자·공로자 및 그 유족 중 선순위자 1명, 특수임무부상자·공로자, 국내 고엽제휴유증 및 휴유의증 ,무공·보국수훈자, 전상·공상군경 및 5·18유공자 본인 에 대해서 보훈명예수당 지급", "지원대상": "○ 부산시 거주 만 65세 이상 참전유공자에게 참전명예수당 지급\r\n\r\n○ 부산시 거주 만 65세 이상 전몰순직군경 유족, 4·19혁명  사망자·부상자·공로자 및 그 유족 중 선순위자 1명, 특수임무부상자·공로자,  국내 고엽제휴유증 및 휴유의증 대상자에 대해서 보훈명예수당 지급", "지원유형": "현금", "사용자구분": "개인", "상세조회URL": "https://plus.gov.kr/portal/benefitV2/benefitTotalSrvcList/benefitSrvcDtl?svcSeq=1004499&bnefType=all&svcId=626000000133", "서비스분야": "생활안정", "소관기관명": "부산광역시", "소관기관유형": "광역시도", "소관기관코드": "6260000", "서비스목적요약": "참전유공자 및 보훈대상자에게 명예수당 지급"}
+            })),
+            &[],
+        );
+        let found = retrieve("나이 제한 있어?", &[Topic::Eligibility], &passages);
+        assert!(!found.not_found);
+        assert!(passages[found.ranked[0].index]
+            .text
+            .contains("만 65세 이상"));
     }
 
     #[test]
