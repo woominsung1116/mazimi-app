@@ -473,7 +473,12 @@ impl ApplicationProcedure {
             .steps
             .first()
             .map_or("application_method", |s| s.source);
-        let intro = self.intro.iter().map(|intro| (intro.clone(), source));
+        // One word over the steps ("우편접수") says nothing as a line alone.
+        let intro = self
+            .intro
+            .iter()
+            .filter(|intro| intro.contains(char::is_whitespace))
+            .map(|intro| (intro.clone(), source));
         let steps = self.steps.iter().map(|step| {
             let text = match &step.detail {
                 // A title that is a whole sentence takes no colon.

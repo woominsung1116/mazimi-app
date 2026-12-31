@@ -217,10 +217,18 @@ impl Item {
     }
 }
 
-/// An intro that is one word ("신청방법") is a heading of the list, not text.
+/// An intro that is one word for the list itself ("신청방법", "<기본절차>") is
+/// its heading, not text. Any other word says something about the steps
+/// ("우편접수" over addresses).
 fn intro_of(parts: Vec<String>) -> Option<String> {
     let intro = parts.join(" ");
-    (intro.split_whitespace().count() > 1).then_some(intro)
+    let word = intro.trim_matches(|c: char| !c.is_alphanumeric());
+    let heading = !word.contains(char::is_whitespace)
+        && (word.is_empty()
+            || ["방법", "절차", "내용"]
+                .iter()
+                .any(|end| word.ends_with(end)));
+    (!heading).then_some(intro)
 }
 
 /// Segment one procedure text by its own structure: a list mark used at
@@ -412,7 +420,9 @@ pub fn procedure_steps(
         .filter(|(t, _)| method.is_none_or(|(m, _)| compact(m) != compact(t)))
         .map(|(t, s)| {
             let mut part = segment(t, s);
-            if let Some(intro) = part.intro.take() {
+            // One word over the screening ("[면접]") is no step.
+            let intro = part.intro.take();
+            if let Some(intro) = intro.filter(|i| i.contains(char::is_whitespace)) {
                 part.steps.insert(
                     0,
                     Step {
@@ -759,6 +769,24 @@ mod tests {
                 "대출승인 및 실행"
             ]
         );
+    }
+
+    /// 1d9291f6 (청년도전 지원사업) and 944309e7, the whole texts: the word over
+    /// the list was dropped, so nothing said that the addresses are for mail.
+    #[test]
+    fn a_word_over_the_list_stays_unless_it_names_the_list() {
+        let intro = |text: &str| segment(text, "plcyAplyMthdCn").intro;
+        assert_eq!(
+            intro("\n신청\nㆍ대구광역시 청년센터 누리집(www.dgyouth.kr)\nㆍ청년커뮤니티포털 젊프 누리집(www.dgjump.com)\n").as_deref(),
+            Some("신청")
+        );
+        assert_eq!(
+            intro("우편접수 \r\nㅇ 중앙해양안전심판원 : 세종시 가름로232 세종비즈니스센터 A동 521호(30121)\r\nㅇ 부산지방해양안전심판원 : 부산광역시 동구 충장대로 351(48755)\r\nㅇ 인천지방해양안전심판원 : 인천광역시 미추홀구 석정로239, 8층(22101)\r\nㅇ 목포지방해양안전심판원 : 전남 목포시 통일대로 130(58746)\r\nㅇ 동해지방해양안전심판원 : 강원도 동해시 한섬로 141-1(25769)").as_deref(),
+            Some("우편접수")
+        );
+        for heading in ["신청방법", "<구매방법>", "지원절차)", "상세내용"] {
+            assert_eq!(intro(&format!("{heading}\n- 방문\n- 온라인")), None);
+        }
     }
 
     // 온통청년 대학생 천원의 아침밥 지원 확대: intro line, then an arrow chain over two lines.
