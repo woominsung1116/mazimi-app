@@ -357,4 +357,24 @@ mod tests {
             assert!(!policy.can_autofill && !policy.can_submit);
         }
     }
+
+    /// 9772a02a: "O 온라인신청" was shown for its mark alone. The card says the
+    /// channel by its title, and keeps the period and whom to ask.
+    #[test]
+    fn a_step_that_only_names_the_channel_leaves_a_card_that_says_something() {
+        let mut program = p("gov_benefits", "S123");
+        program.application_method = Some("기타 온라인신청".into());
+        program.raw_payload = Some(json!({
+            "신청방법": "기타 온라인신청", "신청기한": "가입한 날부터 3년 이내",
+            "전화문의": "퇴직연금 고객센터 1661-0075",
+            "serviceDetail": {
+                "신청방법": "O 온라인신청\r\n - 푸른씨앗 : https://pension.example.org",
+            },
+        }));
+        let policy = application_policy::with_resources(&program, Default::default());
+        let help = derive(&program, &policy, None);
+        assert_eq!((help.mode, &help.channels[..]), ("online", &["online"][..]));
+        assert!(help.period.is_some() && help.inquiry.is_some());
+        assert!(help.instructions.is_empty(), "{:?}", help.instructions);
+    }
 }

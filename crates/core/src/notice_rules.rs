@@ -242,6 +242,16 @@ fn name_of(text: &str) -> (Option<&str>, &str) {
     }
 }
 
+/// Whether two lines give the same measure of two things: the last word of
+/// what they are called is one.
+fn same_measure(one: &str, other: &str) -> bool {
+    let measure = |text: &str| {
+        let (thing, measure) = name_of(text).0?.rsplit_once(' ')?;
+        (!thing.is_empty()).then(|| measure.to_owned())
+    };
+    measure(one).is_some_and(|of| measure(other) == Some(of))
+}
+
 /// Whether a line takes somebody out and leaves it to the lines after it to
 /// say whom.
 fn opens_exclusions(text: &str) -> bool {
@@ -782,6 +792,13 @@ fn sort_knowing(pieces: &[Piece], whom: &[bool]) -> Vec<Placed> {
         };
         // A list that has gone from who to what they must meet stays there.
         let slot = match sibling.map(|k| placed[k].slot) {
+            // "총자산 가액 : …", then "자동차 가액 : …".
+            Some(Slot::Required)
+                if slot.is_none()
+                    && sibling.is_some_and(|k| same_measure(&pieces[k].text, &piece.text)) =>
+            {
+                Some(Slot::Required)
+            }
             Some(Slot::Required) if slot == Some(Slot::Target) && CLAUSE.is_match(&main) => {
                 Some(Slot::Required)
             }

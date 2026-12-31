@@ -523,6 +523,19 @@ pub fn render(pieces: &[Piece], sorted: &[Sorted]) -> Vec<String> {
                     chain.push((heading, text.to_owned()));
                 }
             }
+            // "자산기준 : …" over "영구임대주택" and its lines: a statement with a
+            // name of its own heads the headings under it, where it is shown.
+            let on = chain
+                .first()
+                .and_then(|(heading, _)| above(pieces, *heading))
+                .filter(|line| {
+                    NAME.captures(&pieces[*line].text)
+                        .is_some_and(|name| !PLAIN.is_match(name[1].trim()))
+                })
+                .and_then(|line| path.iter().position(|(k, _)| *k == line));
+            if let Some(level) = on {
+                chain.splice(0..0, path[..=level].iter().cloned());
+            }
             let up = above(pieces, at)
                 .filter(|up| !(*up..at).any(|between| slot(between) == Slot::Heading));
             if let Some(up) = up {

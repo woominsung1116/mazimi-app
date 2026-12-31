@@ -2,6 +2,7 @@
 //! 30 notices a person sorted, December 2026.
 use mazimi_core::{
     notice_format::{self, Slot},
+    notice_gate::keeps_old,
     notice_pieces::{fields, split_fields, Piece},
     notice_rules,
 };
@@ -604,6 +605,35 @@ fn groups_and_the_let_in_are_no_requirements() {
 }
 
 /// Lines beside one another stay together, however the list is written.
+/// 39a217d7: a limit on a car is of the same measure as the limit on all that
+/// a family owns, whose mark it shares.
+#[test]
+fn limits_of_one_measure_stay_together() {
+    let text = "○ 무주택세대구성원\n○ 자산기준 : 국토교통부장관이 정함\n - 영구임대주택\n  〮 총자산 가액 : 24,100만원\n  〮 자동차 가액 : 3,708만원\n\n - 국민임대주택\n  〮 총자산 가액 : 34,500만원\n  〮 자동차 가액 : 3,708만원";
+    let lines = shown("선정 기준", text);
+    let kept: Vec<String> = show(&cut(&[("선정 기준", text)])).unwrap();
+    assert_eq!(keeps_old(&[("선정 기준", text)], &kept), None, "{lines}");
+    let assets = "· 자산기준 : 국토교통부장관이 정함\n  - 영구임대주택\n    - 총자산 가액 : 24,100만원\n    - 자동차 가액 : 3,708만원\n  - 국민임대주택\n    - 총자산 가액 : 34,500만원\n    - 자동차 가액 : 3,708만원";
+    assert!(lines.contains(assets), "{lines}");
+}
+
+/// 1c402de6: the title over whom it is for says no more than the label, and
+/// what it pays does not stand among them.
+#[test]
+fn a_title_the_label_repeats_goes_and_its_lines_stay_under_the_label() {
+    let text = "ㅁ참여대상\n- 학생 : 운영대학 재학생(만 39세 이하)\n- 기업 : 업력 3년 이상 중소기업\nㅁ지원내용: 3~4개월 직무체험, 월 2,156,880원 내 지급\n*  대학 : 운영비\n* 기업 : 멘토수당, 채용인센티브";
+    let lines = shown("지원 대상", text);
+    let whom = part(&lines, "지원 대상");
+    assert!(
+        whom.contains("학생 :") && whom.contains("기업 : 업력"),
+        "{lines}"
+    );
+    assert!(
+        !whom.contains("운영비") && !whom.contains("멘토수당"),
+        "{lines}"
+    );
+}
+
 #[test]
 fn a_list_is_not_divided_between_eligible_and_required() {
     let lists = [
