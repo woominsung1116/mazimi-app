@@ -114,6 +114,22 @@ pub struct GovConditions {
     /// the text is not about their number.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub children_from: Option<i32>,
+    /// From how many children on the row is one of theirs in a list, where
+    /// that is not [`Self::children_from`].
+    #[serde(skip)]
+    pub children_lift: ChildrenLift,
+}
+
+/// What enough children say for the place of a row.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChildrenLift {
+    /// As every condition that is met.
+    #[default]
+    AsAsked,
+    /// Only this many do; fewer count as before the text's scale was read.
+    From(i32),
+    /// Nothing: the number only leaves people out.
+    Never,
 }
 
 fn flag(conditions: &Value, code: &str) -> bool {
@@ -862,9 +878,27 @@ fn gov_personal_condition(group: &str) -> Option<Value> {
     }
 }
 
+/// A named check on having `from` children or more.
+fn children_condition(from: i32, lift: ChildrenLift) -> Value {
+    let mut condition = label_condition("children_count", "gte", json!(from));
+    match lift {
+        ChildrenLift::AsAsked => {}
+        ChildrenLift::From(n) => condition["lifts_from"] = json!(n),
+        ChildrenLift::Never => {
+            condition["exclusion"] = json!(true);
+            condition["weight"] = json!(0);
+        }
+    }
+    condition
+}
+
 /// 보조금24 household characteristics (JA04xx) the profile answers.
 /// `children_from` is the number of children the text asks for.
-fn gov_household_condition(kind: &str, children_from: Option<i32>) -> Option<Value> {
+fn gov_household_condition(
+    kind: &str,
+    children_from: Option<i32>,
+    lift: ChildrenLift,
+) -> Option<Value> {
     match kind {
         "multicultural" => Some(label_condition(
             "is_multicultural_family",
@@ -879,7 +913,7 @@ fn gov_household_condition(kind: &str, children_from: Option<i32>) -> Option<Val
         )),
         // 다자녀 starts at two, three or more children by notice. A text that
         // is not about their number leaves the group itself as the check.
-        "multi_child" => children_from.map(|n| label_condition("children_count", "gte", json!(n))),
+        "multi_child" => children_from.map(|n| children_condition(n, lift)),
         _ => None,
     }
 }
@@ -915,7 +949,7 @@ pub fn gov_rule_conditions(conditions: &GovConditions) -> Vec<Value> {
         .as_deref()
         .and_then(|kinds| {
             group_rule(kinds, |kind| {
-                gov_household_condition(kind, conditions.children_from)
+                gov_household_condition(kind, conditions.children_from, conditions.children_lift)
             })
         })
     {
@@ -927,7 +961,7 @@ pub fn gov_rule_conditions(conditions: &GovConditions) -> Vec<Value> {
         .as_ref()
         .is_some_and(|kinds| kinds.iter().any(|kind| kind == "multi_child"));
     if let Some(n) = conditions.children_from.filter(|_| !in_the_set) {
-        out.push(label_condition("children_count", "gte", json!(n)));
+        out.push(children_condition(n, conditions.children_lift));
     }
     if let Some(gender) = &conditions.target_gender {
         out.push(label_condition("gender", "eq", json!(gender)));

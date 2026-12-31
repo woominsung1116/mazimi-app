@@ -2597,6 +2597,33 @@ pub(crate) fn evaluate_assumed(
     for (_, verdict) in &stated {
         counts.add(*verdict);
     }
+    // What the row says of itself is read as it stands; its place and its
+    // score follow the numbers it lifts from.
+    let for_order = rule_row.and_then(|row| {
+        Some(EligibilityRule {
+            rule_json: rule_engine::for_order(&row.rule_json)?,
+            ..row.clone()
+        })
+    });
+    let ordered = for_order.as_ref().and_then(|row| {
+        let node = rule_engine::parse_rule_json(&row.rule_json).ok()?;
+        Some(assume_eval(
+            rule_engine::evaluate(input, &node, &basis),
+            assumed,
+        ))
+    });
+    let stated = match &for_order {
+        Some(row) => stated_conditions(
+            input,
+            &basis,
+            &checks,
+            income,
+            Some(row),
+            &override_evals,
+            assumed,
+        ),
+        None => stated,
+    };
     let (youngest, oldest) = rule_engine::ages(input.birth_year, input.birth_date, &basis);
     let mut stated = with_named(stated, relevance.named);
     let unsaid = unsaid_exclusions(input, rule_row);
@@ -2681,8 +2708,8 @@ pub(crate) fn evaluate_assumed(
         return Ok((score + ruleless_fit(prog, input, relevance), item));
     };
 
-    let final_score =
-        rule_engine::compute_final_score_with(&eval_result, prog, signals, review.now);
+    let scored = ordered.as_ref().unwrap_or(&eval_result);
+    let final_score = rule_engine::compute_final_score_with(scored, prog, signals, review.now);
     let mut missing_checks = structural_missing;
     merge_missing_checks(&mut missing_checks, &eval_result);
     if let Some(hard_eval) = &hard_eval {
@@ -2702,12 +2729,12 @@ pub(crate) fn evaluate_assumed(
     // The codes of a student award leave a graduate's answer open when they
     // add 석·박사; the answer still counts against it, as in `ruleless_fit`.
     let open_fit = if !notice_read
-        && eval_result.verdict == RuleVerdict::Unknown
+        && scored.verdict == RuleVerdict::Unknown
         && answered_against(prog, input, relevance)
     {
         0.0
     } else {
-        open_fit(&eval_result, notice_read)
+        open_fit(scored, notice_read)
     };
     let verified = notice_read
         && eval_result.verdict == RuleVerdict::Pass
@@ -4793,6 +4820,56 @@ mod tests {
                 .all(|(key, _)| job.is_some() || silent.contains(key)));
             let verdicts: Vec<RuleVerdict> = stated.into_iter().map(|(_, v)| v).collect();
             assert_eq!(verdicts, counted, "{job:?}");
+        }
+    }
+
+    /// 2d3b2007 (two children are enough, three were read before) and
+    /// ea6f4bca (a number beside the source's codes): enough children lift no
+    /// row, whatever the age, and too few still count against it.
+    #[test]
+    fn enough_children_leave_a_row_where_it_was() {
+        let p = program("다자녀가구 자동차 취득세 감면", None, (None, None));
+        let rule = |condition: Value| {
+            let mut rule = passing_rule();
+            rule.hard_filter_json = None;
+            rule.rule_json = json!({"all": [condition]});
+            rule
+        };
+        let children = |from: i32| {
+            json!({"field": "children_count", "op": "gte", "value": from,
+                "severity": "label", "weight": 1.0})
+        };
+        let mut lifted_from_three = children(2);
+        lifted_from_three["lifts_from"] = json!(3);
+        let mut only_leaves_out = children(2);
+        only_leaves_out["exclusion"] = json!(true);
+        only_leaves_out["weight"] = json!(0);
+        let read = |i: &ProfileInput, rule: Option<&EligibilityRule>| {
+            let (score, item) = evaluate(&p, None, i, None, rule).unwrap();
+            (score, item)
+        };
+        for birth_year in [1991, 1976, 1955] {
+            for count in [None, Some(1), Some(2), Some(3)] {
+                let mut i = input("seoul", None);
+                i.birth_year = birth_year;
+                i.children_count = count;
+                let who = format!("{birth_year} {count:?}");
+                let (score, item) = read(&i, Some(&rule(lifted_from_three.clone())));
+                let (before, was) = read(&i, Some(&rule(children(3))));
+                assert_eq!((score, item.place), (before, was.place), "{who}");
+                // What the row says of itself is the number it asks for.
+                let (_, asked) = read(&i, Some(&rule(children(2))));
+                assert_eq!(item.conditions, asked.conditions, "{who}");
+                assert_eq!(item.eligibility_status, asked.eligibility_status, "{who}");
+
+                let (score, item) = read(&i, Some(&rule(only_leaves_out.clone())));
+                let (before, was) = read(&i, None);
+                if count == Some(1) {
+                    assert!(item.place > was.place, "{who}");
+                } else {
+                    assert_eq!((score, item.place), (before, was.place), "{who}");
+                }
+            }
         }
     }
 

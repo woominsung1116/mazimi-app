@@ -12,7 +12,7 @@
 //!
 //! Nothing here is a list that must grow with new notices: the checks compare
 //! official codes with each other, or a code with the shape of the text.
-use crate::eligibility_codes::GovConditions;
+use crate::eligibility_codes::{ChildrenLift, GovConditions};
 use crate::regions::{Scope, NOTE_NATIONAL_AREA_CONDITION, UNKNOWN};
 use regex::Regex;
 use serde_json::Value;
@@ -534,7 +534,6 @@ fn fewest_paid(target: &str, benefit: &str) -> Option<i32> {
 /// benefit is a matter of reading; a smaller family is left to check. The
 /// support text raises it to [`MANY_FROM`] at most: a higher number there is
 /// mostly a step of the amount. It decides alone where the target has none.
-/// Several numbers that each have an amount are all served ([`fewest_paid`]).
 ///
 /// One child is enough where the first is served, or paid on a scale by order
 /// of birth and no size of the family is stated. `None` where the text is not
@@ -548,9 +547,6 @@ fn children_from(target: &str, benefit: &str) -> Option<i32> {
     let (asked, served) = (asked.highest(lowest), served.highest(lowest));
     if !size && (scale(target) || asked.is_none() && scale(benefit)) {
         return Some(1);
-    }
-    if let Some(fewest) = fewest_paid(target, benefit) {
-        return Some(fewest);
     }
     if let Some(asked) = asked {
         return Some(served.map_or(asked, |served| asked.max(served.min(MANY_FROM))));
@@ -567,6 +563,19 @@ fn children_from(target: &str, benefit: &str) -> Option<i32> {
         let says = |word: &Regex| word.is_match(target) || word.is_match(benefit);
         (says(&MANY_CHILDREN) || says(&MANY_OR_TWINS) && !says(&TWINS)).then_some(MANY_FROM)
     })
+}
+
+/// How many children a 다자녀 record asks for ([`children_from`]). Several
+/// numbers that each have an amount are all served ([`fewest_paid`]); in a
+/// list the row is lifted from the number read without them.
+fn children_asked(target: &str, benefit: &str) -> (Option<i32>, ChildrenLift) {
+    let from = children_from(target, benefit);
+    let fewest = fewest_paid(target, benefit).filter(|_| from != Some(1));
+    let lift = match (from, fewest) {
+        (Some(from), Some(fewest)) if fewest < from => ChildrenLift::From(from),
+        _ => ChildrenLift::AsAsked,
+    };
+    (fewest.or(from), lift)
 }
 
 fn texts<'a>(payload: &'a Value, fields: &[&str]) -> Vec<&'a str> {
@@ -737,13 +746,12 @@ pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Findin
         .as_ref()
         .is_some_and(|kinds| kinds.iter().any(|k| k == "multi_child"));
     if multi_child {
-        conditions.children_from = children_from(&target, benefit);
+        (conditions.children_from, conditions.children_lift) = children_asked(&target, benefit);
     } else if for_many_children_alone(payload) {
         // The source marks every household beside 다자녀 and the text does not.
-        conditions.children_from = children_from(&target, benefit).filter(|n| *n > 1);
-        if conditions.children_from.is_some() && conditions.target_household_types.is_none() {
-            conditions.target_household_types = Some(vec!["multi_child".into()]);
-        }
+        // Beside its codes the number only leaves people out.
+        conditions.children_from = children_asked(&target, benefit).0.filter(|n| *n > 1);
+        conditions.children_lift = ChildrenLift::Never;
     }
 
     let mut found = Vec::new();
@@ -1142,6 +1150,11 @@ mod tests {
                 "supportConditions": {"JA0411": "Y"},
             }));
             assert_eq!(conditions.children_from, Some(expected), "{target} / {benefit}");
+            // Its place follows the number read without the scale.
+            let rule = &crate::eligibility_codes::gov_rule_conditions(&conditions)[0];
+            let without = children_from(target, benefit);
+            let lifts_from = rule["lifts_from"].as_i64().unwrap_or(expected.into());
+            assert_eq!(Some(lifts_from), without.map(i64::from), "{target} / {benefit}");
         }
     }
 
@@ -1160,6 +1173,8 @@ mod tests {
             let rules = crate::eligibility_codes::gov_rule_conditions(&conditions);
             let found = rules.iter().find(|r| r["field"] == "children_count");
             assert!(found.is_none_or(|rule| rule["severity"] == "label"));
+            // Beside the source's codes enough children lift no row.
+            assert!(found.is_none_or(|rule| rule["exclusion"] == true));
             found.map(|rule| rule["value"].as_i64().unwrap())
         };
         let two = "○ 아이돌봄 서비스를 이용하는 다자녀(두자녀 이상) 가정";

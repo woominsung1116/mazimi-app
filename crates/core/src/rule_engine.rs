@@ -94,7 +94,35 @@ pub enum RuleNode {
         /// nor asked. For a check beside one that is asked already.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         only_answered: bool,
+        /// The number a lower bound has for the order of a list, where that is
+        /// more than it asks ([`for_order`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lifts_from: Option<i32>,
     },
+}
+
+/// `rule` as the order of a list reads it: a condition with a `lifts_from`
+/// asks for that number. `None` where it has none and is read as it stands.
+pub fn for_order(rule: &Value) -> Option<Value> {
+    fn raise(node: &mut Value) -> bool {
+        let Some(fields) = node.as_object_mut() else {
+            return false;
+        };
+        let own = fields.get("lifts_from").cloned();
+        let mut raised = own.is_some();
+        if let Some(from) = own {
+            fields.insert("value".to_owned(), from);
+        }
+        for group in ["all", "any"] {
+            let children = fields.get_mut(group).and_then(Value::as_array_mut);
+            for child in children.into_iter().flatten() {
+                raised |= raise(child);
+            }
+        }
+        raised
+    }
+    let mut raised = rule.clone();
+    raise(&mut raised).then_some(raised)
 }
 
 /// What a contradicted condition does. `Hard` (the default) fails it; a
@@ -1221,6 +1249,7 @@ fn walk<P: EligibilityProfile>(
             cohort_year,
             exclusion,
             only_answered,
+            lifts_from: _,
         } => {
             let candidates = profile
                 .eligibility_candidates(field)

@@ -639,6 +639,7 @@ pub fn assess_with_overrides(
                         cohort_year: None,
                         exclusion: false,
                         only_answered: false,
+                        lifts_from: None,
                     },
                     None,
                 ))
