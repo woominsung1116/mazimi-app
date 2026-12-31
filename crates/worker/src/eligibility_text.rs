@@ -1168,6 +1168,7 @@ re!(
 );
 re!(TOP_MARK, r"^[□■◇◆○◯●ㅇ❍▶►]$");
 re!(LOW_MARK, r"^[*·‧ㆍ–-]$");
+re!(NUMBER_MARK, r"^\(?\d{1,2}[.)]$");
 re!(AN_AGE, r"(\d+)\s?세(\s?미만)?");
 re!(CASE, r"경우");
 re!(ENDS_IN_A_LIMIT, r"(?:이하|이상|이내|미만|초과)$");
@@ -1201,18 +1202,29 @@ re!(
     DESCRIBES,
     r"(?:[은는한된린운둔진친닌을할]|이하|이상|이내|미만|인|의)$"
 );
-re!(A_LAYER, r"층$");
+// More words for people, in a sentence rather than as an entry.
+re!(ALSO_PEOPLE, r"(?:층|산모|임부)$");
+// "혼인신고일 7년 이내 등": there are more.
+re!(GOES_ON, r"(?:^|\s|이하|이상|이내|미만|초과)등$");
+// "신생아를 출산한 가구": who that is does not follow from the entry it stands
+// at, unless that is about children too.
+re!(
+    OF_A_CHILD,
+    r"자녀|아동|영유아|신생아|태아|임신|출산|출생|양육|육아|입양|돌보|돌봄"
+);
 re!(A_RELATIVE, r"^(?:부모|배우자|보호자)$");
 re!(OWNS, r"^(?:연?소득|소유|재산)");
 
 /// Whether `piece`, a line without its brackets or what one of them holds,
 /// may let in anybody but the `found` people and those of the `aged` names.
 /// `inside`: it stands at an entry already told, where "주택이 없는 자" is
-/// that entry's. It is asked for the form of the sentence, and what is not
-/// understood counts as letting somebody in.
+/// that entry's; `of_families`: at one of people with children. It is asked
+/// for the form of the sentence, and what is not understood counts as letting
+/// somebody in.
 fn may_let_in(
     piece: &str,
     inside: bool,
+    of_families: bool,
     found: &[OtherWay],
     aged: &[String],
     stated: &[AgeBand],
@@ -1248,37 +1260,44 @@ fn may_let_in(
         .split([',', '/', '·', 'ㆍ', ':', '：', ';'])
         .any(|clause| {
             let words: Vec<&str> = clause.split_whitespace().collect();
-            (0..words.len()).any(|i| {
-                let word = words[i].trim_matches(|c: char| !c.is_alphanumeric());
-                let known = |name: &str| {
-                    let phrase = [&words[..i], &[name]].concat().join(" ");
-                    OtherWay::named(&phrase).or_else(|| OtherWay::named(name))
-                };
-                let people = |name: &str| {
-                    !NO_PERSON.is_match(name)
-                        && (is_group(name) || A_LAYER.is_match(name) || known(name).is_some())
-                };
-                let next = words.get(i + 1).copied().unwrap_or("");
-                let stem = PARTICLE.replace(word, "");
-                let Some(name) = [word, &stem].into_iter().find(|name| people(name)) else {
-                    return false;
-                };
-                // "장애인 등", "국가유공자등".
-                if name.ends_with('등') || next.starts_with('등') {
-                    return true;
-                }
-                let told = known(name).is_some_and(|way| found.contains(&way))
-                    || aged.iter().any(|age| age == name)
-                    || newlywed
-                        && name == "부부"
-                        && (next == "모두" || OF_A_MARRIAGE.is_match(clause));
-                let described =
-                    inside && SOMEBODY.is_match(name) && i > 0 && DESCRIBES.is_match(words[i - 1]);
-                let among = inside && next == "중";
-                let said_of = inside && known(name).is_none() && SAID_OF.is_match(word);
-                let owner = inside && A_RELATIVE.is_match(name) && OWNS.is_match(next);
-                !(told || described || among || said_of || owner)
-            })
+            let other_family = !of_families && OF_A_CHILD.is_match(clause);
+            GOES_ON.is_match(clause.trim())
+                || (0..words.len()).any(|i| {
+                    let word = words[i].trim_matches(|c: char| !c.is_alphanumeric());
+                    let known = |name: &str| {
+                        let phrase = [&words[..i], &[name]].concat().join(" ");
+                        OtherWay::named(&phrase).or_else(|| OtherWay::named(name))
+                    };
+                    let people = |name: &str| {
+                        !NO_PERSON.is_match(name)
+                            && (is_group(name)
+                                || ALSO_PEOPLE.is_match(name)
+                                || known(name).is_some())
+                    };
+                    let next = words.get(i + 1).copied().unwrap_or("");
+                    let stem = PARTICLE.replace(word, "");
+                    let Some(name) = [word, &stem].into_iter().find(|name| people(name)) else {
+                        return false;
+                    };
+                    // "장애인 등", "국가유공자등".
+                    if name.ends_with('등') || next.starts_with('등') {
+                        return true;
+                    }
+                    let told = known(name).is_some_and(|way| found.contains(&way))
+                        || aged.iter().any(|age| age == name)
+                        || newlywed
+                            && name == "부부"
+                            && (next == "모두" || OF_A_MARRIAGE.is_match(clause));
+                    let described = inside
+                        && !other_family
+                        && SOMEBODY.is_match(name)
+                        && i > 0
+                        && DESCRIBES.is_match(words[i - 1]);
+                    let among = inside && next == "중";
+                    let said_of = inside && known(name).is_none() && SAID_OF.is_match(word);
+                    let owner = inside && A_RELATIVE.is_match(name) && OWNS.is_match(next);
+                    !(told || described || among || said_of || owner)
+                })
         })
 }
 
@@ -1303,8 +1322,9 @@ fn pieces(line: &str) -> Vec<String> {
 pub fn other_ways(texts: &[&str], stated: &[AgeBand]) -> Vec<OtherWay> {
     let mut found = Vec::new();
     let mut all_aged: Vec<String> = Vec::new();
-    // Every line: without the names already told, and whether it is about them.
-    let mut lines: Vec<(String, bool)> = Vec::new();
+    // Every line: without the names already told, whether it is about them, and
+    // whether about those with children alone.
+    let mut lines: Vec<(String, bool, bool)> = Vec::new();
     for text in texts {
         if NO_AGE_LIMIT.is_match(text) || ALL_THE_OTHERS.is_match(text) {
             return Vec::new();
@@ -1396,8 +1416,8 @@ pub fn other_ways(texts: &[&str], stated: &[AgeBand]) -> Vec<OtherWay> {
                 }
             }
         }
-        // A "○" or a line without a mark after a list of "-" begins something
-        // else, not a part of its last entry.
+        // A "○", a number or a line without a mark after a list of "-" begins
+        // something else, not a part of its last entry.
         let mark = |at: usize| {
             let line = &text[..place_in(text, items[at].text).start];
             line[line.rfind('\n').map_or(0, |at| at + 1)..].trim()
@@ -1405,7 +1425,8 @@ pub fn other_ways(texts: &[&str], stated: &[AgeBand]) -> Vec<OtherWay> {
         let outranks = |at: usize| {
             let above = items[at].parent.map_or("", mark);
             mark(at).is_empty() && !above.is_empty()
-                || TOP_MARK.is_match(mark(at)) && LOW_MARK.is_match(above)
+                || (TOP_MARK.is_match(mark(at)) || NUMBER_MARK.is_match(mark(at)))
+                    && LOW_MARK.is_match(above)
         };
         for (at, item) in items.iter().enumerate() {
             let mut up = std::iter::successors(Some(at), |at| items[*at].parent);
@@ -1434,20 +1455,47 @@ pub fn other_ways(texts: &[&str], stated: &[AgeBand]) -> Vec<OtherWay> {
                     rest.replace_range(from..from + outer, &" ".repeat(outer));
                 }
             }
-            lines.push((rest, inside));
+            let mut at_it = of_told
+                .iter()
+                .filter(|way| {
+                    let meets =
+                        |r: &std::ops::Range<usize>| r.start < line.end && line.start < r.end;
+                    way.at.iter().any(meets)
+                })
+                .map(|way| OtherWay::named(way.name))
+                .peekable();
+            let of_families = at_it.peek().is_some()
+                && at_it.all(|way| {
+                    matches!(way, Some(OtherWay::ManyChildren | OtherWay::SingleParent))
+                });
+            lines.push((rest, inside, of_families));
         }
         let of_ages = of_told.iter().filter(|way| of_an_age(way));
         all_aged.extend(of_ages.filter_map(|way| by_age(way)));
     }
-    let adds = |(line, inside): &(String, bool)| {
+    let adds = |(line, inside, of_families): &(String, bool, bool)| {
         pieces(line)
             .iter()
-            .any(|piece| may_let_in(piece, *inside, &found, &all_aged, stated))
+            .any(|piece| may_let_in(piece, *inside, *of_families, &found, &all_aged, stated))
     };
     if lines.iter().any(adds) {
         return Vec::new();
     }
     found
+}
+
+/// Whether `texts` beside those for the applicant, the title and what is
+/// given, speak of people the profile asks about who are not among `found`.
+pub fn names_others(texts: &[&str], found: &[OtherWay]) -> bool {
+    texts
+        .iter()
+        .flat_map(|text| text.split(|c: char| !c.is_alphanumeric()))
+        .any(|word| {
+            [word, &PARTICLE.replace(word, "")]
+                .into_iter()
+                .filter_map(OtherWay::named)
+                .any(|way| !found.contains(&way))
+        })
 }
 
 /// The age of one of several ways in that the source codes for all of them.
