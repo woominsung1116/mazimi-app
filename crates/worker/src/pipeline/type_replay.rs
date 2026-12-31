@@ -30,7 +30,7 @@ async fn select(conn: &mut PgConnection, source: &str, limit: usize) -> Result<T
     );
     let version = normalizer_version(source);
     let first = match (source, version) {
-        ("gov_benefits", 15) => 10,
+        ("gov_benefits", 16) => 10,
         ("scholarship", 10) => 8,
         ("national_welfare", 4) => 3,
         ("local_welfare", 8) => 6,

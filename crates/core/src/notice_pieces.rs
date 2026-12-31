@@ -2,8 +2,9 @@
 //! worker (which has them sorted) and in the API (which shows them). Pure:
 //! only the programme's source, type and collected payloads decide. The words
 //! of a piece are never changed; list symbols become its depth.
+use crate::display_text::readable;
 use crate::models::Program;
-use regex::{Captures, Regex};
+use regex::Regex;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, sync::LazyLock};
@@ -34,7 +35,6 @@ re!(
     ENUMERATOR,
     r"^(?:\d{1,2}[.)]\s|-\d{1,2}[.)]\s|\(\d{1,2}\)\s|[가나다라마바사아자차카타파하][.)]\s)"
 );
-re!(NUMERIC_ENTITY, r"&#(\d{2,6});");
 re!(TYPE_NUMBER, r"^\d+유형\s*[:)]");
 re!(NEXT_CIRCLED, r"^\s*[,~]\s*[①-⑳]");
 re!(CIRCLED_COMMA, r"[①-⑳]\s*,$");
@@ -197,44 +197,9 @@ fn letters(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
-/// The HTML entities collected notices carry ("&lsquo;청년도전지원사업&rsquo;").
-fn decode_entities(text: &str) -> String {
-    const ENTITIES: &[(&str, &str)] = &[
-        ("&lsquo;", "‘"),
-        ("&rsquo;", "’"),
-        ("&ldquo;", "“"),
-        ("&rdquo;", "”"),
-        ("&middot;", "·"),
-        ("&bull;", "•"),
-        ("&nbsp;", " "),
-        ("&quot;", "\""),
-        ("&#39;", "'"),
-        ("&apos;", "'"),
-        ("&lt;", "<"),
-        ("&gt;", ">"),
-        ("&amp;", "&"),
-    ];
-    ENTITIES
-        .iter()
-        .fold(text.to_owned(), |t, (entity, c)| t.replace(entity, c))
-}
-
+/// `text` as it is shown: its entities decoded, its unprintable signs gone.
 fn unescape(text: &str) -> String {
-    let text = NUMERIC_ENTITY.replace_all(text, |found: &Captures| {
-        let c = found[1].parse().ok().and_then(char::from_u32);
-        c.map_or_else(|| found[0].to_owned(), String::from)
-    });
-    let text = [
-        ("&sim;", "~"),
-        ("&rarr;", "→"),
-        ("&rArr;", "⇒"),
-        ("&hellip;", "…"),
-    ]
-    .iter()
-    .fold(text.into_owned(), |text, (entity, c)| {
-        text.replace(entity, c)
-    });
-    decode_entities(&text)
+    readable(&text.replace("&rarr;", "→").replace("&rArr;", "⇒"))
 }
 
 /// The items of one text: lines and symbols, with wrapped lines joined, and
@@ -547,6 +512,11 @@ mod tests {
             [piece(0, "① ‘청년’ & 가족"), piece(0, "② 학생")]
         );
         assert!(cut("해당없음\n○\n - 제한없음").is_empty());
+        // A sign no font has: a bullet in front of a line, a gap inside one.
+        assert_eq!(
+            cut("\u{f06d} 관내 거주\n\u{f06d} 만\u{1e}19세 \u{f0a0} 이상\u{ad}인 자"),
+            [piece(0, "관내 거주"), piece(0, "만 19세 이상인 자")]
+        );
     }
 
     /// A part of a notice must not pass for the whole of it.

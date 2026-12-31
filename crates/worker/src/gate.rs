@@ -415,6 +415,24 @@ re!(
 re!(MANY_CHILDREN, r"다\s?자녀|多子女");
 re!(MANY_OR_TWINS, r"다둥이");
 re!(TWINS, r"다태아|쌍둥이|쌍생아|삼둥이");
+// "둘째아 10만원", "2자녀 가정: 요금의 10%", "넷째 자녀 이상 고등학교 공납금
+// 전액": what families of this number get. A share of an income is a limit.
+re!(
+    ITS_AMOUNT,
+    r"^[^0-9\n]{0,24}?(?:[0-9][0-9,]*\s*[만천백]*\s*원|[0-9]{1,3}\s*%(?P<limit>\s*(?:이하|이상|미만|초과|이내))?|전액)"
+);
+// "- 50% 감면" over the families who get it.
+re!(
+    AN_AMOUNT,
+    r"^(?:[가-힣]+\s)?[0-9]{1,3}\s*%\s*(?:감면|할인|지원)?$"
+);
+// Paid later, elsewhere or not at all.
+re!(
+    NOT_HERE_AND_NOW,
+    r"제외|불가|않|아니|예정|부터|내년|별도|타\s?사업|소득"
+);
+// "신혼부부 및 다자녀가정", "저소득층·다자녀가정".
+re!(JOINED, r"[,·ㆍ/&]|및|또는|[과와]\s");
 /// The number of children that makes a family 다자녀 everywhere.
 const MANY_FROM: i32 = 3;
 
@@ -468,11 +486,55 @@ impl Children {
     }
 }
 
+/// The numbers of children whose families each get an amount of their own.
+fn paid_each(text: &str) -> std::collections::BTreeSet<i32> {
+    let items = crate::eligibility_text::items(text);
+    let mut paid = std::collections::BTreeSet::new();
+    for item in &items {
+        let line = item.text;
+        let heading = item.parent.map_or("", |at| items[at].text);
+        let under_an_amount = AN_AMOUNT.is_match(heading);
+        let found: Vec<_> = CHILDREN.find_iter(line).collect();
+        for (i, number) in found.iter().enumerate() {
+            let from = i.checked_sub(1).map_or(0, |before| found[before].end());
+            let to = found.get(i + 1).map_or(line.len(), |next| next.start());
+            let own = ITS_AMOUNT.captures(&line[number.end()..to]);
+            let own = own.is_some_and(|c| c.name("limit").is_none());
+            if (own || under_an_amount)
+                && !NOT_HERE_AND_NOW.is_match(&line[from..number.start()])
+                && !NOT_HERE_AND_NOW.is_match(&line[number.end()..to])
+            {
+                paid.extend(Children::of(number.as_str()).standing);
+            }
+        }
+    }
+    paid
+}
+
+/// The fewest children the texts pay for, where they give each of several
+/// numbers an amount of its own: all of these families are served. Not below
+/// what the target asks outside its remarks, and nothing where it leaves a
+/// number out.
+fn fewest_paid(target: &str, benefit: &str) -> Option<i32> {
+    let lowest = [target, benefit]
+        .iter()
+        .map(|text| paid_each(text))
+        .filter(|paid| paid.len() > 1)
+        .filter_map(|paid| paid.first().copied())
+        .min()?;
+    let is_remark = |line: &&str| line.trim_start().starts_with('※');
+    let said: Vec<&str> = target.lines().filter(|line| !is_remark(line)).collect();
+    let asked = Children::of(&said.join("\n"));
+    let floor = asked.standing.iter().min().copied().unwrap_or(lowest);
+    asked.left_out.is_empty().then_some(lowest.max(floor))
+}
+
 /// How many children a 다자녀 record asks for. The target text decides, by
 /// its highest number where it states several, as which of them opens the
 /// benefit is a matter of reading; a smaller family is left to check. The
 /// support text raises it to [`MANY_FROM`] at most: a higher number there is
 /// mostly a step of the amount. It decides alone where the target has none.
+/// Several numbers that each have an amount are all served ([`fewest_paid`]).
 ///
 /// One child is enough where the first is served, or paid on a scale by order
 /// of birth and no size of the family is stated. `None` where the text is not
@@ -486,6 +548,9 @@ fn children_from(target: &str, benefit: &str) -> Option<i32> {
     let (asked, served) = (asked.highest(lowest), served.highest(lowest));
     if !size && (scale(target) || asked.is_none() && scale(benefit)) {
         return Some(1);
+    }
+    if let Some(fewest) = fewest_paid(target, benefit) {
+        return Some(fewest);
     }
     if let Some(asked) = asked {
         return Some(served.map_or(asked, |served| asked.max(served.min(MANY_FROM))));
@@ -639,12 +704,26 @@ pub fn ages(
     ));
 }
 
+/// Whether the title names families with several children and nobody beside
+/// them, and the text says how many.
+fn for_many_children_alone(payload: &Value) -> bool {
+    let title = payload["서비스명"].as_str().unwrap_or("");
+    let names = MANY_CHILDREN.is_match(title) || !Children::of(title).standing.is_empty();
+    let said = texts(payload, &GOV_TARGET_FIELDS[1..]);
+    names
+        && !JOINED.is_match(title)
+        && said
+            .iter()
+            .any(|text| !Children::of(text).standing.is_empty())
+}
+
 /// The group codes of a 보조금24 record held against its text.
 ///
 /// - A child's band is no age of the applicant, who is an adult applying for
 ///   the child ([`GovConditions::for_parents_of_children`]).
 /// - 다자녀 has no number of its own: it is the one the text lets in
-///   ([`children_from`]), three where the text only says 다자녀.
+///   ([`children_from`]), three where the text only says 다자녀. A row whose
+///   title names only such families asks for them whatever else is coded.
 /// - "women only" on a notice that names a father or either parent claims
 ///   nothing, unless they are named to be left out.
 /// - "만 75세 이상자" among those left out of the benefit, beside a code of up to 75, or of
@@ -659,6 +738,12 @@ pub fn gov_groups(payload: &Value, conditions: &mut GovConditions) -> Vec<Findin
         .is_some_and(|kinds| kinds.iter().any(|k| k == "multi_child"));
     if multi_child {
         conditions.children_from = children_from(&target, benefit);
+    } else if for_many_children_alone(payload) {
+        // The source marks every household beside 다자녀 and the text does not.
+        conditions.children_from = children_from(&target, benefit).filter(|n| *n > 1);
+        if conditions.children_from.is_some() && conditions.target_household_types.is_none() {
+            conditions.target_household_types = Some(vec!["multi_child".into()]);
+        }
     }
 
     let mut found = Vec::new();
@@ -931,9 +1016,9 @@ mod tests {
             ("○ 두 자녀 이상의 다자녀 가정(세 자녀 이상 가정 우선)", Some(3)),
             (
                 "○ 만18세 미만의 자녀 2명 이상을 양육하는 자\n○ 3자녀 취득세 100% / 2자녀 취득세 50%",
-                Some(3),
+                Some(2),
             ),
-            ("세자녀가정은 월 10만원, 네자녀 이상 가정은 월 20만원 지원", Some(4)),
+            ("세자녀가정은 월 10만원, 네자녀 이상 가정은 월 20만원 지원", Some(3)),
             ("넷째아 이상 고등학생 및 다섯째아 이상 대학생", Some(5)),
             ("둘째 이상 자녀 (※ 2021년까지는 셋째 이상 자녀)", Some(3)),
             ("셋째아 이상 출산가정 ※ 둘째, 셋째가 쌍둥이일 경우 둘째도 지원", Some(3)),
@@ -988,12 +1073,12 @@ mod tests {
                 3,
             ),
             ("2자녀 이상 가구", "3자녀 이상 가구에 지급", 3),
-            // e8646dc4: more for the fourth and fifth child is a step of the
-            // amount. Alone, or in the target, a higher number counts.
+            // e8646dc4: each gets its own amount. A higher number alone, or in
+            // the target, counts.
             (
                 "둘째아 이상 출산가정",
                 "둘째 50만원, 셋째 100만원, 다섯째 300만원",
-                3,
+                2,
             ),
             ("4자녀 이상 가구", "5자녀 이상 가구 20만원", 4),
             ("다자녀 가구", "4자녀 이상 가구에 지급", 4),
@@ -1009,6 +1094,107 @@ mod tests {
                 "{target} / {benefit}"
             );
         }
+    }
+
+    /// Every family that has an amount of its own is served; a number that is
+    /// paid later, elsewhere or not at all is none of them.
+    #[test]
+    fn the_fewest_children_with_an_amount_of_their_own_are_enough() {
+        for (target, benefit, expected) in [
+            // 4e58f948
+            (
+                "○ 남구에 주민등록을 둔 세대\n※ 넷째아 이상부터는 6개월 이상 둔 세대",
+                "○ 둘째아 10만원, 셋째아 20만원, 넷째아 50만원, 다섯째 이상 100만원",
+                2,
+            ),
+            // 21bfe3bf
+            (
+                "○ 둘째 출산지원금 지원 : 둘째 출생아\n○ 셋째이상 출생자녀 출산지원금 지원 : 셋째이상 출생아",
+                "○ 둘째 출산지원금 지원 : 50만원 지급\n○ 셋째이상 출생자녀 출산지원금 지원: 월 30만원 x 12회",
+                2,
+            ),
+            // c72898e0
+            (
+                "○ 수강료 감면\n- 100% 감면\nㆍ 세 자녀 이상의 가정\n- 50% 감면\nㆍ 65세 이상 어르신\nㆍ 두 자녀 가정",
+                "",
+                2,
+            ),
+            // 4a39b822
+            (
+                "다자녀 가정의 넷째아 이상 고등학생 및 다섯째아 이상 대학생",
+                "○ 넷째 자녀 이상 고등학교 공납금 전액(특목고 등)\n○ 다섯째 자녀 이상 대학교 학자금 전액",
+                4,
+            ),
+            // 61183b72, da88f9d5
+            ("자녀 2명 이상", "3자녀 이상 20%, 2자녀 10% 할인", 2),
+            ("자녀가 2명 이상", "2자녀 가정: 요금의 10%, 3자녀 이상 가정: 요금의 30%", 2),
+            // The target asks for more than the scale begins with.
+            ("○ 셋째아 이상 출산가정", "둘째아 20만원, 셋째아 60만원", 3),
+            ("3자녀 이상이 아니면 신청할 수 없음", "2자녀 10만원, 3자녀 20만원", 3),
+            // dc486d7a and the like.
+            ("다자녀 가정", "셋째아 25만원 (27년부터 둘째아 20만원)", 3),
+            ("다자녀 가정", "셋째아 25만원, 둘째아 20만원은 타 사업에서 지급", 3),
+            ("다자녀 가정", "3자녀 (소득 80% 이하), 2자녀 (소득 60% 이하)", 3),
+            ("3자녀 이상 100%\n- 2자녀 중위소득 80% 이하", "", 3),
+        ] {
+            let (conditions, _) = groups(json!({
+                "서비스명": "다자녀가정 지원", "지원대상": target, "지원내용": benefit,
+                "supportConditions": {"JA0411": "Y"},
+            }));
+            assert_eq!(conditions.children_from, Some(expected), "{target} / {benefit}");
+        }
+    }
+
+    /// 다자녀가정 아이돌봄 (ea6f4bca): every household is coded, and the title
+    /// and the text are about families with two children or more.
+    #[test]
+    fn a_row_for_many_children_by_its_title_asks_for_them() {
+        let asked = |title: &str, target: &str, more: &[&str]| {
+            let mut codes = json!({"JA0411": "Y", "JA0410": "Y"});
+            for code in more {
+                codes[*code] = json!("Y");
+            }
+            let (conditions, _) = groups(json!({
+                "서비스명": title, "지원대상": target, "supportConditions": codes,
+            }));
+            let rules = crate::eligibility_codes::gov_rule_conditions(&conditions);
+            let found = rules.iter().find(|r| r["field"] == "children_count");
+            assert!(found.is_none_or(|rule| rule["severity"] == "label"));
+            found.map(|rule| rule["value"].as_i64().unwrap())
+        };
+        let two = "○ 아이돌봄 서비스를 이용하는 다자녀(두자녀 이상) 가정";
+        assert_eq!(
+            asked("다자녀가정 아이돌봄 본인부담금 지원", two, &[]),
+            Some(2)
+        );
+        assert_eq!(
+            asked("세자녀 이상 가정 가족사진 지원", "셋째아 이상 가정", &[]),
+            Some(3)
+        );
+        for (title, target) in [
+            (
+                "신혼부부 및 다자녀가구 주택 리모델링 지원",
+                "자녀가 2명 이상인 가구",
+            ),
+            (
+                "저소득층·다자녀가정 졸업앨범비 지원",
+                "셋 이상 자녀를 양육하는 가정",
+            ),
+            ("아이돌봄 본인부담금 지원", two),
+            ("다자녀 출산맘 행복쿠폰", "관내 산모"),
+            ("6·25자녀수당", "전몰군경의 자녀"),
+        ] {
+            assert_eq!(asked(title, target, &[]), None, "{title}");
+        }
+        // Another household the source codes stays a condition of its own.
+        let payload = json!({
+            "서비스명": "무주택 다자녀가구 전세자금 대출이자 지원", "지원대상": "둘 이상의 자녀",
+            "supportConditions": {"JA0412": "Y"},
+        });
+        let (conditions, _) = groups(payload);
+        let rules = crate::eligibility_codes::gov_rule_conditions(&conditions);
+        let fields: Vec<_> = rules.iter().map(|rule| &rule["field"]).collect();
+        assert_eq!(fields, ["homeless_household", "children_count"]);
     }
 
     #[test]

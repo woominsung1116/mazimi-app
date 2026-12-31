@@ -78,7 +78,10 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // notice leaves out are asked about beside a code that admits them.
         // v15: a coded age the text gives to one way in of several is no
         // limit of the others (crate::gate::ages).
-        "youth_center" => 15,
+        // v16: a notice that leaves students out asks about the studies too,
+        // whatever the job; the other ways in are told only where the title and
+        // what is given name nobody else.
+        "youth_center" => 16,
         // v3 preserves application guidance already present in official APIs.
         // v5 reads explicit dated windows out of the 신청기한 text.
         // v6 maps supportConditions (ages, target groups, applicant types),
@@ -128,7 +131,10 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // may limit who applies (regions::area_limit).
         // v15: a coded age the text gives to one way in of several, or to a
         // relative of the applicant, is no limit of the others.
-        "gov_benefits" => 15,
+        // v16: the fewest children that have an amount of their own are enough,
+        // a title for families with several children alone asks for them, and
+        // the other ways in are read as in youth_center v16.
+        "gov_benefits" => 16,
         // v4 (scholarship) keeps 제출서류 상세내용 as submission_documents.
         // v5 compiles 대학구분 (school_type) and 학년구분 (education_stage)
         // into the source rule and types a 상품구분 학자금대출 row as a
@@ -8301,7 +8307,7 @@ fn normalize_youth_center(
         &mut norm,
     );
     crate::gate::ages(&applicants, coded, &mut norm);
-    tell_other_ways(&applicants, &mut norm);
+    tell_other_ways(&applicants, p["plcySprtCn"].as_str(), &mut norm);
     norm
 }
 
@@ -8617,7 +8623,7 @@ fn normalize_gov_benefits(p: &serde_json::Value) -> NormalizedProgram {
     };
     apply_eligibility_text(&texts, &texts, true, &mut norm);
     crate::gate::ages(&texts, coded, &mut norm);
-    tell_other_ways(&texts, &mut norm);
+    tell_other_ways(&texts, p["지원내용"].as_str(), &mut norm);
     norm
 }
 
@@ -8684,7 +8690,7 @@ fn normalize_scholarship(p: &serde_json::Value) -> NormalizedProgram {
     let texts = texts_of(p, &["특정자격 상세내용", "자격제한 상세내용"]);
     apply_age_statements(&texts, &mut norm);
     apply_eligibility_text(&texts, &texts, true, &mut norm);
-    tell_other_ways(&texts, &mut norm);
+    tell_other_ways(&texts, p["지원내역 상세내용"].as_str(), &mut norm);
     norm
 }
 
@@ -9111,11 +9117,15 @@ fn apply_eligibility_text(
 }
 
 /// Names the people the `applicants` texts let in beside the ages, once all
-/// ages are read.
-fn tell_other_ways(applicants: &[&str], norm: &mut NormalizedProgram) {
+/// ages are read. Nobody, where the title or what is given names more.
+fn tell_other_ways(applicants: &[&str], given: Option<&str>, norm: &mut NormalizedProgram) {
     let age = norm.eligibility_text.as_mut().and_then(|t| t.age.as_mut());
     if let Some(age) = age.filter(|age| age.other_routes) {
-        age.ways = crate::eligibility_text::other_ways(applicants, &age.stated);
+        let ways = crate::eligibility_text::other_ways(applicants, &age.stated);
+        let beside = [norm.title.as_str(), given.unwrap_or("")];
+        if !crate::eligibility_text::names_others(&beside, &ways) {
+            age.ways = ways;
+        }
     }
 }
 

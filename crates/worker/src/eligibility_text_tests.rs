@@ -474,6 +474,11 @@ fn whoever_the_rest_of_a_text_lets_in_leaves_the_ways_untold() {
         "40세 이상은 별도 문의",
         "6세 이하 자녀를 둔 부모",
         "임신 중인 경우 지원",
+        "신생아를 출산한 가구",
+        "자녀를 양육하는 세대",
+        "임신한 사람",
+        "출산을 앞둔 산모",
+        "혼인신고일 기준 7년 이내 등",
     ] {
         assert_eq!(told(&[&below(line)]), vec![], "{line}");
     }
@@ -483,6 +488,8 @@ fn whoever_the_rest_of_a_text_lets_in_leaves_the_ways_untold() {
         "- 청년 : 만 18세~39세\n- 신혼부부 : 혼인신고일 7년 이내 또는 6세 이하 자녀가 있는 가구",
         "신혼부부, 만 18세~39세 청년 등",
         "만 18세~39세 청년, 신혼부부 등",
+        // Numbered lines after a list of "-" are more entries.
+        "- 신혼부부\n- 청년 : 만 18세~39세\n 1) 자녀를 둔 세대\n 2) 무주택 세대",
     ] {
         assert_eq!(told(&[text]), vec![], "{text}");
     }
@@ -504,4 +511,32 @@ fn whoever_the_rest_of_a_text_lets_in_leaves_the_ways_untold() {
     }
     let beside = "- 청년 : 만 18세~39세\n- 신혼부부(예비신혼부부 포함) : 혼인신고일 7년 이내";
     assert_eq!(told(&[beside]), vec![Newlywed]);
+}
+
+/// A child in the care of an entry about families is that entry's condition.
+#[test]
+fn a_child_is_the_condition_of_a_family_and_of_nobody_else() {
+    use mazimi_core::eligibility_text::OtherWay::{Newlywed, SingleParent};
+    let young = [band(18, 39)];
+    let told = |name: &str| {
+        let text = format!("- {name}\n  ㆍ자녀를 양육하는 가구\n- 청년\n  ㆍ만 18세~39세");
+        other_ways(&[&text], &young)
+    };
+    assert_eq!(told("한부모가족"), vec![SingleParent]);
+    assert_eq!(told("신혼부부"), vec![]);
+    // 56a7cd95
+    let home = "- 신혼부부\n  ㆍ본인 소유의 주택이 없는 자\n- 청년\n  ㆍ만 18세~39세";
+    assert_eq!(other_ways(&[home], &young), vec![Newlywed]);
+}
+
+/// Who is named only in the title or in what is given may come in as well.
+#[test]
+fn a_group_named_beside_the_applicants_is_another_way() {
+    use mazimi_core::eligibility_text::OtherWay::{Disabled, Newlywed};
+    let found = [Newlywed];
+    for text in ["청년 및 한부모 주거 지원", "신혼부부·장애인에게 지급"] {
+        assert!(names_others(&[text], &found), "{text}");
+    }
+    assert!(!names_others(&["신혼부부·청년에게 지급", ""], &found));
+    assert!(!names_others(&["장애인과 신혼부부"], &[Newlywed, Disabled]));
 }

@@ -90,6 +90,10 @@ pub enum RuleNode {
         /// them meets nothing the notice asks ([`RuleEvalResult::met_nothing`]).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         exclusion: bool,
+        /// Without an answer the condition says nothing: it is neither open
+        /// nor asked. For a check beside one that is asked already.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        only_answered: bool,
     },
 }
 
@@ -1216,6 +1220,7 @@ fn walk<P: EligibilityProfile>(
             severity,
             cohort_year,
             exclusion,
+            only_answered,
         } => {
             let candidates = profile
                 .eligibility_candidates(field)
@@ -1256,6 +1261,9 @@ fn walk<P: EligibilityProfile>(
                 contradicted: 0.0,
             };
             let Some(candidates) = candidates else {
+                if *only_answered {
+                    return leaf(RuleVerdict::Pass);
+                }
                 // Field not present on profile — unknown
                 acc.unknown.push(detail);
                 return leaf(RuleVerdict::Unknown);
@@ -1956,6 +1964,32 @@ mod tests {
         assert_eq!(passed.verdict, RuleVerdict::Pass);
         let said = passed.explain_reasons.join(" ");
         assert!(said.contains("재학 상태 조건 맞음 (해당 없음)"), "{said}");
+    }
+
+    /// 5eec1af3: those who study are left to check; silence costs nothing.
+    #[test]
+    fn a_condition_for_the_answered_alone_is_silent_without_an_answer() {
+        let rule = parse_rule_json(&json!({"all": [
+            {"field": "enrollment_status", "op": "not_in", "value": ["enrolled", "on_leave"],
+             "severity": "label", "weight": 0, "exclusion": true, "only_answered": true}
+        ]}))
+        .unwrap();
+        for (answer, verdict, open) in [
+            (None, RuleVerdict::Pass, 0),
+            (Some("enrolled"), RuleVerdict::Unknown, 1),
+            (Some("on_leave"), RuleVerdict::Unknown, 1),
+            (Some("graduated"), RuleVerdict::Pass, 0),
+            (Some("not_student"), RuleVerdict::Pass, 0),
+        ] {
+            let profile = make_profile("busan", None, answer);
+            let e = evaluate(&profile, &rule, &AgeBasis::today());
+            assert_eq!(
+                (e.verdict, e.unknown_rules.len()),
+                (verdict, open),
+                "{answer:?}"
+            );
+            assert_eq!(e.met_nothing(), verdict == RuleVerdict::Pass, "{answer:?}");
+        }
     }
 
     fn make_profile(region: &str, income: Option<i32>, enrollment: Option<&str>) -> UserProfile {
