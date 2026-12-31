@@ -704,7 +704,10 @@ pub fn students_left_out(payload: &Value, conditions: &YouthConditions) -> Vec<V
         true => &["enrolled", "on_leave"],
         false => &["enrolled"],
     };
-    out.push(none_of("enrollment_status", "not_in", json!(studying)));
+    let mut studies = none_of("enrollment_status", "not_in", json!(studying));
+    // Who has not said whether they study loses nothing by it.
+    studies["only_answered"] = json!(true);
+    out.push(studies);
     out
 }
 
@@ -998,6 +1001,7 @@ mod tests {
             assert_eq!(last["op"], "not_in");
             assert_eq!(last["severity"], "label");
             assert_eq!(last["exclusion"], true);
+            assert_eq!(last["only_answered"], true);
             last["value"].clone()
         };
         let found = check("0013003", limits, "미취업 청년(만 15세~34세)");

@@ -638,6 +638,7 @@ pub fn assess_with_overrides(
                         severity: Default::default(),
                         cohort_year: None,
                         exclusion: false,
+                        only_answered: false,
                     },
                     None,
                 ))
