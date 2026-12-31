@@ -21,9 +21,11 @@
 //! never `Fail`. The `programs.target_*` columns keep the mapped codes as the
 //! source record; nothing reads them for eligibility.
 use mazimi_core::education::school_stage;
+use regex::Regex;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 // ── 보조금24 supportConditions ────────────────────────────────────────────────
 
@@ -667,6 +669,15 @@ pub fn youth_rule_conditions(conditions: &YouthConditions, texts: &[&str]) -> Ve
     out
 }
 
+/// "재학생" as one of those left out: an entry of its own or said to be barred,
+/// not "재학생 맞춤형 고용서비스" and not "재학생(졸업예정자) 이용가능".
+static BARS_STUDENTS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?m)재학생(?:\s?\([^()]*\))?(?:\s*(?:$|[,./·;:)])|\s?(?:및|또는|등)|[은는의]?\s?(?:참여|채용|신청|지원|이용)?\s?(?:불가|제한|제외))",
+    )
+    .expect("static pattern compiles")
+});
+
 /// The checks on a notice whose field for people who may not take part names
 /// 재학생. An employment check where the code admits students (`jobCd` 미취업자 has
 /// them among the unemployed, 제한없음 everybody), and one on the studies
@@ -680,7 +691,7 @@ pub fn students_left_out(payload: &Value, conditions: &YouthConditions) -> Vec<V
         .split(|c: char| !c.is_alphanumeric())
         .any(|word| !word.is_empty() && !["해당없음", "해당", "없음"].contains(&word));
     let left_out = text("ptcpPrpTrgtCn");
-    if !left_out.contains("재학생") || !says_who || eligible.contains("재학") {
+    if !BARS_STUDENTS.is_match(left_out) || !says_who || eligible.contains("재학") {
         return Vec::new();
     }
     // Nobody meets a condition by being no student.
@@ -1040,6 +1051,17 @@ mod tests {
         for (code, left_out, eligible) in [
             ("0013010", "입주대학 재학생", ""),
             ("0013003", "구직급여 수급자", "미취업 청년"),
+            // 95452ed4, 7572a3c3
+            (
+                "0013010",
+                "재학생 맞춤형 고용서비스 등에서 수당을 받는 청년",
+                "청년",
+            ),
+            (
+                "0013010",
+                "타 지역 청년은 광주 소재 학교 재학생(졸업예정자) 이용가능",
+                "청년",
+            ),
             ("0013003", "도립대학교 재학생", "해당없음"),
             ("0013003", "대학교 재학생", "대학교 재학생"),
         ] {
