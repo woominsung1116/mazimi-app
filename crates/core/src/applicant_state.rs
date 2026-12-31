@@ -246,12 +246,6 @@ impl States {
                 .any(|need| *need != Need::No)
     }
 
-    /// Whether the row asks for a running business and the answers say nothing
-    /// of any work.
-    pub fn business_unanswered(&self, employment: Option<&str>) -> bool {
-        employment.is_none() && self.business != Need::No
-    }
-
     /// Whether all that the answers say against the row is that they have no
     /// job, and it is for people who may have lost it.
     pub fn only_lacks_a_former_job(

@@ -662,7 +662,7 @@ fn evaluate_snapshot(
     // The points of each item with its field, and the items whose lift an
     // answer takes away ([`hold`]).
     let mut with_field: Vec<f64> = Vec::new();
-    let mut unlifted: HashMap<Uuid, Unlifted> = HashMap::new();
+    let mut unlifted: HashMap<Uuid, (bool, bool)> = HashMap::new();
     for cached in &snapshot.rows {
         let row = &cached.row;
         let id = row.program.id;
@@ -853,8 +853,9 @@ fn evaluate_snapshot(
             for_the_young.filter(|_| !states.unanswered(input.enrollment_status.as_deref(), work));
         // An answer may speak against the row and refuse nobody: an income far
         // above, a marriage of long ago, no job or no child where only a code
-        // or a title asks for one, a title for people older than they are. It is not lifted then; the first screen
-        // holds it by its score ([`hold`]).
+        // or a title asks for one, a title for people older than they are. It
+        // is not lifted then; the first screen holds it by its score
+        // ([`hold`]).
         let far = mazimi_core::income::far_above(
             &row.program,
             input.income_median_band.as_deref(),
@@ -879,21 +880,9 @@ fn evaluate_snapshot(
             place if against && place < Place::AnotherWay => Place::AnotherWay,
             _ if for_their_business => Place::General,
             // The most used of them stand with the rows met, whatever the age of
-            // the child leaves to check, unless the child is likely grown up.
-            _ if for_their_child
-                && place == Place::Open
-                && open
-                && audience_profile.age.is_none_or(|age| age < GROWN_CHILD_AGE)
-                && row.facts(None).youth_fit_verdict() == Some(youth_fit::Verdict::ChildOnly)
-                && row.is_widely_used(input) =>
-            {
-                Place::Meets
-            }
-            // One whose tag alone says that it is for a small child, where the
-            // parent's age says no more, stands with those for most.
+            // the child leaves to check.
             _ if for_their_child
                 && widely
-                && !cached.marks.child_age_open(&said)
                 && (row.codes_no_income() || row.is_widely_used(input)) =>
             {
                 Place::Meets
@@ -956,35 +945,13 @@ fn evaluate_snapshot(
             with_field.push(ranking_score(fit, &value));
             // What refuses nobody and is no reason to stand behind may cost the
             // row its lift and no more; so may a work state nobody told of.
-            // Silence on what a row asks for keeps the place of one that most
-            // use or that its score puts on the first screen.
-            // A child who may be too old gives a row no lift there either.
-            // Beyond youth nobody is taken to study for want of an answer.
-            let enrollment = input.enrollment_status.as_deref();
-            let unsaid = states.work_unanswered(work)
-                || young && states.unanswered(enrollment, work)
-                || row.income_unsaid(input);
             // No job now is nothing against a row for who lost one.
-            let former = states.only_lacks_a_former_job(enrollment, work)
+            let former = states.only_lacks_a_former_job(input.enrollment_status.as_deref(), work)
                 && family != Some(RuleVerdict::Fail)
                 && !misses_every_way;
-            let rises_within = match () {
-                () if far || against && !former => 0,
-                () if no_lift || work_unsaid || former => usize::MAX,
-                () if unsaid && row.is_most_used() && value.gives_money() => usize::MAX,
-                () if unsaid => FIRST_SCREEN,
-                () => 0,
-            };
-            let sinks =
-                no_lift || states.business_unanswered(work) || cached.marks.child_age_open(&said);
-            if sinks || rises_within > 0 {
-                unlifted.insert(
-                    id,
-                    Unlifted {
-                        sinks,
-                        rises_within,
-                    },
-                );
+            let rises = (no_lift || work_unsaid || former) && !far && (!against || former);
+            if no_lift || rises {
+                unlifted.insert(id, (no_lift, rises));
             }
             item.0 = ranking_score(
                 fit,
@@ -1320,29 +1287,16 @@ fn standing(
         .then_with(|| undeclared(a).cmp(&undeclared(b)))
 }
 
-/// The places on the first screen of the recommendations.
-const FIRST_SCREEN: usize = 10;
-
-/// How an item may move to the place its score alone gives it.
-#[derive(Debug, Clone, Copy)]
-struct Unlifted {
-    /// Back to it.
-    sinks: bool,
-    /// Forward to it when that is one of the first so many.
-    rises_within: usize,
-}
-
 /// Put the items of `by_score` where their score alone puts them, whatever part
-/// of the lists they are in, as far as each may move ([`Unlifted`]).
-fn hold(items: &mut Vec<RecommendationItem>, by_score: &HashMap<Uuid, (usize, Unlifted)>) {
+/// of the lists they are in: its place, and whether the item may sink to it and
+/// rise to it.
+fn hold(items: &mut Vec<RecommendationItem>, by_score: &HashMap<Uuid, (usize, (bool, bool))>) {
     let mut held = Vec::new();
     let mut at = 0..;
     items.retain(|item| {
         let now = at.next().unwrap_or(usize::MAX);
         match by_score.get(&item.program_id) {
-            Some(&(place, may))
-                if may.sinks && place > now || place < now.min(may.rises_within) =>
-            {
+            Some(&(place, (sinks, rises))) if sinks && place > now || rises && place < now => {
                 held.push((place, item.clone()));
                 false
             }
@@ -2178,12 +2132,6 @@ impl CatalogueRow {
         })
     }
 
-    /// Whether the row codes an income and the profile states none.
-    fn income_unsaid(&self, input: &ProfileInput) -> bool {
-        !self.codes_no_income()
-            && matches!(input.income_median_band.as_deref(), None | Some("unknown"))
-    }
-
     fn codes_no_income(&self) -> bool {
         mazimi_core::income::condition(&self.program).is_none()
     }
@@ -2911,8 +2859,6 @@ fn place_among(stated: &[(ConditionKey, RuleVerdict)], ages: eligibility_text::A
 
 /// The age of majority.
 const ADULT_AGE: i32 = 19;
-/// From this age on, a parent's child is more likely grown up than small.
-const GROWN_CHILD_AGE: i32 = 50;
 
 /// Whether a student may still be at school: under age, unless at 18 a
 /// university is stored. Nobody is asked which kind of school theirs is.
@@ -4792,38 +4738,6 @@ mod tests {
         };
         assert_eq!(listed(22).as_deref(), Ok("unknown"));
         assert_eq!(listed(40), Err(ExclusionReason::Age));
-    }
-
-    #[test]
-    fn a_held_item_moves_only_as_far_as_it_may() {
-        let item = |n: u128| {
-            let mut row = program("지원", None, (None, None));
-            row.id = Uuid::from_u128(n);
-            build_item(&row, 0, vec![], vec![], "unknown", false)
-        };
-        let may = |sinks, rises_within| Unlifted {
-            sinks,
-            rises_within,
-        };
-        // The item, its place by score, how it may move, where it ends.
-        for (moved, place, may, want) in [
-            (15, 2, may(false, FIRST_SCREEN), 2),
-            (15, 10, may(false, FIRST_SCREEN), 15),
-            (15, 11, may(false, usize::MAX), 11),
-            (15, 2, may(true, 0), 15),
-            (2, 15, may(true, 0), 15),
-            (2, 15, may(false, usize::MAX), 2),
-        ] {
-            let mut items: Vec<_> = (0..20).map(item).collect();
-            hold(
-                &mut items,
-                &HashMap::from([(Uuid::from_u128(moved), (place, may))]),
-            );
-            let at = items
-                .iter()
-                .position(|i| i.program_id == Uuid::from_u128(moved));
-            assert_eq!(at, Some(want), "{moved} to {place}, {may:?}");
-        }
     }
 
     /// 361dec6a: a row that names two groups shows two conditions, and a
