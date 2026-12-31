@@ -187,10 +187,11 @@ fn contacts(text: &str) -> String {
         }
         let entry = parts.join(" ");
         if !entry.is_empty() && !out.contains(&entry) {
-            length += entry.chars().count() + ", ".len();
+            length += entry.chars().count();
             if !out.is_empty() && length > RAW_TEXT_MAX_CHARS {
                 break;
             }
+            length += ", ".len();
             out.push(entry);
         }
     }
@@ -779,6 +780,10 @@ pub(crate) mod tests {
         for (at, entry) in entries.iter().enumerate() {
             assert_eq!(*entry, one(at + 1).replace('/', " "));
         }
+        // 9817d3fb, the whole list: sixteen offices in 299 characters.
+        let sixteen = "중구청/051-600-4355||서구청/051-240-4357||동구청/051-440-4354||영도구청/051-419-4381||부산진구청/051-605-4365||동래구청/051-550-4356||남구청/051-607-4355||북구청/051-309-4371||해운대구청/051-749-4355||사하구청/051-220-5664||금정구청/051-519-4364||강서구청/051-970-4394||연제구청/051-665-4364||수영구청/051-610-4351||사상구청/051-310-4364||기장군청/051-709-4654";
+        let shown = sixteen.replace("||", ", ").replace('/', " ");
+        assert_eq!(contacts(sixteen), shown);
         // One contact that is longer by itself stays whole.
         let long = format!("{}/02-120", "가".repeat(RAW_TEXT_MAX_CHARS));
         assert!(contacts(&long).ends_with("02-120"));
