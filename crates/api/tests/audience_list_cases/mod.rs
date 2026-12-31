@@ -1870,7 +1870,7 @@ async fn an_answer_against_a_row_comes_before_what_lifts_it() {
         (None, Some("unemployed"), None, None, lost, true),
         (None, Some("employed"), None, None, lost, false),
         (None, None, None, None, lost, true),
-        (None, Some("unemployed"), None, None, unpaid, false),
+        (None, Some("unemployed"), None, None, unpaid, true),
         (None, Some("employed"), None, None, unpaid, true),
         (None, None, None, Some(1), leave, true),
         (None, None, Some("married"), Some(1), alone, false),
@@ -1919,8 +1919,7 @@ async fn an_answer_against_a_row_comes_before_what_lifts_it() {
             assert_eq!(
                 at(row).is_some_and(|row| row < other),
                 // A work state nobody told of leaves the first screen its score.
-                // So does no job for a row for who lost one.
-                before || (row == worker && work.is_none() || row == unpaid) && id == "program_id",
+                before || row == worker && work.is_none() && id == "program_id",
                 "{enrollment:?}, {work:?}, {marital:?}, {children:?}, {path}: {:?}",
                 rows.iter().map(|id| at(*id)).collect::<Vec<_>>()
             );

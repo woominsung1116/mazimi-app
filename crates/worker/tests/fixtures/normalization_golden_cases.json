@@ -87,7 +87,7 @@
     "name": "private_scholarship",
     "source_name": "scholarship",
     "source_id": "KOSAF-1",
-    "normalizer_version": 10,
+    "normalizer_version": 11,
     "raw": {
       "상품명": "미래인재 장학금",
       "지원내역 상세내용": "학기당 200만원",
@@ -1117,7 +1117,7 @@
     "name": "scholarship_school_and_year_conditions",
     "source_name": "scholarship",
     "source_id": "광주남구장학회_행복나눔 장학생",
-    "normalizer_version": 10,
+    "normalizer_version": 11,
     "raw": {
       "상품명": "행복나눔 장학생",
       "지원내역 상세내용": "1인당 100만원",
@@ -1179,7 +1179,7 @@
     "name": "scholarship_loan_is_a_financial_product",
     "source_name": "scholarship",
     "source_id": "미래장학재단_생활비 대출",
-    "normalizer_version": 10,
+    "normalizer_version": 11,
     "raw": {
       "상품명": "생활비 대출",
       "지원내역 상세내용": "학기당 200만원",
@@ -1218,7 +1218,7 @@
     "name": "scholarship_free_text_residence_is_shown_there",
     "source_name": "scholarship",
     "source_id": "영천시장학회_영천인재",
-    "normalizer_version": 10,
+    "normalizer_version": 11,
     "raw": {
       "상품명": "영천인재 장학금",
       "지원내역 상세내용": "학기당 200만원",
@@ -1256,7 +1256,7 @@
     "name": "scholarship_guardian_residence_stays_unknown",
     "source_name": "scholarship",
     "source_id": "영천시장학회_영천인재",
-    "normalizer_version": 10,
+    "normalizer_version": 11,
     "raw": {
       "상품명": "영천인재 장학금",
       "지원내역 상세내용": "학기당 200만원",

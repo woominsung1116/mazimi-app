@@ -829,6 +829,12 @@ fn evaluate_snapshot(
             && !cached.audience.leaves_unasked(&audience_profile);
         // An answer speaks against the row: nothing below may lift it then.
         let work = input.employment_status.as_deref();
+        // No job now is nothing against a row for who lost one, nor a reason to
+        // lift it.
+        let former = cached
+            .audience
+            .states
+            .only_lacks_a_former_job(input.enrollment_status.as_deref(), work);
         let against = family == Some(RuleVerdict::Fail)
             || if for_their_child {
                 // The ages, the school and the "or their family" of a row for
@@ -838,7 +844,7 @@ fn evaluate_snapshot(
                 // Who runs the business a row names is in one of its states,
                 // whatever other it names.
                 !for_their_business
-                    && (state.is_some()
+                    && (state.is_some() && !former
                         || misses_every_way
                         || cached
                             .audience
@@ -864,6 +870,7 @@ fn evaluate_snapshot(
             && input.marital_status.as_deref() == Some("married")
             && input.newlywed == Some(false);
         let no_lift = far
+            || former
             || cached.audience.names_older_than(&audience_profile)
             || cached.marks.asks_for_a_job(&said)
             || cached.audience.parental_leave && input.children_count == Some(0);
@@ -945,11 +952,7 @@ fn evaluate_snapshot(
             with_field.push(ranking_score(fit, &value));
             // What refuses nobody and is no reason to stand behind may cost the
             // row its lift and no more; so may a work state nobody told of.
-            // No job now is nothing against a row for who lost one.
-            let former = states.only_lacks_a_former_job(input.enrollment_status.as_deref(), work)
-                && family != Some(RuleVerdict::Fail)
-                && !misses_every_way;
-            let rises = (no_lift || work_unsaid || former) && !far && (!against || former);
+            let rises = (no_lift || work_unsaid) && !far && !against && !former;
             if no_lift || rises {
                 unlifted.insert(id, (no_lift, rises));
             }

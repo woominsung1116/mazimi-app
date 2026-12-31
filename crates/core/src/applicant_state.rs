@@ -37,8 +37,8 @@ pub struct States {
     /// Asks for income from work or a business ("근로소득, 사업소득 또는
     /// 종교인소득이 있는 가구").
     pub earnings: bool,
-    /// Its workers may have left the job, been hurt at it or not been paid
-    /// for it ("체불근로자", "퇴직자"): having none now is no answer against it.
+    /// Its workers may have left the job or not been paid for it
+    /// ("체불근로자", "퇴직자"): having none now is no answer against it.
     pub former_workers: bool,
 }
 
@@ -183,7 +183,8 @@ impl States {
                 .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
         });
         static LEFT_WORK: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new("체불|산재(?:근로자|노동자)|재해근로자|퇴직(?:근로)?자|퇴직[하한]")
+            // "퇴직하지 않은" and "퇴직하기 전" are about who still works.
+            Regex::new("체불(?:임금피해)?근로자|퇴직(?:근로)?자|퇴직(?:한|하(?:고|였|여|거나|면))")
                 .expect("static pattern compiles")
         });
         let title = squash(title);
@@ -765,7 +766,8 @@ mod tests {
         assert_eq!(States::read("미취업청년 응시료", "").worker, Need::No);
     }
 
-    /// 98289b30, bce8f146, 170fb2ac, 88d83606; 72cadc92 insures who works now.
+    /// 98289b30, bce8f146, 170fb2ac; 88d83606 needs an accident nobody told
+    /// of, 72cadc92 insures who works now.
     #[test]
     fn who_left_a_job_or_was_not_paid_for_it_needs_none_now() {
         for (title, target, open) in [
@@ -780,7 +782,10 @@ mod tests {
                 "1. 퇴직공제 적립일수 252일 이상인 건설근로자가 건설업에서 퇴직하거나 만 60세에 이른 경우",
                 true,
             ),
-            ("산재근로자 생활안정자금 융자", "○ 다음에 해당하는 자", true),
+            ("산재근로자 생활안정자금 융자", "○ 다음에 해당하는 자", false),
+            ("근로자 휴가 지원", "퇴직하지 않은 근로자", false),
+            ("근로자 휴가 지원", "퇴직하기 전의 근로자", false),
+            ("근로자 휴가 지원", "임금 체불이 없는 사업장의 근로자", false),
             ("플랫폼 배달노동자 산재보험 지원", "", false),
             ("근로자 휴가 지원", "중소기업 근로자\n(퇴직자 제외)", false),
         ] {

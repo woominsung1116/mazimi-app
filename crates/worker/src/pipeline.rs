@@ -150,7 +150,8 @@ pub fn normalizer_version(source_name: &str) -> i32 {
         // v10: a residence text that puts the household in exactly one place
         // is shown there.
         // It also stores eligibility_text (youth_center v11).
-        "scholarship" => 10,
+        // v11: the other ways in are read as in youth_center v16.
+        "scholarship" => 11,
         "local_scraper" => 2,
         // v4 (fss_financial) reads "만19세~만34세" (만 repeated after the
         // separator) as 19–34 instead of no age bound.
