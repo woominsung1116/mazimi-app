@@ -36,17 +36,14 @@ pub struct DisplayText {
     pub lines: Vec<String>,
 }
 
-/// Symbols removed at the start of an item.
-const LEADING: &[char] = &[
-    '○', '●', '◦', '•', '❍', '◯', '◎', '▪', '■', '□', '◆', '◇', '◈', '▣', '▶', '►', '▷', '▸', '▹',
-    '‣', '⁃', '❖', '-', '–', '—', '·', '∙', '※', '*', '★', '☆', '✓', '✔', '➢', '→', '⇒', 'ㅇ',
-];
-
-/// Symbols that start a new item even in the middle of a line. Word-joining
-/// marks (`·`, `-`, `‧`) are not among them.
-const INLINE: &[char] = &[
-    '○', '●', '◦', '❍', '◯', '▪', '■', '□', '◆', '◇', '◈', '▣', '▶', '►', '▷', '▸', '▹', '❖', '※',
-];
+/// Symbols that start a new item even in the middle of a line, and so at its
+/// start too. Word-joining marks (`·`, `-`, `‧`) are not among them.
+const INLINE: &str = "○●◦❍◯▪■□◆◇◈▣▶►▷▸▹❖※";
+/// Symbols that are a list symbol at the start of an item only.
+const LEADING: &str = "•◎‣⁃-–—·∙*★☆✓✔➢→⇒ㅇ";
+/// As [`INLINE`] and [`LEADING`], met in few notices ([`uncommon_symbol`]).
+const INLINE_UNCOMMON: &str = "◉◌▫☐▢◻◼◽◾❏❐⬛⬜￭∎";
+const LEADING_UNCOMMON: &str = "⦁⚬⚪⚫－‐‑∘‧․･・〮ㆍ．＊⁎∗⁕⁜✅✿⇨☞▲▴▼\u{fe0e}\u{fe0f}";
 
 /// Hangul syllables used as enumerators (`가.`, `나)`).
 const HANGUL_ENUM: &[char] = &[
@@ -57,8 +54,54 @@ pub(crate) fn is_circled_number(c: char) -> bool {
     ('\u{2460}'..='\u{2473}').contains(&c)
 }
 
+/// Every number or letter in a circle ("❷", "㉮"). Those beyond
+/// [`is_circled_number`] start an item and stay in its text.
+fn is_enclosed(c: char) -> bool {
+    matches!(c, '\u{2460}'..='\u{24FF}' | '\u{2776}'..='\u{2793}' | '\u{3260}'..='\u{327B}')
+}
+
 fn is_hangul_syllable(c: char) -> bool {
     ('\u{AC00}'..='\u{D7A3}').contains(&c)
+}
+
+/// A letter no Korean word is written with alone ("ㅁ", "ㅇ").
+fn is_jamo(c: char) -> bool {
+    ('\u{3131}'..='\u{318E}').contains(&c)
+}
+
+/// Whether `s` starts with a lone jamo typed for a list symbol ("ㅁ대상",
+/// "ㅁ(신청방법)"). "ㄱ." and "ㄱ)" are numbers, "ㄱ, ㄴ" and "ㅠㅠ" are
+/// themselves, and a house is "ㅁ자형".
+fn jamo_symbol(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars.next().is_some_and(is_jamo)
+        && chars.next().is_some_and(|next| {
+            next.is_whitespace()
+                || next.is_alphanumeric() && !is_jamo(next)
+                || "([{<（［〈《「『【〔｢'\"‘“".contains(next)
+        })
+        && !chars.as_str().starts_with("형")
+}
+
+/// Whether `c` starts a new item wherever it stands.
+pub fn inline_symbol(c: char) -> bool {
+    INLINE.contains(c) || INLINE_UNCOMMON.contains(c)
+}
+
+/// Whether a jamo at `at`, inside `line`, opens an item: a consonant with
+/// spaces around it, or any after a comma. A typing error ("만 15세 ㅇ후",
+/// "두 ㄴ주") does not, nor does a list of them ("ㄱ, ㄴ").
+pub fn inline_jamo(line: &str, at: usize) -> bool {
+    let (before, rest) = line.split_at(at);
+    let mut chars = rest.chars();
+    before.ends_with(char::is_whitespace)
+        && jamo_symbol(rest)
+        && !before
+            .trim_end_matches(|c: char| c == ',' || c.is_whitespace())
+            .ends_with(is_jamo)
+        && (before.trim_end().ends_with(',')
+            || chars.next().is_some_and(|c| ('ㄱ'..='ㅎ').contains(&c))
+                && chars.next().is_some_and(char::is_whitespace))
 }
 
 /// Length in bytes of a leading enumerator (`1. `, `1) `, `(1) `, `가. `,
@@ -119,7 +162,7 @@ pub(crate) fn starts_with_marker(s: &str) -> bool {
         return false;
     };
     leading_symbol(s).is_some()
-        || is_circled_number(first)
+        || is_enclosed(first)
         || enumerator_len(s).is_some()
         || type_label(s)
 }
@@ -134,23 +177,57 @@ fn type_label(s: &str) -> bool {
     }
 }
 
-/// Byte length of one leading list symbol, if any. `-` and `*` count only
-/// when no digit follows ("-10%" is a number).
+/// Byte length of one leading list symbol, if any: the one definition every
+/// reader of a list uses. `-`, `*` and `▲` count only when no digit follows
+/// ("-10%" is a number).
 pub(crate) fn leading_symbol(s: &str) -> Option<usize> {
     let mut chars = s.chars();
     let first = chars.next()?;
     let next = chars.next();
-    // Letters used as bullets ("o 신청자격", "ㅁ 프로그램명") count only with
-    // a space after them; private-use glyphs are bullet fonts ("").
-    let letter_bullet = matches!(first, 'o' | 'ㅁ' | 'º') && next.is_some_and(char::is_whitespace);
-    let private_use = ('\u{E000}'..='\u{F8FF}').contains(&first);
-    if !(LEADING.contains(&first) || letter_bullet || private_use) {
+    // Letters used as bullets ("o 신청자격") count only with a space after
+    // them, as does the "?" a lost symbol became; a degree sign also before
+    // a word. Private-use glyphs are bullet fonts ("").
+    let letter_bullet = matches!(first, 'o' | 'O' | 'º' | '˚' | '?' | '？')
+        && next.is_some_and(|c| {
+            c.is_whitespace() || matches!(first, 'º' | '˚') && is_hangul_syllable(c)
+        });
+    let private_use =
+        ('\u{E000}'..='\u{F8FF}').contains(&first) || ('\u{F0000}'..).contains(&first);
+    let listed =
+        inline_symbol(first) || LEADING.contains(first) || LEADING_UNCOMMON.contains(first);
+    if !(listed || letter_bullet || private_use || jamo_symbol(s)) {
         return None;
     }
-    if matches!(first, '-' | '*' | '–') && next.is_some_and(|c| c.is_ascii_digit()) {
+    if matches!(first, '-' | '*' | '–' | '－' | '‐' | '‑' | '＊' | '▲')
+        && next.is_some_and(|c| c.is_ascii_digit())
+    {
         return None;
     }
     Some(first.len_utf8())
+}
+
+/// Whether the list symbol `s` starts with is one a notice seldom builds its
+/// list on. It is removed like the others, but a checklist read by it would
+/// drop the papers named in the lines without one ([`crate::documents`]).
+pub(crate) fn uncommon_symbol(s: &str) -> bool {
+    let mut chars = s.chars();
+    let (Some(first), next) = (chars.next(), chars.next()) else {
+        return false;
+    };
+    let common = INLINE.contains(first)
+        || LEADING.contains(first)
+        || ('\u{E000}'..='\u{F8FF}').contains(&first)
+        || matches!(first, 'o' | 'ㅁ' | 'º') && next.is_some_and(char::is_whitespace);
+    leading_symbol(s).is_some() && !common
+}
+
+/// `s` without its leading list symbols; a number stays.
+pub fn without_symbols(s: &str) -> &str {
+    let mut s = s.trim_start();
+    while let Some(len) = leading_symbol(s) {
+        s = s[len..].trim_start();
+    }
+    s
 }
 
 /// Remove every leading symbol and enumerator, then collapse whitespace.
@@ -198,7 +275,7 @@ pub(crate) fn pieces(line: &str) -> Vec<&str> {
         let listed = is_circled_number(c) && (named_before || named_after);
         if i > start
             && !listed
-            && (INLINE.contains(&c) || is_circled_number(c))
+            && (inline_symbol(c) || is_circled_number(c) || inline_jamo(line, i))
             && !before.trim().is_empty()
             && !before.ends_with(['(', '[', '<'])
         {
@@ -412,7 +489,7 @@ pub fn outline(text: &str) -> Vec<OutlineItem> {
         let aside =
             symbol.is_none() && text.starts_with('(') && text.find(')') == Some(text.len() - 1);
         let sub = !out.is_empty() && (remark || aside || (symbol.is_some() && symbol != top));
-        let note = sub && (remark || matches!(symbol, Some('※' | '*')));
+        let note = sub && (remark || matches!(symbol, Some('※' | '*' | '＊')));
         let depth = if !sub {
             0
         } else if note || aside {
@@ -429,12 +506,11 @@ pub fn outline(text: &str) -> Vec<OutlineItem> {
             open.push(symbol);
             seen.push((symbol, depth));
         }
-        let number = removed
-            .chars()
-            .any(|c| c.is_alphanumeric() || is_circled_number(c))
-            .then(|| removed.trim_start_matches(LEADING).trim().to_owned());
+        let number = removed.trim_start_matches(|c: char| {
+            !(c.is_ascii_digit() || c == '(' || is_circled_number(c) || HANGUL_ENUM.contains(&c))
+        });
         out.push(OutlineItem {
-            number: number.unwrap_or_default(),
+            number: number.to_owned(),
             text,
             depth,
             note,
@@ -512,12 +588,14 @@ mod tests {
         for gone in &removed {
             for c in gone.chars().filter(|c| !c.is_whitespace()) {
                 assert!(
-                    LEADING.contains(&c)
-                        || INLINE.contains(&c)
+                    LEADING.contains(c)
+                        || LEADING_UNCOMMON.contains(c)
+                        || inline_symbol(c)
                         || is_circled_number(c)
                         || c.is_ascii_digit()
                         || HANGUL_ENUM.contains(&c)
-                        || matches!(c, '.' | ')' | '(' | 'o' | 'ㅁ' | 'º')
+                        || matches!(c, '.' | ')' | '(' | 'o' | 'O' | 'º' | '˚')
+                        || is_jamo(c)
                         || ('\u{E000}'..='\u{F8FF}').contains(&c),
                     "removed {c:?} from {input:?}"
                 );
@@ -557,6 +635,55 @@ mod tests {
             lines("1유형: 저소득 청년\n2유형: 일반 청년"),
             ["1유형: 저소득 청년", "2유형: 일반 청년"]
         );
+    }
+
+    /// 0b233204, 1908057d, 79929f92, 8cd1bcd2, 3071850f, 2f6f76e0.
+    #[test]
+    fn a_lone_jamo_is_a_list_symbol_with_or_without_a_space() {
+        let loan = "ㅁ대상: 만 19~34세 무주택 청년\n ㅇ (월세) 보증금 1억원 이하\nㅁ보증한도*: (전세) 최대 2억원\n *대출한도와 동일\nㅁ기타조건: 은행 확인";
+        assert_lossless(loan);
+        assert_eq!(
+            lines(loan),
+            [
+                "대상: 만 19~34세 무주택 청년",
+                "(월세) 보증금 1억원 이하",
+                "보증한도*: (전세) 최대 2억원",
+                "대출한도와 동일",
+                "기타조건: 은행 확인"
+            ]
+        );
+        let shown = outline(loan);
+        assert!(shown.iter().all(|item| item.number.is_empty()), "{shown:?}");
+        for (text, want) in [
+            ("ㅁ(신청방법)", &["(신청방법)"][..]),
+            ("ㆍ2km 범위 내", &["2km 범위 내"]),
+            (
+                "ㆍ「국민건강보험법」 가입자",
+                &["「국민건강보험법」 가입자"],
+            ),
+            (
+                "1인당 130만원, ㅇ 특수학교 장학, ㅇ대학 장학",
+                &["1인당 130만원,", "특수학교 장학,", "대학 장학"],
+            ),
+            ("1년 이내 ㅇ (보청기) 신청", &["1년 이내", "(보청기) 신청"]),
+            ("▢ 기간: 상시 ◾ 대상: 청년", &["기간: 상시", "대상: 청년"]),
+            ("º숲속 태교", &["숲속 태교"]),
+            ("? 대 상 : 구민", &["대 상 : 구민"]),
+            (
+                "⇨ 인건비 지원\n ❷ 인재 연결",
+                &["인건비 지원", "❷ 인재 연결"],
+            ),
+            // Numbers, words and typing errors stay.
+            ("ㄱ. 방문\nㄴ) 우편", &["ㄱ. 방문", "ㄴ) 우편"]),
+            ("ㄱ, ㄴ 항목", &["ㄱ, ㄴ 항목"]),
+            ("ㅁ자형 주택", &["ㅁ자형 주택"]),
+            ("만 15세 ㅇ후 보호조치", &["만 15세 ㅇ후 보호조치"]),
+            ("두 ㄴ주 양육자", &["두 ㄴ주 양육자"]),
+            ("배우자ㆍ직계존속", &["배우자ㆍ직계존속"]),
+            ("▲10% 감액", &["▲10% 감액"]),
+        ] {
+            assert_eq!(lines(text), want, "{text:?}");
+        }
     }
 
     #[test]

@@ -226,6 +226,30 @@ fn unconfirmed_period(program: &Program, today: NaiveDate) -> Option<String> {
         .then(|| format!("{} ~ {}", shown(start), shown(end)))
 }
 
+/// `text` without the list symbols its lines and items open with. Every word,
+/// number, line break and "※" remark inside a line stays.
+fn unmarked(text: &str) -> String {
+    use mazimi_core::display_text::{inline_jamo, inline_symbol, without_symbols};
+    let line = |line: &str| {
+        let line = without_symbols(line);
+        let mut out = String::new();
+        for (at, c) in line.char_indices() {
+            if !(inline_symbol(c) && c != '※' || inline_jamo(line, at)) {
+                out.push(c);
+                continue;
+            }
+            // "A / ○ B" has its divider already.
+            out.truncate(out.trim_end().len());
+            out.push_str(if out.ends_with(['/', ',']) { "" } else { " ·" });
+            if !line[at + c.len_utf8()..].starts_with(char::is_whitespace) {
+                out.push(' ');
+            }
+        }
+        out
+    };
+    text.lines().map(line).collect::<Vec<_>>().join("\n")
+}
+
 /// The application window: the stored dates, else the source's own text.
 fn period(program: &Program) -> Option<(String, &'static str)> {
     if let Some(round) = mazimi_core::scholarship::for_program(program) {
@@ -252,7 +276,7 @@ fn period(program: &Program) -> Option<(String, &'static str)> {
                 !mazimi_core::display_text::says_nothing(&word)
                     && !matches!(word.as_str(), "신청기간" | "신청기한")
             })
-            .map(|t| (t.to_owned(), "신청기한")),
+            .map(|t| (unmarked(t), "신청기한")),
     }
 }
 
@@ -357,7 +381,7 @@ pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProce
         }
         let (value, url, source) = match channel.id {
             "visit" => match office {
-                Some((name, source)) => (Some(name.to_owned()), None, source),
+                Some((name, source)) => (Some(unmarked(name)), None, source),
                 None => (None, None, "application_method"),
             },
             _ => (None, None, "application_method"),
@@ -714,6 +738,30 @@ pub(crate) mod tests {
         assert_eq!(text(period, ["20260707", "20261231"], "2026-12-31"), None);
         assert_eq!(text("20260101 ~ 20261231", none, "2026-12-31"), None);
         assert_eq!(text("", none, "2026-12-31"), None);
+    }
+
+    /// d16c82f7, 6b8a4ef2: values that open with a list symbol.
+    #[test]
+    fn a_line_shows_no_list_symbol() {
+        for (stated, shown) in [
+            (
+                "○ 보증연계 : 선착순○ 투자연계 : 선착순",
+                "보증연계 : 선착순 · 투자연계 : 선착순",
+            ),
+            (
+                "ㅁ(상반기) 1월\nㅁ(하반기) 6월",
+                "(상반기) 1월\n(하반기) 6월",
+            ),
+            ("1. 상반기 2월", "1. 상반기 2월"),
+            ("○ 1차: 3월 / ○ 2차: 9월", "1차: 3월 / 2차: 9월"),
+            (
+                "매년 2월. ~ 3월. ※ 변동 가능",
+                "매년 2월. ~ 3월. ※ 변동 가능",
+            ),
+            ("매년 1월 ~ 2월", "매년 1월 ~ 2월"),
+        ] {
+            assert_eq!(unmarked(stated), shown);
+        }
     }
 
     /// 73 rows list more offices than the line holds; 34 of them ended in the

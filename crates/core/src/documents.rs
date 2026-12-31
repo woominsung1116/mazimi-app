@@ -27,7 +27,7 @@
 //! nothing is to be submitted only when its application text agrees
 //! ([`denies`]), and that text may list documents itself ([`in_application`]).
 use crate::display_text::{
-    clean, enumerator_len, is_circled_number, leading_symbol, pieces, readable,
+    clean, enumerator_len, is_circled_number, leading_symbol, pieces, readable, uncommon_symbol,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -607,6 +607,9 @@ fn mark(piece: &str) -> Option<Mark> {
     if first == '※' {
         return Some(Mark::Note);
     }
+    if uncommon_symbol(s) {
+        return None;
+    }
     if leading_symbol(s).is_some() {
         return Some(Mark::Symbol(first));
     }
@@ -1137,6 +1140,23 @@ mod tests {
                 ("신분증".to_owned(), None),
                 ("보장항목별 안내".to_owned(), None)
             ]
+        );
+    }
+
+    /// 1b61602e, cc3f863a: the sign goes, the papers over it stay.
+    #[test]
+    fn an_uncommon_symbol_is_removed_but_builds_no_list() {
+        let names = |text| -> Vec<String> {
+            let list = split(Some(text)).unwrap();
+            list.items.into_iter().map(|i| i.name).collect()
+        };
+        assert_eq!(
+            names("보험금청구서, 신분증\n▼대리수령 시 추가 서류\n위임장"),
+            ["보험금청구서, 신분증", "대리수령 시 추가 서류", "위임장"]
+        );
+        assert_eq!(
+            names("2. 방문신청\nO 신청인 제출서류\n - 신분증\n - 통장사본"),
+            ["신분증", "통장사본"]
         );
     }
 

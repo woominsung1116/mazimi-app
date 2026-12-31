@@ -197,7 +197,7 @@ pub(crate) fn split_sentences(text: &str) -> Vec<String> {
     }
     sentences
         .iter()
-        .map(|s| s.trim())
+        .map(|s| mazimi_core::display_text::without_symbols(s).trim_end())
         .flat_map(clauses)
         .filter(|s| content_chars(s) >= 2)
         .collect()
@@ -562,6 +562,10 @@ pub(crate) mod tests {
                 "소득 8분위 이하",
                 "신분증"
             ]
+        );
+        assert_eq!(
+            split_sentences("ㅁ대상: 청년\nㅇ (월세) 1억원 이하"),
+            ["대상: 청년", "(월세) 1억원 이하"]
         );
         let long = format!(
             "{}, {}, {}",

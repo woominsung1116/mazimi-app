@@ -6,7 +6,7 @@
 //! brackets ("지원(초음파 검사비 )"). [`title_display`] removes only those:
 //!
 //! 1. Whitespace runs collapse to one space; the ends are trimmed.
-//! 2. At the start, repeatedly: a `※` mark, and a bracket group (`()`, `[]`,
+//! 2. At the start, repeatedly: a list symbol (`※`, `★`), and a bracket group (`()`, `[]`,
 //!    `【】`, `〈〉`, `<>`, full-width) whose every word is an administrative
 //!    status word ([`ADMIN_WORDS`], joined by spaces, `·`, `,`, `/` or `등`).
 //!    A group with any other word ("(광양시)", "(재)", "[2026년 마감]",
@@ -98,10 +98,10 @@ fn administrative(inner: &str) -> bool {
 
 /// The leading administrative group of `text`, as a byte length to cut.
 fn leading_admin(text: &str) -> Option<usize> {
-    let first = text.chars().next()?;
-    if first == '※' {
-        return Some(first.len_utf8());
+    if let Some(symbol) = crate::display_text::leading_symbol(text) {
+        return Some(symbol);
     }
+    let first = text.chars().next()?;
     let open = OPEN.iter().position(|o| *o == first)?;
     let close = CLOSE[open];
     let body = &text[first.len_utf8()..];
@@ -136,6 +136,7 @@ mod tests {
             ("[변경·정정] 청년 월세 지원", "청년 월세 지원"),
             ("(변경 등) 청년 면접수당", "청년 면접수당"),
             ("※ 청년 교통비 지원", "청년 교통비 지원"),
+            ("★[연수구] 산모 지원", "[연수구] 산모 지원"),
             ("※(변경·연장 등) 청년 교통비 지원", "청년 교통비 지원"),
             ("（정정·수정）청년 창업 지원", "청년 창업 지원"),
         ] {

@@ -2,7 +2,7 @@
 //! worker (which has them sorted) and in the API (which shows them). Pure:
 //! only the programme's source, type and collected payloads decide. The words
 //! of a piece are never changed; list symbols become its depth.
-use crate::display_text::readable;
+use crate::display_text::{inline_jamo, inline_symbol, leading_symbol, readable};
 use crate::models::Program;
 use regex::Regex;
 use serde_json::Value;
@@ -50,10 +50,6 @@ re!(
     r"^지원 ?대상(자)?(의 내용을|과|와)? ?(참고|동일)[^,]{0,14}$"
 );
 
-/// Symbols that start a new piece even in the middle of a line.
-const INLINE: &str = "▢▫○●◦❍◯▪■□◆◇◈▣▶►▷▸▹❖※";
-/// Symbols a line may start with.
-const LEADING: &str = "▢▫＊○●◦•❍◯◎▪■□◆◇◈▣▶►▷▸▹‣⁃❖-–—·∙∘※*⁎\u{fe0e}\u{fe0f}★☆✓✔➢→⇒ㅇ․ㆍ◉";
 const HANGUL_NUMBERS: &str = "가나다라마바사아자차카타파하";
 
 fn circled(c: char) -> bool {
@@ -66,15 +62,8 @@ fn hangul(c: char) -> bool {
 
 /// Bytes of the list symbol or enumerator `s` starts with.
 fn mark_len(s: &str) -> Option<usize> {
-    let mut chars = s.chars();
-    let first = chars.next()?;
-    let next = chars.next();
-    let symbol = circled(first)
-        || ('\u{e000}'..='\u{f8ff}').contains(&first)
-        || (matches!(first, 'o' | 'O' | 'ㅁ' | 'º') && next.is_some_and(char::is_whitespace))
-        || (LEADING.contains(first)
-            && !(matches!(first, '-' | '*' | '–') && next.is_some_and(|c| c.is_ascii_digit())));
-    if symbol {
+    let first = s.chars().next()?;
+    if circled(first) || leading_symbol(s).is_some() {
         return Some(first.len_utf8());
     }
     let end = ENUMERATOR.find(s)?.end();
@@ -147,7 +136,7 @@ fn cut_line(line: &str) -> Vec<&str> {
             && before.len() < at - start
             && !marked_only(before)
             && GROUP_TITLE.is_match(&line[at..]);
-        if !(INLINE.contains(c) || circled(c) || title) {
+        if !(inline_symbol(c) || circled(c) || title || inline_jamo(line, at)) {
             continue;
         }
         // "(①, ②)", "①,②", "①~③" name other pieces.
@@ -317,9 +306,9 @@ fn split_field(field: &'static str, text: &str, seen: &mut HashSet<String>, out:
             }
             here.insert(key);
             let numbered = at == 0
-                && marks.chars().any(|c| {
-                    c.is_alphanumeric() && !matches!(c, 'o' | 'O' | 'ㅇ' | 'ㅁ' | 'º' | 'ㆍ')
-                });
+                && marks
+                    .chars()
+                    .any(|c| c.is_ascii_digit() || circled(c) || HANGUL_NUMBERS.contains(c));
             out.push(Piece {
                 field,
                 number: if numbered {
