@@ -691,8 +691,9 @@ pub fn leaves_recipients(program: &Program, band: Option<&str>) -> bool {
 /// Whether the stated income is far above the limit the source codes, or the
 /// lowest one where only a title says for whom the row is ("청년 생계급여"):
 /// at least twice it, as the codes are coarse. The highest answer has no upper
-/// edge, so for it being above is enough.
-pub fn far_above(program: &Program, band: Option<&str>) -> bool {
+/// edge, so for it being above is enough. `others`: the source names another
+/// group beside the recipients, so the title gives no limit.
+pub fn far_above(program: &Program, band: Option<&str>, others: bool) -> bool {
     let bands = &crate::rule_engine::INCOME_MEDIAN_BANDS;
     let Some(answer) = bands.iter().position(|(code, _, _)| Some(*code) == band) else {
         return false;
@@ -700,6 +701,7 @@ pub fn far_above(program: &Program, band: Option<&str>) -> bool {
     let limit = match condition(program) {
         Some(IncomeCondition::MedianBands(coded)) => median_bound(&coded),
         Some(_) => None,
+        None if others => None,
         None => RECIPIENT_TEXT
             .split('|')
             .any(|word| program.title.contains(word))
@@ -871,7 +873,13 @@ mod tests {
         ] {
             let mut program = with(payload.clone());
             program.title = title.to_owned();
-            assert_eq!(far_above(&program, band), want, "{title}, {band:?}");
+            assert_eq!(far_above(&program, band, false), want, "{title}, {band:?}");
+            // 5214c37f: only a code is a limit where others are named too.
+            assert_eq!(
+                far_above(&program, band, true),
+                want && title != "청년 생계급여 분리 지급",
+                "{title}, {band:?}"
+            );
         }
     }
 

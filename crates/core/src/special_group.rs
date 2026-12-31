@@ -23,6 +23,13 @@ use crate::youth_fit::{Tier, Verdict};
 pub(crate) const SMALL_CHILD_PARENT: i32 = 44;
 /// How much older than their child a parent is at most, for all but a few.
 const GENERATION: i32 = 40;
+/// The same for nearly all of them, fathers too.
+const LATE_GENERATION: i32 = 45;
+/// The age before which nobody is taken to have had a child.
+const PARENTHOOD: i32 = 19;
+/// Up to this age most parents have a small child: some six years after the
+/// age most births fall at.
+const YOUNG_PARENT: i32 = 39;
 /// Until when a row for children is for them, where only a word says so.
 const CHILDHOOD: i32 = 12;
 const MINORITY: i32 = 18;
@@ -118,6 +125,16 @@ impl Marks {
         &self.people
     }
 
+    /// Whether the source names a group that is no low income and no stage of
+    /// school: for a row for recipients another one beside them.
+    pub fn names_others(&self, audience: &Audience) -> bool {
+        let marked = self.people.iter().chain(&self.households);
+        marked
+            .map(String::as_str)
+            .chain(audience.tags.iter().copied())
+            .any(|code| code != LOW_INCOME && !PUPILS.contains(&code))
+    }
+
     /// Whether the person is one of those the row is for, by their answers.
     pub fn met_by(&self, audience: &Audience, said: &Said) -> bool {
         let child = self.child_until.is_some();
@@ -170,24 +187,36 @@ impl Marks {
     fn for_their_child(&self, said: &Said) -> bool {
         self.child_until.is_some_and(|until| {
             let young = said.profile.age.is_some_and(|age| age <= until);
-            young || said.children(1) && !self.outgrown(said.profile, until)
+            young || said.children(1) && !outgrown(said.profile, until + GENERATION)
         })
     }
 
-    fn outgrown(&self, profile: &AudienceProfile, until: i32) -> bool {
-        profile
-            .youngest_age
-            .or(profile.age)
-            .is_some_and(|age| age > until + GENERATION)
+    /// Whether the row is for a child who may be too old for it, as nobody is
+    /// asked the age: neither do most people of the parent's age have a small
+    /// one, nor is every child of theirs below its limit.
+    pub fn child_age_open(&self, said: &Said) -> bool {
+        self.child_past(said, PARENTHOOD) && said.profile.age.is_some_and(|age| age > YOUNG_PARENT)
     }
 
-    /// Whether the children the person stated are likely too old for the row:
+    /// Whether the children the person stated are surely too old for the row:
     /// having one then says nothing for it. How many they have still does.
     pub fn child_outgrown(&self, said: &Said) -> bool {
+        self.child_past(said, LATE_GENERATION)
+    }
+
+    fn child_past(&self, said: &Said, years: i32) -> bool {
         self.child_until
-            .is_some_and(|until| said.children(1) && self.outgrown(said.profile, until))
+            .is_some_and(|until| said.children(1) && outgrown(said.profile, until + years))
             && !(self.households.iter().any(|h| h == MANY_CHILDREN) && said.is(MANY_CHILDREN, self))
     }
+}
+
+/// Whether every reading of the age is above `last`.
+fn outgrown(profile: &AudienceProfile, last: i32) -> bool {
+    profile
+        .youngest_age
+        .or(profile.age)
+        .is_some_and(|age| age > last)
 }
 
 impl Said<'_> {
@@ -234,6 +263,78 @@ mod tests {
     use super::*;
     use crate::audience::{classify, AudienceText};
     use serde_json::json;
+
+    /// 5214c37f, 33cca5f9 and e693b4ff name others beside recipients, 99310175
+    /// (their pupils) does not. 7ba64be7: a child of somebody of 41 may be too
+    /// old; 77a7cf3a, for a child of one year, is for a parent of 30.
+    #[test]
+    fn others_beside_recipients_and_the_age_of_a_child_are_read_from_the_codes() {
+        let marks = |people: &str, households: &str, child| {
+            let audience = classify(&AudienceText::default());
+            let list = |s: &str| -> Vec<String> {
+                s.split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            Marks::of(
+                &audience,
+                None,
+                list(people),
+                list(households),
+                child,
+                false,
+            )
+        };
+        let tagged = |raw: &str| {
+            let mut audience = classify(&AudienceText::default());
+            audience.tags = tags(raw);
+            audience
+        };
+        for (people, households, raw, want) in [
+            ("", "", "장애인, 저소득", true),
+            ("disabled", "", "", true),
+            ("", "north_korean_defector", "", true),
+            ("", "", "저소득", false),
+            ("elementary_student,high_school_student", "", "", false),
+            ("", "", "", false),
+        ] {
+            let marks = marks(people, households, None);
+            assert_eq!(
+                marks.names_others(&tagged(raw)),
+                want,
+                "{people}{households}{raw}"
+            );
+        }
+        for (age, until, open, outgrown) in [
+            (30, 1, false, false),
+            (39, 1, false, false),
+            (40, 1, true, false),
+            (41, 12, true, false),
+            (36, 18, false, false),
+            (47, 18, true, false),
+            // 1593c042, a row for children up to 6.
+            (47, 6, true, false),
+            (52, 6, true, true),
+        ] {
+            let profile = AudienceProfile {
+                age: Some(age),
+                ..Default::default()
+            };
+            let input = serde_json::from_value(
+                json!({"birth_year": 1980, "region_code": "seoul", "children_count": 1}),
+            )
+            .unwrap();
+            let said = Said {
+                input: &input,
+                profile: &profile,
+                student: false,
+            };
+            let marks = marks("", "", Some(until));
+            assert_eq!(marks.child_age_open(&said), open, "{age}, {until}");
+            assert_eq!(marks.child_outgrown(&said), outgrown, "{age}, {until}");
+        }
+    }
 
     /// A row, as its source marks it, and somebody by their answers.
     #[test]

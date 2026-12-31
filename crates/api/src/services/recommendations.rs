@@ -662,7 +662,7 @@ fn evaluate_snapshot(
     // The points of each item with its field, and the items whose lift an
     // answer takes away ([`hold`]).
     let mut with_field: Vec<f64> = Vec::new();
-    let mut unlifted: HashMap<Uuid, (bool, bool)> = HashMap::new();
+    let mut unlifted: HashMap<Uuid, Unlifted> = HashMap::new();
     for cached in &snapshot.rows {
         let row = &cached.row;
         let id = row.program.id;
@@ -853,13 +853,17 @@ fn evaluate_snapshot(
             for_the_young.filter(|_| !states.unanswered(input.enrollment_status.as_deref(), work));
         // An answer may speak against the row and refuse nobody: an income far
         // above, a marriage of long ago, no job or no child where only a code
-        // or a title asks for one. It is not lifted then; the first screen
+        // or a title asks for one, a title for people older than they are. It is not lifted then; the first screen
         // holds it by its score ([`hold`]).
-        let far = mazimi_core::income::far_above(&row.program, input.income_median_band.as_deref())
-            || cached.audience.newlyweds
-                && input.marital_status.as_deref() == Some("married")
-                && input.newlywed == Some(false);
+        let far = mazimi_core::income::far_above(
+            &row.program,
+            input.income_median_band.as_deref(),
+            cached.marks.names_others(&cached.audience),
+        ) || cached.audience.newlyweds
+            && input.marital_status.as_deref() == Some("married")
+            && input.newlywed == Some(false);
         let no_lift = far
+            || cached.audience.names_older_than(&audience_profile)
             || cached.marks.asks_for_a_job(&said)
             || cached.audience.parental_leave && input.children_count == Some(0);
         let unlifted_place = if for_their_child || for_their_business {
@@ -875,9 +879,21 @@ fn evaluate_snapshot(
             place if against && place < Place::AnotherWay => Place::AnotherWay,
             _ if for_their_business => Place::General,
             // The most used of them stand with the rows met, whatever the age of
-            // the child leaves to check.
+            // the child leaves to check, unless the child is likely grown up.
+            _ if for_their_child
+                && place == Place::Open
+                && open
+                && audience_profile.age.is_none_or(|age| age < GROWN_CHILD_AGE)
+                && row.facts(None).youth_fit_verdict() == Some(youth_fit::Verdict::ChildOnly)
+                && row.is_widely_used(input) =>
+            {
+                Place::Meets
+            }
+            // One whose tag alone says that it is for a small child, where the
+            // parent's age says no more, stands with those for most.
             _ if for_their_child
                 && widely
+                && !cached.marks.child_age_open(&said)
                 && (row.codes_no_income() || row.is_widely_used(input)) =>
             {
                 Place::Meets
@@ -940,9 +956,35 @@ fn evaluate_snapshot(
             with_field.push(ranking_score(fit, &value));
             // What refuses nobody and is no reason to stand behind may cost the
             // row its lift and no more; so may a work state nobody told of.
-            let rises = (no_lift || work_unsaid) && !far && !against;
-            if no_lift || rises {
-                unlifted.insert(id, (no_lift, rises));
+            // Silence on what a row asks for keeps the place of one that most
+            // use or that its score puts on the first screen.
+            // A child who may be too old gives a row no lift there either.
+            // Beyond youth nobody is taken to study for want of an answer.
+            let enrollment = input.enrollment_status.as_deref();
+            let unsaid = states.work_unanswered(work)
+                || young && states.unanswered(enrollment, work)
+                || row.income_unsaid(input);
+            // No job now is nothing against a row for who lost one.
+            let former = states.only_lacks_a_former_job(enrollment, work)
+                && family != Some(RuleVerdict::Fail)
+                && !misses_every_way;
+            let rises_within = match () {
+                () if far || against && !former => 0,
+                () if no_lift || work_unsaid || former => usize::MAX,
+                () if unsaid && row.is_most_used() && value.gives_money() => usize::MAX,
+                () if unsaid => FIRST_SCREEN,
+                () => 0,
+            };
+            let sinks =
+                no_lift || states.business_unanswered(work) || cached.marks.child_age_open(&said);
+            if sinks || rises_within > 0 {
+                unlifted.insert(
+                    id,
+                    Unlifted {
+                        sinks,
+                        rises_within,
+                    },
+                );
             }
             item.0 = ranking_score(
                 fit,
@@ -1278,16 +1320,29 @@ fn standing(
         .then_with(|| undeclared(a).cmp(&undeclared(b)))
 }
 
+/// The places on the first screen of the recommendations.
+const FIRST_SCREEN: usize = 10;
+
+/// How an item may move to the place its score alone gives it.
+#[derive(Debug, Clone, Copy)]
+struct Unlifted {
+    /// Back to it.
+    sinks: bool,
+    /// Forward to it when that is one of the first so many.
+    rises_within: usize,
+}
+
 /// Put the items of `by_score` where their score alone puts them, whatever part
-/// of the lists they are in: its place, and whether the item may sink to it and
-/// rise to it.
-fn hold(items: &mut Vec<RecommendationItem>, by_score: &HashMap<Uuid, (usize, (bool, bool))>) {
+/// of the lists they are in, as far as each may move ([`Unlifted`]).
+fn hold(items: &mut Vec<RecommendationItem>, by_score: &HashMap<Uuid, (usize, Unlifted)>) {
     let mut held = Vec::new();
     let mut at = 0..;
     items.retain(|item| {
         let now = at.next().unwrap_or(usize::MAX);
         match by_score.get(&item.program_id) {
-            Some(&(place, (sinks, rises))) if sinks && place > now || rises && place < now => {
+            Some(&(place, may))
+                if may.sinks && place > now || place < now.min(may.rises_within) =>
+            {
                 held.push((place, item.clone()));
                 false
             }
@@ -2123,6 +2178,12 @@ impl CatalogueRow {
         })
     }
 
+    /// Whether the row codes an income and the profile states none.
+    fn income_unsaid(&self, input: &ProfileInput) -> bool {
+        !self.codes_no_income()
+            && matches!(input.income_median_band.as_deref(), None | Some("unknown"))
+    }
+
     fn codes_no_income(&self) -> bool {
         mazimi_core::income::condition(&self.program).is_none()
     }
@@ -2587,6 +2648,8 @@ pub(crate) fn evaluate_assumed(
     }
     let (youngest, oldest) = rule_engine::ages(input.birth_year, input.birth_date, &basis);
     let mut stated = with_named(stated, relevance.named);
+    let unsaid = unsaid_exclusions(input, rule_row);
+    stated.retain(|(key, verdict)| !(*verdict == RuleVerdict::Unknown && unsaid.contains(key)));
     stated.retain(|(key, verdict)| {
         *verdict != RuleVerdict::Pass
             || !(relevance.income_alone && *key == ConditionKey::Field("income")
@@ -2848,6 +2911,8 @@ fn place_among(stated: &[(ConditionKey, RuleVerdict)], ages: eligibility_text::A
 
 /// The age of majority.
 const ADULT_AGE: i32 = 19;
+/// From this age on, a parent's child is more likely grown up than small.
+const GROWN_CHILD_AGE: i32 = 50;
 
 /// Whether a student may still be at school: under age, unless at 18 a
 /// university is stored. Nobody is asked which kind of school theirs is.
@@ -3090,6 +3155,36 @@ fn stated_conditions(
         add(ConditionKey::Distinct, replacement.verdict);
     }
     conditions
+}
+
+/// The conditions that only leave people out (`"exclusion": true`) and that no
+/// answer speaks of. The card asks for the answer; silence puts no row behind.
+fn unsaid_exclusions(
+    input: &impl rule_engine::EligibilityProfile,
+    rule_row: Option<&EligibilityRule>,
+) -> Vec<ConditionKey> {
+    let conditions: Vec<&Value> = rule_row
+        .into_iter()
+        .flat_map(|row| row.hard_filter_json.iter().chain([&row.rule_json]))
+        .flat_map(|tree| rule_engine::top_level_conditions(Some(tree)))
+        .collect();
+    let excludes = |condition: &Value| condition["exclusion"] == Value::Bool(true);
+    let asked: Vec<ConditionKey> = conditions
+        .iter()
+        .filter(|condition| !excludes(condition))
+        .map(|condition| ConditionKey::of_rule(condition))
+        .collect();
+    conditions
+        .into_iter()
+        .filter(|condition| {
+            excludes(condition)
+                && condition["field"]
+                    .as_str()
+                    .is_some_and(|field| input.eligibility_candidates(field).is_none())
+        })
+        .map(ConditionKey::of_rule)
+        .filter(|key| !asked.contains(key))
+        .collect()
 }
 
 /// What makes two conditions of one row the same condition.
@@ -4699,6 +4794,38 @@ mod tests {
         assert_eq!(listed(40), Err(ExclusionReason::Age));
     }
 
+    #[test]
+    fn a_held_item_moves_only_as_far_as_it_may() {
+        let item = |n: u128| {
+            let mut row = program("지원", None, (None, None));
+            row.id = Uuid::from_u128(n);
+            build_item(&row, 0, vec![], vec![], "unknown", false)
+        };
+        let may = |sinks, rises_within| Unlifted {
+            sinks,
+            rises_within,
+        };
+        // The item, its place by score, how it may move, where it ends.
+        for (moved, place, may, want) in [
+            (15, 2, may(false, FIRST_SCREEN), 2),
+            (15, 10, may(false, FIRST_SCREEN), 15),
+            (15, 11, may(false, usize::MAX), 11),
+            (15, 2, may(true, 0), 15),
+            (2, 15, may(true, 0), 15),
+            (2, 15, may(false, usize::MAX), 2),
+        ] {
+            let mut items: Vec<_> = (0..20).map(item).collect();
+            hold(
+                &mut items,
+                &HashMap::from([(Uuid::from_u128(moved), (place, may))]),
+            );
+            let at = items
+                .iter()
+                .position(|i| i.program_id == Uuid::from_u128(moved));
+            assert_eq!(at, Some(want), "{moved} to {place}, {may:?}");
+        }
+    }
+
     /// 361dec6a: a row that names two groups shows two conditions, and a
     /// confirmed family settles neither for its place.
     #[test]
@@ -4741,6 +4868,12 @@ mod tests {
             let mut i = input("seoul", None);
             i.employment_status = job.map(str::to_owned);
             let stated = stated_conditions(&i, &basis, &[], None, Some(&rule), &[], &[]);
+            // 62723982: the card asks whoever is silent, the place does not.
+            let silent = unsaid_exclusions(&i, Some(&rule));
+            assert_eq!(!silent.is_empty(), job.is_none(), "{job:?}");
+            assert!(stated
+                .iter()
+                .all(|(key, _)| job.is_some() || silent.contains(key)));
             let verdicts: Vec<RuleVerdict> = stated.into_iter().map(|(_, v)| v).collect();
             assert_eq!(verdicts, counted, "{job:?}");
         }

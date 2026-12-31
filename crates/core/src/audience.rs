@@ -318,6 +318,12 @@ impl Audience {
                 .all(|group| matches!(group, Group::Senior | Group::MiddleAged))
     }
 
+    /// Whether the title names old people alone and the user is younger than
+    /// any, whatever lower age the source codes ("어르신" from 50).
+    pub fn names_older_than(&self, profile: &AudienceProfile) -> bool {
+        self.titled && self.groups == [Group::Senior] && profile.age.is_some_and(|age| age < OLD)
+    }
+
     /// Whether the target lists a group the user is in by age or by a child
     /// they said they have.
     pub fn lists(&self, profile: &AudienceProfile, children: Option<i32>) -> bool {
@@ -1800,7 +1806,7 @@ fn group_membership(group: Group, audience: &Audience, profile: &AudienceProfile
         None => RuleVerdict::Unknown,
     };
     match group {
-        Group::Senior => by_age(60),
+        Group::Senior => by_age(OLD),
         Group::MiddleAged => by_age(MIDDLE_AGE),
         Group::Disability => by_flag(profile.has_disability),
         Group::Veteran => by_flag(profile.veteran_family),
@@ -1816,6 +1822,8 @@ fn group_membership(group: Group, audience: &Audience, profile: &AudienceProfile
 
 /// Where the middle-aged ("중장년") begin.
 const MIDDLE_AGE: i32 = 40;
+/// The first age some row calls old.
+const OLD: i32 = 60;
 
 /// The group a stored youth_fit tier reserves a row for, read with its
 /// stored target: one closed part of [`membership`]. `None` for a fit row.
@@ -3422,6 +3430,13 @@ mod tests {
     #[test]
     fn an_age_group_on_the_birth_year_boundary_is_unknown() {
         let old = classify(&gov("노인 목욕비 지원", "", "개인"));
+        // 3e68c3ca codes 50 and older.
+        let aged = |age| AudienceProfile {
+            age: Some(age),
+            ..NOBODY
+        };
+        assert!(old.names_older_than(&aged(54)));
+        assert!(!old.names_older_than(&aged(60)));
         let middle = classify(&gov("중장년 취업 지원", "", "개인"));
         let boundary = AudienceProfile {
             age: Some(60),

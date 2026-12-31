@@ -37,6 +37,9 @@ pub struct States {
     /// Asks for income from work or a business ("근로소득, 사업소득 또는
     /// 종교인소득이 있는 가구").
     pub earnings: bool,
+    /// Its workers may have left the job, been hurt at it or not been paid
+    /// for it ("체불근로자", "퇴직자"): having none now is no answer against it.
+    pub former_workers: bool,
 }
 
 /// The words of one state.
@@ -52,6 +55,21 @@ struct Words {
     others: Regex,
     /// A list item that stands beside the state and does not need it.
     beside: Regex,
+}
+
+/// The beginning of a text on who a row is for, without whom it leaves out.
+fn lead(target: &str) -> String {
+    static EXCLUDED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("[^\n.]*제외[^\n.]*").expect("static pattern compiles"));
+    EXCLUDED
+        .replace_all(target, "")
+        .split('\n')
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+        .chars()
+        .take(120)
+        .collect()
 }
 
 impl Words {
@@ -75,18 +93,8 @@ impl Words {
             Regex::new(r"\(?(?:입학예정자?|신입생)(?:도|를|을)?포함\)?")
                 .expect("static pattern compiles")
         });
-        static EXCLUDED: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new("[^\n.]*제외[^\n.]*").expect("static pattern compiles"));
         let whole = FORM.replace_all(target, "");
-        let lead: String = EXCLUDED
-            .replace_all(&whole, "")
-            .split('\n')
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n")
-            .chars()
-            .take(120)
-            .collect();
+        let lead = lead(&whole);
         let named = self.named.is_match(&lead);
         let titled = self.title.is_match(title);
         if !named && !titled {
@@ -138,7 +146,7 @@ impl States {
                 ],
                 [
                     "재직중|재직하[는고]|재직자|근무중|근무하[는고]|기업체?(?:실무자|현장교사)",
-                    "재직자|재직청년|근로자|직장인|노동자|장기근속|근속장려|계약학과",
+                    "재직자|재직청년|(?:^|[^미])취업청년|근로자|직장인|노동자|장기근속|근속장려|계약학과",
                     "",
                     "구직|미취업|실업|실직|퇴직|이직|퇴사|산재|재해|취업|채용|학생|재학|창업|자영업\
                      |소상공인|프리랜서|예술인|특수|누구나|자녀|유족|가구|가정|배우자|사업주|사업장\
@@ -174,6 +182,10 @@ impl States {
             ["재직요건", "취업|채용|자영업|프리랜서"]
                 .map(|pattern| Regex::new(pattern).expect("static pattern compiles"))
         });
+        static LEFT_WORK: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new("체불|산재(?:근로자|노동자)|재해근로자|퇴직(?:근로)?자|퇴직[하한]")
+                .expect("static pattern compiles")
+        });
         let title = squash(title);
         let target: String = target
             .chars()
@@ -182,12 +194,15 @@ impl States {
         let [job_required, other_work] = &*JOB_REQUIRED;
         let [student, worker, jobless] = &*WORDS;
         let [business, person] = &*BUSINESS;
+        let worker = match worker.read(&title, &target) {
+            _ if job_required.is_match(&target) && !other_work.is_match(&target) => Need::Only,
+            need => need,
+        };
+        // Paying a student loan back for people in work names no student.
+        let repaid = worker != Need::No && title.contains("학자금") && title.contains("상환");
         Self {
-            student: student.read(&title, &target),
-            worker: match worker.read(&title, &target) {
-                _ if job_required.is_match(&target) && !other_work.is_match(&target) => Need::Only,
-                need => need,
-            },
+            student: student.read(if repaid { "" } else { &title }, &target),
+            worker,
             jobless: jobless.read(&title, &target),
             // Who plans a business has no answer that says so.
             business: if business.is_match(&title)
@@ -199,6 +214,8 @@ impl States {
                 Need::No
             },
             earnings: EARNINGS.is_match(&target),
+            former_workers: worker == Need::Named
+                && (LEFT_WORK.is_match(&title) || LEFT_WORK.is_match(&lead(&target))),
         }
     }
 
@@ -227,6 +244,29 @@ impl States {
             && [self.worker, self.jobless, self.business]
                 .iter()
                 .any(|need| *need != Need::No)
+    }
+
+    /// Whether the row asks for a running business and the answers say nothing
+    /// of any work.
+    pub fn business_unanswered(&self, employment: Option<&str>) -> bool {
+        employment.is_none() && self.business != Need::No
+    }
+
+    /// Whether all that the answers say against the row is that they have no
+    /// job, and it is for people who may have lost it.
+    pub fn only_lacks_a_former_job(
+        &self,
+        enrollment: Option<&str>,
+        employment: Option<&str>,
+    ) -> bool {
+        self.former_workers
+            && matches!(employment, Some("unemployed" | "preparing"))
+            && Self {
+                worker: Need::No,
+                ..*self
+            }
+            .verdict(enrollment, employment)
+            .is_none()
     }
 
     /// Whether whoever studies at a university now meets the row and nobody
@@ -710,6 +750,52 @@ mod tests {
             "법에 따라 설립된 소상공인연합회",
         ] {
             assert!(!Named::names_owner(target), "{target}");
+        }
+    }
+
+    /// 23d10fb8, 001ddd80.
+    #[test]
+    fn a_loan_repaid_for_people_in_work_is_no_benefit_for_students() {
+        let read = |title, target, enrollment, work| {
+            States::read(title, target).verdict(Some(enrollment), Some(work))
+        };
+        let hired = "지역 중소기업 취업청년 학자금대출 상환지원 사업";
+        let text = "지역 중소기업에 취업한 청년의 학자금 대출 상환금 지원을 통해 경제적 부담 경감";
+        assert_eq!(read(hired, text, "graduated", "employed"), None);
+        assert_eq!(
+            read(hired, text, "graduated", "unemployed"),
+            Some(RuleVerdict::Unknown)
+        );
+        let student = "세종시 거주 1년 이상 대학생";
+        assert!(read("학자금 원금상환 지원", student, "graduated", "employed").is_some());
+        assert_eq!(States::read("미취업청년 응시료", "").worker, Need::No);
+    }
+
+    /// 98289b30, bce8f146, 170fb2ac, 88d83606; 72cadc92 insures who works now.
+    #[test]
+    fn who_left_a_job_or_was_not_paid_for_it_needs_none_now() {
+        for (title, target, open) in [
+            (
+                "체불근로자 대지급금 지급",
+                "다음 각 호의 요건을 갖춘 근로자\n○ 도산대지급금 <퇴직자>",
+                true,
+            ),
+            ("간이 대지급금 지급", "도산사업장 외 사업장 재직, 퇴직근로자", true),
+            (
+                "건설근로자 퇴직공제금 지급",
+                "1. 퇴직공제 적립일수 252일 이상인 건설근로자가 건설업에서 퇴직하거나 만 60세에 이른 경우",
+                true,
+            ),
+            ("산재근로자 생활안정자금 융자", "○ 다음에 해당하는 자", true),
+            ("플랫폼 배달노동자 산재보험 지원", "", false),
+            ("근로자 휴가 지원", "중소기업 근로자\n(퇴직자 제외)", false),
+        ] {
+            let states = States::read(title, target);
+            let lacks = |work| states.only_lacks_a_former_job(None, Some(work));
+            let against = states.verdict(None, Some("unemployed")).is_some();
+            assert_eq!(!against || lacks("unemployed"), open, "{title}");
+            assert!(!lacks("employed") && !lacks("self_employed"), "{title}");
+            assert_eq!(states.verdict(None, Some("employed")), None, "{title}");
         }
     }
 

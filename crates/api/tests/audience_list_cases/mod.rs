@@ -2044,6 +2044,114 @@ async fn an_answer_far_from_a_row_lifts_it_on_no_first_screen() {
         .unwrap();
 }
 
+/// Silence on work or income keeps a row that most use at the place its score
+/// gives it on the first screen (국민취업지원제도, 에너지바우처); an answer
+/// against it does not, and in the lists the row that fits an answer is first.
+#[tokio::test]
+async fn silence_keeps_what_most_use_on_the_first_screen() {
+    let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
+    let base = start_test_server().await;
+    let pool = pool().await;
+    let tag = format!("silent{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let brand: Uuid = sqlx::query_scalar(
+        "INSERT INTO brands(name,normalized_name,source_type,source_id,is_active) VALUES($1,$1,'manual',$1,true) RETURNING id",
+    )
+    .bind(&tag)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let mut rows = Vec::new();
+    for (title, target, min_age, reach, recipients) in [
+        ("생활 수당", "", Some(65), 10, false),
+        ("실업자 지원제도", "실업자", None, 100, false),
+        ("난방 이용권", "", None, 100, true),
+    ] {
+        let aid = Aid {
+            source: "gov_benefits",
+            title,
+            raw: json!({"지원대상": target, "사용자구분": "개인"}),
+            min_age,
+            reach,
+            verdict: "fit",
+            recipients,
+            kind: "direct",
+        };
+        rows.push(insert_aid(&pool, &tag, brand, aid).await);
+    }
+    let [aged, jobless, heating] = rows[..] else {
+        unreachable!()
+    };
+    // By their score alone both are before the first.
+    sqlx::query("UPDATE programs SET deadline_at = now() + interval '20 days' WHERE id = ANY($1)")
+        .bind(vec![jobless, heating])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (user, token, _) = create_test_user(&base).await;
+    for (work, band, row, kept) in [
+        (None, None, jobless, true),
+        (Some("employed"), None, jobless, false),
+        (None, None, heating, true),
+        (None, Some("unknown"), heating, true),
+        (None, Some("le150"), heating, false),
+    ] {
+        sqlx::query(
+            "UPDATE user_profiles SET birth_year = $2, birth_date = NULL, employment_status = $3, income_median_band = $4 WHERE user_id = $1",
+        )
+        .bind(user)
+        .bind(chrono::Datelike::year(&Utc::now()) - 67)
+        .bind(work)
+        .bind(band)
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (path, id, before) in [
+            (
+                format!("programs?brand_id={brand}&sort=deadline"),
+                "id",
+                false,
+            ),
+            (
+                "recommendations?scope=youth&limit=200".to_owned(),
+                "program_id",
+                kept,
+            ),
+        ] {
+            let body: Value = Client::new()
+                .get(format!("{base}/api/v1/{path}"))
+                .bearer_auth(&token)
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let items = body["items"]
+                .as_array()
+                .or(body["recommendations"].as_array())
+                .unwrap_or_else(|| panic!("{body}"));
+            let at = |row: Uuid| items.iter().position(|item| item[id] == *row.to_string());
+            let aged = at(aged).unwrap_or_else(|| panic!("{path}"));
+            assert_eq!(
+                at(row).is_some_and(|row| row < aged),
+                before,
+                "{work:?}, {band:?}, {path}: {:?}",
+                rows.iter().map(|id| at(*id)).collect::<Vec<_>>()
+            );
+        }
+    }
+    sqlx::query("DELETE FROM programs WHERE title LIKE '%' || $1")
+        .bind(&tag)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM brands WHERE id = $1")
+        .bind(brand)
+        .execute(&pool)
+        .await
+        .unwrap();
+}
+
 /// The recommendations of the first screen have the parts of the lists to
 /// browse: what fits the person's own answers, the rest after. Inside a part a
 /// day it closes on is one point among others there, so a pension without one
