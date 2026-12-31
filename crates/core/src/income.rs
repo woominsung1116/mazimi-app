@@ -576,22 +576,31 @@ enum Whole {
 
 /// SQL: [`whole_target`] of a row with coded bands as `ceiling`,
 /// `recipients`, `recognised` or null; the decision query stores it as
-/// `income_whole_target`. Binds nothing.
+/// `income_whole_target`. Binds nothing. Taking the whitespace out of these
+/// texts is slow for a whole catalogue: only the target of a row whose
+/// 선정기준 adds nothing is read that way, once; the others are searched with
+/// whitespace allowed inside a word.
 pub fn whole_target_sql() -> String {
-    let field = |key: &str| {
-        format!("regexp_replace(COALESCE(raw_payload->>'{key}', ''), '[\\s\\u00a0]+', '', 'g')")
+    const SPACE: &str = "[\\s\\u00a0]";
+    let spaced = |word: &str| {
+        let letters: Vec<String> = word.chars().map(String::from).collect();
+        letters.join(&format!("{SPACE}*"))
     };
-    let (target, selection) = (field("지원대상"), field("선정기준"));
-    let whole = format!("{target} !~ '{OR_ELSE}' AND {selection} ~ '{NOTHING_MORE}'");
+    let same = "지원대상과동일";
+    let nothing_more = NOTHING_MORE.replace(same, &spaced(same));
+    let recognised = spaced(RECOGNISED_INCOME);
     format!(
-        "(CASE WHEN NOT {CODED_BANDS_SQL} THEN NULL \
-         WHEN {whole} AND {target} ~ '{ONLY_RECIPIENTS}' THEN 'recipients' \
-         WHEN {whole} AND {target} ~ '{ONE_CEILING}' THEN \
-         CASE WHEN {target} ~ '{RECOGNISED_INCOME}|{RECIPIENT_TEXT}' THEN 'recipients' \
-         ELSE 'ceiling' END \
-         WHEN regexp_replace(concat_ws(' ', summary, raw_payload->>'지원대상', \
-         raw_payload->>'선정기준'), '[\\s\\u00a0]+', '', 'g') ~ '{RECOGNISED_INCOME}' \
-         THEN 'recognised' END)"
+        "(CASE WHEN {CODED_BANDS_SQL} THEN COALESCE(\
+         CASE WHEN COALESCE(raw_payload->>'선정기준', '') ~ '{nothing_more}' THEN \
+         (SELECT CASE WHEN whole.target ~ '{OR_ELSE}' THEN NULL \
+         WHEN whole.target ~ '{ONLY_RECIPIENTS}' THEN 'recipients' \
+         WHEN whole.target ~ '{ONE_CEILING}' THEN \
+         CASE WHEN whole.target ~ '{RECOGNISED_INCOME}|{RECIPIENT_TEXT}' THEN 'recipients' \
+         ELSE 'ceiling' END END \
+         FROM (SELECT regexp_replace(COALESCE(raw_payload->>'지원대상', ''), \
+         '{SPACE}+', '', 'g') AS target OFFSET 0) AS whole) END, \
+         CASE WHEN concat_ws(' ', summary, raw_payload->>'지원대상', raw_payload->>'선정기준') \
+         ~ '{recognised}' THEN 'recognised' END) END)"
     )
 }
 
