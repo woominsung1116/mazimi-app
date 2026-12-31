@@ -160,7 +160,8 @@ fn holdouts_keep_only_the_known_misses_demoted() {
 /// clear misses were disability rows that also list 한부모 or families;
 /// excluding those groups from the disability tier only un-demotes rows, so
 /// the measured 4 W / 7 B of 200 are upper bounds. With the final rules no
-/// clear miss is demoted.
+/// clear miss is demoted. Two scholarships labelled R (#129, #157) are kept
+/// since v6: only the three pupil flags said "children" there, not the text.
 #[test]
 fn final_holdout_wrongly_demotes_no_youth_target() {
     let rows = load("holdout10");
@@ -172,7 +173,7 @@ fn final_holdout_wrongly_demotes_no_youth_target() {
         .filter(|r| decide(r).verdict.demoted())
         .collect();
     let of = |label: &str| demoted.iter().filter(|r| r.label == label).count();
-    assert_eq!((demoted.len(), of("W"), of("B"), of("P")), (193, 0, 6, 2));
+    assert_eq!((demoted.len(), of("W"), of("B"), of("P")), (191, 0, 6, 2));
     for row in rows.iter().filter(|r| r.label != "R") {
         assert!(!row.note.is_empty(), "#{} has no reason", row.n);
     }
@@ -191,13 +192,14 @@ fn production_holdout_measures_false_demotion_and_kept_off_target() {
     let count = |rows: &[Row], label: &str| rows.iter().filter(|r| r.label == label).count();
     assert_eq!((count(&rows, "W"), count(&rows, "B")), (2, 9));
     // The second review's D1 fix keeps one borderline row (예방접종 서비스:
-    // 수급자 listed as a group of their own); every other row stays demoted.
+    // 수급자 listed as a group of their own); v6 keeps a scholarship whose
+    // text names no school level (#63). Every other row stays demoted.
     let kept_now: Vec<i64> = rows
         .iter()
         .filter(|r| !decide(r).verdict.demoted())
         .map(|r| r.n)
         .collect();
-    assert_eq!(kept_now, [8]);
+    assert_eq!(kept_now, [8, 63]);
 
     let kept = load("kept11");
     assert_reference(&kept);

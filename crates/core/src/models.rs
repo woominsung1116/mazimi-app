@@ -603,6 +603,21 @@ impl Place {
     pub fn hidden(self) -> bool {
         self >= Self::Demoted
     }
+
+    /// The order of every list for a person: what is left to check, needs
+    /// another way in or fails (0 to 3), then the rows that fit, then how
+    /// closely.
+    pub fn order(self) -> (u8, u8) {
+        match self {
+            Self::MeetsSeveral => (0, 0),
+            Self::Meets => (0, 1),
+            Self::ForMost | Self::MeetsBroadly => (0, 2),
+            Self::General => (0, 3),
+            Self::Open => (1, 3),
+            Self::AnotherWay => (2, 3),
+            _ => (3, 3),
+        }
+    }
 }
 
 /// The conditions the server evaluated for one recommendation row, one per

@@ -760,7 +760,7 @@ async fn code_overrides_list_rows_the_codes_hid_until_the_text_changes() {
 /// The region override admits "도내 직장·대학" people, which no profile
 /// field confirms. A row listed only because an override admitted the user
 /// ranks after every row listed without one and says why; a 충북 resident,
-/// whom the code rule already admits, keeps the row's place.
+/// whom the code rule already admits, keeps the row's score.
 #[tokio::test]
 async fn rows_listed_only_through_an_override_rank_last() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
@@ -891,7 +891,9 @@ async fn rows_listed_only_through_an_override_rank_last() {
         "{row}"
     );
     let (control, _) = item(&body, nationwide).unwrap();
-    assert!(rank < control, "not demoted: rule tier above trust tier");
+    // One condition is left to check: after a row whose conditions are met, as
+    // in the lists to browse.
+    assert!(control < rank, "a row left to check before one that is met");
     assert!(
         row["match_score"].as_i64().unwrap() >= 50,
         "not capped for a resident: {row}"

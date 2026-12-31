@@ -355,9 +355,10 @@ async fn financial_products_are_not_compared_or_bundled() {
     .unwrap();
     // Published category decides; the title keyword alone would say housing.
     // "청년 대학생" earns the youth and student relevance the seeded culture
-    // rows have, so the fixture makes the group's top three.
+    // rows have, and the age band stands it with the rows that fit the
+    // person's age, so the fixture makes the group's top three.
     sqlx::query(
-        "UPDATE programs SET title='청년 대학생 월세 문화패스 검증',benefit_category='culture' WHERE id=$1",
+        "UPDATE programs SET title='청년 대학생 월세 문화패스 검증',benefit_category='culture',min_age=19,max_age=34 WHERE id=$1",
     )
     .bind(culture)
     .execute(&pool)

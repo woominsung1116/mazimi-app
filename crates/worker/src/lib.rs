@@ -9,6 +9,7 @@ pub mod benefit_signal;
 pub mod candidate_quality;
 pub mod canonical;
 pub mod categories;
+pub mod changed_conditions;
 pub mod condition_reviews;
 pub mod corporate_auto;
 pub mod daily;

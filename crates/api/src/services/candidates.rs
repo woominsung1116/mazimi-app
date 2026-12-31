@@ -99,24 +99,15 @@ pub(crate) fn arrange(rows: &[Candidate], viewer: &Viewer) -> Vec<Uuid> {
         if place.hidden() || verdict.is_some_and(|v| youth_fit::demoted(v, viewer.gate)) {
             continue;
         }
-        let late = match place {
-            Place::Fails => 3,
-            Place::AnotherWay => 2,
-            Place::Open => 1,
-            _ if verdict.is_some_and(|v| youth_fit::flag_tier(v, viewer.gate)) => 1,
-            _ => 0,
-        };
-        let (fits, meets) = match place {
-            Place::MeetsSeveral => (true, 0),
-            Place::Meets => (true, 1),
-            Place::ForMost | Place::MeetsBroadly => (false, 2),
-            _ => (false, 3),
-        };
+        let (mut late, meets) = place.order();
+        if late == 0 && verdict.is_some_and(|v| youth_fit::flag_tier(v, viewer.gate)) {
+            late = 1;
+        }
         let order = (
             late,
             // A region left open is one more thing to check.
             viewer.by_region && row.unresolved,
-            !fits,
+            meets >= 2,
             row.week,
             meets,
             row.rank,
@@ -133,8 +124,7 @@ pub(crate) fn arrange(rows: &[Candidate], viewer: &Viewer) -> Vec<Uuid> {
         .iter()
         .flat_map(|mix| {
             let ids = mix.rows.iter().filter(|id| present.contains(id));
-            ids.zip(0..)
-                .map(|(id, n)| (*id, 2 * (mix.first + n * mix.every) + 1))
+            ids.zip(0..).map(|(id, n)| (*id, 2 * mix.after(n) + 1))
         })
         .collect();
     let mut others = 0;

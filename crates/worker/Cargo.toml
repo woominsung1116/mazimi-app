@@ -44,6 +44,10 @@ name = "rule-health"
 path = "src/bin/rule_health.rs"
 
 [[bin]]
+name = "changed-conditions"
+path = "src/bin/changed_conditions.rs"
+
+[[bin]]
 name = "revalidate-benefits"
 path = "src/bin/revalidate_benefits.rs"
 

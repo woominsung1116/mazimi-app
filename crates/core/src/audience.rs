@@ -137,6 +137,10 @@ pub struct Audience {
     pub states: crate::applicant_state::States,
     /// The family the title names alone.
     pub family_named: Option<crate::applicant_state::Family>,
+    /// The title names newlyweds alone, or with who is about to marry.
+    pub newlyweds: bool,
+    /// The title is about a leave for one's own small child.
+    pub parental_leave: bool,
     /// The lowest age the source states, which an age group is read by.
     pub min_age: Option<i32>,
     /// The ages the text states beside other ways in: being inside meets the
@@ -156,7 +160,87 @@ pub struct Audience {
     pub stated_ages: Option<(i32, i32)>,
     /// For young people alone, without an upper age that says so.
     pub youth_only: Option<YouthOnly>,
+    /// The life stages its source files it under.
+    pub stages: LifeStages,
+    /// For small children by its life stages alone, whatever the family
+    /// earns: whoever has one may apply.
+    pub small_child: bool,
+    /// The groups its source tags it with ([`crate::special_group::tags`]).
+    pub tags: Vec<&'static str>,
+    /// The groups an age or a child answers that the target lists by their
+    /// word alone ("- 노인 (…)"): in a row for recipients of a benefit, who of
+    /// them it is for.
+    pub listed: Vec<Group>,
 }
+
+/// The life stages 복지로 files a row under (`lifeArray`); none for every
+/// other source, and for a row for people of any age.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LifeStages {
+    infant: bool,
+    child: bool,
+    teenager: bool,
+    young: bool,
+    middle_aged: bool,
+    old: bool,
+    birth: bool,
+}
+
+impl LifeStages {
+    fn read(raw: &str) -> Self {
+        let named = |stage: &str| raw.split(',').any(|item| squash(item) == stage);
+        Self {
+            infant: named("영유아"),
+            child: named("아동"),
+            teenager: named("청소년"),
+            young: named("청년"),
+            middle_aged: named("중장년"),
+            old: named("노년"),
+            birth: named("임신·출산"),
+        }
+    }
+
+    /// Whether a grown-up's stage named is the user's, or none is named. Only
+    /// ever lifts a row, so the ages are narrow, and a birth, which nobody is
+    /// asked about, is nobody's.
+    pub fn of_age(self, profile: &AudienceProfile) -> bool {
+        if self == Self::default() {
+            return true;
+        }
+        let Some(oldest) = profile.age.filter(|_| !self.birth) else {
+            return false;
+        };
+        let youngest = profile.youngest_age.unwrap_or(oldest);
+        let within = |from: i32, to: i32| oldest >= from && youngest <= to;
+        // Beside 청소년 alone 청년 are the oldest of them (24 by the law on 청소년).
+        let young = if self.teenager && !self.middle_aged {
+            TEENAGER
+        } else {
+            YOUNG
+        };
+        self.teenager && within(0, TEENAGER)
+            || self.young && within(19, young)
+            || self.middle_aged && within(MIDDLE_AGE, 64)
+            || self.old && within(65, i32::MAX)
+    }
+
+    /// Until when the children are that a row is for: they are named, and no
+    /// stage of a grown-up but a birth.
+    pub fn children_until(self) -> Option<i32> {
+        if self.young || self.middle_aged || self.old {
+            None
+        } else if self.teenager {
+            Some(18)
+        } else if self.child {
+            Some(12)
+        } else {
+            self.infant.then_some(6)
+        }
+    }
+}
+
+/// The last age the law counts as 청소년.
+const TEENAGER: i32 = 24;
 
 /// What says that a row is for young people alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +293,46 @@ impl Audience {
             };
             outside_group(&alone, tier, profile)
         }
+    }
+
+    /// What says that the row is for young people alone, for a user who is one
+    /// wherever a source says until when: of age, and up to the lowest usual
+    /// limit.
+    pub fn for_the_young(&self, profile: &AudienceProfile) -> Option<YouthOnly> {
+        self.youth_only.filter(|_| {
+            profile
+                .age
+                .is_some_and(|oldest| profile.youngest_age.unwrap_or(oldest) >= 19 && oldest <= 34)
+        })
+    }
+
+    /// Whether an old age the text names is a detail of a row that codes a much
+    /// lower one ("이직일 기준 65세 이상"): being that old says nothing for it.
+    pub fn names_age_aside(&self) -> bool {
+        !self.titled
+            && self.min_age.is_some_and(|min| min < MIDDLE_AGE)
+            && !self.groups.is_empty()
+            && self
+                .groups
+                .iter()
+                .all(|group| matches!(group, Group::Senior | Group::MiddleAged))
+    }
+
+    /// Whether the target lists a group the user is in by age or by a child
+    /// they said they have.
+    pub fn lists(&self, profile: &AudienceProfile, children: Option<i32>) -> bool {
+        self.listed.iter().any(|group| match group {
+            Group::Senior => profile
+                .youngest_age
+                .or(profile.age)
+                .is_some_and(|age| age >= 65),
+            _ => {
+                children.is_some_and(|children| children > 0)
+                    && profile
+                        .age
+                        .is_none_or(|age| age <= crate::special_group::SMALL_CHILD_PARENT)
+            }
+        })
     }
 
     /// Whether every reading of the user's age is outside `stated_ages`.
@@ -1280,6 +1404,9 @@ pub fn classify(t: &AudienceText) -> Audience {
             .collect();
         !stages.is_empty() && stages.iter().all(|s| *s == "청년" || *s == "청소년")
     });
+    let stages = LifeStages::read(t.life_stages.unwrap_or(""));
+    let tags = crate::special_group::tags(t.target_tags.unwrap_or(""));
+    let low_income = tags.contains(&crate::special_group::LOW_INCOME);
     let band_youth = matches!((t.min_age, t.max_age), (lo, Some(hi))
         if (24..=45).contains(&hi) && lo.is_none_or(|lo| (14..=29).contains(&lo)));
     let strong_youth = t.curated_youth
@@ -1445,6 +1572,34 @@ pub fn classify(t: &AudienceText) -> Audience {
     if reserved_for_victims(&title, first_line(t.target.unwrap_or("")), applicants) {
         open_groups.push(Group::Unmodelled);
     }
+    let youth_only = (t.max_age.is_none())
+        .then(|| {
+            if not_for_the_young_themselves(&title, &format!("{summary}\n{lines}")) {
+                return None;
+            }
+            let titled = title_names_only_the_young(&title);
+            let others = [t.summary, t.target]
+                .into_iter()
+                .flatten()
+                .any(|text| names_others_beside_the_young(&squash(text)))
+                || summary.contains("청년부부");
+            // A title alone may name the young among others: "청년창업
+            // 특례보증" is for "소기업, 소상공인" by its text.
+            let text = format!("{summary}{lines}");
+            let young = text.is_empty() || contains_any(&text, YOUTH_TERMS);
+            if titled && life_youth_only && young && !others {
+                Some(YouthOnly::Stated)
+            } else {
+                (titled || life_youth_only).then_some(YouthOnly::Hinted)
+            }
+        })
+        .flatten();
+    // Where the source gives no target, the summary of a row for the young
+    // says what they do ("미취업 청년의 응시료").
+    let told = match t.summary {
+        Some(summary) if youth_only.is_some() && whole_target.trim().is_empty() => summary,
+        _ => whole_target,
+    };
     Audience {
         youth,
         applicant,
@@ -1465,8 +1620,10 @@ pub fn classify(t: &AudienceText) -> Audience {
             }
         },
         names_owner: crate::applicant_state::Named::names_owner(whole_target),
-        states: crate::applicant_state::States::read(t.title, whole_target),
+        states: crate::applicant_state::States::read(t.title, told),
         family_named: crate::applicant_state::Family::read(t.title),
+        newlyweds: crate::applicant_state::Family::names_newlyweds(t.title),
+        parental_leave: title.contains("육아휴직") || title.contains("육아기"),
         childless: crate::youth_fit::Childless::read(
             t.title,
             t.summary.unwrap_or(""),
@@ -1484,29 +1641,28 @@ pub fn classify(t: &AudienceText) -> Audience {
             .summary
             .filter(|_| t.min_age.is_none() && t.max_age.is_none())
             .and_then(|text| stated_ages(first_line(text))),
-        youth_only: (t.max_age.is_none())
-            .then(|| {
-                if not_for_the_young_themselves(&title, &format!("{summary}\n{lines}")) {
-                    return None;
-                }
-                let titled = title_names_only_the_young(&title);
-                let others = [t.summary, t.target]
-                    .into_iter()
-                    .flatten()
-                    .any(|text| names_others_beside_the_young(&squash(text)))
-                    || summary.contains("청년부부");
-                // A title alone may name the young among others: "청년창업
-                // 특례보증" is for "소기업, 소상공인" by its text.
-                let text = format!("{summary}{lines}");
-                let young = text.is_empty() || contains_any(&text, YOUTH_TERMS);
-                if titled && life_youth_only && young && !others {
-                    Some(YouthOnly::Stated)
-                } else {
-                    (titled || life_youth_only).then_some(YouthOnly::Hinted)
-                }
-            })
-            .flatten(),
+        youth_only,
+        stages,
+        small_child: stages.infant && stages.children_until().is_some() && !low_income,
+        tags,
+        listed: listed_groups(whole_target),
     }
+}
+
+/// The groups an age or a child answers whose word is all a line of `target`
+/// says before a bracket.
+fn listed_groups(target: &str) -> Vec<Group> {
+    let items: Vec<String> = target
+        .lines()
+        .map(line_subject)
+        .map(|line| line.split(['(', ':']).next().unwrap_or("").to_owned())
+        .collect();
+    GROUP_TERMS
+        .iter()
+        .filter(|(group, _)| matches!(group, Group::Senior | Group::Child))
+        .filter(|(_, terms)| items.iter().any(|item| terms.contains(&item.as_str())))
+        .map(|(group, _)| *group)
+        .collect()
 }
 
 /// Whether the title (no whitespace) names 청년 and nobody beside them:
@@ -2062,6 +2218,33 @@ mod tests {
     /// Rows of the inspection of 6572515: the source names a way in that no
     /// "no" and no age closes, in the title, the target or the summary. The
     /// counterexamples below name a condition on the group's own members.
+    /// A row lifted for its stage is lifted at the ages most of its people are.
+    #[test]
+    fn a_stage_is_of_the_ages_most_of_its_people_are() {
+        for (stages, age, want) in [
+            ("", 72, true),
+            ("청년", 30, true),
+            ("청년", 45, false),
+            ("아동,청소년,청년", 22, true),
+            ("아동,청소년,청년", 38, false),
+            ("청소년,청년,중장년,노년", 30, true),
+            ("중장년", 45, true),
+            ("노년", 60, false),
+            ("노년", 72, true),
+            ("임신 · 출산", 33, false),
+        ] {
+            let profile = AudienceProfile {
+                age: Some(age),
+                ..Default::default()
+            };
+            assert_eq!(
+                LifeStages::read(stages).of_age(&profile),
+                want,
+                "{stages}, {age}"
+            );
+        }
+    }
+
     #[test]
     fn a_row_goes_only_when_every_way_into_it_is_closed() {
         let read = |title: &str, target: &str, summary: &str, tags: Option<&str>, min_age| {
@@ -3157,6 +3340,68 @@ mod tests {
             title,
             target: Some(target),
             ..Default::default()
+        }
+    }
+
+    /// Where the source gives no target, the summary of a row for the young
+    /// says what they do now; of any other row it is not read.
+    #[test]
+    fn the_summary_tells_the_state_of_a_row_for_the_young_without_a_target() {
+        let against = |title, summary, target, life, work| {
+            let text = AudienceText {
+                title,
+                summary: Some(summary),
+                target,
+                source_type: "local_welfare",
+                life_stages: Some(life),
+                ..Default::default()
+            };
+            let states = classify(&text).states;
+            states.verdict(None, Some(work)).is_some()
+        };
+        let card = "중소기업에 근무하는 청년근로자의 복지 지원";
+        let exam = "미취업 청년에게 응시료를 지원";
+        // 6c552ff1, 66960897, bfcce924; the last is for every young person.
+        let allowance = "청년구직활동수당 지원사업";
+        let costs = "청년의 취업을 장려하고 실질적인 취업활동이 되도록 구직활동비 지원";
+        let stay = "청년일자리 근속장려금 지원사업";
+        let growth = "구직활동 및 지역사회 참여를 돕는 프로그램";
+        for (title, summary, target, life, work, want) in [
+            (allowance, "", None, "청년", "employed", true),
+            (allowance, "", None, "청년", "unemployed", false),
+            ("청년내일희망카드", costs, None, "청년", "employed", true),
+            ("청년내일희망카드", costs, None, "청년", "unemployed", false),
+            (stay, "", None, "청년", "unemployed", true),
+            (stay, "", None, "청년", "student", true),
+            (stay, "", None, "청년", "employed", false),
+            (
+                "청년 응시료 지원",
+                "구직청년 지원",
+                None,
+                "청년",
+                "employed",
+                true,
+            ),
+            ("청년성장 프로젝트", growth, None, "청년", "employed", false),
+            ("청년 기쁨카드 지원", card, None, "청년", "student", true),
+            ("청년 기쁨카드 지원", card, None, "청년", "employed", false),
+            ("청년 응시료 지원", exam, None, "청년", "employed", true),
+            ("청년 응시료 지원", exam, None, "청년", "unemployed", false),
+            (
+                "청년 응시료 지원",
+                exam,
+                Some("관내 거주 청년"),
+                "청년",
+                "employed",
+                false,
+            ),
+            ("응시료 지원", exam, None, "중장년", "employed", false),
+        ] {
+            assert_eq!(
+                against(title, summary, target, life, work),
+                want,
+                "{title}, {work}"
+            );
         }
     }
 

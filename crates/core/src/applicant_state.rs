@@ -20,6 +20,9 @@ pub enum Need {
     No,
     /// Named, but maybe not the only way in.
     Named,
+    /// The only state the text names, with those about to enter it
+    /// ("재학생 (입학예정자 포함)").
+    AndEntrants,
     /// The only state the text names.
     Only,
 }
@@ -68,6 +71,10 @@ impl Words {
             Regex::new("※?기관확인필요|해당없음|주민등록|고등교육법|취업(?:역량|연계|지원)")
                 .expect("static pattern compiles")
         });
+        static ENTRANTS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\(?(?:입학예정자?|신입생)(?:도|를|을)?포함\)?")
+                .expect("static pattern compiles")
+        });
         static EXCLUDED: LazyLock<Regex> =
             LazyLock::new(|| Regex::new("[^\n.]*제외[^\n.]*").expect("static pattern compiles"));
         let whole = FORM.replace_all(target, "");
@@ -88,8 +95,13 @@ impl Words {
         let needed = [title, &lead, target]
             .iter()
             .any(|text| self.needed.is_match(text));
-        if named && needed && !self.others.is_match(&whole) {
-            return Need::Only;
+        if named && needed {
+            if !self.others.is_match(&whole) {
+                return Need::Only;
+            }
+            if !self.others.is_match(&ENTRANTS.replace_all(&whole, "")) {
+                return Need::AndEntrants;
+            }
         }
         let beside = lead
             .split([',', '·', 'ㆍ', '・', '○', '-', '/', '\n'])
@@ -126,7 +138,7 @@ impl States {
                 ],
                 [
                     "재직중|재직하[는고]|재직자|근무중|근무하[는고]|기업체?(?:실무자|현장교사)",
-                    "재직자|재직청년|근로자|직장인|노동자|장기근속|계약학과",
+                    "재직자|재직청년|근로자|직장인|노동자|장기근속|근속장려|계약학과",
                     "",
                     "구직|미취업|실업|실직|퇴직|이직|퇴사|산재|재해|취업|채용|학생|재학|창업|자영업\
                      |소상공인|프리랜서|예술인|특수|누구나|자녀|유족|가구|가정|배우자|사업주|사업장\
@@ -134,8 +146,9 @@ impl States {
                     "구직|미취업|실업|실직|프리랜서|자영업|[시도군구]민|주민|청년|누구나|학생",
                 ],
                 [
-                    "미취업|실업자|실직자|무직|구직자|구직중|취업준비생|실업상태|구직청년",
-                    "미취업|실업자|실직자|실업급여|구직자|구직청년|취업준비|취준",
+                    "미취업|실업자|실직자|무직|구직자|구직중|취업준비생|실업상태|구직청년\
+                     |구직활동(?:비|수당)",
+                    "미취업|실업자|실직자|실업급여|구직자|구직청년|취업준비|취준|구직활동(?:비|수당)",
                     "미취업|실업|실직|무직",
                     "재직|근로자|취업초기|이직|창업|재학|학생|단시간|저임금|취업한|취업후|채용한|기업\
                      |사업주|소상공인|자영업|가구|가정|고용보험|취업자|예정|누구나|아르바이트|저소득\
@@ -203,6 +216,27 @@ impl States {
             }
     }
 
+    /// Whether the row asks for a state the answers say nothing of.
+    pub fn unanswered(&self, enrollment: Option<&str>, employment: Option<&str>) -> bool {
+        self.work_unanswered(employment) || enrollment.is_none() && self.student != Need::No
+    }
+
+    /// Whether the row asks for a work state the answers say nothing of.
+    pub fn work_unanswered(&self, employment: Option<&str>) -> bool {
+        employment.is_none()
+            && [self.worker, self.jobless, self.business]
+                .iter()
+                .any(|need| *need != Need::No)
+    }
+
+    /// Whether whoever studies at a university now meets the row and nobody
+    /// else does.
+    pub fn for_students(&self) -> bool {
+        matches!(self.student, Need::Only | Need::AndEntrants)
+            && self.worker == Need::No
+            && self.jobless == Need::No
+    }
+
     /// The profile field whose answer confirms the only state the text names:
     /// what fails the row for whoever is not in it is met by whoever is. A
     /// job never is: each row that asks for one says where or as what
@@ -212,7 +246,10 @@ impl States {
         let jobless = matches!(employment, Some("unemployed" | "preparing"));
         if self.worker != Need::No {
             None
-        } else if self.student == Need::Only && student && self.jobless == Need::No {
+        } else if matches!(self.student, Need::Only | Need::AndEntrants)
+            && student
+            && self.jobless == Need::No
+        {
             Some("enrollment_status")
         } else if self.jobless == Need::Only && jobless && (self.student == Need::No || student) {
             Some("employment_status")
@@ -266,7 +303,16 @@ pub enum Family {
     SingleParentHome,
 }
 
+pub(crate) const NEWLYWED: &str = "신혼(?:부부|가구|가정)";
+pub(crate) const SINGLE_PARENT: &str = "한부모";
+
 impl Family {
+    /// Whether a title names newlyweds alone, who are about to marry among
+    /// them ("신혼(예비)부부"): [`Self::read`] without that word.
+    pub fn names_newlyweds(title: &str) -> bool {
+        Self::read(&title.replace("예비", "")) == Some(Self::Newlywed)
+    }
+
     /// The family of a title that names nobody beside it ("신혼부부 및 청년").
     /// What stands in brackets says of what or where ("(매입,전세)"), unless
     /// it names another group ("(조손가정수당)").
@@ -274,8 +320,8 @@ impl Family {
         static WORDS: LazyLock<[Regex; 6]> = LazyLock::new(|| {
             [
                 r"\([^)]*\)|\[[^\]]*\]",
-                "신혼(?:부부|가구|가정)",
-                "한부모",
+                NEWLYWED,
+                SINGLE_PARENT,
                 "[·ㆍ・,/&]|및|등(?:주택|의|을|에)|또는|청년(?:과|신혼부부청년)|부부청년",
                 "다자녀|출산|신생아|임신|임산부|임부|미혼|맞벌이|다문화|조손|노인|장애|취약계층",
                 "시설|퇴소|입소",
@@ -465,6 +511,16 @@ mod tests {
         );
         assert_eq!(award.confirmed(true, None), Some("enrollment_status"));
         assert_eq!(award.confirmed(false, Some("employed")), None);
+        // 515c75c9: whoever studies there meets it, entrants or not. A row for
+        // entrants alone is another matter.
+        let work = States::read(
+            "대학생 근로장학금 지원",
+            "대한민국 국적을 소지한 사업 참여대학의 재학생을 대상으로 합니다. (입학예정자 포함)",
+        );
+        assert_eq!(work.confirmed(true, None), Some("enrollment_status"));
+        assert_eq!(work.confirmed(false, None), None);
+        let entrants = States::read("입학 장학금", "대학생 중 신입생");
+        assert_eq!(entrants.confirmed(true, None), None);
         // Students beside others: being one of them confirms nothing alone.
         let homes = States::read("행복주택 공급", "대학생, 청년(19~39세 등), 고령자");
         assert_eq!(homes.confirmed(true, None), None);
@@ -683,6 +739,20 @@ mod tests {
         assert_eq!(read("생활안정자금(융자)", own, "self_employed"), None);
         let hired = "(3) 재직요건 : 중소·중견 기업에 취업(재직)이 확인된 자";
         assert_eq!(read("고교 취업연계 장려금 지원", hired, "unemployed"), None);
+    }
+
+    /// 777675c7, 38030969, f49b943e; an offer for several groups is no such row.
+    #[test]
+    fn who_is_about_to_marry_is_named_with_newlyweds() {
+        for (title, want) in [
+            ("신혼(예비)부부 건강검진비 지원", true),
+            ("예비 신혼 부부를 위한 건강검진", true),
+            ("신혼부부 임차보증금 지원사업", true),
+            ("청년·신혼부부 매입임대주택", false),
+            ("예비 창업자 지원", false),
+        ] {
+            assert_eq!(Family::names_newlyweds(title), want, "{title}");
+        }
     }
 
     /// 8c988e07; 43b0b534 names earners and asks for no earnings.

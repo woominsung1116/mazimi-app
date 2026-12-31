@@ -164,7 +164,7 @@ pub(crate) struct Mix {
 }
 
 impl Mix {
-    fn of(rows: Vec<Uuid>, answers: usize) -> Self {
+    pub(crate) fn of(rows: Vec<Uuid>, answers: usize) -> Self {
         let every = match answers {
             0..=2 if MIX_BY_ANSWERS => 1,
             3..=4 if MIX_BY_ANSWERS => 2,
@@ -175,6 +175,11 @@ impl Mix {
             first: every.min(2),
             every,
         }
+    }
+
+    /// How many other rows stand before the lifted row number `n` (from 0).
+    pub(crate) fn after(&self, n: i64) -> i64 {
+        self.first + n * self.every
     }
 }
 

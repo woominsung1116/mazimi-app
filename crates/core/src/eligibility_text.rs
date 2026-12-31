@@ -6,10 +6,15 @@
 //!
 //! None of it can make a user eligible. Text and codes together decide only
 //! when they agree; everything else is a check for the user to confirm.
+use std::sync::LazyLock;
+
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::models::Program;
+use crate::applicant_state::{Family, NEWLYWED, SINGLE_PARENT};
+use crate::models::{ProfileInput, Program};
+use crate::rule_engine::RuleVerdict;
 use crate::structural::StructuralProfile;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,7 +49,101 @@ pub struct AgeText {
     /// is an entry error and the text stands alone.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub other_routes: bool,
+    /// Those other people, where every one of them could be told: with
+    /// `stated` they are all the ways in. Empty when one could not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ways: Vec<OtherWay>,
     pub quote: String,
+}
+
+/// People a text lets in whatever their age, whom the profile asks about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OtherWay {
+    Newlywed,
+    SingleParent,
+    ManyChildren,
+    LowIncome,
+    Disabled,
+    Veteran,
+    Multicultural,
+}
+
+impl OtherWay {
+    /// Who `name` names, which ends in the word for them: what stands before
+    /// it only narrows it ("혼인 7년 이내 신혼부부"). `None` for anybody else,
+    /// for several joined, and for who is about to be one of them. What its
+    /// brackets hold is the caller's to read.
+    pub fn named(name: &str) -> Option<Self> {
+        static WORDS: LazyLock<Vec<(OtherWay, Regex)>> = LazyLock::new(|| {
+            let ends_in = |words: &[&str], tail: &str| {
+                let words = words.join("|");
+                Regex::new(&format!("(?:^|[^비])(?:{words}){tail}$"))
+                    .expect("static pattern compiles")
+            };
+            let home = "(?:가구|가정|가족|세대)?";
+            vec![
+                (OtherWay::Newlywed, ends_in(&[NEWLYWED], "")),
+                (OtherWay::SingleParent, ends_in(&[SINGLE_PARENT], home)),
+                (OtherWay::ManyChildren, ends_in(&["다자녀"], home)),
+                (
+                    OtherWay::LowIncome,
+                    ends_in(
+                        &crate::income::RECIPIENT_STATUS,
+                        "(?:.*[^비])?(?:수급자|수급권자)",
+                    ),
+                ),
+                (OtherWay::LowIncome, ends_in(&["차상위"], "(?:계층|가구)?")),
+                (
+                    OtherWay::Disabled,
+                    ends_in(crate::audience::DISABILITY_TERMS, ""),
+                ),
+                (
+                    OtherWay::Veteran,
+                    ends_in(crate::audience::VETERAN_TERMS, ""),
+                ),
+                (OtherWay::Multicultural, ends_in(&["다문화"], home)),
+            ]
+        });
+        static JOINED: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"예비|(?:혼인|결혼)\s?예정|[과와,]\s|및|또는|혹은|거나")
+                .expect("static pattern compiles")
+        });
+        static BRACKETS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"\([^()]*\)|\[[^\[\]]*\]").expect("static pattern compiles")
+        });
+        let name = BRACKETS.replace_all(name, "");
+        if JOINED.is_match(&name) {
+            return None;
+        }
+        let name = crate::audience::squash(&name);
+        WORDS
+            .iter()
+            .find(|(_, word)| word.is_match(&name))
+            .map(|(way, _)| *way)
+    }
+
+    /// Whether the person's own answers say they are none of these.
+    /// Not answered is no such answer.
+    pub fn is_ruled_out_by(self, input: &ProfileInput) -> bool {
+        let family = |family: Family| {
+            family.verdict(
+                input.marital_status.as_deref(),
+                input.newlywed,
+                input.children_count,
+            ) == RuleVerdict::Fail
+        };
+        match self {
+            Self::Newlywed => family(Family::Newlywed),
+            Self::SingleParent => family(Family::SingleParent),
+            // Two are many at the least.
+            Self::ManyChildren => input.children_count.is_some_and(|count| count < 2),
+            Self::LowIncome => input.is_low_income_household == Some(false),
+            Self::Disabled => input.has_disability == Some(false),
+            Self::Veteran => input.veteran_family == Some(false),
+            Self::Multicultural => input.is_multicultural_family == Some(false),
+        }
+    }
 }
 
 impl AgeBand {
@@ -242,6 +341,37 @@ pub fn band_for(program: &Program, youngest: i32, oldest: i32) -> AgeBand {
         .filter(|band| band.min.is_some() && band.holds(youngest, oldest))
         .min_by_key(|band| band.max.unwrap_or(i32::MAX) - band.min.unwrap_or(0))
         .unwrap_or_default()
+}
+
+/// Whether every way in was read, and the person's own answers close each of
+/// them: any age from `youngest` to `oldest` is outside the bands, and nobody
+/// the text names beside them is they.
+pub fn every_way_is_closed(
+    program: &Program,
+    input: &ProfileInput,
+    youngest: i32,
+    oldest: i32,
+) -> bool {
+    outside_every_band(program, youngest, oldest)
+        && EligibilityText::of(program)
+            .and_then(|text| text.age)
+            .is_some_and(|age| {
+                !age.ways.is_empty() && age.ways.iter().all(|way| way.is_ruled_out_by(input))
+            })
+}
+
+/// Whether every age from `youngest` to `oldest` is outside the bands of a
+/// text that states any, and outside the code held against it.
+fn outside_every_band(program: &Program, youngest: i32, oldest: i32) -> bool {
+    EligibilityText::of(program)
+        .and_then(|text| text.age)
+        .is_some_and(|age| {
+            !age.stated.is_empty()
+                && age.coded.iter().chain(&age.stated).all(|band| {
+                    band.min.is_some_and(|min| oldest < min)
+                        || band.max.is_some_and(|max| youngest > max)
+                })
+        })
 }
 
 impl EligibilityText {
@@ -502,6 +632,118 @@ mod tests {
         assert!(!serde_json::to_string(&old)
             .unwrap()
             .contains("other_routes"));
+    }
+
+    /// The people a list names, told by the word it ends in.
+    #[test]
+    fn a_way_in_is_told_by_the_word_that_names_it() {
+        use OtherWay::*;
+        for (name, way) in [
+            ("신혼부부", Some(Newlywed)),
+            (
+                "혼인신고일 기준 7년 이내 신혼부부(만 49세 이하)",
+                Some(Newlywed),
+            ),
+            ("저소득 한부모가족", Some(SingleParent)),
+            ("다자녀 가정", Some(ManyChildren)),
+            ("국민기초생활보장법에 따른 수급자", Some(LowIncome)),
+            ("의료급여 수급권자", Some(LowIncome)),
+            ("차상위계층", Some(LowIncome)),
+            ("심한 장애인", Some(Disabled)),
+            ("국가유공자(본인)", Some(Veteran)),
+            ("다문화가족", Some(Multicultural)),
+            // Somebody else, somebody not yet so, or more than one.
+            ("예비신혼부부", None),
+            // What a bracket adds is read apart from the name.
+            ("(예비)신혼부부", Some(Newlywed)),
+            ("혼인 예정인 신혼부부", None),
+            ("입주할 예정인 신혼부부", Some(Newlywed)),
+            ("청년 외", None),
+            ("비장애인", None),
+            ("의료급여 비수급자", None),
+            ("구직급여 수급자", None),
+            ("장애인이 있는 세대", None),
+            ("국가유공자의 유족", None),
+            ("장애인 등", None),
+            ("청년과 신혼부부", None),
+            ("대학생", None),
+        ] {
+            assert_eq!(OtherWay::named(name), way, "{name}");
+        }
+    }
+
+    /// Outside the ages, a row is closed only by an answer against each way in.
+    #[test]
+    fn a_way_in_is_closed_by_an_answer_and_by_nothing_else() {
+        let closed = |ways: &[&str], answers: Value, age| {
+            let p = program(
+                &[],
+                &[],
+                json!({"age": {"coded": null, "other_routes": true, "ways": ways,
+                    "stated": [{"min": 19, "max": 39}], "quote": "만 19~39세"}}),
+            );
+            let mut input = json!({"region_code": "seoul", "is_low_income_household": null,
+                "has_disability": null, "veteran_family": null, "is_multicultural_family": null});
+            for (field, answer) in answers.as_object().unwrap() {
+                input[field] = answer.clone();
+            }
+            let input: ProfileInput = serde_json::from_value(input).unwrap();
+            every_way_is_closed(&p, &input, age, age)
+        };
+        for (way, against, theirs) in [
+            (
+                "newlywed",
+                json!({"marital_status": "unmarried"}),
+                json!({"marital_status": "married", "newlywed": true}),
+            ),
+            (
+                "single_parent",
+                json!({"marital_status": "unmarried", "children_count": 0}),
+                json!({"marital_status": "unmarried", "children_count": 1}),
+            ),
+            (
+                "many_children",
+                json!({"children_count": 1}),
+                json!({"children_count": 2}),
+            ),
+            (
+                "low_income",
+                json!({"is_low_income_household": false}),
+                json!({"is_low_income_household": true}),
+            ),
+            (
+                "disabled",
+                json!({"has_disability": false}),
+                json!({"has_disability": true}),
+            ),
+            (
+                "veteran",
+                json!({"veteran_family": false}),
+                json!({"veteran_family": true}),
+            ),
+            (
+                "multicultural",
+                json!({"is_multicultural_family": false}),
+                json!({"is_multicultural_family": true}),
+            ),
+        ] {
+            assert!(closed(&[way], against.clone(), 66), "{way}");
+            assert!(
+                !closed(&[way], against.clone(), 30),
+                "{way} within the ages"
+            );
+            assert!(!closed(&[way], theirs, 66), "{way} is theirs");
+            assert!(!closed(&[way], json!({}), 66), "{way} is not answered");
+            // One way closed leaves the other.
+            let other = if way == "disabled" {
+                "veteran"
+            } else {
+                "disabled"
+            };
+            assert!(!closed(&[way, other], against, 66), "{way}, {other}");
+        }
+        // Not every way could be told.
+        assert!(!closed(&[], json!({"marital_status": "unmarried"}), 66));
     }
 
     /// 청약통장 19–34 "병역기간 최대 6년 인정".
