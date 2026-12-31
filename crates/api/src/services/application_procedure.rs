@@ -42,12 +42,17 @@ pub struct ApplicationProcedure {
 /// Longest upstream text copied into a line or the organisation (characters).
 const RAW_TEXT_MAX_CHARS: usize = 300;
 
-fn raw<'a>(program: &'a Program, path: &[&str]) -> Option<&'a str> {
+fn raw_whole<'a>(program: &'a Program, path: &[&str]) -> Option<&'a str> {
     let mut value = program.raw_payload.as_ref()?;
     for key in path {
         value = value.get(key)?;
     }
-    let text = value.as_str().map(str::trim).filter(|s| !s.is_empty())?;
+    value.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The same, cut at [`RAW_TEXT_MAX_CHARS`].
+fn raw<'a>(program: &'a Program, path: &[&str]) -> Option<&'a str> {
+    let text = raw_whole(program, path)?;
     Some(match text.char_indices().nth(RAW_TEXT_MAX_CHARS) {
         Some((at, _)) => &text[..at],
         None => text,
@@ -166,9 +171,11 @@ fn online_sites(
 
 /// 보조금24's 전화문의 ("부서/번호||부서/번호") as text: a comma between
 /// contacts, without the form's empty numbers ("-", "0", "()") and a part
-/// written twice.
+/// written twice. As many whole contacts as [`RAW_TEXT_MAX_CHARS`] holds,
+/// the first in any case.
 fn contacts(text: &str) -> String {
     let mut out: Vec<String> = Vec::new();
+    let mut length = 0;
     for entry in text.split("||") {
         let mut parts: Vec<&str> = Vec::new();
         for part in entry.split('/').map(str::trim) {
@@ -180,6 +187,10 @@ fn contacts(text: &str) -> String {
         }
         let entry = parts.join(" ");
         if !entry.is_empty() && !out.contains(&entry) {
+            length += entry.chars().count() + ", ".len();
+            if !out.is_empty() && length > RAW_TEXT_MAX_CHARS {
+                break;
+            }
             out.push(entry);
         }
     }
@@ -202,7 +213,20 @@ fn shown(day: NaiveDate) -> String {
     day.format("%Y.%m.%d").to_string()
 }
 
-/// The application window: the stored dates, else 보조금24's own 신청기한 text.
+/// 온통청년's own period (`aplyYmd`) of a row that shows no date, because
+/// nothing confirms its 31 December as a deadline: the source's days as text.
+/// Not a business year, which is no time to apply in, nor one that is over.
+fn unconfirmed_period(program: &Program, today: NaiveDate) -> Option<String> {
+    let payload = program.raw_payload.as_ref()?;
+    let (start, end) = raw(program, &["aplyYmd"])?.split_once('~')?;
+    let day = |text: &str| NaiveDate::parse_from_str(text.trim(), "%Y%m%d").ok();
+    let (start, end) = (day(start)?, day(end)?);
+    let business = mazimi_core::intake::stated_business_period(payload);
+    (end >= today && !mazimi_core::intake::is_business_period(start, end, business))
+        .then(|| format!("{} ~ {}", shown(start), shown(end)))
+}
+
+/// The application window: the stored dates, else the source's own text.
 fn period(program: &Program) -> Option<(String, &'static str)> {
     if let Some(round) = mazimi_core::scholarship::for_program(program) {
         return Some((round.period.clone(), "reviewed_period"));
@@ -217,6 +241,10 @@ fn period(program: &Program) -> Option<(String, &'static str)> {
         )),
         (None, Some(end)) => Some((format!("~ {}", shown(end)), "application_period")),
         (Some(start), None) => Some((format!("{} ~", shown(start)), "application_period")),
+        (None, None) if program.source_type == "youth_center" => {
+            let today = mazimi_core::seoul_date(chrono::Utc::now());
+            unconfirmed_period(program, today).map(|text| (text, "aplyYmd"))
+        }
         (None, None) => raw(program, &["신청기한"])
             // "신청기간" alone is the field's name typed into it.
             .filter(|t| {
@@ -280,7 +308,7 @@ pub fn derive(program: &Program, policy: &ApplicationPolicy) -> ApplicationProce
             }
         }
     }
-    let contact = raw(program, &["전화문의"])
+    let contact = raw_whole(program, &["전화문의"])
         .map(|t| (contacts(t), "전화문의"))
         .filter(|(text, _)| !text.is_empty())
         .or_else(|| raw(program, &["rprsCtadr"]).map(|t| (t.to_owned(), "rprsCtadr")))
@@ -437,7 +465,12 @@ impl ApplicationProcedure {
 }
 
 /// Sources of the application period line ([`period`]).
-const PERIOD_SOURCES: &[&str] = &["reviewed_period", "application_period", "신청기한"];
+const PERIOD_SOURCES: &[&str] = &[
+    "reviewed_period",
+    "application_period",
+    "신청기한",
+    "aplyYmd",
+];
 
 /// The 신청 방법 line label of a channel; `None` for one without a line.
 fn channel_label(id: &str) -> Option<&'static str> {
@@ -660,6 +693,47 @@ pub(crate) mod tests {
             program.raw_payload.as_mut().unwrap()["신청기한"] = stated.into();
             assert_eq!(period(&program).is_some(), shown, "{stated}");
         }
+    }
+
+    /// k-뉴딜 아카데미 (5eec1af3): open to 31 December, which nothing confirms.
+    #[test]
+    fn a_period_without_a_confirmed_end_is_the_sources_text() {
+        let text = |period: &str, business: [&str; 2], today: &str| {
+            let mut p = gijang();
+            p.source_type = "youth_center".into();
+            p.raw_payload = Some(json!({"aplyYmd": period,
+                "bizPrdBgngYmd": business[0], "bizPrdEndYmd": business[1]}));
+            unconfirmed_period(&p, today.parse().unwrap())
+        };
+        let none = ["        ", "        "];
+        let shown = Some("2026.07.07 ~ 2026.12.31".to_owned());
+        let period = "20260707 ~ 20261231";
+        assert_eq!(text(period, none, "2026-12-31"), shown);
+        assert_eq!(text(period, none, "2027-01-01"), None);
+        // The project's own year is no time to apply in.
+        assert_eq!(text(period, ["20260707", "20261231"], "2026-12-31"), None);
+        assert_eq!(text("20260101 ~ 20261231", none, "2026-12-31"), None);
+        assert_eq!(text("", none, "2026-12-31"), None);
+    }
+
+    /// 73 rows list more offices than the line holds; 34 of them ended in the
+    /// middle of a number.
+    #[test]
+    fn a_long_list_of_contacts_ends_after_a_whole_one() {
+        let one = |n: usize| format!("{n}동 주민센터/02-2620-{:04}", 4000 + n);
+        let many: Vec<String> = (1..40).map(one).collect();
+        let mut p = gijang();
+        p.raw_payload.as_mut().unwrap()["전화문의"] = many.join("||").into();
+        let line = derived(&p).lines.remove(0).value.unwrap();
+        assert!(line.chars().count() <= RAW_TEXT_MAX_CHARS);
+        let entries: Vec<&str> = line.split(", ").collect();
+        assert!(entries.len() > 10);
+        for (at, entry) in entries.iter().enumerate() {
+            assert_eq!(*entry, one(at + 1).replace('/', " "));
+        }
+        // One contact that is longer by itself stays whole.
+        let long = format!("{}/02-120", "가".repeat(RAW_TEXT_MAX_CHARS));
+        assert!(contacts(&long).ends_with("02-120"));
     }
 
     /// An intake that closes at midnight ends on the day before, as the

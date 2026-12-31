@@ -186,12 +186,14 @@ pub(crate) fn pieces(line: &str) -> Vec<&str> {
         // "(※ 참고)": a symbol right after an opening bracket is quoted.
         // "①,②,③" names items, it does not start them: a bare number
         // stands on the other side of the comma ("① 신청서, ②" is a list).
+        // So does "①~⑦".
+        const JOINS: [char; 5] = [',', '~', '∼', '～', '〜'];
         let named_before = before
-            .strip_suffix(',')
+            .strip_suffix(JOINS)
             .is_some_and(|s| s.trim_end().ends_with(is_circled_number));
         let named_after = line[i + c.len_utf8()..]
             .trim_start()
-            .strip_prefix(',')
+            .strip_prefix(JOINS)
             .is_some_and(|s| s.trim_start().starts_with(is_circled_number));
         let listed = is_circled_number(c) && (named_before || named_after);
         if i > start
@@ -668,6 +670,13 @@ mod tests {
             normalize(Some("<지원대상> ①,②,③ 전부\n① 시에 거주\n② 육아휴직")).lines,
             ["<지원대상> ①,②,③ 전부", "시에 거주", "육아휴직"]
         );
+        // 방과후보육료지원 (4e7fecca), 언론인 해외 장기연수 (d89cfae4)
+        for whole in [
+            "차상위 기준의 ①~⑦까지의 유형중 어느 하나에도",
+            "제출 서류는 ② ∼ ⑥번",
+        ] {
+            assert_eq!(normalize(Some(whole)).lines, [whole]);
+        }
         // A comma alone does not make a reference of a list.
         assert_eq!(
             normalize(Some("① 신청서, ② 이력서, ③ 통장사본")).lines,
