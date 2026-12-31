@@ -688,6 +688,13 @@ fn heading(name: &str) -> bool {
     )
 }
 
+/// "공통서류", "공통 서류(주거안정비 신청)": the title of the papers every
+/// applicant of the notice brings.
+fn common_title(name: &str) -> bool {
+    let (outside, _) = unbracketed(name);
+    outside.contains("공통") && outside.trim_end().ends_with("서류") && only(&outside, PLAIN)
+}
+
 /// How many of the numbered papers are enough: "①~③ 중 택1".
 const CHOICE: &[&str] = &[
     "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", ",", "~", "∼", "～", "〜", "중", "택", "1",
@@ -812,29 +819,38 @@ fn group_kind(pieces: &[(&str, Option<Mark>)]) -> Option<Mark> {
     })
 }
 
+/// A number of copies, "1부", "각 1부".
+fn copies(word: &str) -> bool {
+    word.trim_matches('.').strip_suffix('부').is_some_and(|n| {
+        !n.is_empty()
+            && n.trim_start_matches('각')
+                .chars()
+                .all(|c| c.is_ascii_digit())
+    })
+}
+
+/// Whether a line has a paper among its words ("신청서 1부, 통장사본 1부,"):
+/// only "증명서 발급 시" speaks of a paper without asking for it.
+fn asks_for_papers(line: &str) -> bool {
+    line.split(|c: char| c.is_whitespace() || ",/()[]「」:：".contains(c))
+        .any(|word| names_document(word) && !word.ends_with("서류") || copies(word))
+        && !["시", "경우"]
+            .iter()
+            .any(|end| line.trim_end().ends_with(end))
+}
+
 /// An item that is only a title ("공통", "방문신청", "1. 본인이 신청") over
 /// lines that name papers, as those papers under that title. Every other
 /// item comes back as it is: a paper with details, a title whose lines name
 /// no paper. A line that names none stays with the paper above it.
-fn titled_papers(item: DocumentItem) -> Vec<DocumentItem> {
+/// `common`: the notice lists its common papers under a title of their own.
+fn titled_papers(item: DocumentItem, common: bool) -> Vec<DocumentItem> {
+    // "공통서류" over papers is their title, not one paper more.
+    let title_only = heading(&item.name) || common_title(&item.name);
     // "소득증빙서류" and "신분증(아래 중 1개)" are papers whatever stands below.
-    // So is "신청서 1부, 통장사본 1부," written over a further paper: only
-    // "증명서 발급 시" speaks of a paper without asking for it.
-    let asks_for_papers = item
-        .name
-        .split(|c: char| c.is_whitespace() || ",/()[]「」:：".contains(c))
-        .any(|word| {
-            names_document(word) && !word.ends_with("서류")
-                // A number of copies, "1부".
-                || word.trim_matches('.').strip_suffix('부').is_some_and(|n| {
-                    !n.is_empty() && n.trim_start_matches('각').chars().all(|c| c.is_ascii_digit())
-                })
-        })
-        && !["시", "경우"]
-            .iter()
-            .any(|end| item.name.trim_end().ends_with(end));
-    if names_document(&item.name)
-        || asks_for_papers
+    // So is "신청서 1부, 통장사본 1부," written over a further paper.
+    if (names_document(&item.name) && !title_only)
+        || asks_for_papers(&item.name)
         || !matches!(item.role, Role::Applicant | Role::Conditional)
     {
         return vec![item];
@@ -853,14 +869,21 @@ fn titled_papers(item: DocumentItem) -> Vec<DocumentItem> {
         let outside: Vec<char> = outside.trim().chars().collect();
         let end: String = outside[outside.len().saturating_sub(40)..].iter().collect();
         names_document(&end)
+            // "사업장 전경 및 투자설비 등 현장 사진 1부"
+            || end.split_whitespace().last().is_some_and(copies)
             || comma_parts(line)
                 .iter()
                 .all(|part| names_document(part.trim()))
     };
     // "신청인 제출서류" straight under the title says no more than it does
-    // ("신청자" may stand beside "담당자").
+    // ("신청자" may stand beside "담당자"). "공통서류" there points to the
+    // common papers, which have their own title in the same list.
     let mut lines = lines;
-    if lines.len() > 1 && names_nothing(lines[0]) && lines[0].ends_with("서류") {
+    if lines.len() > 1
+        && names_nothing(lines[0])
+        && lines[0].ends_with("서류")
+        && (common || !common_title(lines[0]))
+    {
         lines.remove(0);
     }
     // Further down it is a title of its own. The marks that tell what it
@@ -972,6 +995,18 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
     // The item later unmarked lines describe; a group title or a heading
     // line ends it.
     let mut current: Option<usize> = None;
+    // The mark of the papers straight under a title, when it is not the item
+    // mark: "- 출생증명서" under "○ 신청인 제출서류" in a text whose items are
+    // "1." and "2.".
+    let mut opened: Option<Mark> = None;
+    // The mark of the heading line that set `under`.
+    let mut title_mark: Option<Mark> = None;
+    // An entry over group titles ("○ 근로활동불가 모형" over "1. 공통서류" and
+    // "2. 추가서류") with its mark: it opens their names.
+    let mut outer: Option<(Mark, String)> = None;
+    let mut outers: Vec<String> = Vec::new();
+    // The mark of the last item.
+    let mut last_mark: Option<Mark> = None;
     // An inline ※ note that ends with (필수)/(선택) marks the item it follows.
     let mut marked: Vec<(usize, bool)> = Vec::new();
     // Items whose own note asks the applicant for them in some case.
@@ -995,13 +1030,73 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             list.notes.push(cleaned);
             continue;
         }
+        if outer.as_ref().is_some_and(|(mark, _)| m == Some(*mark)) {
+            outer = None;
+            under = None;
+        }
         if is_group_title(index) {
+            let above = current.filter(|i| {
+                let (name, lines, title) = &items[*i];
+                lines.is_empty()
+                    && title.is_none()
+                    && !names_document(name)
+                    && !asks_for_papers(name)
+                    && !name.contains(':')
+            });
+            if let (Some(i), Some((mark, false))) =
+                (above, last_mark.map(|k| (k, Some(k) == group)))
+            {
+                let (name, _, _) = items.remove(i);
+                outers.push(name.clone());
+                outer = Some((mark, name));
+            }
             current = None;
-            under = Some(cleaned);
+            opened = None;
+            title_mark = None;
+            under = Some(match &outer {
+                Some((_, over)) => format!("{over}: {cleaned}"),
+                None => cleaned,
+            });
             headed = None;
             continue;
         }
+        // The next piece of another mark, when it is the next one at all.
+        let below = marked_pieces[index + 1..]
+            .iter()
+            .find(|(_, next)| *next != Some(Mark::Note))
+            .filter(|(_, next)| next.is_some() && *next != m);
+        let own = m.is_some() && m != primary && m != group;
+        let first_seen = |mark: Option<Mark>| marked_pieces.iter().position(|(_, m)| *m == mark);
+        if own
+            && (m == title_mark
+                || (opened.is_some()
+                    && !cleaned.contains(':')
+                    && first_seen(m) < first_seen(opened)))
+            && below.is_some()
+            && !asks_for_papers(&cleaned)
+        {
+            // "○ 사망" after "○ 공통서류" and its papers: the next title.
+            current = None;
+            opened = None;
+            headed = None;
+            under = Some(cleaned);
+            continue;
+        }
+        // The lines straight under the title, when a paper is among them or
+        // among what stands below the first ("맞벌이가정" over its papers).
+        let mut run = marked_pieces[index..]
+            .iter()
+            .take_while(|(_, next)| *next == m || matches!(next, None | Some(Mark::Note)));
+        if own
+            && current.is_none()
+            && under.is_some()
+            && (run.any(|(p, next)| *next == m && asks_for_papers(&clean(p)))
+                || below.is_some_and(|(p, next)| *next != primary && asks_for_papers(&clean(p))))
+        {
+            opened = m;
+        }
         let starts_item = match primary {
+            _ if opened.is_some() && m == opened => true,
             Some(kind) => m == Some(kind) || (m.is_some() && m == group),
             // No bullets at all: one item per line.
             None => true,
@@ -1021,12 +1116,19 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
             let title = context.first().cloned();
             items.push((cleaned, context, title));
             current = Some(items.len() - 1);
-        } else if m.is_none() && heading(&cleaned) {
+            last_mark = m;
+            if m == primary {
+                opened = None;
+            }
+        } else if heading(&cleaned) && (m.is_none() || current.is_none()) {
             // "<해당 세대 제출>": a heading line describes no item; it
             // qualifies the items after it, as a group title does.
             current = None;
+            opened = None;
+            title_mark = m.or(title_mark);
             let title = cleaned
                 .trim_matches(|c| matches!(c, '<' | '>' | '[' | ']'))
+                .trim_end_matches([' ', ':', '：'])
                 .trim();
             headed = (group_role(title) == Role::Conditional).then_some(items.len());
             under = Some(title.to_owned());
@@ -1055,7 +1157,15 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
     list.items = items
         .into_iter()
         .enumerate()
-        .filter(|(_, (name, _, _))| !heading(name))
+        // A heading over papers is the title of those papers, and
+        // "최종학력증명서 :" is the paper its lines explain.
+        .filter(|(_, (name, lines, title))| {
+            let first = lines.get(usize::from(title.is_some()));
+            !heading(name)
+                || first.is_some_and(|line| {
+                    asks_for_papers(name) || asks_for_papers(line) || names_document(line)
+                })
+        })
         .map(|(index, (name, description, group))| DocumentItem {
             role: roles[index],
             group,
@@ -1066,23 +1176,42 @@ pub fn split(text: Option<&str>) -> Option<DocumentList> {
                     .map(|(_, flag)| *flag)
             }),
             description: (!description.is_empty()).then(|| description.join("\n")),
-            name,
+            name: name.trim_end_matches([':', '：']).trim_end().to_owned(),
         })
         .collect();
     // A name listed twice is one item (the first, with its details), unless
     // only the later one is the applicant's: a paper officials look up for an
     // online application may be one to bring on a visit.
     let ours = |item: &DocumentItem| matches!(item.role, Role::Applicant | Role::Conditional);
+    // A title over papers is no paper, and what two entries of the text ask
+    // for ("모형 A", "모형 B") is asked of each.
+    let entry = |item: &DocumentItem| {
+        let group = item.group.as_deref()?;
+        outers.iter().position(|o| {
+            group
+                .strip_prefix(o.as_str())
+                .is_some_and(|rest| rest.starts_with(": "))
+        })
+    };
     let mut once: Vec<DocumentItem> = Vec::new();
     for item in std::mem::take(&mut list.items) {
-        match once.iter_mut().find(|kept| kept.name == item.name) {
+        match once.iter_mut().find(|kept| {
+            kept.name == item.name && !heading(&item.name) && entry(kept) == entry(&item)
+        }) {
             Some(kept) if ours(&item) && !ours(kept) => *kept = item,
             Some(_) => {}
             None => once.push(item),
         }
     }
     // One paper under two titles is asked of two kinds of applicant: both stay.
-    list.items = once.into_iter().flat_map(titled_papers).collect();
+    let common = once.iter().any(|item| {
+        item.group.as_deref().is_some_and(common_title)
+            || (common_title(&item.name) && item.description.is_some() && item.group.is_none())
+    });
+    list.items = once
+        .into_iter()
+        .flat_map(|item| titled_papers(item, common))
+        .collect();
     // A title without lines of its own is no paper, but it counted as an
     // entry: "신청인 제출서류" over one line of papers is still a list.
     let entries = list.items.len();
@@ -1193,6 +1322,86 @@ mod tests {
             names("2. 방문신청\nO 신청인 제출서류\n - 신분증\n - 통장사본"),
             ["신분증", "통장사본"]
         );
+    }
+
+    /// 6680544b (출산지원금 지원), b31613a1 (한국형 상병수당 시범사업) and 89098a01
+    /// (인제군 군민안전보험), the whole texts: the papers straight under a title
+    /// whose mark is not that of the items were nowhere.
+    #[test]
+    fn papers_under_a_title_are_listed_whatever_their_mark() {
+        let shown = |text: &str| -> Vec<(String, String)> {
+            let items = split(Some(text)).unwrap().items.into_iter();
+            items
+                .map(|i| (i.group.unwrap_or_default(), i.name))
+                .collect()
+        };
+        let has = |list: &[(String, String)], group: &str, name: &str| {
+            assert!(
+                list.iter().any(|(g, n)| g == group && n == name),
+                "{group} / {name}: {list:#?}"
+            );
+        };
+        let birth = shown("1. 온라인 신청: 별도 구비서류 없음\r\n\r\n2. 방문신청\r\n  ○ 필수: 신분증(외국인인 경우 외국인등록증)\r\n\r\n  ○ 신청인 제출서류\r\n    - 출생증명서\r\n    - 통장사본\r\n\r\n  ○ 공무원 확인가능 서류(신청인 미제출 서류)\r\n    - 주민등록등본\r\n    - 기본증명서(상세)\r\n    - 가족관계증명서\r\n    - 외국인등록사실증명서\r\n   ※ 행정정보공동이용 사전 동의 필요");
+        for name in ["출생증명서", "통장사본"] {
+            has(&birth, "신청인 제출서류", name);
+        }
+        has(
+            &birth,
+            "공무원 확인가능 서류(신청인 미제출 서류)",
+            "주민등록등본",
+        );
+        let sick = shown("○ 근로활동불가 모형(경기 부천시, 경북 포항시, 서울 종로구, 충남 천안시, 경기 안양시, 대구 달서구, 충북 충주시, 충남 홍성군, 전북 전주시, 강원 원주시)\r\n  1. 공통서류\r\n  - 상병수당 지급 신청서 및 개인정보 동의서\r\n  - 상병수당 신청용 진단서\r\n  - 의무기록지\r\n  - 상병수당 진단서 작성용 사전문답서\r\n  - 사업활동 및 매출신고서(자영업자에 한함)\r\n  - 근로중단확인서(승인후 제출)\r\n 2. 추가서류 (안양시, 달서구,대구 달서구, 충북 충주시, 충남 홍성군, 전북 전주시, 강원 원주시) \r\n  - 가족관계증명서 및 개인정보 수집·이용 조회 동의서(가구원용)\r\n\r\n○ 혼합근로활동불가모형(경기 용인시, 전북 익산시)\r\n  1. 공통서류\r\n  - 상병수당 지급 신청서 및 개인정보 동의서\r\n  - 의무기록지\r\n  - 상병수당 신청용 진단서(진단서 신청시 해당)\r\n  - 상병수당 진단서 작성용 사전문답서(진단서 신청시 해당)\r\n  - 사업활동 및 매출신고서(자영업자에 한함)\r\n  - 근로중단확인서(진단서 신청시 승인후 제출)\r\n 2. 추가서류 \r\n  - 가족관계증명서 및 개인정보 수집·이용 조회 동의서(가구원용)\r\n\r\n○ 의료이용일수모형(전남 순천시, 경남 창원시) \r\n  1. 공통서류\r\n  - 상병수당 지급 신청서 및 개인정보동의서\r\n  - 의료이용 증비서류(진료비 납입확인서, 입원요약지 또는 입퇴원기록지, 통원치료확인서 또는 진료확인서)\r\n  - 사업활동 및 매출신고서(자영업자에 한함)\r\n  - 근로중단 확인서(승인후 제출)\r\n\r\n  \r\n※ 제출서류 서식은 국민건강보험공단 누리집(www.nhis.or.kr)에서 확인 가능합니다.");
+        for model in [
+            "혼합근로활동불가모형(경기 용인시, 전북 익산시): 공통서류",
+            "의료이용일수모형(전남 순천시, 경남 창원시): 공통서류",
+        ] {
+            has(&sick, model, "사업활동 및 매출신고서(자영업자에 한함)");
+        }
+        let safety = shown("○ 공통서류\r\n- 보험금 청구서\r\n- 사고경위서 \r\n- 개인정보처리동의서\r\n- 사고자 기준 주민등록 등본 또는 초본(주소변동 및 전출입 일자 표시)\r\n  ※외국인은 외국인등록 사실증명서(체류지 변동 포함)\r\n- 신분증 사본(공제금 수령인)\r\n- 통장 사본(공제금 수령인)\r\n- 기타 담보별 청구 서류\r\n [사고사자 미성년자인 경우]\r\n-  미성년자 본인의 기본증명서 및 가족관계증명서, 법정대리인(부모 중 대표 1인에 위임 시 위임장 및 위임하는 자의 인감증명서)의 신분증 사본 통장 사본\r\n\r\n○ 사망\r\n 1) 필수서류\r\n  - 사망진단서(시체검안서)\r\n  - 제적등본(여성의 경우 배우자 기준)\r\n  - 혼인관계증명서(상세)\r\n  - 가족관계 증명서(상세)\r\n  - 입건 전 조사 결과보고서\r\n  - 기타 상해 입증 서류\r\n 2-1) 다수의 법정상속인 중 1인이 대표로 수령하는 경우 추가서류\r\n  - 위임장(인감도장 날인 또는 본인 서명)\r\n  - 위임자 인감증명서 또는 본인서명사실확인서(서명한 경우)\r\n  - 위암자 모두의 개인(신용)정보 처리 동의서\r\n 2-2) 개명, 친권, 주민등록번호 변동 등이 발생한 법정상속인의 경우\r\n  - 각 공제수익자(법정상속인)의 기본증명서\r\n\r\n○ 후유장해\r\n 1) 필수서류 \t\r\n  - 입건 전 조사결과 보고서\r\n  - (교통)사고사실확인원(입건 전 조사결과 보고서 발급 불가 시) \r\n  - 기타 상해입증서류\r\n[1번과 2번 중 택 1]\r\n 1. 후유장해 진단서(AMA식) : 약관상 장해분류표에 따른 장해판정 필요 \r\n  - 장해진단명 및 발생시기 \r\n  - 장해의 내용과 그 정도 \r\n  - 사고와의 인과관계 및 사고의 관여도 \r\n  - 향후 치료의 문제 및 호전도 등\r\n 2. (일반)진단서로 대체가 가능한 경우 \r\n  - 만성신부전 : 혈액투석(최초 투석일, 환자 상태 기재) \r\n  - 사지절단(절단부위 명시) : X-RAY 영상CD \r\n  - 인공관절치환술(치환일자, 부위 명시) : 수술 기록지 \r\n  - 신장·안구적출(적출일자, 부위 명시) : 수술 기록지 \r\n  - 장기전절제(절제일자, 부위 명시) : 수술 기록지");
+        has(&safety, "공통서류", "보험금 청구서");
+        has(&safety, "사망: 필수서류", "사망진단서(시체검안서)");
+        has(&safety, "후유장해: 필수서류", "입건 전 조사결과 보고서");
+    }
+
+    /// 37b8fcdb (화성시민안전보험), the whole text: the common papers were
+    /// nowhere, and every later title only pointed to them.
+    #[test]
+    fn common_papers_are_listed_under_their_own_title() {
+        let text = "○ 공통서류\r\n -  보험금 청구서 및 개인정보 동의서 1부\r\n - 주민등록초본 1부 (외국인의 경우 외국인등록증 1부 및 외국인등록 사실증명서/국내거소신고사실증명서 중 1부)\r\n - 통장사본\r\n - 신분증사본\r\n - 초진의무기록지 또는 의무기록사본(사고 상황 기재)\r\n - 미성년자의 경우 주민등록등본, 보호자(수취인)의 통장사본 및 신분증사본\r\n \r\n○ 상해의료비\r\n  - 공통서류\r\n  - 진료비 영수증 또는 납입확인서(카드영수증 불가)\r\n  -  진료비 세부내역서\r\n  - 진료확인서 또는 진단서(한국질병분류번호 기재)\r\n  - 스쿨존/실버존 교통사고의 경우: 교통사고 사실 확인원\r\n  - 사고 경위에 따라 기관으로부터 사고 확인서 또는 추가 서류 (요청 시)\r\n\r\n○ 상해사망장례비\r\n  - 공통서류\r\n  - 사망진단서 및 시체검안서\r\n  - 기본증명서(사망사실기재, 망인 기준)\r\n  - 장례비 영수증, 화장시설 비용 영수증\r\n  - 그 외 보험금 상속관련 서류 (가족관계증명서, 혼인증명서 등)";
+        let list = split(Some(text)).unwrap();
+        let shown: Vec<(&str, &str)> = list
+            .items
+            .iter()
+            .map(|i| (i.group.as_deref().unwrap_or(""), i.name.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("공통서류", "보험금 청구서 및 개인정보 동의서 1부"),
+                ("공통서류", "주민등록초본 1부 (외국인의 경우 외국인등록증 1부 및 외국인등록 사실증명서/국내거소신고사실증명서 중 1부)"),
+                ("공통서류", "통장사본"),
+                ("공통서류", "신분증사본"),
+                ("공통서류", "초진의무기록지 또는 의무기록사본(사고 상황 기재)"),
+                ("공통서류", "미성년자의 경우 주민등록등본, 보호자(수취인)의 통장사본 및 신분증사본"),
+                ("상해의료비", "진료비 영수증 또는 납입확인서(카드영수증 불가)"),
+                ("상해의료비", "진료비 세부내역서"),
+                ("상해의료비", "진료확인서 또는 진단서(한국질병분류번호 기재)"),
+                ("상해의료비", "스쿨존/실버존 교통사고의 경우: 교통사고 사실 확인원"),
+                ("상해의료비", "사고 경위에 따라 기관으로부터 사고 확인서 또는 추가 서류 (요청 시)"),
+                ("상해사망장례비", "사망진단서 및 시체검안서"),
+                ("상해사망장례비", "기본증명서(사망사실기재, 망인 기준)"),
+                ("상해사망장례비", "장례비 영수증, 화장시설 비용 영수증"),
+                ("상해사망장례비", "그 외 보험금 상속관련 서류 (가족관계증명서, 혼인증명서 등)"),
+            ]
+        );
+        // A notice that only points to papers it does not list keeps the words.
+        let list = split(Some(
+            "○ 상해의료비\n - 공통서류\n - 진료비 영수증\n○ 장례비\n - 공통서류\n - 사망진단서",
+        ))
+        .unwrap();
+        for item in &list.items {
+            assert!(item.description.as_deref().unwrap().contains("공통서류"));
+        }
     }
 
     /// cc3f863a, the whole field: the title under "방문신청" asks for nothing
