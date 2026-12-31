@@ -1750,7 +1750,7 @@ async fn a_widely_used_row_stands_with_the_rows_for_every_adult() {
 
 /// No answer that speaks against a row leaves it lifted for the age, the tag
 /// or the child it is for, in the lists or on the first screen; one not given
-/// leaves it where its text puts it.
+/// leaves it where its text puts it. Only the text puts a row behind for it.
 #[tokio::test]
 async fn an_answer_against_a_row_comes_before_what_lifts_it() {
     let _guard = PROGRAM_CATALOG_TEST_LOCK.lock().await;
@@ -1802,6 +1802,14 @@ async fn an_answer_against_a_row_comes_before_what_lifts_it() {
             None,
             100,
         ),
+        // f872b168: coded for people in work alone, and for those who lost it.
+        (
+            "gov_benefits",
+            "심리안정지원",
+            json!({"지원대상": "실직자 또는 산업재해 트라우마를 겪은 자", "사용자구분": "개인"}),
+            Some(19),
+            100,
+        ),
     ] {
         let aid = Aid {
             source,
@@ -1815,9 +1823,15 @@ async fn an_answer_against_a_row_comes_before_what_lifts_it() {
         };
         rows.push(insert_aid(&pool, &tag, brand, aid).await);
     }
-    let [adults, young, worker, leave, alone] = rows[..] else {
+    let [adults, young, worker, leave, alone, lost] = rows[..] else {
         unreachable!()
     };
+    sqlx::query("UPDATE programs SET normalized_payload = $2 WHERE id = $1")
+        .bind(lost)
+        .bind(json!({"target_groups": ["worker"]}))
+        .execute(&pool)
+        .await
+        .unwrap();
     let (user, token, _) = create_test_user(&base).await;
     // enrolment, work, marital status, children, the row, before the other row
     // for its age?
@@ -1843,7 +1857,11 @@ async fn an_answer_against_a_row_comes_before_what_lifts_it() {
         ),
         (Some("on_leave"), Some("employed"), None, None, worker, true),
         (None, None, None, None, worker, false),
-        (None, None, None, Some(0), leave, false),
+        // A code or a title alone puts no row behind.
+        (None, None, None, Some(0), leave, true),
+        (None, Some("unemployed"), None, None, lost, true),
+        (None, Some("employed"), None, None, lost, false),
+        (None, None, None, None, lost, true),
         (None, None, None, Some(1), leave, true),
         (None, None, Some("married"), Some(1), alone, false),
         (None, None, Some("unmarried"), Some(1), alone, true),
@@ -1890,7 +1908,8 @@ async fn an_answer_against_a_row_comes_before_what_lifts_it() {
             let other = at(other).unwrap_or_else(|| panic!("{path}"));
             assert_eq!(
                 at(row).is_some_and(|row| row < other),
-                before,
+                // A work state nobody told of leaves the first screen its score.
+                before || row == worker && work.is_none() && id == "program_id",
                 "{enrollment:?}, {work:?}, {marital:?}, {children:?}, {path}: {:?}",
                 rows.iter().map(|id| at(*id)).collect::<Vec<_>>()
             );

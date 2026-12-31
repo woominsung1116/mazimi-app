@@ -659,10 +659,10 @@ fn evaluate_snapshot(
     // through it.
     let mut indirect: HashSet<Uuid> = HashSet::new();
     let young = audience::in_youth(&audience_profile);
-    // The points of each item with its field, and the items a stated answer
-    // speaks against ([`hold_back`]).
+    // The points of each item with its field, and the items whose lift an
+    // answer takes away ([`hold`]).
     let mut with_field: Vec<f64> = Vec::new();
-    let mut unlifted: HashSet<Uuid> = HashSet::new();
+    let mut unlifted: HashMap<Uuid, (bool, bool)> = HashMap::new();
     for cached in &snapshot.rows {
         let row = &cached.row;
         let id = row.program.id;
@@ -830,8 +830,6 @@ fn evaluate_snapshot(
         // An answer speaks against the row: nothing below may lift it then.
         let work = input.employment_status.as_deref();
         let against = family == Some(RuleVerdict::Fail)
-            || cached.marks.asks_for_a_job(&said)
-            || cached.audience.parental_leave && input.children_count == Some(0)
             || if for_their_child {
                 // The ages, the school and the "or their family" of a row for
                 // children are the child's; the work is the parent's.
@@ -848,15 +846,27 @@ fn evaluate_snapshot(
             };
         // A state it asks for that nobody told of leaves the row where its
         // other conditions put it.
-        let for_the_young = cached
-            .audience
-            .for_the_young(&audience_profile)
-            .filter(|_| {
-                let enrollment = input.enrollment_status.as_deref();
-                !cached.audience.states.unanswered(enrollment, work)
-            });
+        let states = &cached.audience.states;
+        let for_the_young = cached.audience.for_the_young(&audience_profile);
+        let work_unsaid = for_the_young.is_some() && states.work_unanswered(work);
+        let for_the_young =
+            for_the_young.filter(|_| !states.unanswered(input.enrollment_status.as_deref(), work));
+        // An answer may speak against the row and refuse nobody: an income far
+        // above, a marriage of long ago, no job or no child where only a code
+        // or a title asks for one. It is not lifted then; the first screen
+        // holds it by its score ([`hold`]).
+        let far = mazimi_core::income::far_above(&row.program, input.income_median_band.as_deref())
+            || cached.audience.newlyweds
+                && input.marital_status.as_deref() == Some("married")
+                && input.newlywed == Some(false);
+        let no_lift = far
+            || cached.marks.asks_for_a_job(&said)
+            || cached.audience.parental_leave && input.children_count == Some(0);
         let unlifted_place = if for_their_child || for_their_business {
             Place::General
+        } else if place == Place::General && listed && !far {
+            // Another answer puts them in a group the source lists.
+            Place::MeetsBroadly
         } else {
             place
         };
@@ -895,14 +905,6 @@ fn evaluate_snapshot(
             }
             place => place,
         };
-        // An answer may speak against the row and refuse nobody: an income far
-        // above, a marriage of long ago. It is not lifted then; the first screen
-        // holds it back by its score ([`hold_back`]).
-        let no_lift =
-            mazimi_core::income::far_above(&row.program, input.income_median_band.as_deref())
-                || cached.audience.newlyweds
-                    && input.marital_status.as_deref() == Some("married")
-                    && input.newlywed == Some(false);
         places.push(if no_lift {
             place.max(unlifted_place)
         } else {
@@ -936,8 +938,11 @@ fn evaluate_snapshot(
             let value = RowValue::of(row);
             let fit = item.0 + intake_points(&row.program, &intake, now);
             with_field.push(ranking_score(fit, &value));
-            if no_lift {
-                unlifted.insert(id);
+            // What refuses nobody and is no reason to stand behind may cost the
+            // row its lift and no more; so may a work state nobody told of.
+            let rises = (no_lift || work_unsaid) && !far && !against;
+            if no_lift || rises {
+                unlifted.insert(id, (no_lift, rises));
             }
             item.0 = ranking_score(
                 fit,
@@ -1005,8 +1010,10 @@ fn evaluate_snapshot(
             .into_iter()
             .partition(|item| !copies.contains(&item.program_id));
         let ids = by_score.into_iter().filter(|id| !copies.contains(id));
-        let places = ids.zip(0..).filter(|(id, _)| unlifted.contains(id));
-        hold_back(&mut shown, &places.collect());
+        let places = ids
+            .zip(0..)
+            .filter_map(|(id, at)| Some((id, (at, *unlifted.get(&id)?))));
+        hold(&mut shown, &places.collect());
         shown.extend(rest);
         items = shown;
     }
@@ -1271,16 +1278,17 @@ fn standing(
         .then_with(|| undeclared(a).cmp(&undeclared(b)))
 }
 
-/// The parts of the lists lift no item a stated answer speaks against: it
-/// stands no higher than its score alone puts it (`by_score`).
-fn hold_back(items: &mut Vec<RecommendationItem>, by_score: &HashMap<Uuid, usize>) {
+/// Put the items of `by_score` where their score alone puts them, whatever part
+/// of the lists they are in: its place, and whether the item may sink to it and
+/// rise to it.
+fn hold(items: &mut Vec<RecommendationItem>, by_score: &HashMap<Uuid, (usize, (bool, bool))>) {
     let mut held = Vec::new();
     let mut at = 0..;
     items.retain(|item| {
         let now = at.next().unwrap_or(usize::MAX);
         match by_score.get(&item.program_id) {
-            Some(place) if *place > now => {
-                held.push((*place, item.clone()));
+            Some(&(place, (sinks, rises))) if sinks && place > now || rises && place < now => {
+                held.push((place, item.clone()));
                 false
             }
             _ => true,
@@ -3748,15 +3756,6 @@ mod tests {
                     }
                     let after = places(age, &[known.clone(), vec![answer.clone()]].concat());
                     for (i, (before, after)) in before.iter().zip(&after).enumerate() {
-                        // The one answer here that contradicts a mark.
-                        if answer.1 == json!("unemployed") && row(i).0.people() == ["worker"] {
-                            assert!(
-                                *after >= Place::AnotherWay,
-                                "{age}: {after:?}, {:?}",
-                                row(i)
-                            );
-                            continue;
-                        }
                         assert!(
                             after.order() <= before.order(),
                             "{age}, {known:?}, {answer:?}: {before:?} -> {after:?}, {:?}",
