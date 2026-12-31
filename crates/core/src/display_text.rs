@@ -235,12 +235,25 @@ pub(crate) fn clean(item: &str) -> String {
     clean_traced(item).0
 }
 
+/// What joins the numbers of a reference to items: "①,②", "①~⑦".
+const JOINS: [char; 5] = [',', '~', '∼', '～', '〜'];
+
+/// Whether `s` starts with several circled numbers it speaks of ("①~③의
+/// 경우"), and not with the number of an item.
+pub(crate) fn names_numbers(s: &str) -> bool {
+    s.strip_prefix(is_circled_number)
+        .and_then(|rest| rest.trim_start().strip_prefix(JOINS))
+        .is_some_and(|rest| rest.trim_start().starts_with(is_circled_number))
+}
+
 /// [`clean`] and the leading text it removed.
 fn clean_traced(item: &str) -> (String, &str) {
     let mut s = item.trim_start();
     loop {
         if let Some(len) = leading_symbol(s) {
             s = s[len..].trim_start();
+        } else if names_numbers(s) {
+            break;
         } else if s.chars().next().is_some_and(is_circled_number) {
             let len = s.chars().next().map_or(0, char::len_utf8);
             s = s[len..].trim_start();
@@ -264,15 +277,10 @@ pub(crate) fn pieces(line: &str) -> Vec<&str> {
         // "①,②,③" names items, it does not start them: a bare number
         // stands on the other side of the comma ("① 신청서, ②" is a list).
         // So does "①~⑦".
-        const JOINS: [char; 5] = [',', '~', '∼', '～', '〜'];
         let named_before = before
             .strip_suffix(JOINS)
             .is_some_and(|s| s.trim_end().ends_with(is_circled_number));
-        let named_after = line[i + c.len_utf8()..]
-            .trim_start()
-            .strip_prefix(JOINS)
-            .is_some_and(|s| s.trim_start().starts_with(is_circled_number));
-        let listed = is_circled_number(c) && (named_before || named_after);
+        let listed = is_circled_number(c) && (named_before || names_numbers(&line[i..]));
         if i > start
             && !listed
             && (inline_symbol(c) || is_circled_number(c) || inline_jamo(line, i))

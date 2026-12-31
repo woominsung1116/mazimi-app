@@ -27,7 +27,8 @@
 //! nothing is to be submitted only when its application text agrees
 //! ([`denies`]), and that text may list documents itself ([`in_application`]).
 use crate::display_text::{
-    clean, enumerator_len, is_circled_number, leading_symbol, pieces, readable, uncommon_symbol,
+    clean, enumerator_len, is_circled_number, leading_symbol, names_numbers, pieces, readable,
+    uncommon_symbol,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -607,7 +608,7 @@ fn mark(piece: &str) -> Option<Mark> {
     if first == '※' {
         return Some(Mark::Note);
     }
-    if uncommon_symbol(s) {
+    if uncommon_symbol(s) || names_numbers(s) {
         return None;
     }
     if leading_symbol(s).is_some() {
@@ -687,6 +688,12 @@ fn heading(name: &str) -> bool {
     )
 }
 
+/// How many of the numbered papers are enough: "①~③ 중 택1".
+const CHOICE: &[&str] = &[
+    "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", ",", "~", "∼", "～", "〜", "중", "택", "1",
+    "2", "3",
+];
+
 /// "신청인 제출서류", "공무원 확인 가능 서류(신청인 미제출 서류)": a title
 /// naming a group of documents. Only a piece with its own marked lines
 /// under it is read this way; a lone "임업인 증빙서류" is a document.
@@ -704,6 +711,11 @@ fn group_title(name: &str) -> bool {
     // A trailing "(…)" qualifies the group, it does not name a document.
     let n = match n.strip_suffix(')').and_then(|rest| rest.rfind('(')) {
         Some(open) if open > 0 => n[..open].trim_end(),
+        _ => n,
+    };
+    // So does "①~③ 중 택1".
+    let n = match n.find(is_circled_number) {
+        Some(at) if names_numbers(&n[at..]) && only(&n[at..], CHOICE) => n[..at].trim_end(),
         _ => n,
     };
     n.ends_with("서류")
@@ -845,8 +857,14 @@ fn titled_papers(item: DocumentItem) -> Vec<DocumentItem> {
                 .iter()
                 .all(|part| names_document(part.trim()))
     };
-    // "신청인 제출서류" among the lines is a title of its own. The marks that
-    // tell what it covers are gone here, so the item stays whole.
+    // "신청인 제출서류" straight under the title says no more than it does
+    // ("신청자" may stand beside "담당자").
+    let mut lines = lines;
+    if lines.len() > 1 && names_nothing(lines[0]) && lines[0].ends_with("서류") {
+        lines.remove(0);
+    }
+    // Further down it is a title of its own. The marks that tell what it
+    // covers are gone here, so the item stays whole.
     if lines
         .iter()
         .any(|line| heading(line) || names_nothing(line))
@@ -868,7 +886,24 @@ fn titled_papers(item: DocumentItem) -> Vec<DocumentItem> {
         _ => Role::Applicant,
     };
     let mut out: Vec<DocumentItem> = Vec::new();
-    for line in lines {
+    // "공무원 확인가능 서류" over the last papers: officials look those up.
+    let mut checked: Option<String> = None;
+    for (at, line) in lines.iter().copied().enumerate() {
+        if at + 1 < lines.len() && group_title(line) && group_role(line) == Role::OfficialCheck {
+            let line = line.trim_start_matches(['O', 'o']).trim_start();
+            checked = Some(format!("{title}: {line}"));
+            continue;
+        }
+        if let (Some(title), true) = (&checked, paper(line)) {
+            out.push(DocumentItem {
+                role: role(line, Some(Role::OfficialCheck)),
+                is_required: required(line),
+                description: Some(title.clone()),
+                group: Some(title.clone()),
+                name: line.to_owned(),
+            });
+            continue;
+        }
         match out.last_mut() {
             Some(above) if !paper(line) => {
                 let details = above.description.get_or_insert_with(String::new);
@@ -1158,6 +1193,84 @@ mod tests {
             names("2. 방문신청\nO 신청인 제출서류\n - 신분증\n - 통장사본"),
             ["신분증", "통장사본"]
         );
+    }
+
+    /// cc3f863a, the whole field: the title under "방문신청" asks for nothing
+    /// itself, and the papers officials look up are not the applicant's.
+    #[test]
+    fn titles_inside_a_titled_item_keep_its_papers_apart() {
+        let list = split(Some("1. 온라인 신청 : 불가\r\n\r\n2. 방문신청\r\n\r\nO 신청인 제출서류\r\n - 신분증(필수)\r\n - 건강보험자격확인서(기초수급자, 차상위 계층 미해당시)\r\n - 건강보험료납부확인서(기초수급자, 차상위 계층 미해당시)\r\n - 위기사유별 확인서류(건강보험자격득실확인서, 출소증명서 등)\r\n\r\nO공무원 확인가능 서류\r\n - 기초생활수급자 증명서\r\n - 차상위계층확인서")).unwrap();
+        let shown: Vec<(&str, Role)> = list
+            .items
+            .iter()
+            .map(|i| (i.name.as_str(), i.role))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("온라인 신청 : 불가", Role::Applicant),
+                ("신분증(필수)", Role::Applicant),
+                (
+                    "건강보험자격확인서(기초수급자, 차상위 계층 미해당시)",
+                    Role::Conditional
+                ),
+                (
+                    "건강보험료납부확인서(기초수급자, 차상위 계층 미해당시)",
+                    Role::Conditional
+                ),
+                (
+                    "위기사유별 확인서류(건강보험자격득실확인서, 출소증명서 등)",
+                    Role::Applicant
+                ),
+                ("기초생활수급자 증명서", Role::OfficialCheck),
+                ("차상위계층확인서", Role::OfficialCheck),
+            ]
+        );
+        assert_eq!(
+            list.items[5].group.as_deref(),
+            Some("방문신청: 공무원 확인가능 서류")
+        );
+    }
+
+    /// 3071850f, the whole field: "증빙서류①~③ 중 택1" is the title of the
+    /// papers below it, not a detail of the one above.
+    #[test]
+    fn a_title_may_say_how_many_of_its_papers_are_enough() {
+        let list = split(Some("1순위 : 정서 및 행동에 문제가 있는 자녀의 부모, 임신부 중 정신건강 증진센터, 동주민센터, 자치구 사례관리대상자, 보건소 돌봄서비스 의뢰자\r\n*제출 증빙서류 ①~⑥중 택1\r\n※ 부모인 경우 자녀 명의의 서류 필요   //  임신부인 경우 임신부 본인 명의의 서류 필요\r\n①의사진단서 / 소견서   ②임상심리사 소견서  ③청소년상담사 소견서   ④ 정신건강복지센터장 추천서   ⑤아동청소년심리지원서비스 이용자\r\n⑥정신건강 증진센터 등 의뢰 공문\r\n\r\n2순위 : 부모 스스로 정서상의 문제를 가지고 있는 경우. 우울증 검사 점수가 높거나 산후 우울증을 앓은 경험이 있는 임신부\r\n*부모인 경우 증빙서류①~③ 중 택1\r\n①의사소견서 / 진단서 ②임상심리사 소견서 ③정신건강복지센터장 소견서 \r\n*임신부인 경우 증빙서류 (①, ② 모두 필요)\r\n①임신 중 받았던 우울증 검사 결과지\r\n② 의사진단서(또는 치료 이력을 증빙할 수 있는 서류 등)\r\n\r\n3순위 : 초산인 임신부\r\n*증빙서류 (①, ② 모두 필요)\r\n①임신 확인증\r\n② 주민등록등본(초산 확인용도)")).unwrap();
+        let under = |name: &str| {
+            let item = list.items.iter().find(|i| i.name == name).unwrap();
+            item.group.as_deref().unwrap()
+        };
+        assert_eq!(under("의사진단서 / 소견서"), "제출 증빙서류 ①~⑥중 택1");
+        assert_eq!(
+            under("정신건강 증진센터 등 의뢰 공문"),
+            "제출 증빙서류 ①~⑥중 택1"
+        );
+        assert_eq!(
+            under("정신건강복지센터장 소견서"),
+            "부모인 경우 증빙서류①~③ 중 택1"
+        );
+        assert_eq!(
+            under("임신 중 받았던 우울증 검사 결과지"),
+            "임신부인 경우 증빙서류 (①, ② 모두 필요)"
+        );
+        assert_eq!(under("임신 확인증"), "증빙서류 (①, ② 모두 필요)");
+        assert!(list
+            .items
+            .iter()
+            .all(|i| i.name != "~" && i.name != "중 택1"));
+    }
+
+    /// c2affb4f, d89cfae4: a range of numbers a line starts with is what it
+    /// speaks of.
+    #[test]
+    fn a_range_of_numbers_at_the_start_stays_whole() {
+        let list = split(Some("① 신분증\n② 통장사본\n③ 등본\n * ②~③의 경우 해당하는 자만 제출\n ※ ①~②번 서류는 홈페이지에서 내려 받아 작성")).unwrap();
+        assert_eq!(
+            list.items[2].description.as_deref(),
+            Some("②~③의 경우 해당하는 자만 제출")
+        );
+        assert_eq!(list.notes, ["①~②번 서류는 홈페이지에서 내려 받아 작성"]);
     }
 
     #[test]
